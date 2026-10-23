@@ -1,0 +1,863 @@
+"use client"
+
+import { useEffect, useMemo, useState } from "react"
+import {
+  AlertTriangleIcon,
+  BoxesIcon,
+  ClipboardCheckIcon,
+  DownloadIcon,
+  InfoIcon,
+  PackageIcon,
+  PrinterIcon,
+  ScaleIcon,
+} from "lucide-react"
+import { toast } from "sonner"
+import { computeFacetCounts, DataTableFacetedFilter } from "@/components/data-table-faceted-filter"
+import { DataTableToolbarReset } from "@/components/data-table-toolbar-reset"
+import {
+  createResourceColumnHelper,
+  ResourceColumnHeader,
+  ResourceDataTable,
+  resourceBaseColumns,
+} from "@/components/resource-data-table"
+import { CompanyPrintHeader } from "@/components/company-print-header"
+import { ShellMainContent } from "@/components/shell-main-content"
+import { Badge } from "@starter/ui/badge"
+import { Button } from "@starter/ui/button"
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@starter/ui/card"
+import { Input } from "@starter/ui/input"
+import { Label } from "@starter/ui/label"
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@starter/ui/select"
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@starter/ui/tabs"
+import { formatMoney } from "@/lib/currency-settings"
+import { useTx } from "@/lib/i18n"
+import {
+  categoryLabel,
+  INVENTORY_CATEGORIES,
+  INVENTORY_STATUSES,
+  INVENTORY_STORAGE_KEY,
+  INVENTORY_UPDATED_EVENT,
+  loadInventory,
+  primaryImage,
+  statusLabel,
+  type InventoryItem,
+} from "@/lib/inventory-store"
+import { locationLabel, loadMovementStore, MOVEMENT_STORAGE_KEY, type MovementStore } from "@/lib/movement-store"
+import {
+  loadStockTakingStore,
+  sessionTotals,
+  STOCK_TAKING_STORAGE_KEY,
+  type StockTakingStore,
+} from "@/lib/stock-taking-store"
+import {
+  buildValuationRows,
+  downloadCsv,
+  loadValuationStore,
+  persistValuationStore,
+  setItemUnitCost,
+  setValuationMethod,
+  summarizeValuation,
+  unitCostFor,
+  VALUATION_METHODS,
+  VALUATION_STORAGE_KEY,
+  VALUATION_UPDATED_EVENT,
+  valuationMethodLabel,
+  valuationMethodShortLabel,
+  type ValuationMethod,
+  type ValuationRow,
+  type ValuationStore,
+} from "@/lib/valuation-store"
+import { cn } from "@/lib/utils"
+
+/* ── Row shapes for the report tables ─────────────────────────────── */
+type SummaryRow = { id: string; label: string; skuCount: number; units: number; value: number; share: number }
+type LowStockRow = { id: string; item: InventoryItem; shortage: number; reorderQty: number; value: number; unitCost: number }
+type MovementRow = { id: string; sku: string; name: string; unit: string; transferIn: number; transferOut: number; adjustmentNet: number; entries: number; lastDate: string }
+type VarianceRow = { id: string; sessionNumber: string; date: string; locationId: string; status: string; sku: string; name: string; systemQty: number; countedQty: number; variance: number; unitCost: number; varianceValue: number }
+
+const valuationHelper = createResourceColumnHelper<ValuationRow>()
+const summaryHelper = createResourceColumnHelper<SummaryRow>()
+const lowStockHelper = createResourceColumnHelper<LowStockRow>()
+const movementHelper = createResourceColumnHelper<MovementRow>()
+const varianceHelper = createResourceColumnHelper<VarianceRow>()
+
+type ReportType = "summary" | "low-stock" | "movement" | "variance"
+type MovementPeriod = "all" | "month" | "30d"
+
+function fmtQty(v: number): string { return Number.isInteger(v) ? String(v) : v.toFixed(2) }
+function signedQty(v: number): string { if (v === 0) return "0"; return `${v > 0 ? "+" : "−"}${fmtQty(Math.abs(v))}` }
+function signedMoney(v: number): string { if (v === 0) return formatMoney(0); return `${v > 0 ? "+" : "−"}${formatMoney(Math.abs(v))}` }
+
+type Tx = (en: string, id: string) => string
+
+function methodLabelTx(method: ValuationMethod, tx: Tx): string {
+  if (method === "average") return tx("Weighted Average", "Rata-rata Tertimbang")
+  if (method === "fifo") return tx("FIFO (First In, First Out)", "FIFO (Masuk Pertama, Keluar Pertama)")
+  if (method === "lifo") return tx("LIFO (Last In, First Out)", "LIFO (Masuk Terakhir, Keluar Pertama)")
+  return valuationMethodLabel(method)
+}
+
+function methodShortTx(method: ValuationMethod, tx: Tx): string {
+  if (method === "average") return tx("Average", "Rata-rata")
+  if (method === "fifo") return "FIFO"
+  if (method === "lifo") return "LIFO"
+  return valuationMethodShortLabel(method)
+}
+
+function methodDescTx(method: ValuationMethod, tx: Tx): string {
+  if (method === "average") {
+    return tx(
+      "Every unit is valued at the current average unit cost. Editing a unit cost below updates that average directly.",
+      "Setiap unit dinilai pada biaya satuan rata-rata saat ini. Mengedit biaya satuan di bawah memperbarui rata-rata tersebut.",
+    )
+  }
+  if (method === "fifo") {
+    return tx(
+      "Oldest receipt layers are costed first. No receipt layers are stored yet, so FIFO currently values stock at the single current cost layer — the same total as Average.",
+      "Lapisan penerimaan tertua dibiayai lebih dulu. Belum ada lapisan penerimaan tersimpan, jadi FIFO saat ini menilai stok pada satu lapisan biaya — total sama dengan Rata-rata.",
+    )
+  }
+  return tx(
+    "Newest receipt layers are costed first. No receipt layers are stored yet, so LIFO currently values stock at the single current cost layer — the same total as Average.",
+    "Lapisan penerimaan terbaru dibiayai lebih dulu. Belum ada lapisan penerimaan tersimpan, jadi LIFO saat ini menilai stok pada satu lapisan biaya — total sama dengan Rata-rata.",
+  )
+}
+
+function sessionStatusTx(status: string, tx: Tx): string {
+  if (status === "completed") return tx("Completed", "Selesai")
+  if (status === "counting") return tx("Counting", "Sedang dihitung")
+  if (status === "draft") return tx("Draft", "Draft")
+  if (status === "cancelled") return tx("Cancelled", "Dibatalkan")
+  return status
+}
+
+function ItemThumb({ name, imageUrl }: { name: string; imageUrl: string }) {
+  if (imageUrl) return <img src={imageUrl} alt={name} className="size-10 shrink-0 rounded-lg object-cover" loading="lazy" />
+  const initials = name.split(/\s+/).filter(Boolean).map((p) => p[0]).join("").slice(0, 2).toUpperCase() || "?"
+  return <div className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-primary/15 text-xs font-medium text-primary" aria-hidden>{initials}</div>
+}
+
+function ItemCell({ name, sku, unit, imageUrl }: { name: string; sku: string; unit: string; imageUrl: string }) {
+  return (
+    <div className="flex items-center gap-3">
+      <ItemThumb name={name} imageUrl={imageUrl} />
+      <div className="grid min-w-0">
+        <span className="truncate font-medium">{name}</span>
+        <span className="text-xs tabular-nums text-muted-foreground">{sku} · {unit}</span>
+      </div>
+    </div>
+  )
+}
+
+function StatusBadge({ status }: { status: InventoryItem["status"] }) {
+  if (status === "out_of_stock") return <Badge variant="outline" className="border-destructive/30 bg-destructive/10 px-1.5 text-destructive">{statusLabel(status)}</Badge>
+  if (status === "low_stock") return <Badge variant="outline" className="border-amber-500/25 bg-amber-500/10 px-1.5 text-amber-700 dark:text-amber-400">{statusLabel(status)}</Badge>
+  if (status === "archived") return <Badge variant="secondary" className="px-1.5">{statusLabel(status)}</Badge>
+  return <Badge variant="outline" className="border-emerald-500/25 bg-emerald-500/10 px-1.5 text-emerald-700 dark:text-emerald-400">{statusLabel(status)}</Badge>
+}
+
+/** Inline unit-cost editor — commits on blur / Enter, persists to the valuation cost map. */
+function UnitCostCell({ row, onCommit }: { row: ValuationRow; onCommit: (item: InventoryItem, value: number) => void }) {
+  const [draft, setDraft] = useState<string | null>(null)
+  const value = draft ?? (row.unitCost ? String(row.unitCost) : "")
+  function commit() {
+    if (draft === null) return
+    const parsed = Number(draft)
+    onCommit(row.item, Number.isFinite(parsed) ? parsed : 0)
+    setDraft(null)
+  }
+  return (
+    <Input
+      type="number" min={0} step="any" inputMode="decimal" placeholder="0"
+      aria-label={`Unit cost for ${row.item.name}`}
+      className="h-8 w-28 tabular-nums print:border-0 print:bg-transparent"
+      value={value}
+      onChange={(e) => setDraft(e.target.value)}
+      onBlur={commit}
+      onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); (e.target as HTMLInputElement).blur() } if (e.key === "Escape") setDraft(null) }}
+    />
+  )
+}
+
+function buildSummaryRows(rows: ValuationRow[], dimension: "category" | "status", totalValue: number): SummaryRow[] {
+  const map = new Map<string, SummaryRow>()
+  for (const row of rows) {
+    const key = dimension === "category" ? row.item.category : row.item.status
+    const label = dimension === "category" ? categoryLabel(row.item.category) : statusLabel(row.item.status)
+    const existing = map.get(key) ?? { id: `${dimension}:${key}`, label, skuCount: 0, units: 0, value: 0, share: 0 }
+    existing.skuCount += 1; existing.units += row.quantity; existing.value += row.totalValue
+    map.set(key, existing)
+  }
+  const total = totalValue || 1
+  return [...map.values()].map((r) => ({ ...r, share: (r.value / total) * 100 })).sort((a, b) => b.value - a.value)
+}
+
+function buildMovementRows(store: MovementStore, period: MovementPeriod): MovementRow[] {
+  const ledger = store.movements
+  // Anchor periods to the latest ledger date so seeded Oct-2026 data is
+  // never hidden just because the viewer's clock differs.
+  const anchorStr = ledger.reduce((max, m) => (m.date > max ? m.date : max), "")
+  const anchor = anchorStr ? new Date(`${anchorStr}T12:00:00`) : new Date()
+  const inPeriod = (date: string) => {
+    if (period === "all") return true
+    const d = new Date(`${date}T12:00:00`)
+    if (Number.isNaN(d.getTime())) return false
+    if (period === "month") return d.getFullYear() === anchor.getFullYear() && d.getMonth() === anchor.getMonth()
+    const diffDays = (anchor.getTime() - d.getTime()) / 86_400_000
+    return diffDays >= 0 && diffDays <= 30
+  }
+  const map = new Map<string, MovementRow>()
+  for (const m of ledger) {
+    if (!inPeriod(m.date)) continue
+    const key = m.itemId || m.sku
+    const row = map.get(key) ?? { id: `mov:${key}`, sku: m.sku, name: m.name, unit: m.unit, transferIn: 0, transferOut: 0, adjustmentNet: 0, entries: 0, lastDate: m.date }
+    if (m.type === "transfer_in") row.transferIn += m.quantity
+    else if (m.type === "transfer_out") row.transferOut += m.quantity
+    else row.adjustmentNet += m.quantity
+    row.entries += 1
+    if (m.date > row.lastDate) row.lastDate = m.date
+    map.set(key, row)
+  }
+  return [...map.values()].sort((a, b) => b.entries - a.entries || a.name.localeCompare(b.name))
+}
+
+/** Plain, unpaginated table used only in print — renders every row it is given. */
+function PrintSection({ title, subtitle, headers, rows, footer, emptyText }: {
+  title: string
+  subtitle?: string
+  headers: string[]
+  rows: string[][]
+  footer?: string
+  emptyText: string
+}) {
+  return (
+    <section className="flex flex-col gap-2">
+      <div>
+        <h3 className="text-base font-semibold tracking-tight">{title}</h3>
+        {subtitle ? <p className="text-xs text-muted-foreground">{subtitle}</p> : null}
+      </div>
+      {rows.length === 0 ? (
+        <p className="rounded-lg border border-dashed px-4 py-6 text-center text-sm text-muted-foreground">{emptyText}</p>
+      ) : (
+        <table className="w-full border-collapse text-[11px] leading-snug">
+          <thead className="[display:table-header-group]">
+            <tr>{headers.map((h) => <th key={h} className="border px-2 py-1 text-left font-semibold">{h}</th>)}</tr>
+          </thead>
+          <tbody>
+            {rows.map((cells, i) => (
+              <tr key={i}>{cells.map((cell, j) => <td key={j} className="border px-2 py-1 align-top">{cell}</td>)}</tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+      {footer ? <p className="text-xs font-medium">{footer}</p> : null}
+    </section>
+  )
+}
+
+export function ValuationsReportsPage() {
+  const tx = useTx()
+  const [items, setItems] = useState<InventoryItem[]>([])
+  const [valuation, setValuation] = useState<ValuationStore>(() => loadValuationStore())
+  const [movements, setMovements] = useState<MovementStore>({ transfers: [], movements: [] })
+  const [stockTaking, setStockTaking] = useState<StockTakingStore>({ sessions: [] })
+
+  const [activeTab, setActiveTab] = useState("valuation")
+  const [reportType, setReportType] = useState<ReportType>("summary")
+
+  const [valQuery, setValQuery] = useState("")
+  const [categoryFilters, setCategoryFilters] = useState<string[]>([])
+  const [summaryQuery, setSummaryQuery] = useState("")
+  const [summaryDimension, setSummaryDimension] = useState<"category" | "status">("category")
+  const [lowQuery, setLowQuery] = useState("")
+  const [lowStatusFilters, setLowStatusFilters] = useState<string[]>([])
+  const [moveQuery, setMoveQuery] = useState("")
+  const [movePeriod, setMovePeriod] = useState<MovementPeriod>("all")
+  const [varQuery, setVarQuery] = useState("")
+
+  function refresh() {
+    setItems(loadInventory())
+    setValuation(loadValuationStore())
+    setMovements(loadMovementStore())
+    setStockTaking(loadStockTakingStore())
+  }
+  useEffect(refresh, [])
+
+  useEffect(() => {
+    const onStorage = (e: StorageEvent) => {
+      if ([INVENTORY_STORAGE_KEY, MOVEMENT_STORAGE_KEY, STOCK_TAKING_STORAGE_KEY, VALUATION_STORAGE_KEY].includes(e.key ?? "") || e.key === null) refresh()
+    }
+    const onInventory = () => setItems(loadInventory())
+    const onValuation = () => setValuation(loadValuationStore())
+    window.addEventListener("storage", onStorage)
+    window.addEventListener(INVENTORY_UPDATED_EVENT, onInventory)
+    window.addEventListener(VALUATION_UPDATED_EVENT, onValuation)
+    return () => {
+      window.removeEventListener("storage", onStorage)
+      window.removeEventListener(INVENTORY_UPDATED_EVENT, onInventory)
+      window.removeEventListener(VALUATION_UPDATED_EVENT, onValuation)
+    }
+  }, [])
+
+  function commitValuation(next: ValuationStore, success?: string) {
+    setValuation(next)
+    if (!persistValuationStore(next)) {
+      toast.error(tx("Could not save — storage may be full", "Gagal menyimpan — penyimpanan mungkin penuh"))
+    } else if (success) toast.success(success)
+  }
+  function onMethodChange(method: ValuationMethod) {
+    commitValuation(
+      setValuationMethod(valuation, method),
+      tx(
+        `Valuation method set to ${valuationMethodLabel(method)}`,
+        `Metode valuasi diubah ke ${methodLabelTx(method, tx)}`,
+      ),
+    )
+  }
+  function onUnitCostCommit(item: InventoryItem, value: number) {
+    const nextCost = Math.max(0, Number.isFinite(value) ? value : 0)
+    if (nextCost === unitCostFor(valuation, item)) return
+    commitValuation(setItemUnitCost(valuation, item, nextCost))
+  }
+
+  /* ── Derived data ─────────────────────────────────────────────── */
+  const rows = useMemo(() => buildValuationRows(items, valuation), [items, valuation])
+  const summary = useMemo(() => summarizeValuation(rows), [rows])
+
+  const varianceReport = useMemo<VarianceRow[]>(() => {
+    const out: VarianceRow[] = []
+    for (const session of stockTaking.sessions) {
+      if (session.status === "cancelled") continue
+      for (const line of session.lines) {
+        if (line.countedQty === null) continue
+        const variance = line.countedQty - line.systemQty
+        if (variance === 0) continue
+        const inventoryItem = items.find((i) => i.id === line.itemId)
+        const unitCost = line.unitCost > 0 ? line.unitCost : inventoryItem ? unitCostFor(valuation, inventoryItem) : 0
+        out.push({
+          id: `${session.id}:${line.id}`, sessionNumber: session.number, date: session.date,
+          locationId: session.locationId, status: session.status, sku: line.sku, name: line.name,
+          systemQty: line.systemQty, countedQty: line.countedQty, variance, unitCost,
+          varianceValue: variance * unitCost,
+        })
+      }
+    }
+    return out.sort((a, b) => b.date.localeCompare(a.date) || b.sessionNumber.localeCompare(a.sessionNumber))
+  }, [stockTaking, items, valuation])
+
+  const completedVariance = useMemo(() => {
+    let units = 0, value = 0, sessions = 0
+    for (const session of stockTaking.sessions) {
+      if (session.status !== "completed") continue
+      sessions += 1
+      const t = sessionTotals(session)
+      units += t.absVariance
+      // Fall back to valuation costs for lines saved without a cost snapshot.
+      value += t.absVarianceValue > 0 ? t.absVarianceValue : varianceReport.filter((r) => r.sessionNumber === session.number).reduce((s, r) => s + Math.abs(r.varianceValue), 0)
+    }
+    return { units, value, sessions }
+  }, [stockTaking, varianceReport])
+
+  const valFiltered = useMemo(() => {
+    const q = valQuery.trim().toLowerCase()
+    return rows.filter((r) => {
+      if (categoryFilters.length > 0 && !categoryFilters.includes(r.item.category)) return false
+      if (q && !`${r.item.name} ${r.item.sku} ${categoryLabel(r.item.category)}`.toLowerCase().includes(q)) return false
+      return true
+    })
+  }, [rows, valQuery, categoryFilters])
+  const valCategoryFacets = useMemo(() => computeFacetCounts(rows, (r) => r.item.category), [rows])
+  const valTotal = useMemo(() => valFiltered.reduce((s, r) => s + r.totalValue, 0), [valFiltered])
+
+  const summaryRows = useMemo(() => buildSummaryRows(rows, summaryDimension, summary.totalValue), [rows, summaryDimension, summary.totalValue])
+  const summaryByCategory = useMemo(() => buildSummaryRows(rows, "category", summary.totalValue), [rows, summary.totalValue])
+  const summaryByStatus = useMemo(() => buildSummaryRows(rows, "status", summary.totalValue), [rows, summary.totalValue])
+  const summaryFiltered = useMemo(() => {
+    const q = summaryQuery.trim().toLowerCase()
+    return q ? summaryRows.filter((r) => r.label.toLowerCase().includes(q)) : summaryRows
+  }, [summaryRows, summaryQuery])
+
+  const lowStockRows = useMemo<LowStockRow[]>(() => items
+    .filter((item) => item.status === "low_stock" || item.status === "out_of_stock")
+    .map((item) => {
+      const unitCost = unitCostFor(valuation, item)
+      const shortage = Math.max(0, item.lowStockThreshold - item.quantity)
+      return { id: item.id, item, shortage, reorderQty: Math.max(1, item.lowStockThreshold * 2 - item.quantity), value: item.quantity * unitCost, unitCost }
+    })
+    .sort((a, b) => a.item.quantity - b.item.quantity || b.shortage - a.shortage), [items, valuation])
+  const lowFiltered = useMemo(() => {
+    const q = lowQuery.trim().toLowerCase()
+    return lowStockRows.filter((r) => {
+      if (lowStatusFilters.length > 0 && !lowStatusFilters.includes(r.item.status)) return false
+      if (q && !`${r.item.name} ${r.item.sku} ${categoryLabel(r.item.category)}`.toLowerCase().includes(q)) return false
+      return true
+    })
+  }, [lowStockRows, lowQuery, lowStatusFilters])
+  const lowStatusFacets = useMemo(() => computeFacetCounts(lowStockRows, (r) => r.item.status), [lowStockRows])
+
+  const movementRows = useMemo(() => buildMovementRows(movements, movePeriod), [movements, movePeriod])
+  /** All-time movement rows for print — ignores the on-screen period filter. */
+  const movementAllRows = useMemo(() => buildMovementRows(movements, "all"), [movements])
+  const movementFiltered = useMemo(() => {
+    const q = moveQuery.trim().toLowerCase()
+    return q ? movementRows.filter((r) => `${r.name} ${r.sku}`.toLowerCase().includes(q)) : movementRows
+  }, [movementRows, moveQuery])
+
+  const varianceFiltered = useMemo(() => {
+    const q = varQuery.trim().toLowerCase()
+    return q ? varianceReport.filter((r) => `${r.name} ${r.sku} ${r.sessionNumber} ${locationLabel(r.locationId)}`.toLowerCase().includes(q)) : varianceReport
+  }, [varianceReport, varQuery])
+
+  /* ── Columns ──────────────────────────────────────────────────── */
+  const valuationColumns = useMemo(() => valuationHelper.columns([
+    ...resourceBaseColumns<ValuationRow>(),
+    valuationHelper.display({
+      id: "item", header: ({ column }) => <ResourceColumnHeader column={column} title={tx("Item", "Item")} />,
+      cell: ({ row }) => <ItemCell name={row.original.item.name} sku={row.original.item.sku} unit={row.original.item.unit} imageUrl={primaryImage(row.original.item)} />,
+    }),
+    valuationHelper.accessor((r) => categoryLabel(r.item.category), {
+      id: "category", header: ({ column }) => <ResourceColumnHeader column={column} title={tx("Category", "Kategori")} />,
+      cell: ({ row }) => <span className="text-muted-foreground">{categoryLabel(row.original.item.category)}</span>,
+    }),
+    valuationHelper.accessor("quantity", {
+      header: ({ column }) => <ResourceColumnHeader column={column} title={tx("Qty on Hand", "Qty di tangan")} />,
+      cell: ({ row }) => <span className="tabular-nums">{fmtQty(row.original.quantity)} <span className="text-xs text-muted-foreground">{row.original.item.unit}</span></span>,
+    }),
+    valuationHelper.display({
+      id: "unitCost", header: ({ column }) => <ResourceColumnHeader column={column} title={tx("Unit Cost", "Biaya satuan")} />,
+      cell: ({ row }) => <UnitCostCell row={row.original} onCommit={onUnitCostCommit} />,
+    }),
+    valuationHelper.accessor((r) => methodShortTx(r.method, tx), {
+      id: "method", header: ({ column }) => <ResourceColumnHeader column={column} title={tx("Method", "Metode")} />,
+      cell: ({ row }) => <Badge variant="secondary" className="px-1.5">{methodShortTx(row.original.method, tx)}</Badge>,
+    }),
+    valuationHelper.accessor("totalValue", {
+      header: ({ column }) => <ResourceColumnHeader column={column} title={tx("Total Value", "Nilai total")} />,
+      cell: ({ row }) => <span className="tabular-nums font-medium">{formatMoney(row.original.totalValue)}</span>,
+    }),
+    valuationHelper.display({
+      id: "status", header: ({ column }) => <ResourceColumnHeader column={column} title={tx("Status", "Status")} />,
+      cell: ({ row }) => <StatusBadge status={row.original.item.status} />,
+    }),
+  ]), // eslint-disable-next-line react-hooks/exhaustive-deps
+  [valuation, tx])
+
+  const summaryColumns = useMemo(() => summaryHelper.columns([
+    ...resourceBaseColumns<SummaryRow>(),
+    summaryHelper.accessor("label", { header: ({ column }) => <ResourceColumnHeader column={column} title={summaryDimension === "category" ? tx("Category", "Kategori") : tx("Status", "Status")} />, cell: ({ row }) => <span className="font-medium">{row.original.label}</span> }),
+    summaryHelper.accessor("skuCount", { header: ({ column }) => <ResourceColumnHeader column={column} title="SKU" />, cell: ({ row }) => <span className="tabular-nums">{row.original.skuCount}</span> }),
+    summaryHelper.accessor("units", { header: ({ column }) => <ResourceColumnHeader column={column} title={tx("Units on Hand", "Unit di tangan")} />, cell: ({ row }) => <span className="tabular-nums">{fmtQty(row.original.units)}</span> }),
+    summaryHelper.accessor("value", { header: ({ column }) => <ResourceColumnHeader column={column} title={tx("Inventory Value", "Nilai inventaris")} />, cell: ({ row }) => <span className="tabular-nums font-medium">{formatMoney(row.original.value)}</span> }),
+    summaryHelper.accessor("share", { header: ({ column }) => <ResourceColumnHeader column={column} title={tx("Share of Value", "Porsi nilai")} />, cell: ({ row }) => <span className="tabular-nums text-muted-foreground">{row.original.share.toFixed(1)}%</span> }),
+  ]), [summaryDimension, tx])
+
+  const lowStockColumns = useMemo(() => lowStockHelper.columns([
+    ...resourceBaseColumns<LowStockRow>(),
+    lowStockHelper.display({ id: "item", header: ({ column }) => <ResourceColumnHeader column={column} title={tx("Item", "Item")} />, cell: ({ row }) => <ItemCell name={row.original.item.name} sku={row.original.item.sku} unit={row.original.item.unit} imageUrl={primaryImage(row.original.item)} /> }),
+    lowStockHelper.display({ id: "status", header: ({ column }) => <ResourceColumnHeader column={column} title={tx("Status", "Status")} />, cell: ({ row }) => <StatusBadge status={row.original.item.status} /> }),
+    lowStockHelper.accessor((r) => r.item.quantity, { id: "qty", header: ({ column }) => <ResourceColumnHeader column={column} title={tx("Qty on Hand", "Qty di tangan")} />, cell: ({ row }) => <span className="tabular-nums">{fmtQty(row.original.item.quantity)} {row.original.item.unit}</span> }),
+    lowStockHelper.accessor((r) => r.item.lowStockThreshold, { id: "threshold", header: ({ column }) => <ResourceColumnHeader column={column} title={tx("Reorder Threshold", "Ambang reorder")} />, cell: ({ row }) => <span className="tabular-nums text-muted-foreground">{fmtQty(row.original.item.lowStockThreshold)}</span> }),
+    lowStockHelper.accessor("shortage", { header: ({ column }) => <ResourceColumnHeader column={column} title={tx("Shortage", "Kekurangan")} />, cell: ({ row }) => <span className={cn("tabular-nums font-medium", row.original.shortage > 0 && "text-destructive")}>{fmtQty(row.original.shortage)}</span> }),
+    lowStockHelper.accessor("reorderQty", { header: ({ column }) => <ResourceColumnHeader column={column} title={tx("Suggested Reorder", "Saran reorder")} />, cell: ({ row }) => <span className="tabular-nums">{fmtQty(row.original.reorderQty)} {row.original.item.unit}</span> }),
+    lowStockHelper.accessor("value", { header: ({ column }) => <ResourceColumnHeader column={column} title={tx("Value on Hand", "Nilai di tangan")} />, cell: ({ row }) => <span className="tabular-nums">{formatMoney(row.original.value)}</span> }),
+  ]), [tx])
+
+  const movementColumns = useMemo(() => movementHelper.columns([
+    ...resourceBaseColumns<MovementRow>(),
+    movementHelper.display({ id: "item", header: ({ column }) => <ResourceColumnHeader column={column} title={tx("Item", "Item")} />, cell: ({ row }) => { const item = items.find((i) => i.sku === row.original.sku); return <ItemCell name={row.original.name} sku={row.original.sku} unit={row.original.unit} imageUrl={item ? primaryImage(item) : ""} /> } }),
+    movementHelper.accessor("transferIn", { header: ({ column }) => <ResourceColumnHeader column={column} title={tx("Transferred In", "Transfer masuk")} />, cell: ({ row }) => <span className="tabular-nums text-emerald-600 dark:text-emerald-400">{fmtQty(row.original.transferIn)}</span> }),
+    movementHelper.accessor("transferOut", { header: ({ column }) => <ResourceColumnHeader column={column} title={tx("Transferred Out", "Transfer keluar")} />, cell: ({ row }) => <span className="tabular-nums text-amber-600 dark:text-amber-400">{fmtQty(row.original.transferOut)}</span> }),
+    movementHelper.accessor("adjustmentNet", { header: ({ column }) => <ResourceColumnHeader column={column} title={tx("Adjustment (Net)", "Penyesuaian (neto)")} />, cell: ({ row }) => <span className={cn("tabular-nums font-medium", row.original.adjustmentNet > 0 && "text-emerald-600 dark:text-emerald-400", row.original.adjustmentNet < 0 && "text-destructive")}>{signedQty(row.original.adjustmentNet)}</span> }),
+    movementHelper.accessor("entries", { header: ({ column }) => <ResourceColumnHeader column={column} title={tx("Ledger Entries", "Entri buku")} />, cell: ({ row }) => <span className="tabular-nums text-muted-foreground">{row.original.entries}</span> }),
+    movementHelper.accessor("lastDate", { header: ({ column }) => <ResourceColumnHeader column={column} title={tx("Last Movement", "Pergerakan terakhir")} />, cell: ({ row }) => <span className="tabular-nums text-muted-foreground">{row.original.lastDate}</span> }),
+  ]), [items, tx])
+
+  const varianceColumns = useMemo(() => varianceHelper.columns([
+    ...resourceBaseColumns<VarianceRow>(),
+    varianceHelper.accessor("sessionNumber", { header: ({ column }) => <ResourceColumnHeader column={column} title={tx("Session", "Sesi")} />, cell: ({ row }) => <span className="font-medium">{row.original.sessionNumber}</span> }),
+    varianceHelper.accessor("date", { header: ({ column }) => <ResourceColumnHeader column={column} title={tx("Date", "Tanggal")} />, cell: ({ row }) => <span className="tabular-nums text-muted-foreground">{row.original.date}</span> }),
+    varianceHelper.accessor((r) => locationLabel(r.locationId), { id: "location", header: ({ column }) => <ResourceColumnHeader column={column} title={tx("Location", "Lokasi")} />, cell: ({ row }) => <span>{locationLabel(row.original.locationId)}</span> }),
+    varianceHelper.display({ id: "item", header: ({ column }) => <ResourceColumnHeader column={column} title={tx("Item", "Item")} />, cell: ({ row }) => { const item = items.find((i) => i.sku === row.original.sku); return <ItemCell name={row.original.name} sku={row.original.sku} unit={item?.unit ?? ""} imageUrl={item ? primaryImage(item) : ""} /> } }),
+    varianceHelper.accessor("systemQty", { header: ({ column }) => <ResourceColumnHeader column={column} title={tx("System Qty", "Qty sistem")} />, cell: ({ row }) => <span className="tabular-nums text-muted-foreground">{fmtQty(row.original.systemQty)}</span> }),
+    varianceHelper.accessor("countedQty", { header: ({ column }) => <ResourceColumnHeader column={column} title={tx("Counted Qty", "Qty hitung")} />, cell: ({ row }) => <span className="tabular-nums">{fmtQty(row.original.countedQty)}</span> }),
+    varianceHelper.accessor("variance", { header: ({ column }) => <ResourceColumnHeader column={column} title={tx("Variance", "Selisih")} />, cell: ({ row }) => <span className={cn("tabular-nums font-medium", row.original.variance > 0 && "text-emerald-600 dark:text-emerald-400", row.original.variance < 0 && "text-destructive")}>{signedQty(row.original.variance)}</span> }),
+    varianceHelper.accessor("varianceValue", { header: ({ column }) => <ResourceColumnHeader column={column} title={tx("Variance Value", "Nilai selisih")} />, cell: ({ row }) => <span className="tabular-nums">{signedMoney(row.original.varianceValue)}</span> }),
+    varianceHelper.display({ id: "status", header: ({ column }) => <ResourceColumnHeader column={column} title={tx("Session Status", "Status sesi")} />, cell: ({ row }) => <Badge variant={row.original.status === "completed" ? "outline" : "secondary"} className={cn("px-1.5", row.original.status === "completed" && "border-emerald-500/25 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400")}>{sessionStatusTx(row.original.status, tx)}</Badge> }),
+  ]), [items, tx])
+
+  /* ── Export / print ───────────────────────────────────────────── */
+  // Export always uses the FULL computed arrays (`rows`, `summaryRows`,
+  // `lowStockRows`, `movementRows`, `varianceReport`) — never the
+  // search/filter/pagination-limited `*Filtered` arrays shown on screen.
+  // Report-defining choices (group-by dimension, movement period) are kept;
+  // search text, facet filters and table pagination are ignored.
+  function onExportCsv() {
+    const stamp = new Date().toISOString().slice(0, 10)
+    if (activeTab === "valuation") {
+      downloadCsv(`valuation-${stamp}.csv`,
+        [tx("SKU", "SKU"), tx("Item", "Item"), tx("Category", "Kategori"), tx("Qty on Hand", "Qty di tangan"), tx("Unit", "Satuan"), tx("Unit Cost", "Biaya satuan"), tx("Method", "Metode"), tx("Total Value", "Nilai total"), tx("Status", "Status")],
+        rows.map((r) => [r.item.sku, r.item.name, categoryLabel(r.item.category), r.quantity, r.item.unit, r.unitCost, methodLabelTx(r.method, tx), Number(r.totalValue.toFixed(2)), statusLabel(r.item.status)]),
+        { title: `${tx("Inventory Valuation", "Valuasi Inventaris")} — ${methodLabelTx(valuation.method, tx)}` })
+      toast.success(tx(`Exported all ${rows.length} valuation rows`, `Diekspor semua ${rows.length} baris valuasi`))
+      return
+    }
+    if (reportType === "summary") {
+      downloadCsv(`stock-summary-by-${summaryDimension}-${stamp}.csv`,
+        [summaryDimension === "category" ? tx("Category", "Kategori") : tx("Status", "Status"), "SKU", tx("Units on Hand", "Unit di tangan"), tx("Inventory Value", "Nilai inventaris"), tx("Share %", "Porsi %")],
+        summaryRows.map((r) => [r.label, r.skuCount, r.units, Number(r.value.toFixed(2)), Number(r.share.toFixed(1))]),
+        { title: `${tx("Stock Summary by", "Ringkasan Stok per")} ${summaryDimension === "category" ? tx("Category", "Kategori") : tx("Status", "Status")}` })
+      toast.success(tx(`Exported all ${summaryRows.length} summary rows`, `Diekspor semua ${summaryRows.length} baris ringkasan`))
+    } else if (reportType === "low-stock") {
+      downloadCsv(`low-stock-report-${stamp}.csv`,
+        [tx("SKU", "SKU"), tx("Item", "Item"), tx("Category", "Kategori"), tx("Status", "Status"), tx("Qty on Hand", "Qty di tangan"), tx("Unit", "Satuan"), tx("Reorder Threshold", "Ambang reorder"), tx("Shortage", "Kekurangan"), tx("Suggested Reorder", "Saran reorder"), tx("Unit Cost", "Biaya satuan"), tx("Value on Hand", "Nilai di tangan")],
+        lowStockRows.map((r) => [r.item.sku, r.item.name, categoryLabel(r.item.category), statusLabel(r.item.status), r.item.quantity, r.item.unit, r.item.lowStockThreshold, r.shortage, r.reorderQty, r.unitCost, Number(r.value.toFixed(2))]),
+        { title: tx("Low Stock / Reorder Report", "Laporan Stok Rendah / Reorder") })
+      toast.success(tx(`Exported all ${lowStockRows.length} low-stock rows`, `Diekspor semua ${lowStockRows.length} baris stok rendah`))
+    } else if (reportType === "movement") {
+      downloadCsv(`movement-summary-${stamp}.csv`,
+        [tx("SKU", "SKU"), tx("Item", "Item"), tx("Unit", "Satuan"), tx("Transferred In", "Transfer masuk"), tx("Transferred Out", "Transfer keluar"), tx("Adjustment Net", "Penyesuaian neto"), tx("Ledger Entries", "Entri buku"), tx("Last Movement", "Pergerakan terakhir")],
+        movementRows.map((r) => [r.sku, r.name, r.unit, r.transferIn, r.transferOut, r.adjustmentNet, r.entries, r.lastDate]),
+        { title: tx("Movement Summary", "Ringkasan Pergerakan") })
+      toast.success(tx(`Exported all ${movementRows.length} movement rows`, `Diekspor semua ${movementRows.length} baris pergerakan`))
+    } else {
+      downloadCsv(`stock-taking-variance-${stamp}.csv`,
+        [tx("Session", "Sesi"), tx("Date", "Tanggal"), tx("Location", "Lokasi"), tx("Session Status", "Status sesi"), tx("SKU", "SKU"), tx("Item", "Item"), tx("System Qty", "Qty sistem"), tx("Counted Qty", "Qty hitung"), tx("Variance", "Selisih"), tx("Unit Cost", "Biaya satuan"), tx("Variance Value", "Nilai selisih")],
+        varianceReport.map((r) => [r.sessionNumber, r.date, locationLabel(r.locationId), sessionStatusTx(r.status, tx), r.sku, r.name, r.systemQty, r.countedQty, r.variance, r.unitCost, Number(r.varianceValue.toFixed(2))]),
+        { title: tx("Stock Taking Variance Report", "Laporan Selisih Stok Opname") })
+      toast.success(tx(`Exported all ${varianceReport.length} variance rows`, `Diekspor semua ${varianceReport.length} baris selisih`))
+    }
+  }
+
+  function onPrint() {
+    toast.message(tx("Opening print dialog…", "Membuka dialog cetak…"), {
+      description: tx("Use your browser print dialog for a report-friendly layout.", "Gunakan dialog cetak browser untuk tata letak laporan."),
+    })
+    window.setTimeout(() => { toast.dismiss(); window.print() }, 150)
+  }
+
+  const summaryCards = [
+    {
+      label: tx("Total Inventory Value", "Total Nilai Inventaris"),
+      value: formatMoney(summary.totalValue),
+      hint: `${methodLabelTx(valuation.method, tx)} · ${summary.missingCostCount > 0
+        ? tx(`${summary.missingCostCount} SKU${summary.missingCostCount === 1 ? "" : "s"} without a cost`, `${summary.missingCostCount} SKU tanpa biaya`)
+        : tx("all SKUs costed", "semua SKU sudah berbiaya")}`,
+      icon: ScaleIcon,
+    },
+    {
+      label: tx("Units on Hand", "Unit di Tangan"),
+      value: fmtQty(summary.totalUnits),
+      hint: tx(`across ${summary.skuCount} active SKUs`, `dari ${summary.skuCount} SKU aktif`),
+      icon: BoxesIcon,
+    },
+    {
+      label: tx("Low / Out of Stock", "Stok Rendah / Habis"),
+      value: `${summary.attentionCount} SKU`,
+      hint: tx(
+        `${summary.lowStockCount} low · ${summary.outOfStockCount} out · ${formatMoney(summary.lowStockValue)} on hand in low lines`,
+        `${summary.lowStockCount} rendah · ${summary.outOfStockCount} habis · ${formatMoney(summary.lowStockValue)} di tangan pada baris rendah`,
+      ),
+      icon: AlertTriangleIcon,
+    },
+    {
+      label: tx("Stock Taking Variance", "Selisih Stok Opname"),
+      value: tx(`${fmtQty(completedVariance.units)} units`, `${fmtQty(completedVariance.units)} unit`),
+      hint: completedVariance.sessions > 0
+        ? tx(
+          `${formatMoney(completedVariance.value)} absolute · ${completedVariance.sessions} completed session${completedVariance.sessions === 1 ? "" : "s"}`,
+          `${formatMoney(completedVariance.value)} absolut · ${completedVariance.sessions} sesi selesai`,
+        )
+        : tx("no completed sessions yet", "belum ada sesi selesai"),
+      icon: ClipboardCheckIcon,
+    },
+  ]
+
+  const methodInfo = VALUATION_METHODS.find((m) => m.value === valuation.method)
+
+  return (
+    <div className="flex flex-1 flex-col">
+      <ShellMainContent className="@container/main flex flex-1 flex-col gap-2 print:max-w-none print:px-0">
+        <div className="flex flex-col gap-4 py-4 md:gap-6 md:py-6 print:gap-3 print:py-0">
+          <div className="flex flex-col gap-3 print:hidden sm:flex-row sm:items-end sm:justify-between">
+            <div>
+              <h2 className="text-lg font-semibold tracking-tight">{tx("Valuations & Reports", "Valuasi & Laporan")}</h2>
+              <p className="text-sm text-muted-foreground">{tx("Valuation methods and stock reports — computed live from Item Master, the movement ledger, and stock taking, offline in localStorage.", "Metode valuasi dan laporan stok — dihitung langsung dari Master Item, buku pergerakan, dan stok opname, offline di penyimpanan lokal.")}</p>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <Button variant="outline" size="sm" onClick={onExportCsv} title="Export CSV — all rows of the current view (ignores search, filters & pagination)"><DownloadIcon />{tx("Export CSV", "Ekspor CSV")}</Button>
+              <Button variant="outline" size="sm" onClick={onPrint} title="Print — valuation & all stock reports, all rows (ignores active tab, search, filters & pagination)"><PrinterIcon />{tx("Print / Export", "Cetak / Ekspor")}</Button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-4 print:hidden @xl/main:grid-cols-2 @4xl/main:grid-cols-4">
+            {summaryCards.map((card) => (
+              <Card key={card.label}>
+                <CardHeader className="pb-2">
+                  <CardDescription className="flex items-center gap-1.5"><card.icon className="size-3.5" />{card.label}</CardDescription>
+                  <CardTitle className="text-2xl tabular-nums">{card.value}</CardTitle>
+                </CardHeader>
+                <CardContent><p className="text-sm text-muted-foreground">{card.hint}</p></CardContent>
+              </Card>
+            ))}
+          </div>
+
+          <div data-print-root className="flex min-w-0 flex-col gap-4">
+            <CompanyPrintHeader
+              title={tx("Valuations & Reports", "Valuasi & Laporan")}
+              subtitle={tx(
+                `Complete report — Inventory Valuation (${methodLabelTx(valuation.method, tx)}) and all stock reports, all rows · Total inventory value ${formatMoney(summary.totalValue)} · ${fmtQty(summary.totalUnits)} units across ${summary.skuCount} SKUs`,
+                `Laporan lengkap — Valuasi Inventaris (${methodLabelTx(valuation.method, tx)}) dan semua laporan stok, semua baris · Total nilai inventaris ${formatMoney(summary.totalValue)} · ${fmtQty(summary.totalUnits)} unit dari ${summary.skuCount} SKU`,
+              )}
+            />
+
+            {/* Screen-only interactive tables: paginated (10/page) and tab-scoped,
+                so they are excluded from print in favour of the print-only
+                full-data section below. */}
+            <Tabs value={activeTab} onValueChange={setActiveTab} className="min-w-0 gap-4 print:hidden">
+              <TabsList variant="line" className="w-full justify-start print:hidden">
+                <TabsTrigger value="valuation">{tx("Valuation", "Valuasi")}<Badge variant="secondary" className="ms-1 h-5 px-1.5 text-[10px]">{rows.length}</Badge></TabsTrigger>
+                <TabsTrigger value="reports">{tx("Stock Reports", "Laporan Stok")}</TabsTrigger>
+              </TabsList>
+
+              <TabsContent value="valuation" className="min-w-0 outline-none">
+                <div className="flex flex-col gap-3">
+                  <div className="flex flex-col gap-3 lg:flex-row lg:items-end lg:justify-between print:hidden">
+                    <div>
+                      <h3 className="text-base font-semibold tracking-tight">{tx("Inventory Valuation", "Valuasi Inventaris")}</h3>
+                      <p className="text-sm text-muted-foreground">{tx("Per-item value at qty on hand × unit cost. Edit a unit cost inline — it saves to the valuation cost map and never changes Item Master.", "Nilai per item = qty di tangan × biaya satuan. Edit biaya satuan inline — tersimpan di peta biaya valuasi, tidak mengubah Master Item.")}</p>
+                    </div>
+                    <div className="grid gap-1.5 sm:w-64">
+                      <Label htmlFor="valuation-method">{tx("Valuation Method", "Metode Valuasi")}</Label>
+                      <Select value={valuation.method} onValueChange={(v) => onMethodChange(v as ValuationMethod)}>
+                        <SelectTrigger id="valuation-method" className="w-full"><SelectValue /></SelectTrigger>
+                        <SelectContent>{VALUATION_METHODS.map((m) => <SelectItem key={m.value} value={m.value}>{methodLabelTx(m.value, tx)}</SelectItem>)}</SelectContent>
+                      </Select>
+                    </div>
+                  </div>
+
+                  {methodInfo ? (
+                    <p className="flex items-start gap-1.5 rounded-lg border bg-muted/30 p-3 text-xs text-muted-foreground print:hidden">
+                      <InfoIcon className="mt-0.5 size-3.5 shrink-0" />
+                      <span>
+                        <span className="font-medium text-foreground">{methodLabelTx(methodInfo.value, tx)}:</span>{" "}
+                        {methodDescTx(methodInfo.value, tx)}{" "}
+                        {tx("Costs are stored separately in", "Biaya disimpan terpisah di")}{" "}
+                        <span className="font-mono">{VALUATION_STORAGE_KEY}</span>{" "}
+                        {tx(
+                          "because Item Master has no cost field; seeded costs match the Stock Taking cost snapshots so totals agree across pages.",
+                          "karena Master Item tidak punya field biaya; biaya seed cocok dengan snapshot biaya Stok Opname agar total konsisten antar halaman.",
+                        )}
+                      </span>
+                    </p>
+                  ) : null}
+
+                  <ResourceDataTable
+                    data={valFiltered}
+                    columns={valuationColumns}
+                    searchValue={valQuery}
+                    onSearchChange={setValQuery}
+                    searchPlaceholder={tx("Search item, SKU, category…", "Cari item, SKU, kategori…")}
+                    batchEntityName="item"
+                    showToolbarAddButton={false}
+                    filterSlot={
+                      <div className="flex flex-wrap items-center gap-2 print:hidden">
+                        <DataTableFacetedFilter title={tx("Category", "Kategori")} options={INVENTORY_CATEGORIES} value={categoryFilters} onValueChange={setCategoryFilters} facets={valCategoryFacets} />
+                        {(valQuery || categoryFilters.length > 0) ? <DataTableToolbarReset onReset={() => { setValQuery(""); setCategoryFilters([]) }} /> : null}
+                      </div>
+                    }
+                  />
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-muted/30 px-4 py-3">
+                    <span className="text-sm text-muted-foreground">{tx(`${valFiltered.length} of ${rows.length} items`, `${valFiltered.length} dari ${rows.length} item`)} · {methodLabelTx(valuation.method, tx)}</span>
+                    <span className="text-sm">{tx("Total Valuation", "Total Valuasi")} <span className="ms-2 text-base font-semibold tabular-nums">{formatMoney(valTotal)}</span></span>
+                  </div>
+                </div>
+              </TabsContent>
+
+              <TabsContent value="reports" className="min-w-0 outline-none">
+                <Tabs value={reportType} onValueChange={(v) => setReportType(v as ReportType)} className="min-w-0 gap-4">
+                  <TabsList variant="line" className="w-full justify-start print:hidden">
+                    <TabsTrigger value="summary">{tx("Stock Summary", "Ringkasan Stok")}</TabsTrigger>
+                    <TabsTrigger value="low-stock">{tx("Low Stock / Reorder", "Stok Rendah / Reorder")}<Badge variant="secondary" className="ms-1 h-5 px-1.5 text-[10px]">{lowStockRows.length}</Badge></TabsTrigger>
+                    <TabsTrigger value="movement">{tx("Movement Summary", "Ringkasan Pergerakan")}<Badge variant="secondary" className="ms-1 h-5 px-1.5 text-[10px]">{movementRows.length}</Badge></TabsTrigger>
+                    <TabsTrigger value="variance">{tx("Variance Report", "Laporan Selisih")}<Badge variant="secondary" className="ms-1 h-5 px-1.5 text-[10px]">{varianceReport.length}</Badge></TabsTrigger>
+                  </TabsList>
+
+                  <TabsContent value="summary" className="min-w-0 outline-none">
+                    <div className="flex flex-col gap-3">
+                      <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+                        <div>
+                          <h3 className="text-base font-semibold tracking-tight">{tx("Stock Summary", "Ringkasan Stok")}</h3>
+                          <p className="text-sm text-muted-foreground">
+                            {tx(
+                              `Units and inventory value grouped by ${summaryDimension}.`,
+                              `Unit dan nilai inventaris dikelompokkan per ${summaryDimension === "category" ? "kategori" : "status"}.`,
+                            )}
+                          </p>
+                        </div>
+                        <div className="grid gap-1.5 print:hidden sm:w-52">
+                          <Label htmlFor="summary-dimension">{tx("Group By", "Kelompokkan")}</Label>
+                          <Select value={summaryDimension} onValueChange={(v) => setSummaryDimension(v as "category" | "status")}>
+                            <SelectTrigger id="summary-dimension" className="w-full"><SelectValue /></SelectTrigger>
+                            <SelectContent>
+                              <SelectItem value="category">{tx("Category", "Kategori")}</SelectItem>
+                              <SelectItem value="status">{tx("Status", "Status")}</SelectItem>
+                            </SelectContent>
+                          </Select>
+                        </div>
+                      </div>
+                      <ResourceDataTable
+                        data={summaryFiltered}
+                        columns={summaryColumns}
+                        searchValue={summaryQuery}
+                        onSearchChange={setSummaryQuery}
+                        searchPlaceholder={tx(`Search ${summaryDimension}…`, `Cari ${summaryDimension === "category" ? "kategori" : "status"}…`)}
+                        batchEntityName="group"
+                        showToolbarAddButton={false}
+                      />
+                      <div className="flex justify-end rounded-lg border bg-muted/30 px-4 py-3 text-sm">
+                        {tx("Total", "Total")} <span className="ms-2 font-semibold tabular-nums">{formatMoney(summary.totalValue)}</span>
+                        <span className="ms-2 text-muted-foreground">· {fmtQty(summary.totalUnits)} {tx("units", "unit")} · {summary.skuCount} SKU</span>
+                      </div>
+                    </div>
+                  </TabsContent>
+
+                  <TabsContent value="low-stock" className="min-w-0 outline-none">
+                    <div className="flex flex-col gap-3">
+                      <div>
+                        <h3 className="text-base font-semibold tracking-tight">{tx("Low Stock / Reorder Report", "Laporan Stok Rendah / Reorder")}</h3>
+                        <p className="text-sm text-muted-foreground">{tx("Items at or below their reorder threshold. Suggested reorder tops stock up to twice the threshold.", "Item pada atau di bawah ambang reorder. Saran reorder mengisi stok hingga dua kali ambang.")}</p>
+                      </div>
+                      <ResourceDataTable
+                        data={lowFiltered} columns={lowStockColumns} searchValue={lowQuery} onSearchChange={setLowQuery}
+                        searchPlaceholder={tx("Search item, SKU, category…", "Cari item, SKU, kategori…")} batchEntityName="item" showToolbarAddButton={false}
+                        filterSlot={
+                          <div className="flex flex-wrap items-center gap-2 print:hidden">
+                            <DataTableFacetedFilter title={tx("Status", "Status")} options={INVENTORY_STATUSES.filter((s) => s.value === "low_stock" || s.value === "out_of_stock")} value={lowStatusFilters} onValueChange={setLowStatusFilters} facets={lowStatusFacets} />
+                            {(lowQuery || lowStatusFilters.length > 0) ? <DataTableToolbarReset onReset={() => { setLowQuery(""); setLowStatusFilters([]) }} /> : null}
+                          </div>
+                        }
+                      />
+                    </div>
+                  </TabsContent>
+
+                  <TabsContent value="movement" className="min-w-0 outline-none">
+                    <div className="flex flex-col gap-3">
+                      <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+                        <div>
+                          <h3 className="text-base font-semibold tracking-tight">{tx("Movement Summary", "Ringkasan Pergerakan")}</h3>
+                          <p className="text-sm text-muted-foreground">{tx("Transfers in/out and stock-taking adjustments per item, from the movement ledger. Transfers move stock between locations, so in and out normally balance.", "Transfer masuk/keluar dan penyesuaian stok opname per item, dari buku pergerakan. Transfer memindahkan stok antar lokasi, jadi masuk dan keluar biasanya seimbang.")}</p>
+                        </div>
+                        <div className="grid gap-1.5 print:hidden sm:w-52">
+                          <Label htmlFor="movement-period">{tx("Period", "Periode")}</Label>
+                          <Select value={movePeriod} onValueChange={(v) => setMovePeriod(v as MovementPeriod)}>
+                            <SelectTrigger id="movement-period" className="w-full"><SelectValue /></SelectTrigger>
+                            <SelectContent>
+                              <SelectItem value="all">{tx("All Time", "Semua waktu")}</SelectItem>
+                              <SelectItem value="month">{tx("Latest Ledger Month", "Bulan buku terbaru")}</SelectItem>
+                              <SelectItem value="30d">{tx("Last 30 Days (Ledger)", "30 hari terakhir (buku)")}</SelectItem>
+                            </SelectContent>
+                          </Select>
+                        </div>
+                      </div>
+                      <ResourceDataTable data={movementFiltered} columns={movementColumns} searchValue={moveQuery} onSearchChange={setMoveQuery} searchPlaceholder={tx("Search item or SKU…", "Cari item atau SKU…")} batchEntityName="item" showToolbarAddButton={false} />
+                    </div>
+                  </TabsContent>
+
+                  <TabsContent value="variance" className="min-w-0 outline-none">
+                    <div className="flex flex-col gap-3">
+                      <div>
+                        <h3 className="text-base font-semibold tracking-tight">{tx("Stock Taking Variance Report", "Laporan Selisih Stok Opname")}</h3>
+                        <p className="text-sm text-muted-foreground">{tx("Every counted line where physical count differed from system qty. Completed sessions are posted to inventory; counting sessions are shown for review.", "Setiap baris hitung di mana jumlah fisik berbeda dari qty sistem. Sesi selesai diposting ke inventaris; sesi sedang dihitung ditampilkan untuk ditinjau.")}</p>
+                      </div>
+                      <ResourceDataTable data={varianceFiltered} columns={varianceColumns} searchValue={varQuery} onSearchChange={setVarQuery} searchPlaceholder={tx("Search item, SKU, session, location…", "Cari item, SKU, sesi, lokasi…")} batchEntityName="line" showToolbarAddButton={false} />
+                      <div className="flex flex-wrap justify-end gap-x-4 rounded-lg border bg-muted/30 px-4 py-3 text-sm">
+                        <span className="text-muted-foreground">{tx(`${varianceFiltered.length} variance lines`, `${varianceFiltered.length} baris selisih`)}</span>
+                        <span>{tx("Completed Absolute Variance", "Selisih Absolut Selesai")} <span className="ms-1 font-semibold tabular-nums">{fmtQty(completedVariance.units)} {tx("units", "unit")} · {formatMoney(completedVariance.value)}</span></span>
+                      </div>
+                    </div>
+                  </TabsContent>
+                </Tabs>
+              </TabsContent>
+            </Tabs>
+
+            {/* Print-only: complete, unpaginated data for every report,
+                regardless of active tab / search / filters / pagination. */}
+            <div className="hidden flex-col gap-6 print:flex">
+              <div className="grid grid-cols-2 gap-2">
+                {summaryCards.map((card) => (
+                  <div key={card.label} className="rounded-lg border px-3 py-2">
+                    <p className="text-xs text-muted-foreground">{card.label}</p>
+                    <p className="text-lg font-semibold tabular-nums">{card.value}</p>
+                    <p className="text-xs text-muted-foreground">{card.hint}</p>
+                  </div>
+                ))}
+              </div>
+
+              <PrintSection
+                title={`${tx("Inventory Valuation", "Valuasi Inventaris")} — ${methodLabelTx(valuation.method, tx)}`}
+                subtitle={tx(`${rows.length} items · all rows`, `${rows.length} item · semua baris`)}
+                headers={[tx("SKU", "SKU"), tx("Item", "Item"), tx("Category", "Kategori"), tx("Qty on Hand", "Qty di tangan"), tx("Unit Cost", "Biaya satuan"), tx("Method", "Metode"), tx("Total Value", "Nilai total"), tx("Status", "Status")]}
+                rows={rows.map((r) => [r.item.sku, r.item.name, categoryLabel(r.item.category), `${fmtQty(r.quantity)} ${r.item.unit}`, formatMoney(r.unitCost), methodShortTx(r.method, tx), formatMoney(r.totalValue), statusLabel(r.item.status)])}
+                footer={`${tx("Total Valuation", "Total Valuasi")} ${formatMoney(summary.totalValue)} · ${fmtQty(summary.totalUnits)} ${tx("units", "unit")} · ${summary.skuCount} SKU`}
+                emptyText={tx("No valuation items.", "Tidak ada item valuasi.")}
+              />
+
+              <PrintSection
+                title={tx("Stock Summary — By Category", "Ringkasan Stok — Per Kategori")}
+                headers={[tx("Category", "Kategori"), "SKU", tx("Units on Hand", "Unit di tangan"), tx("Inventory Value", "Nilai inventaris"), tx("Share of Value", "Porsi nilai")]}
+                rows={summaryByCategory.map((r) => [r.label, String(r.skuCount), fmtQty(r.units), formatMoney(r.value), `${r.share.toFixed(1)}%`])}
+                footer={`${tx("Total", "Total")} ${formatMoney(summary.totalValue)} · ${fmtQty(summary.totalUnits)} ${tx("units", "unit")} · ${summary.skuCount} SKU`}
+                emptyText={tx("No stock summary data.", "Tidak ada data ringkasan stok.")}
+              />
+
+              <PrintSection
+                title={tx("Stock Summary — By Status", "Ringkasan Stok — Per Status")}
+                headers={[tx("Status", "Status"), "SKU", tx("Units on Hand", "Unit di tangan"), tx("Inventory Value", "Nilai inventaris"), tx("Share of Value", "Porsi nilai")]}
+                rows={summaryByStatus.map((r) => [r.label, String(r.skuCount), fmtQty(r.units), formatMoney(r.value), `${r.share.toFixed(1)}%`])}
+                footer={`${tx("Total", "Total")} ${formatMoney(summary.totalValue)} · ${fmtQty(summary.totalUnits)} ${tx("units", "unit")} · ${summary.skuCount} SKU`}
+                emptyText={tx("No stock summary data.", "Tidak ada data ringkasan stok.")}
+              />
+
+              <PrintSection
+                title={tx("Low Stock / Reorder Report", "Laporan Stok Rendah / Reorder")}
+                subtitle={tx(`${lowStockRows.length} items at or below reorder threshold · all rows`, `${lowStockRows.length} item pada atau di bawah ambang reorder · semua baris`)}
+                headers={[tx("SKU", "SKU"), tx("Item", "Item"), tx("Category", "Kategori"), tx("Status", "Status"), tx("Qty on Hand", "Qty di tangan"), tx("Reorder Threshold", "Ambang reorder"), tx("Shortage", "Kekurangan"), tx("Suggested Reorder", "Saran reorder"), tx("Value on Hand", "Nilai di tangan")]}
+                rows={lowStockRows.map((r) => [r.item.sku, r.item.name, categoryLabel(r.item.category), statusLabel(r.item.status), `${fmtQty(r.item.quantity)} ${r.item.unit}`, fmtQty(r.item.lowStockThreshold), fmtQty(r.shortage), `${fmtQty(r.reorderQty)} ${r.item.unit}`, formatMoney(r.value)])}
+                emptyText={tx("No low-stock or out-of-stock items.", "Tidak ada item stok rendah atau habis.")}
+              />
+
+              <PrintSection
+                title={tx("Movement Summary — All Time", "Ringkasan Pergerakan — Semua waktu")}
+                subtitle={tx(`${movementAllRows.length} items · all ledger periods, all rows`, `${movementAllRows.length} item · semua periode buku, semua baris`)}
+                headers={[tx("SKU", "SKU"), tx("Item", "Item"), tx("Transferred In", "Transfer masuk"), tx("Transferred Out", "Transfer keluar"), tx("Adjustment (Net)", "Penyesuaian (neto)"), tx("Ledger Entries", "Entri buku"), tx("Last Movement", "Pergerakan terakhir")]}
+                rows={movementAllRows.map((r) => [r.sku, `${r.name} (${r.unit})`, fmtQty(r.transferIn), fmtQty(r.transferOut), signedQty(r.adjustmentNet), String(r.entries), r.lastDate])}
+                emptyText={tx("No movement ledger entries.", "Tidak ada entri buku pergerakan.")}
+              />
+
+              <PrintSection
+                title={tx("Stock Taking Variance Report", "Laporan Selisih Stok Opname")}
+                subtitle={tx(`${varianceReport.length} variance lines · all rows`, `${varianceReport.length} baris selisih · semua baris`)}
+                headers={[tx("Session", "Sesi"), tx("Date", "Tanggal"), tx("Location", "Lokasi"), tx("Item", "Item"), tx("System Qty", "Qty sistem"), tx("Counted Qty", "Qty hitung"), tx("Variance", "Selisih"), tx("Variance Value", "Nilai selisih"), tx("Session Status", "Status sesi")]}
+                rows={varianceReport.map((r) => [r.sessionNumber, r.date, locationLabel(r.locationId), `${r.name} (${r.sku})`, fmtQty(r.systemQty), fmtQty(r.countedQty), signedQty(r.variance), signedMoney(r.varianceValue), sessionStatusTx(r.status, tx)])}
+                footer={tx(
+                  `Completed Absolute Variance ${fmtQty(completedVariance.units)} units · ${formatMoney(completedVariance.value)} · ${completedVariance.sessions} completed session${completedVariance.sessions === 1 ? "" : "s"}`,
+                  `Selisih Absolut Selesai ${fmtQty(completedVariance.units)} unit · ${formatMoney(completedVariance.value)} · ${completedVariance.sessions} sesi selesai`,
+                )}
+                emptyText={tx("No counted lines with a variance.", "Tidak ada baris hitung dengan selisih.")}
+              />
+            </div>
+          </div>
+
+          <p className="flex items-start gap-1.5 text-xs text-muted-foreground print:hidden">
+            <PackageIcon className="mt-0.5 size-3.5 shrink-0" />
+            {tx(
+              `Quantities come from Item Master (${INVENTORY_STORAGE_KEY}), movements from ${MOVEMENT_STORAGE_KEY}, and variances from ${STOCK_TAKING_STORAGE_KEY}. Only unit costs and the valuation method are stored by this page, in ${VALUATION_STORAGE_KEY}.`,
+              `Kuantitas dari Master Item (${INVENTORY_STORAGE_KEY}), pergerakan dari ${MOVEMENT_STORAGE_KEY}, dan selisih dari ${STOCK_TAKING_STORAGE_KEY}. Hanya biaya satuan dan metode valuasi yang disimpan halaman ini, di ${VALUATION_STORAGE_KEY}.`,
+            )}
+          </p>
+        </div>
+      </ShellMainContent>
+    </div>
+  )
+}

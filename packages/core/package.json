@@ -1,0 +1,22 @@
+{
+  "name": "@starter/core",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Logika murni kit (tanpa UI/penyimpanan): saat ini modul print — layout teks generik + builder byte ESC/POS & ESC/P. Port pola teruji dari repo donor gas-next-app (thermal, TS) dan erp-master (dot matrix, Dart).",
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "node scripts/print-self-check.ts"
+  },
+  "dependencies": {
+    "@starter/contracts": "workspace:*"
+  },
+  "devDependencies": {
+    "typescript": "~6.0.2"
+  }
+}

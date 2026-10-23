@@ -1,0 +1,15 @@
+packages:
+  - "apps/*"
+  - "packages/*"
+  - "backends/*"
+
+# pnpm v11 reads these from pnpm-workspace.yaml (not package.json#pnpm / .npmrc).
+shamefullyHoist: true
+strictPeerDependencies: false
+
+# One React across apps + @starter/ui + nested peers (vaul/radix).
+# Without this, web can resolve react@19.3.1 while ui/vaul get react@19.3.0
+# → Invalid hook call / useState on null.
+overrides:
+  react: 19.3.1
+  react-dom: 19.3.1

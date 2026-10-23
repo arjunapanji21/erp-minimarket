@@ -1,0 +1,188 @@
+/**
+ * Ledger penjualan POS (starter lokal): setiap penjualan selesai menjadi
+ * record persisten dengan nomor nota, shift, kasir, baris, dan pembayaran —
+ * bahan struk/reprint, rekonsiliasi shift, dan (kelak) sync ke master.
+ */
+
+export const POS_SALES_KEY = "starter.pos.sales"
+export const POS_CASH_MOVEMENTS_KEY = "starter.pos.cash-movements"
+export const POS_REGISTER_CODE_KEY = "starter.pos.register-code"
+export const POS_SALE_SEQUENCE_KEY = "starter.pos.sale-sequence"
+
+export type PosSaleLine = {
+  productId: string
+  name: string
+  sku: string
+  quantity: number
+  /** Satuan jual baris ini (default satuan dasar item). */
+  unit?: string
+  /** Qty yang dipotong dari stok (satuan dasar). */
+  baseQuantity?: number
+  unitPrice: number
+  lineTotal: number
+}
+
+export type PosSaleRecord = {
+  id: string
+  saleNo: string
+  /** Kode register penerbit (anti-bentrok multi-perangkat, lihat allocateSaleNo). */
+  registerCode: string
+  shiftId: string | null
+  cashierUsername: string
+  cashierName: string
+  completedAt: string
+  lines: PosSaleLine[]
+  itemCount: number
+  subtotal: number
+  discount: number
+  tax: number
+  total: number
+  paymentMethod: string
+  tendered: number
+  change: number
+  paymentReference: string | null
+  status: "completed" | "voided" | "refunded"
+  /** Promo yang diterapkan (id definisi di promo-store), bila ada. */
+  promoId?: string | null
+  promoCode?: string | null
+  promoName?: string | null
+  /** Bagian dari `discount` yang berasal dari promo (selainnya: diskon manual / poin). */
+  promoDiscount?: number
+  /** Member loyalitas yang dipakai transaksi ini, bila ada. */
+  memberId?: string | null
+  memberName?: string | null
+  memberCode?: string | null
+  memberTier?: string | null
+  pointsEarned?: number
+  pointsRedeemed?: number
+  /** Nilai uang dari poin yang ditukar (sudah termasuk dalam `discount`). */
+  pointsRedeemValue?: number
+  /** Voucher belanja berikutnya yang diterbitkan transaksi ini, bila ada. */
+  issuedVoucherCode?: string | null
+  issuedVoucherExpiresAt?: string | null
+}
+
+export type PosCashMovement = {
+  id: string
+  shiftId: string
+  kind: "cash-in" | "cash-out"
+  amount: number
+  reason: string
+  actorUsername: string
+  at: string
+}
+
+function readList<T>(key: string): T[] {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(key) ?? "[]") as T[]
+    return Array.isArray(parsed) ? parsed : []
+  } catch {
+    return []
+  }
+}
+
+function writeList<T>(key: string, rows: T[]): void {
+  try {
+    localStorage.setItem(key, JSON.stringify(rows))
+  } catch {
+    // storage unavailable
+  }
+}
+
+export function loadPosSales(): PosSaleRecord[] {
+  return readList<PosSaleRecord>(POS_SALES_KEY)
+}
+
+export function appendPosSale(sale: PosSaleRecord): PosSaleRecord[] {
+  const next = [sale, ...loadPosSales()].slice(0, 500)
+  writeList(POS_SALES_KEY, next)
+  return next
+}
+
+/**
+ * Kode register perangkat ini (mis. "K1" master, "K2"/"K3" slave).
+ * Ditetapkan owner per perangkat; bila belum ada, dibuat stabil sekali
+ * dan disimpan. Kode inilah yang membuat nomor struk unik lintas perangkat
+ * tanpa perlu menghubungi master saat offline.
+ */
+export function getRegisterCode(): string {
+  try {
+    const existing = localStorage.getItem(POS_REGISTER_CODE_KEY)
+    if (existing) return existing
+    const generated = `R${Math.random().toString(36).slice(2, 5).toUpperCase()}`
+    localStorage.setItem(POS_REGISTER_CODE_KEY, generated)
+    return generated
+  } catch {
+    return "RLOC"
+  }
+}
+
+export function setRegisterCode(code: string): string {
+  const normalized = code.trim().toUpperCase().replace(/[^A-Z0-9-]/g, "").slice(0, 8) || "RLOC"
+  try {
+    localStorage.setItem(POS_REGISTER_CODE_KEY, normalized)
+  } catch {
+    // storage unavailable
+  }
+  return normalized
+}
+
+export function formatSaleNo(registerCode: string, day: string, seq: number): string {
+  return `TRX-${registerCode}-${day}-${String(seq).padStart(4, "0")}`
+}
+
+type SaleSequenceState = Record<string, { day: string; seq: number }>
+
+/**
+ * Alokasi nomor struk anti-bentrok untuk topologi master–slave:
+ *
+ *   TRX-<KodeRegister>-<YYYYMMDD>-<seq 4 digit, per register per hari>
+ *
+ * - Setiap register mempunyai urutannya sendiri → slave A dan slave B tidak
+ *   pernah menerbitkan nomor yang sama, termasuk saat master mati/offline.
+ * - Counter disimpan persisten TERPISAH dari daftar penjualan (bukan
+ *   dihitung dari list) sehingga cap retensi/penghapusan tidak membuat
+ *   nomor berulang. Nomor dialokasikan sebelum transaksi ditulis: celah
+ *   (gap) boleh terjadi, duplikat tidak.
+ * - Saat sync, master memvalidasi keunikan (registerCode, saleNo) dan
+ *   memakai `id` UUID record sebagai kunci kanonis.
+ */
+export function allocateSaleNo(registerCode: string, now = new Date()): string {
+  const day = now.toISOString().slice(0, 10).replace(/-/g, "")
+  let state: SaleSequenceState = {}
+  try {
+    state = JSON.parse(localStorage.getItem(POS_SALE_SEQUENCE_KEY) ?? "{}") as SaleSequenceState
+  } catch {
+    state = {}
+  }
+  const current = state[registerCode]
+  const seq = current && current.day === day ? current.seq + 1 : 1
+  state[registerCode] = { day, seq }
+  try {
+    localStorage.setItem(POS_SALE_SEQUENCE_KEY, JSON.stringify(state))
+  } catch {
+    // storage unavailable — nomor tetap diterbitkan dari state in-memory
+  }
+  return formatSaleNo(registerCode, day, seq)
+}
+
+export function loadCashMovements(): PosCashMovement[] {
+  return readList<PosCashMovement>(POS_CASH_MOVEMENTS_KEY)
+}
+
+export function appendCashMovement(movement: PosCashMovement): PosCashMovement[] {
+  const next = [movement, ...loadCashMovements()].slice(0, 500)
+  writeList(POS_CASH_MOVEMENTS_KEY, next)
+  return next
+}
+
+export function cashMovementTotals(movements: PosCashMovement[], shiftId: string): { cashIn: number; cashOut: number } {
+  let cashIn = 0
+  let cashOut = 0
+  for (const m of movements) {
+    if (m.shiftId !== shiftId) continue
+    if (m.kind === "cash-in") cashIn += m.amount
+    else cashOut += m.amount
+  }
+  return { cashIn, cashOut }
+}

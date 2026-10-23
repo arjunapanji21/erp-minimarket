@@ -1,0 +1,1273 @@
+"use client"
+
+import { useEffect, useMemo, useState, type FormEvent } from "react"
+import {
+  BanIcon,
+  Building2Icon,
+  CheckCircle2Icon,
+  ClockIcon,
+  EllipsisVerticalIcon,
+  PlusIcon,
+  ShoppingCartIcon,
+  StarIcon,
+  TruckIcon,
+  UsersIcon,
+} from "lucide-react"
+import { toast } from "sonner"
+import { CreateSheet, CreateSheetSubmit } from "@/components/create-sheet"
+import {
+  computeFacetCounts,
+  DataTableFacetedFilter,
+} from "@/components/data-table-faceted-filter"
+import { DataTableToolbarReset } from "@/components/data-table-toolbar-reset"
+import {
+  createResourceColumnHelper,
+  ResourceColumnHeader,
+  ResourceDataTable,
+  resourceBaseColumns,
+} from "@/components/resource-data-table"
+import { ShellMainContent } from "@/components/shell-main-content"
+import { Badge } from "@starter/ui/badge"
+import { Button } from "@starter/ui/button"
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@starter/ui/card"
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@starter/ui/dropdown-menu"
+import { Input } from "@starter/ui/input"
+import { Label } from "@starter/ui/label"
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@starter/ui/select"
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@starter/ui/tabs"
+import { Textarea } from "@starter/ui/textarea"
+import { GR_STORAGE_KEY, loadGrStore, type GoodsReceipt } from "@/lib/gr-store"
+import { useTx } from "@/lib/i18n"
+import {
+  formatPoMoney,
+  loadPoStore,
+  PO_STORAGE_KEY,
+  poTotal,
+  type PurchaseOrder,
+} from "@/lib/po-store"
+import {
+  createVendor,
+  deleteVendor,
+  loadVendorStore,
+  nextVendorCode,
+  persistVendorStore,
+  setVendorStatus,
+  sortVendorsByName,
+  summarizeVendors,
+  updateVendor,
+  VENDOR_CATEGORIES,
+  VENDOR_PAYMENT_TERMS,
+  VENDOR_STATUSES,
+  VENDOR_STORAGE_KEY,
+  vendorStatusLabel,
+  type Vendor,
+  type VendorStatus,
+  type VendorStore,
+} from "@/lib/vendor-store"
+
+const columnHelper = createResourceColumnHelper<Vendor>()
+
+type VendorActivity = {
+  totalPoCount: number
+  openPoCount: number
+  grCount: number
+  postedGrCount: number
+  totalSpend: number
+  spendCurrency: PurchaseOrder["currency"] | null
+  recentPos: PurchaseOrder[]
+}
+
+type VendorPerformanceRow = Vendor & {
+  totalPoCount: number
+  openPoCount: number
+  grCount: number
+  totalSpend: number
+  spendCurrency: PurchaseOrder["currency"] | null
+}
+
+const performanceColumnHelper =
+  createResourceColumnHelper<VendorPerformanceRow>()
+
+const EMPTY_ACTIVITY: VendorActivity = {
+  totalPoCount: 0,
+  openPoCount: 0,
+  grCount: 0,
+  postedGrCount: 0,
+  totalSpend: 0,
+  spendCurrency: null,
+  recentPos: [],
+}
+
+type VendorFormState = {
+  code: string
+  name: string
+  category: string
+  contactPerson: string
+  email: string
+  phone: string
+  city: string
+  address: string
+  taxId: string
+  paymentTerms: string
+  bankName: string
+  bankAccount: string
+  status: VendorStatus
+  rating: string
+  tags: string
+  notes: string
+}
+
+function emptyVendorForm(code = ""): VendorFormState {
+  return {
+    code,
+    name: "",
+    category: "General Trading",
+    contactPerson: "",
+    email: "",
+    phone: "",
+    city: "",
+    address: "",
+    taxId: "",
+    paymentTerms: "NET 30",
+    bankName: "",
+    bankAccount: "",
+    status: "active",
+    rating: "",
+    tags: "",
+    notes: "",
+  }
+}
+
+function normalizeVendorName(value: string): string {
+  return value.trim().toLowerCase()
+}
+
+function isOpenPo(order: PurchaseOrder): boolean {
+  return (
+    order.status === "draft" ||
+    order.status === "sent" ||
+    order.status === "partial"
+  )
+}
+
+function buildActivityMap(
+  orders: PurchaseOrder[],
+  receipts: GoodsReceipt[],
+): Map<string, VendorActivity> {
+  const map = new Map<string, VendorActivity>()
+  const ensure = (name: string): VendorActivity => {
+    const key = normalizeVendorName(name)
+    const existing = map.get(key)
+    if (existing) return existing
+    const next: VendorActivity = {
+      totalPoCount: 0,
+      openPoCount: 0,
+      grCount: 0,
+      postedGrCount: 0,
+      totalSpend: 0,
+      spendCurrency: null,
+      recentPos: [],
+    }
+    map.set(key, next)
+    return next
+  }
+  for (const order of orders) {
+    const activity = ensure(order.vendor)
+    activity.totalPoCount += 1
+    if (isOpenPo(order)) activity.openPoCount += 1
+    activity.totalSpend += poTotal(order)
+    activity.spendCurrency ??= order.currency
+    activity.recentPos.push(order)
+  }
+  for (const activity of map.values()) {
+    activity.recentPos.sort((a, b) => b.date.localeCompare(a.date))
+    activity.recentPos = activity.recentPos.slice(0, 5)
+  }
+  for (const receipt of receipts) {
+    const activity = ensure(receipt.vendor)
+    activity.grCount += 1
+    if (receipt.status === "posted") activity.postedGrCount += 1
+  }
+  return map
+}
+
+function StatusBadge({ status }: { status: VendorStatus }) {
+  if (status === "active") {
+    return (
+      <Badge
+        variant="outline"
+        className="gap-1 border-emerald-500/25 bg-emerald-500/10 px-1.5 text-emerald-700 dark:text-emerald-400"
+      >
+        <CheckCircle2Icon className="size-3.5" />
+        {vendorStatusLabel(status)}
+      </Badge>
+    )
+  }
+  if (status === "blacklisted") {
+    return (
+      <Badge
+        variant="outline"
+        className="gap-1 border-destructive/30 bg-destructive/10 px-1.5 text-destructive"
+      >
+        <BanIcon className="size-3.5" />
+        {vendorStatusLabel(status)}
+      </Badge>
+    )
+  }
+  return (
+    <Badge
+      variant="outline"
+      className="gap-1 border-amber-500/25 bg-amber-500/10 px-1.5 text-amber-700 dark:text-amber-400"
+    >
+      <ClockIcon className="size-3.5" />
+      {vendorStatusLabel(status)}
+    </Badge>
+  )
+}
+
+function RatingCell({ rating }: { rating: number }) {
+  if (!rating) return <span className="text-muted-foreground">—</span>
+  return (
+    <span className="inline-flex items-center gap-1 tabular-nums font-medium">
+      <StarIcon className="size-3.5 fill-amber-400 text-amber-400" />
+      {rating.toFixed(1)}
+    </span>
+  )
+}
+
+export function VendorManagementPage() {
+  const tx = useTx()
+  const [store, setStore] = useState<VendorStore>({ vendors: [] })
+  const [orders, setOrders] = useState<PurchaseOrder[]>([])
+  const [receipts, setReceipts] = useState<GoodsReceipt[]>([])
+  const [query, setQuery] = useState("")
+  const [statusFilters, setStatusFilters] = useState<string[]>([])
+  const [categoryFilters, setCategoryFilters] = useState<string[]>([])
+  const [activeTab, setActiveTab] = useState("vendors")
+  const [sheetOpen, setSheetOpen] = useState(false)
+  const [editingId, setEditingId] = useState<string | null>(null)
+  const [form, setForm] = useState<VendorFormState>(() => emptyVendorForm())
+
+  function refreshRelated() {
+    try {
+      setOrders(loadPoStore().orders)
+    } catch {
+      setOrders([])
+    }
+    try {
+      setReceipts(loadGrStore().receipts)
+    } catch {
+      setReceipts([])
+    }
+  }
+
+  useEffect(() => {
+    setStore(loadVendorStore())
+    refreshRelated()
+  }, [])
+
+  useEffect(() => {
+    const onStorage = (event: StorageEvent) => {
+      if (
+        event.key === VENDOR_STORAGE_KEY ||
+        event.key === PO_STORAGE_KEY ||
+        event.key === GR_STORAGE_KEY ||
+        event.key === null
+      ) {
+        if (event.key === VENDOR_STORAGE_KEY || event.key === null) {
+          setStore(loadVendorStore())
+        }
+        refreshRelated()
+      }
+    }
+    window.addEventListener("storage", onStorage)
+    return () => window.removeEventListener("storage", onStorage)
+  }, [])
+
+  const activityByVendor = useMemo(
+    () => buildActivityMap(orders, receipts),
+    [orders, receipts],
+  )
+
+  const activityFor = (vendor: Vendor): VendorActivity =>
+    activityByVendor.get(normalizeVendorName(vendor.name)) ?? EMPTY_ACTIVITY
+
+  const summary = useMemo(() => summarizeVendors(store.vendors), [store.vendors])
+
+  const vendorsWithOpenPos = useMemo(
+    () =>
+      store.vendors.filter((vendor) => activityFor(vendor).openPoCount > 0)
+        .length,
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [store.vendors, activityByVendor],
+  )
+
+  const sorted = useMemo(
+    () => sortVendorsByName(store.vendors),
+    [store.vendors],
+  )
+
+  const queryFiltered = useMemo(() => {
+    const q = query.trim().toLowerCase()
+    if (!q) return sorted
+    return sorted.filter(
+      (item) =>
+        item.code.toLowerCase().includes(q) ||
+        item.name.toLowerCase().includes(q) ||
+        item.category.toLowerCase().includes(q) ||
+        item.contactPerson.toLowerCase().includes(q) ||
+        item.email.toLowerCase().includes(q) ||
+        item.phone.toLowerCase().includes(q) ||
+        item.city.toLowerCase().includes(q) ||
+        vendorStatusLabel(item.status).toLowerCase().includes(q) ||
+        item.tags.some((tag) => tag.includes(q)) ||
+        (item.notes?.toLowerCase().includes(q) ?? false),
+    )
+  }, [sorted, query])
+
+  const statusFacets = useMemo(
+    () => computeFacetCounts(queryFiltered, (item) => item.status),
+    [queryFiltered],
+  )
+  const categoryFacets = useMemo(
+    () => computeFacetCounts(queryFiltered, (item) => item.category),
+    [queryFiltered],
+  )
+  const categoryOptions = useMemo(() => {
+    const values = new Set<string>([
+      ...VENDOR_CATEGORIES.map((item) => item.value),
+      ...store.vendors.map((item) => item.category),
+    ])
+    return [...values].map((value) => ({ label: value, value }))
+  }, [store.vendors])
+
+  const filtered = useMemo(
+    () =>
+      queryFiltered.filter((item) => {
+        if (statusFilters.length > 0 && !statusFilters.includes(item.status))
+          return false
+        if (
+          categoryFilters.length > 0 &&
+          !categoryFilters.includes(item.category)
+        )
+          return false
+        return true
+      }),
+    [queryFiltered, statusFilters, categoryFilters],
+  )
+
+  const isFiltered =
+    query.trim().length > 0 ||
+    statusFilters.length > 0 ||
+    categoryFilters.length > 0
+
+  const performanceRows = useMemo<VendorPerformanceRow[]>(
+    () =>
+      filtered.map((vendor) => {
+        const activity = activityFor(vendor)
+        return {
+          ...vendor,
+          totalPoCount: activity.totalPoCount,
+          openPoCount: activity.openPoCount,
+          grCount: activity.grCount,
+          totalSpend: activity.totalSpend,
+          spendCurrency: activity.spendCurrency,
+        }
+      }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [filtered, activityByVendor],
+  )
+
+  const editingVendor = editingId
+    ? store.vendors.find((item) => item.id === editingId) ?? null
+    : null
+  const editingActivity = editingVendor
+    ? activityFor(editingVendor)
+    : EMPTY_ACTIVITY
+
+  function commitStore(next: VendorStore) {
+    setStore(next)
+    persistVendorStore(next)
+  }
+
+  function resetForm() {
+    setForm(emptyVendorForm(nextVendorCode(store.vendors)))
+    setEditingId(null)
+  }
+
+  function onSheetOpenChange(open: boolean) {
+    setSheetOpen(open)
+    if (!open) resetForm()
+  }
+
+  function openCreate() {
+    setEditingId(null)
+    refreshRelated()
+    setForm(emptyVendorForm(nextVendorCode(store.vendors)))
+    setSheetOpen(true)
+  }
+
+  function openEdit(vendor: Vendor) {
+    refreshRelated()
+    setEditingId(vendor.id)
+    setForm({
+      code: vendor.code,
+      name: vendor.name,
+      category: vendor.category,
+      contactPerson: vendor.contactPerson,
+      email: vendor.email,
+      phone: vendor.phone,
+      city: vendor.city,
+      address: vendor.address,
+      taxId: vendor.taxId,
+      paymentTerms: vendor.paymentTerms,
+      bankName: vendor.bankName ?? "",
+      bankAccount: vendor.bankAccount ?? "",
+      status: vendor.status,
+      rating: vendor.rating ? String(vendor.rating) : "",
+      tags: vendor.tags.join(", "),
+      notes: vendor.notes ?? "",
+    })
+    setSheetOpen(true)
+  }
+
+  function onSave(event: FormEvent) {
+    event.preventDefault()
+    const input = {
+      code: form.code,
+      name: form.name,
+      category: form.category,
+      contactPerson: form.contactPerson,
+      email: form.email,
+      phone: form.phone,
+      city: form.city,
+      address: form.address,
+      taxId: form.taxId,
+      paymentTerms: form.paymentTerms,
+      bankName: form.bankName,
+      bankAccount: form.bankAccount,
+      status: form.status,
+      rating: Number(form.rating) || 0,
+      tags: form.tags,
+      notes: form.notes,
+    }
+    if (editingId) {
+      const result = updateVendor(store, editingId, input)
+      if ("error" in result) {
+        toast.error(result.error)
+        return
+      }
+      commitStore(result)
+      toast.success("Vendor updated")
+    } else {
+      const created = createVendor(store, input)
+      if ("error" in created) {
+        toast.error(created.error)
+        return
+      }
+      commitStore({ vendors: [created, ...store.vendors] })
+      toast.success("Vendor created")
+    }
+    setSheetOpen(false)
+    resetForm()
+  }
+
+  function onDelete(id: string) {
+    const result = deleteVendor(store, id)
+    if ("error" in result) {
+      toast.error(result.error)
+      return
+    }
+    commitStore(result)
+    toast.success("Vendor removed")
+  }
+
+  function onBulkDelete(ids: string[]) {
+    let next = store
+    let removed = 0
+    for (const id of ids) {
+      const result = deleteVendor(next, id)
+      if ("error" in result) continue
+      next = result
+      removed += 1
+    }
+    commitStore(next)
+    if (removed === 0) {
+      toast.error("No vendors could be deleted")
+      return
+    }
+    toast.success(`Removed ${removed} vendor${removed > 1 ? "s" : ""}`)
+  }
+
+  function onSetStatus(id: string, status: VendorStatus): boolean {
+    const result = setVendorStatus(store, id, status)
+    if ("error" in result) {
+      toast.error(result.error)
+      return false
+    }
+    commitStore(result)
+    if (editingId === id) {
+      setForm((prev) => ({ ...prev, status }))
+    }
+    toast.success(`Vendor marked as ${vendorStatusLabel(status).toLowerCase()}`)
+    return true
+  }
+
+  const columns = useMemo(
+    () =>
+      columnHelper.columns([
+        ...resourceBaseColumns<Vendor>(),
+        columnHelper.accessor("code", {
+          header: ({ column }) => (
+            <ResourceColumnHeader column={column} title="Code" />
+          ),
+          cell: ({ row }) => (
+            <span className="font-medium tabular-nums">{row.original.code}</span>
+          ),
+        }),
+        columnHelper.accessor("name", {
+          header: ({ column }) => (
+            <ResourceColumnHeader column={column} title="Vendor" />
+          ),
+          cell: ({ row }) => (
+            <button
+              type="button"
+              className="text-left font-medium hover:underline"
+              onClick={() => openEdit(row.original)}
+            >
+              {row.original.name}
+            </button>
+          ),
+        }),
+        columnHelper.accessor("category", {
+          header: ({ column }) => (
+            <ResourceColumnHeader column={column} title="Category" />
+          ),
+          cell: ({ row }) => (
+            <span className="text-muted-foreground">{row.original.category}</span>
+          ),
+        }),
+        columnHelper.display({
+          id: "contact",
+          header: ({ column }) => (
+            <ResourceColumnHeader column={column} title="Contact" />
+          ),
+          cell: ({ row }) => {
+            const { contactPerson, email, phone } = row.original
+            const primary = contactPerson || email || phone
+            if (!primary) return <span className="text-muted-foreground">—</span>
+            return (
+              <div className="flex min-w-40 flex-col gap-0.5">
+                <span className="font-medium">{primary}</span>
+                {email && email !== primary ? (
+                  <span className="text-xs text-muted-foreground">{email}</span>
+                ) : null}
+                {phone && phone !== primary ? (
+                  <span className="text-xs text-muted-foreground">{phone}</span>
+                ) : null}
+              </div>
+            )
+          },
+        }),
+        columnHelper.accessor("city", {
+          header: ({ column }) => (
+            <ResourceColumnHeader column={column} title="City" />
+          ),
+          cell: ({ row }) => (
+            <span className="text-muted-foreground">{row.original.city || "—"}</span>
+          ),
+        }),
+        columnHelper.accessor("paymentTerms", {
+          header: ({ column }) => (
+            <ResourceColumnHeader column={column} title="Payment Terms" />
+          ),
+          cell: ({ row }) => (
+            <span className="tabular-nums text-muted-foreground">
+              {row.original.paymentTerms}
+            </span>
+          ),
+        }),
+        columnHelper.accessor("rating", {
+          header: ({ column }) => (
+            <ResourceColumnHeader column={column} title="Rating" />
+          ),
+          cell: ({ row }) => <RatingCell rating={row.original.rating} />,
+        }),
+        columnHelper.accessor("status", {
+          header: ({ column }) => (
+            <ResourceColumnHeader column={column} title="Status" />
+          ),
+          cell: ({ row }) => <StatusBadge status={row.original.status} />,
+        }),
+        columnHelper.display({
+          id: "openPos",
+          header: ({ column }) => (
+            <ResourceColumnHeader column={column} title="Open POs" />
+          ),
+          cell: ({ row }) => (
+            <span className="tabular-nums text-muted-foreground">
+              {activityFor(row.original).openPoCount}
+            </span>
+          ),
+        }),
+        columnHelper.display({
+          id: "actions",
+          cell: ({ row }) => {
+            const item = row.original
+            return (
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button
+                    variant="ghost"
+                    className="flex size-8 text-muted-foreground data-[state=open]:bg-muted"
+                    size="icon"
+                    onClick={(event) => event.stopPropagation()}
+                  >
+                    <EllipsisVerticalIcon />
+                    <span className="sr-only">Open menu</span>
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end" className="w-52">
+                  <DropdownMenuItem onClick={() => openEdit(item)}>
+                    Edit / View details
+                  </DropdownMenuItem>
+                  {item.status !== "active" ? (
+                    <DropdownMenuItem
+                      onClick={() => onSetStatus(item.id, "active")}
+                    >
+                      <CheckCircle2Icon className="size-3.5" />
+                      Activate
+                    </DropdownMenuItem>
+                  ) : null}
+                  {item.status !== "on-hold" ? (
+                    <DropdownMenuItem
+                      onClick={() => onSetStatus(item.id, "on-hold")}
+                    >
+                      <ClockIcon className="size-3.5" />
+                      Put on hold
+                    </DropdownMenuItem>
+                  ) : null}
+                  {item.status !== "blacklisted" ? (
+                    <DropdownMenuItem
+                      onClick={() => onSetStatus(item.id, "blacklisted")}
+                    >
+                      <BanIcon className="size-3.5" />
+                      Blacklist
+                    </DropdownMenuItem>
+                  ) : null}
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem
+                    variant="destructive"
+                    onClick={() => onDelete(item.id)}
+                  >
+                    Delete
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            )
+          },
+        }),
+      ]),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [store.vendors, activityByVendor],
+  )
+
+  const performanceColumns = useMemo(
+    () =>
+      performanceColumnHelper.columns([
+        ...resourceBaseColumns<VendorPerformanceRow>(),
+        performanceColumnHelper.accessor("name", {
+          header: ({ column }) => (
+            <ResourceColumnHeader column={column} title="Vendor" />
+          ),
+          cell: ({ row }) => (
+            <button
+              type="button"
+              className="text-left font-medium hover:underline"
+              onClick={() => openEdit(row.original)}
+            >
+              {row.original.name}
+            </button>
+          ),
+        }),
+        performanceColumnHelper.accessor("category", {
+          header: ({ column }) => (
+            <ResourceColumnHeader column={column} title="Category" />
+          ),
+          cell: ({ row }) => (
+            <span className="text-muted-foreground">{row.original.category}</span>
+          ),
+        }),
+        performanceColumnHelper.accessor("rating", {
+          header: ({ column }) => (
+            <ResourceColumnHeader column={column} title="Rating" />
+          ),
+          cell: ({ row }) => <RatingCell rating={row.original.rating} />,
+        }),
+        performanceColumnHelper.accessor("status", {
+          header: ({ column }) => (
+            <ResourceColumnHeader column={column} title="Status" />
+          ),
+          cell: ({ row }) => <StatusBadge status={row.original.status} />,
+        }),
+        performanceColumnHelper.accessor("totalPoCount", {
+          header: ({ column }) => (
+            <ResourceColumnHeader column={column} title="Total POs" />
+          ),
+          cell: ({ row }) => (
+            <span className="tabular-nums">{row.original.totalPoCount}</span>
+          ),
+        }),
+        performanceColumnHelper.accessor("openPoCount", {
+          header: ({ column }) => (
+            <ResourceColumnHeader column={column} title="Open POs" />
+          ),
+          cell: ({ row }) => (
+            <span className="tabular-nums">{row.original.openPoCount}</span>
+          ),
+        }),
+        performanceColumnHelper.accessor("grCount", {
+          header: ({ column }) => (
+            <ResourceColumnHeader column={column} title="Goods Receipts" />
+          ),
+          cell: ({ row }) => (
+            <span className="tabular-nums">{row.original.grCount}</span>
+          ),
+        }),
+        performanceColumnHelper.display({
+          id: "spend",
+          header: ({ column }) => (
+            <ResourceColumnHeader column={column} title="Total PO Value" />
+          ),
+          cell: ({ row }) =>
+            row.original.spendCurrency ? (
+              <span className="font-medium tabular-nums">
+                {formatPoMoney(row.original.totalSpend, row.original.spendCurrency)}
+              </span>
+            ) : (
+              <span className="text-muted-foreground">—</span>
+            ),
+        }),
+      ]),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [store.vendors],
+  )
+
+  const filterSlot = (
+    <div className="flex flex-wrap items-center gap-2">
+      <DataTableFacetedFilter
+        title="Status"
+        options={VENDOR_STATUSES}
+        value={statusFilters}
+        onValueChange={setStatusFilters}
+        facets={statusFacets}
+      />
+      <DataTableFacetedFilter
+        title="Category"
+        options={categoryOptions}
+        value={categoryFilters}
+        onValueChange={setCategoryFilters}
+        facets={categoryFacets}
+      />
+      {isFiltered ? (
+        <DataTableToolbarReset
+          onReset={() => {
+            setQuery("")
+            setStatusFilters([])
+            setCategoryFilters([])
+          }}
+        />
+      ) : null}
+    </div>
+  )
+
+  return (
+    <div className="flex flex-1 flex-col">
+      <ShellMainContent className="@container/main flex flex-1 flex-col gap-2">
+        <div className="flex flex-col gap-4 py-4 md:gap-6 md:py-6">
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+            <div>
+              <h2 className="text-lg font-semibold tracking-tight">
+                {tx("Vendor Management", "Manajemen Vendor")}
+              </h2>
+              <p className="text-sm text-muted-foreground">
+                {tx("Supplier master, contacts, payment terms, and performance — offline in localStorage.", "Data induk pemasok, kontak, termin pembayaran, dan kinerja — offline di penyimpanan lokal.")}
+              </p>
+            </div>
+            <Button size="sm" onClick={openCreate}>
+              <PlusIcon />
+              New vendor
+            </Button>
+          </div>
+
+          <div className="grid grid-cols-1 gap-4 @xl/main:grid-cols-2 @3xl/main:grid-cols-4">
+            <Card>
+              <CardHeader className="pb-2">
+                <CardDescription className="flex items-center gap-1.5">
+                  <Building2Icon className="size-3.5" />
+                  Total vendors
+                </CardDescription>
+                <CardTitle className="text-2xl tabular-nums">
+                  {summary.totalCount}
+                </CardTitle>
+              </CardHeader>
+              <CardContent>
+                <p className="text-sm text-muted-foreground">
+                  in supplier master
+                </p>
+              </CardContent>
+            </Card>
+            <Card>
+              <CardHeader className="pb-2">
+                <CardDescription className="flex items-center gap-1.5">
+                  <CheckCircle2Icon className="size-3.5" />
+                  Active vendors
+                </CardDescription>
+                <CardTitle className="text-2xl tabular-nums">
+                  {summary.activeCount}
+                </CardTitle>
+              </CardHeader>
+              <CardContent>
+                <p className="text-sm text-muted-foreground">
+                  available for new orders
+                </p>
+              </CardContent>
+            </Card>
+            <Card>
+              <CardHeader className="pb-2">
+                <CardDescription className="flex items-center gap-1.5">
+                  <BanIcon className="size-3.5" />
+                  On hold / Blacklisted
+                </CardDescription>
+                <CardTitle className="text-2xl tabular-nums">
+                  {summary.onHoldCount + summary.blacklistedCount}
+                </CardTitle>
+              </CardHeader>
+              <CardContent>
+                <p className="text-sm text-muted-foreground">
+                  {summary.onHoldCount} on hold · {summary.blacklistedCount}{" "}
+                  blacklisted
+                </p>
+              </CardContent>
+            </Card>
+            <Card>
+              <CardHeader className="pb-2">
+                <CardDescription className="flex items-center gap-1.5">
+                  <ShoppingCartIcon className="size-3.5" />
+                  Vendors with open POs
+                </CardDescription>
+                <CardTitle className="text-2xl tabular-nums">
+                  {vendorsWithOpenPos}
+                </CardTitle>
+              </CardHeader>
+              <CardContent>
+                <p className="text-sm text-muted-foreground">
+                  draft, sent, or partial POs
+                </p>
+              </CardContent>
+            </Card>
+          </div>
+
+          <Tabs value={activeTab} onValueChange={setActiveTab} className="min-w-0 gap-4">
+            <TabsList variant="line" className="w-full justify-start">
+              <TabsTrigger value="vendors">
+                Vendors
+                <Badge variant="secondary" className="ms-1 h-5 px-1.5 text-[10px]">
+                  {filtered.length}
+                </Badge>
+              </TabsTrigger>
+              <TabsTrigger value="performance">
+                Performance
+                <Badge variant="secondary" className="ms-1 h-5 px-1.5 text-[10px]">
+                  {performanceRows.length}
+                </Badge>
+              </TabsTrigger>
+            </TabsList>
+
+            <TabsContent value="vendors" className="min-w-0 outline-none">
+              <div className="flex flex-col gap-3">
+                <div>
+                  <h3 className="text-base font-semibold tracking-tight">Vendors</h3>
+                  <p className="text-sm text-muted-foreground">
+                    Open a vendor to view contacts, banking, and related PO /
+                    receipt activity.
+                  </p>
+                </div>
+                <ResourceDataTable
+                  data={filtered}
+                  columns={columns}
+                  searchValue={query}
+                  onSearchChange={setQuery}
+                  searchPlaceholder="Search code, vendor, contact, city, tag…"
+                  batchEntityName="vendor"
+                  onBatchDelete={onBulkDelete}
+                  addLabel="New vendor"
+                  onAddClick={openCreate}
+                  filterSlot={filterSlot}
+                />
+              </div>
+            </TabsContent>
+
+            <TabsContent value="performance" className="min-w-0 outline-none">
+              <div className="flex flex-col gap-3">
+                <div>
+                  <h3 className="text-base font-semibold tracking-tight">
+                    Vendor Performance
+                  </h3>
+                  <p className="text-sm text-muted-foreground">
+                    Rating and PO / goods receipt activity derived read-only
+                    from Purchase Orders and Goods Receipt.
+                  </p>
+                </div>
+                <ResourceDataTable
+                  data={performanceRows}
+                  columns={performanceColumns}
+                  searchValue={query}
+                  onSearchChange={setQuery}
+                  searchPlaceholder="Search code, vendor, contact, city, tag…"
+                  batchEntityName="vendor"
+                  onBatchDelete={onBulkDelete}
+                  addLabel="New vendor"
+                  onAddClick={openCreate}
+                  filterSlot={filterSlot}
+                />
+              </div>
+            </TabsContent>
+          </Tabs>
+        </div>
+      </ShellMainContent>
+
+      <CreateSheet
+        open={sheetOpen}
+        onOpenChange={onSheetOpenChange}
+        title={editingId ? "Edit vendor" : "New vendor"}
+        description="Master record for purchasing, RFQ invitations, and payment terms."
+        footer={
+          <CreateSheetSubmit form="vendor-form">
+            <PlusIcon />
+            {editingId ? "Save changes" : "Create vendor"}
+          </CreateSheetSubmit>
+        }
+      >
+        <form id="vendor-form" className="grid gap-4" onSubmit={onSave}>
+          <div className="grid grid-cols-2 gap-3">
+            <div className="grid gap-2">
+              <Label htmlFor="vendor-code">Code</Label>
+              <Input
+                id="vendor-code"
+                value={form.code}
+                onChange={(e) => setForm((prev) => ({ ...prev, code: e.target.value }))}
+                placeholder={nextVendorCode(store.vendors)}
+              />
+              <p className="text-xs text-muted-foreground">
+                Leave as suggested or enter your own unique code.
+              </p>
+            </div>
+            <div className="grid gap-2">
+              <Label>Status</Label>
+              <Select
+                value={form.status}
+                onValueChange={(value) =>
+                  setForm((prev) => ({ ...prev, status: value as VendorStatus }))
+                }
+              >
+                <SelectTrigger className="w-full">
+                  <SelectValue placeholder="Status" />
+                </SelectTrigger>
+                <SelectContent>
+                  {VENDOR_STATUSES.map((option) => (
+                    <SelectItem key={option.value} value={option.value}>
+                      {option.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+          </div>
+
+          <div className="grid gap-2">
+            <Label htmlFor="vendor-name">Name</Label>
+            <Input
+              id="vendor-name"
+              value={form.name}
+              onChange={(e) => setForm((prev) => ({ ...prev, name: e.target.value }))}
+              placeholder="Vendor or company name"
+            />
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <div className="grid gap-2">
+              <Label>Category</Label>
+              <Select
+                value={form.category}
+                onValueChange={(value) => setForm((prev) => ({ ...prev, category: value }))}
+              >
+                <SelectTrigger className="w-full">
+                  <SelectValue placeholder="Category" />
+                </SelectTrigger>
+                <SelectContent>
+                  {categoryOptions.map((option) => (
+                    <SelectItem key={option.value} value={option.value}>
+                      {option.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="grid gap-2">
+              <Label>Payment Terms</Label>
+              <Select
+                value={form.paymentTerms}
+                onValueChange={(value) =>
+                  setForm((prev) => ({ ...prev, paymentTerms: value }))
+                }
+              >
+                <SelectTrigger className="w-full">
+                  <SelectValue placeholder="Payment terms" />
+                </SelectTrigger>
+                <SelectContent>
+                  {VENDOR_PAYMENT_TERMS.map((option) => (
+                    <SelectItem key={option.value} value={option.value}>
+                      {option.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <div className="grid gap-2">
+              <Label htmlFor="vendor-contact">Contact Person</Label>
+              <Input
+                id="vendor-contact"
+                value={form.contactPerson}
+                onChange={(e) =>
+                  setForm((prev) => ({ ...prev, contactPerson: e.target.value }))
+                }
+                placeholder="Primary contact"
+              />
+            </div>
+            <div className="grid gap-2">
+              <Label htmlFor="vendor-phone">Phone</Label>
+              <Input
+                id="vendor-phone"
+                value={form.phone}
+                onChange={(e) => setForm((prev) => ({ ...prev, phone: e.target.value }))}
+                placeholder="+62 …"
+              />
+            </div>
+          </div>
+
+          <div className="grid gap-2">
+            <Label htmlFor="vendor-email">Email</Label>
+            <Input
+              id="vendor-email"
+              type="email"
+              value={form.email}
+              onChange={(e) => setForm((prev) => ({ ...prev, email: e.target.value }))}
+              placeholder="sales@vendor.example"
+            />
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <div className="grid gap-2">
+              <Label htmlFor="vendor-city">City</Label>
+              <Input
+                id="vendor-city"
+                value={form.city}
+                onChange={(e) => setForm((prev) => ({ ...prev, city: e.target.value }))}
+                placeholder="City"
+              />
+            </div>
+            <div className="grid gap-2">
+              <Label htmlFor="vendor-rating">Rating (0–5)</Label>
+              <Input
+                id="vendor-rating"
+                type="number"
+                min={0}
+                max={5}
+                step="0.1"
+                inputMode="decimal"
+                value={form.rating}
+                onChange={(e) => setForm((prev) => ({ ...prev, rating: e.target.value }))}
+                placeholder="Unrated"
+              />
+            </div>
+          </div>
+
+          <div className="grid gap-2">
+            <Label htmlFor="vendor-address">Address</Label>
+            <Textarea
+              id="vendor-address"
+              value={form.address}
+              onChange={(e) => setForm((prev) => ({ ...prev, address: e.target.value }))}
+              placeholder="Street address"
+              rows={2}
+            />
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <div className="grid gap-2">
+              <Label htmlFor="vendor-tax">Tax ID (NPWP)</Label>
+              <Input
+                id="vendor-tax"
+                value={form.taxId}
+                onChange={(e) => setForm((prev) => ({ ...prev, taxId: e.target.value }))}
+                placeholder="00.000.000.0-000.000"
+              />
+            </div>
+            <div className="grid gap-2">
+              <Label htmlFor="vendor-tags">Tags</Label>
+              <Input
+                id="vendor-tags"
+                value={form.tags}
+                onChange={(e) => setForm((prev) => ({ ...prev, tags: e.target.value }))}
+                placeholder="ppe, safety"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <div className="grid gap-2">
+              <Label htmlFor="vendor-bank">Bank Name</Label>
+              <Input
+                id="vendor-bank"
+                value={form.bankName}
+                onChange={(e) => setForm((prev) => ({ ...prev, bankName: e.target.value }))}
+                placeholder="Optional"
+              />
+            </div>
+            <div className="grid gap-2">
+              <Label htmlFor="vendor-bank-account">Bank Account</Label>
+              <Input
+                id="vendor-bank-account"
+                value={form.bankAccount}
+                onChange={(e) =>
+                  setForm((prev) => ({ ...prev, bankAccount: e.target.value }))
+                }
+                placeholder="Optional"
+              />
+            </div>
+          </div>
+
+          <div className="grid gap-2">
+            <Label htmlFor="vendor-notes">Notes</Label>
+            <Textarea
+              id="vendor-notes"
+              value={form.notes}
+              onChange={(e) => setForm((prev) => ({ ...prev, notes: e.target.value }))}
+              placeholder="Optional internal notes"
+              rows={2}
+            />
+          </div>
+
+          {editingId && editingVendor ? (
+            <div className="grid gap-3 rounded-lg border p-3">
+              <div className="flex items-center gap-1.5 text-sm font-medium">
+                <TruckIcon className="size-4 text-muted-foreground" />
+                Related Activity
+              </div>
+              <div className="grid grid-cols-3 gap-2 text-center">
+                <div className="rounded-md bg-muted/50 px-2 py-2">
+                  <p className="text-lg font-semibold tabular-nums">
+                    {editingActivity.openPoCount}
+                  </p>
+                  <p className="text-xs text-muted-foreground">Open POs</p>
+                </div>
+                <div className="rounded-md bg-muted/50 px-2 py-2">
+                  <p className="text-lg font-semibold tabular-nums">
+                    {editingActivity.totalPoCount}
+                  </p>
+                  <p className="text-xs text-muted-foreground">Total POs</p>
+                </div>
+                <div className="rounded-md bg-muted/50 px-2 py-2">
+                  <p className="text-lg font-semibold tabular-nums">
+                    {editingActivity.grCount}
+                  </p>
+                  <p className="text-xs text-muted-foreground">Goods receipts</p>
+                </div>
+              </div>
+              {editingActivity.recentPos.length > 0 ? (
+                <div className="grid gap-1">
+                  <p className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+                    <UsersIcon className="size-3.5" />
+                    Recent purchase orders
+                  </p>
+                  {editingActivity.recentPos.map((order) => (
+                    <div
+                      key={order.id}
+                      className="flex items-center justify-between text-xs"
+                    >
+                      <span className="font-medium tabular-nums">{order.number}</span>
+                      <span className="text-muted-foreground">
+                        {order.date} · {order.status}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <p className="text-xs text-muted-foreground">
+                  No purchase orders reference this vendor name yet.
+                </p>
+              )}
+              <div className="flex flex-wrap gap-2 border-t pt-3">
+                {form.status !== "active" ? (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => onSetStatus(editingVendor.id, "active")}
+                  >
+                    <CheckCircle2Icon />
+                    Activate
+                  </Button>
+                ) : null}
+                {form.status !== "on-hold" ? (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => onSetStatus(editingVendor.id, "on-hold")}
+                  >
+                    <ClockIcon />
+                    Put on hold
+                  </Button>
+                ) : null}
+                {form.status !== "blacklisted" ? (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => onSetStatus(editingVendor.id, "blacklisted")}
+                  >
+                    <BanIcon />
+                    Blacklist
+                  </Button>
+                ) : null}
+              </div>
+            </div>
+          ) : null}
+        </form>
+      </CreateSheet>
+    </div>
+  )
+}

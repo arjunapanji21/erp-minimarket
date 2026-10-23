@@ -1,0 +1,92 @@
+import {
+  err,
+  ok,
+  type BaseEntity,
+  type ListQuery,
+  type Repository,
+  type Result,
+} from "@starter/contracts"
+import type { EntityInput } from "./memory-repository.ts"
+
+/**
+ * HttpAdapter: Repository melawan REST generik backend kanonis
+ * (@starter/api — NestJS). Memetakan kontrak Repository ke:
+ * POST/GET/PUT/DELETE /collections/:name[/:id].
+ */
+export class HttpRepository<T extends BaseEntity>
+  implements Repository<T, EntityInput<T>, EntityInput<T>>
+{
+  private readonly baseUrl: string
+  private readonly collection: string
+  private readonly fetchFn: typeof fetch
+  private readonly deviceToken?: string
+
+  constructor(
+    baseUrl: string,
+    collection: string,
+    fetchFn: typeof fetch = fetch,
+    deviceToken?: string,
+  ) {
+    this.baseUrl = baseUrl
+    this.collection = collection
+    this.fetchFn = fetchFn
+    this.deviceToken = deviceToken
+  }
+
+  private url(path = ""): string {
+    return `${this.baseUrl.replace(/\/+$/, "")}/collections/${encodeURIComponent(this.collection)}${path}`
+  }
+
+  private async request(path: string, init?: RequestInit): Promise<Response> {
+    return this.fetchFn(this.url(path), {
+      ...init,
+      headers: {
+        "content-type": "application/json",
+        ...(this.deviceToken ? { "x-device-token": this.deviceToken } : {}),
+        ...(init?.headers ?? {}),
+      },
+    })
+  }
+
+  async list(query?: ListQuery): Promise<T[]> {
+    const params = new URLSearchParams()
+    if (query?.search) params.set("search", query.search)
+    if (query?.includeDeleted) params.set("includeDeleted", "true")
+    if (typeof query?.limit === "number") params.set("limit", String(query.limit))
+    if (typeof query?.offset === "number") params.set("offset", String(query.offset))
+    const qs = params.toString()
+    const res = await this.request(qs ? `?${qs}` : "")
+    if (!res.ok) throw new Error(`List gagal: HTTP ${res.status}`)
+    return (await res.json()) as T[]
+  }
+
+  async getById(id: string): Promise<T | null> {
+    const res = await this.request(`/${encodeURIComponent(id)}`)
+    if (res.status === 404) return null
+    if (!res.ok) throw new Error(`Get gagal: HTTP ${res.status}`)
+    return (await res.json()) as T
+  }
+
+  async create(input: EntityInput<T>): Promise<Result<T>> {
+    const res = await this.request("", { method: "POST", body: JSON.stringify(input) })
+    if (!res.ok) return err("http", `Create gagal: HTTP ${res.status}`)
+    return ok((await res.json()) as T)
+  }
+
+  async update(id: string, input: EntityInput<T>): Promise<Result<T>> {
+    const res = await this.request(`/${encodeURIComponent(id)}`, {
+      method: "PUT",
+      body: JSON.stringify(input),
+    })
+    if (res.status === 404) return err("not-found", "Entity not found")
+    if (!res.ok) return err("http", `Update gagal: HTTP ${res.status}`)
+    return ok((await res.json()) as T)
+  }
+
+  async remove(id: string): Promise<Result<T>> {
+    const res = await this.request(`/${encodeURIComponent(id)}`, { method: "DELETE" })
+    if (res.status === 404) return err("not-found", "Entity not found")
+    if (!res.ok) return err("http", `Remove gagal: HTTP ${res.status}`)
+    return ok((await res.json()) as T)
+  }
+}

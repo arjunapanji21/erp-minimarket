@@ -1,0 +1,184 @@
+# Architecture Decision Records (ADR)
+
+| | |
+|---|---|
+| **Status koleksi** | 🔒 Terkunci bersama `architecture.md` v1.0 — 21 Oktober 2026 |
+| **Aturan** | ADR berstatus *Accepted* tidak diedit isinya. Perubahan keputusan dibuat sebagai ADR baru yang menuliskan *Supersedes ADR-xxx*, lalu ADR lama ditandai *Superseded*. |
+
+Indeks:
+
+| ADR | Keputusan | Status |
+|---|---|---|
+| [ADR-001](#adr-001--boilerplate-reusable-bukan-saas) | Boilerplate reusable, bukan SaaS | Accepted |
+| [ADR-002](#adr-002--platform-vs-domain--profil-solusi) | Platform vs domain + profil solusi | Accepted |
+| [ADR-003](#adr-003--shell-aplikasi-tauri--expo--nextjs) | Shell aplikasi: Tauri / Expo / Next.js | Accepted |
+| [ADR-004](#adr-004--kontrak--client-sdk-sebagai-satu-satunya-jalur-data-ui) | Kontrak + client SDK sebagai satu-satunya jalur data UI | Accepted |
+| [ADR-005](#adr-005--backend-per-klien-gas--nestjs-sqlite--nestjs-postgresql) | Backend per klien: GAS / NestJS-SQLite / NestJS-PostgreSQL | Accepted |
+| [ADR-006](#adr-006--offline-first-lan-master-slave-single-writer) | Offline-first LAN master–slave, single-writer | Accepted |
+| [ADR-007](#adr-007--cms-di-nextjs-crm-di-erp-template-terkunci) | CMS di Next.js, CRM di ERP, template terkunci | Accepted |
+| [ADR-008](#adr-008--lisensi-manual-hwid-tanpa-koneksi-ke-vendor) | Lisensi manual HWID, tanpa koneksi ke vendor | Accepted |
+| [ADR-009](#adr-009--print-service-sebagai-kapabilitas-platform) | Print service sebagai kapabilitas platform | Accepted |
+| [ADR-010](#adr-010--vendor-ops-ditunda-dan-terpisah) | Vendor Ops ditunda dan terpisah | Accepted |
+
+---
+
+## ADR-001 — Boilerplate reusable, bukan SaaS
+
+**Konteks.** Pengalaman SaaS terpusat: biaya infrastruktur mahal, dan kebutuhan antar-klien terlalu berbeda sehingga kustomisasi di dalam satu sistem bersama menjadi sulit.
+
+**Keputusan.** Repo ini adalah starter kit yang **diduplikasi per klien** menjadi deployment milik klien sendiri (data terisolasi, dapat offline penuh). Model bisnis: *productized custom software* — lisensi kit + jasa kustomisasi + maintenance. Yang berbeda antar-klien hanyalah konfigurasi, modul domain, template, dan pilihan backend — **arsitektur tidak berubah antar-klien**.
+
+**Konsekuensi.** Tidak ada multi-tenancy operasional; tidak ada kewajiban uptime terpusat untuk data operasional klien. Sebagai gantinya, kedisiplinan konfigurasi dan kontrak menjadi kritis, karena kualitas kit menentukan biaya setiap proyek klien berikutnya.
+
+**Alternatif yang ditolak.** SaaS multi-tenant (biaya & kekakuan kustomisasi); fork bebas per klien tanpa kit (perombakan berulang, tidak terawat).
+
+---
+
+## ADR-002 — Platform vs domain + profil solusi
+
+**Konteks.** Kit harus melayani ERP maupun aplikasi non-ERP (antrean, notulensi, custom) tanpa perombakan.
+
+**Keputusan.** Kode dipisah menjadi **platform** (shell, UI kit, auth/roles, audit, notifikasi, lisensi, kontrak, SDK, sync, print, CMS) dan **domain** (modul bisnis per solusi). Platform tidak boleh bergantung pada domain tertentu. Saat duplikasi dipilih **profil solusi**; modul domain di luar profil **tidak ikut di-build** (bukan sekadar disembunyikan). Kustomisasi per klien terjadi di level konfigurasi dan titik ekstensi resmi (field kustom JSON, workflow, template dokumen, blok CMS) — tidak dengan mengedit kontrak atau platform secara khusus untuk satu klien.
+
+**Konsekuensi.** ERP adalah solusi referensi pertama, bukan identitas kit. Membuktikan sifat generik wajib dilakukan lewat satu modul non-ERP sederhana (gerbang Fase I).
+
+**Alternatif yang ditolak.** Boilerplate khusus ERP saja; "app builder" universal serba-konfigurasi (terlalu luas, berisiko tidak selesai).
+
+---
+
+## ADR-003 — Shell aplikasi: Tauri / Expo / Next.js
+
+**Konteks.** Kebutuhan perangkat klien: desktop operasional, mobile pendamping, dan wajah publik online. Klien offline-first tidak memakai aplikasi lewat browser.
+
+**Keputusan.**
+
+- **Tauri Desktop** (`apps/web` dibundel Tauri): aplikasi operasional utama, dua mode (master/slave) dalam satu installer, mode ditentukan saat penyiapan dan digerbang lisensi.
+- **Expo** (`apps/mobile`): slave/pendamping mobile dengan UI terpisah, berbagi kontrak API dan tipe, bukan komponen UI; cakupan modul adalah subset prioritas.
+- **Next.js** (`apps/landing`): website publik + CMS + dashboard owner; bukan aplikasi operasional.
+- **Build web ERP** (Vite) hanya untuk klien full-online sebagai shell operasional via browser.
+
+**Konsekuensi.** UI operasional React dipakai lintas Tauri/browser; UI mobile ditulis terpisah secara sadar. Kedisiplinan versi API LAN menjadi penting karena slave berupa aplikasi terpasang.
+
+**Alternatif yang ditolak.** Slave berupa browser yang membuka URL master (rapuh untuk pemakaian klien; master tidak menyajikan UI operasional lewat LAN). Satu UI DOM untuk mobile (tidak didukung React Native).
+
+---
+
+## ADR-004 — Kontrak + client SDK sebagai satu-satunya jalur data UI
+
+**Konteks.** Saat ini ±30 `*-store.ts` mencampur tipe, logika bisnis, dan `localStorage`. Pola itu membuat backend tidak dapat ditukar dan logika tersebar. Data masih dummy sehingga tidak ada biaya migrasi data.
+
+**Keputusan.**
+
+- Semua UI berbicara lewat package **contracts** (DTO + skema Zod, interface repository, protokol sync, deklarasi kapabilitas) dan **`client-sdk`** (`ErpClient` dengan adapter `Local` / `Http` / `Gas` / `Memory`).
+- Logika bisnis murni tinggal di **`core`**; store menjadi lapisan UI/state.
+- Setiap entitas wajib berfield standar: `id` (UUID), `createdAt`, `updatedAt`, `version`, `deletedAt`, `originDeviceId`.
+- Adapter dipilih lewat konfigurasi deployment, dan pertukarannya dijamin oleh **contract tests** yang sama untuk semua adapter.
+- Data dummy lama tidak dimigrasikan; di-seed ulang.
+
+**Konsekuensi.** Ada pekerjaan fondasi (Fase A–B roadmap) sebelum backend pertama; setelah itu pertukaran backend adalah konfigurasi. `localStorage` hanya tersisa untuk hal lokal non-bisnis (preferensi UI, sesi, antrean slave).
+
+**Alternatif yang ditolak.** Tetap pola store-per-modul langsung ke penyimpanan; menulis akses data terpisah per shell.
+
+---
+
+## ADR-005 — Backend per klien: GAS / NestJS-SQLite / NestJS-PostgreSQL
+
+**Konteks.** Profil klien berbeda jauh: tanpa server, LAN offline, sampai full-online multi-cabang.
+
+**Keputusan.**
+
+- Tiga opsi resmi, **satu aktif per deployment**: (1) **GAS** di atas Sheets/Drive untuk klien kecil (backup + serving publik, subset modul); (2) **NestJS + SQLite** untuk LAN offline-first; (3) **NestJS + PostgreSQL** untuk full-online.
+- **NestJS adalah implementasi server kanonis** (satu bahasa TypeScript): berjalan sebagai *sidecar* yang dijalankan Tauri di PC master, atau di VPS/cloud. **Rust/Tauri tidak memuat logika bisnis** (hanya native tipis: jendela, HWID, print, menjalankan sidecar, file).
+- GAS mengimplementasikan **subset kontrak yang sama**; setiap backend mendeklarasikan **kapabilitas** dan modul memeriksa kapabilitas, bukan jenis backend.
+- SQLite/PostgreSQL diisolasi di lapisan repository multi-dialek; Sheets adalah implementasi repository tersendiri.
+- Pada mode offline-first, cloud (GAS/Nest cloud) hanya berperan sebagai **backup + serving publik + kotak surat antrean** — tidak pernah menulis langsung ke data master.
+
+**Konsekuensi.** Tidak ada implementasi logika bisnis ganda (Rust vs TypeScript). Keterbatasan GAS (kuota, tanpa transaksi lintas-entitas) ditangani dengan pengakuan kapabilitas secara eksplisit.
+
+**Alternatif yang ditolak.** Server ditulis di Rust; GAS sebagai database operasional penuh; satu backend dipaksakan untuk semua klien.
+
+---
+
+## ADR-006 — Offline-first LAN master–slave, single-writer
+
+**Konteks.** Operasional klien harus tetap berjalan tanpa internet dan tanpa konflik sinkronisasi yang kompleks.
+
+**Keputusan.**
+
+- Topologi **1 master** (Tauri + NestJS sidecar + SQLite, PC selalu menyala) dan **N slave terpasang** (Tauri/Expo) yang berkomunikasi lewat API LAN berversi (`/api/v1`).
+- **Satu build/installer** untuk master dan slave (`deploymentMode: "lan"`). Peran perangkat ditentukan di aplikasi: **IP master kosong = master**, **IP master diisi = slave** (bukan dua artefak build).
+- Hanya master yang menulis data final (**single-writer**). Slave memakai cache SQLite lokal + **outbox** store-and-forward saat master tak terjangkau.
+- Discovery via mDNS/Bonjour atau pairing QR sekali pakai; tiap slave bertoken perangkat yang dapat dicabut; master **tidak diekspos ke internet**.
+- Pemulihan master rusak melalui **promosi manual** (restore backup / angkat slave); leader election otomatis secara sadar tidak dibangun.
+- Sync generik push/pull berbasis cursor + tombstone, memakai field standar ADR-004.
+
+**Konsekuensi.** Konsistensi kuat tanpa mesin konflik; ketersediaan bergantung pada satu PC master sehingga panduan deployment (anti-sleep, firewall jaringan privat) menjadi bagian dari produk.
+
+**Alternatif yang ditolak.** Peer-to-peer antar-perangkat; multi-master; akses LAN dari internet via port-forwarding.
+
+---
+
+## ADR-007 — CMS di Next.js, CRM di ERP, template terkunci
+
+**Konteks.** Klien offline-first tetap ingin landing page/storefront dan owner ingin memantau dari jauh. Timbul pertanyaan di mana CMS dan CRM tinggal.
+
+**Keputusan.**
+
+- **CMS berada di Next.js** (portal `/owner` bersama dashboard owner): halaman, blog, banner, menu, testimoni, FAQ, SEO. Konten editorial tidak dibutuhkan operasional LAN dan penyuntingannya selalu butuh internet, jadi tidak ada konflik dengan master.
+- **Seluruh CRM dan operasional tetap di ERP** (Lead & Pipeline, Quotations, Sales Orders, Delivery, Customer Management, POS) untuk semua mode — pada klien full-online pun diakses lewat build web ERP, bukan Next.js. Next.js tidak menjadi ERP kedua.
+- Titik temu hanya dua arah antrean: **naik** = proyeksi publik & ringkasan (katalog, profil, status stok kasar); **turun** = lead website (Website Inbox → Lead CRM) dan perintah owner. Dashboard owner bersifat read-only + perintah berantrean, menampilkan label kesegaran data.
+- **Satu klien = satu template publik**, dipilih di server (domain → `templateId` konfigurasi/lisensi) dari registry whitelist. Dilarang menentukan template dari query/cookie/`localStorage`; template switcher yang ada saat ini berstatus alat demo internal. Pergantian template adalah tindakan vendor tercatat audit.
+
+**Konsekuensi.** CMS dibangun satu kali di Next.js untuk semua mode klien; ERP kehilangan kebutuhan modul CMS (cukup panel publikasi). Website dapat memperbarui konten editorial seketika (ISR) sementara katalog mengikuti ritme sync master.
+
+**Alternatif yang ditolak.** CMS di aplikasi operasional; CRM dipindah ke Next.js; template dapat diganti owner dari dashboard.
+
+---
+
+## ADR-008 — Lisensi manual HWID, tanpa koneksi ke vendor
+
+**Konteks.** Produk berbentuk deployment per klien (termasuk offline penuh); dibutuhkan pengendalian lisensi tanpa membebani vendor dengan server aktivasi publik.
+
+**Keputusan.** Sesuai `licensing.md`:
+
+- Format `LIC1.<payload>.<signature>` **Ed25519**, verifikasi **lokal** dengan kunci publik tertanam; hash+salt ditolak.
+- **Aplikasi klien tidak pernah terhubung ke sistem internal vendor.** Alur: aplikasi menampilkan HWID/Installation ID (plus file/QR permintaan aktivasi) → user mengirim ke tim Lunakeras → tim menerbitkan `license.key` dari License Center internal → user mengimpor kunci ke perangkat.
+- Lisensi terikat pada **master/instansi** (HWID Tauri; Installation ID server untuk full-online), bukan per slave; slave mengikuti master dan batas perangkat ditegakkan master.
+- Kunci privat hanya di lingkungan vendor; aplikasi internal vendor adalah register + generator untuk tim, **bukan** server aktivasi. Layanan aktivasi online mini terpisah (tanpa kunci privat) adalah opsi masa depan, bukan kebutuhan kini.
+- Keterbatasan yang diterima: pencabutan offline tidak instan; mitigasi = masa berlaku terbatas.
+
+**Konsekuensi.** Nol kewajiban uptime aktivasi; kontrol komersial penuh (lisensi terbit setelah pembayaran); permukaan serangan sistem internal vendor tetap tertutup.
+
+**Alternatif yang ditolak.** Aktivasi online wajib ke aplikasi internal vendor; lisensi per perangkat slave; skema hash+salt.
+
+---
+
+## ADR-009 — Print service sebagai kapabilitas platform
+
+**Konteks.** Kebutuhan cetak senyap printer thermal (struk/tiket) dan dot matrix (faktur/DO) tersedia dari repo lain. Silent print mustahil dari browser dan lintas solusi pemakaiannya.
+
+**Keputusan.**
+
+- Print adalah **kapabilitas platform** dengan kontrak `PrintJob` → PrintService (rendering ESC/POS & ESC/P raw di lapisan native; PDF/sistem hanya untuk dokumen A4). UI tidak mengetahui printer fisik.
+- Pemetaan printer **per perangkat** (kasir → thermal, gudang → dot matrix) diatur di Settings perangkat; antrean cetak lokal + retry + audit reprint berpenanda termasuk kontrak.
+- **Implementasi dilakukan setelah penguncian dokumen ini**, dibuka dengan audit mekanisme repo donor dan *spike* terisolasi di perangkat/OS target. Kode donor tidak ditempel langsung ke modul mana pun.
+
+**Konsekuensi.** Fitur print menjadi bukti awal layanan platform; konsumen pertamanya struk POS + test print, modul lain menyusul tanpa pekerjaan native baru.
+
+**Alternatif yang ditolak.** Print ditanam langsung di halaman POS dengan `window.print()`; menyalin kode donor apa adanya sebelum kontrak ditetapkan.
+
+---
+
+## ADR-010 — Vendor Ops ditunda dan terpisah
+
+**Konteks.** PT Lunakeras membutuhkan aplikasi internal (lead & pipeline vendor, invoice pelanggan, License Center, registry deployment klien). Muncul godaan mengerjakannya sekarang.
+
+**Keputusan.**
+
+- Vendor Ops diakui sebagai **profil solusi masa depan** di atas platform yang sama (rencana: full-online web ERP + NestJS + PostgreSQL) — *dogfooding* yang diinginkan, tetapi **di luar cakupan saat ini**.
+- Fokus repo ini adalah **menyelesaikan boilerplate**. Tidak ada modul, skema, atau UI Vendor Ops yang dibangun pada fase ini.
+- Ketika kelak dibangun, Vendor Ops hidup di **deployment terpisah** dari kit klien; kode vendor-internal (terutama kunci privat lisensi) tidak pernah masuk boilerplate klien. Klien tidak diberi akun ke sistem internal vendor (menghindari SaaS lewat pintu belakang).
+
+**Konsekuensi.** Urutan kerja tidak terpecah; pembuktian reusability oleh Vendor Ops terjadi setelah fondasi platform siap menjadi tuan rumahnya.
+
+**Alternatif yang ditolak.** Membangun Vendor Ops sekarang sebelum fondasi; menjadikan aplikasi internal sebagai SaaS yang juga diakses klien.

@@ -1,0 +1,566 @@
+"use client"
+
+import * as React from "react"
+import {
+  closestCenter,
+  DndContext,
+  KeyboardSensor,
+  MouseSensor,
+  TouchSensor,
+  useSensor,
+  useSensors,
+  type DragEndEvent,
+  type UniqueIdentifier,
+} from "@dnd-kit/core"
+import { restrictToVerticalAxis } from "@dnd-kit/modifiers"
+import {
+  arrayMove,
+  SortableContext,
+  useSortable,
+  verticalListSortingStrategy,
+} from "@dnd-kit/sortable"
+import { CSS } from "@dnd-kit/utilities"
+import {
+  columnFilteringFeature,
+  columnVisibilityFeature,
+  createColumnHelper,
+  createFilteredRowModel,
+  createPaginatedRowModel,
+  createSortedRowModel,
+  FlexRender,
+  rowPaginationFeature,
+  rowSelectionFeature,
+  rowSortingFeature,
+  tableFeatures,
+  useTable,
+  type ColumnDef,
+  type ColumnFiltersState,
+  type ColumnVisibilityState,
+  type Row,
+  type RowData,
+  type SortingState,
+} from "@tanstack/react-table"
+import {
+  ArrowDownIcon,
+  ArrowUpIcon,
+  ChevronsUpDownIcon,
+  GripVerticalIcon,
+  SlidersHorizontalIcon,
+  PlusIcon,
+  SearchIcon,
+} from "lucide-react"
+import {
+  column_getCanSort,
+  column_getIsSorted,
+  column_getToggleSortingHandler,
+} from "@tanstack/react-table/static-functions"
+import type { CellData, Column, TableFeatures } from "@tanstack/react-table"
+import { cn } from "@/lib/utils"
+import { useLanguage } from "@/lib/i18n"
+import { Button } from "@starter/ui/button"
+import { Checkbox } from "@starter/ui/checkbox"
+import {
+  DropdownMenu,
+  DropdownMenuCheckboxItem,
+  DropdownMenuContent,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@starter/ui/dropdown-menu"
+import { Input } from "@starter/ui/input"
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@starter/ui/table"
+import { DataTablePagination } from "@/components/data-table-pagination"
+import {
+  ResourceDataTableBatchBar,
+  ResourceDataTableDefaultBatchActions,
+  type ResourceDataTableBatchContext,
+} from "@/components/resource-data-table-batch-bar"
+
+export const resourceTableFeatures = tableFeatures({
+  columnFilteringFeature,
+  columnVisibilityFeature,
+  rowPaginationFeature,
+  rowSelectionFeature,
+  rowSortingFeature,
+  filteredRowModel: createFilteredRowModel(),
+  paginatedRowModel: createPaginatedRowModel(),
+  sortedRowModel: createSortedRowModel(),
+})
+
+export type ResourceTableFeatures = typeof resourceTableFeatures
+
+export function createResourceColumnHelper<TData extends RowData>() {
+  return createColumnHelper<ResourceTableFeatures, TData>()
+}
+
+export function ResourceDragHandle({ id }: { id: UniqueIdentifier }) {
+  const { attributes, listeners } = useSortable({ id })
+
+  return (
+    <Button
+      {...attributes}
+      {...listeners}
+      variant="ghost"
+      size="icon"
+      className="size-7 text-muted-foreground hover:bg-transparent"
+    >
+      <GripVerticalIcon className="size-3 text-muted-foreground" />
+      <span className="sr-only">Drag to reorder</span>
+    </Button>
+  )
+}
+
+const COLUMN_TITLE_ID: Record<string, string> = {
+  Name: "Nama", Status: "Status", Actions: "Aksi", Action: "Aksi", Date: "Tanggal",
+  Total: "Total", Customer: "Pelanggan", Company: "Perusahaan", Vendor: "Vendor",
+  Category: "Kategori", Quantity: "Jumlah", Qty: "Jml", Price: "Harga",
+  Amount: "Nominal", Type: "Tipe", Phone: "Telepon", Email: "Email",
+  Address: "Alamat", City: "Kota", Notes: "Catatan", Description: "Keterangan",
+  Number: "Nomor", "Due Date": "Jatuh Tempo", "Created At": "Dibuat",
+  "Updated At": "Diperbarui", Owner: "Pemilik", Reviewer: "Peninjau",
+  Header: "Judul", "Section Type": "Tipe Bagian", Target: "Target", Limit: "Batas",
+  SKU: "SKU", Stock: "Stok", Unit: "Satuan", Item: "Item", Product: "Produk",
+  Payment: "Pembayaran", Method: "Metode", Reference: "Referensi",
+}
+
+export function ResourceColumnHeader<
+  TFeatures extends TableFeatures = ResourceTableFeatures,
+  TData extends RowData = RowData,
+  TValue extends CellData = CellData,
+>({
+  column,
+  title,
+  className,
+  align = "left",
+}: {
+  column: Column<TFeatures, TData, TValue>
+  title: string
+  className?: string
+  align?: "left" | "right"
+}) {
+  const { lang } = useLanguage()
+  if (lang === "id") title = COLUMN_TITLE_ID[title] ?? title
+  if (!column_getCanSort(column)) {
+    return (
+      <div
+        className={cn(
+          align === "right" && "w-full text-right",
+          className,
+        )}
+      >
+        {title}
+      </div>
+    )
+  }
+
+  const sorted = column_getIsSorted(column)
+
+  return (
+    <div
+      className={cn(
+        "flex items-center space-x-2",
+        align === "right" && "w-full justify-end",
+        className,
+      )}
+    >
+      <Button
+        variant="ghost"
+        size="sm"
+        className={cn(
+          "h-8 data-[state=open]:bg-accent",
+          align === "left" ? "-ms-3" : "-me-3",
+        )}
+        onClick={column_getToggleSortingHandler(column)}
+      >
+        <span>{title}</span>
+        {sorted === "desc" ? (
+          <ArrowDownIcon className="ms-2 size-4" />
+        ) : sorted === "asc" ? (
+          <ArrowUpIcon className="ms-2 size-4" />
+        ) : (
+          <ChevronsUpDownIcon className="ms-2 size-4" />
+        )}
+      </Button>
+    </div>
+  )
+}
+
+/** Header renderer for sortable accessor columns on resource tables. */
+export function resourceSortableHeader<
+  TData extends RowData,
+  TValue extends CellData = CellData,
+>(
+  title: string,
+  options?: { className?: string; align?: "left" | "right" },
+) {
+  return ({
+    column,
+  }: {
+    column: Column<ResourceTableFeatures, TData, TValue>
+  }) => (
+    <ResourceColumnHeader
+      column={column}
+      title={title}
+      className={options?.className}
+      align={options?.align}
+    />
+  )
+}
+
+/** Leading columns shared by every resource table (selection only; no drag). */
+export function resourceBaseColumns<TData extends RowData>() {
+  return [resourceSelectColumn<TData>()]
+}
+
+export function resourceSelectColumn<TData extends RowData>() {
+  const columnHelper = createResourceColumnHelper<TData>()
+  return columnHelper.display({
+    id: "select",
+    header: ({ table }) => (
+      <div className="flex items-center justify-center">
+        <Checkbox
+          checked={
+            table.getIsAllPageRowsSelected() ||
+            (table.getIsSomePageRowsSelected() && "indeterminate")
+          }
+          onCheckedChange={(value) => table.toggleAllPageRowsSelected(!!value)}
+          aria-label="Select all"
+        />
+      </div>
+    ),
+    cell: ({ row }) => (
+      <div className="flex items-center justify-center">
+        <Checkbox
+          checked={row.getIsSelected()}
+          onCheckedChange={(value) => row.toggleSelected(!!value)}
+          aria-label="Select row"
+        />
+      </div>
+    ),
+    enableSorting: false,
+    enableHiding: false,
+  })
+}
+
+export function resourceDragColumn<
+  TData extends RowData & { id: UniqueIdentifier },
+>() {
+  const columnHelper = createResourceColumnHelper<TData>()
+  return columnHelper.display({
+    id: "drag",
+    header: () => null,
+    cell: ({ row }) => <ResourceDragHandle id={row.original.id} />,
+    enableSorting: false,
+    enableHiding: false,
+  })
+}
+
+function StaticRow<TData extends RowData>({
+  row,
+}: {
+  row: Row<ResourceTableFeatures, TData>
+}) {
+  return (
+    <TableRow data-state={row.getIsSelected() && "selected"}>
+      {row.getVisibleCells().map((cell) => (
+        <TableCell key={cell.id}>
+          <FlexRender cell={cell} />
+        </TableCell>
+      ))}
+    </TableRow>
+  )
+}
+
+function DraggableRow<TData extends RowData & { id: UniqueIdentifier }>({
+  row,
+}: {
+  row: Row<ResourceTableFeatures, TData>
+}) {
+  const { transform, transition, setNodeRef, isDragging } = useSortable({
+    id: row.original.id,
+  })
+
+  return (
+    <TableRow
+      data-state={row.getIsSelected() && "selected"}
+      data-dragging={isDragging}
+      ref={setNodeRef}
+      className="relative z-0 data-[dragging=true]:z-10 data-[dragging=true]:opacity-80"
+      style={{
+        transform: CSS.Transform.toString(transform),
+        transition: transition,
+      }}
+    >
+      {row.getVisibleCells().map((cell) => (
+        <TableCell key={cell.id}>
+          <FlexRender cell={cell} />
+        </TableCell>
+      ))}
+    </TableRow>
+  )
+}
+
+export function ResourceDataTable<
+  TData extends RowData & { id: UniqueIdentifier },
+>({
+  data,
+  columns,
+  onDataChange,
+  searchValue,
+  onSearchChange,
+  searchPlaceholder = "Search…",
+  filterSlot,
+  addLabel = "Add",
+  onAddClick,
+  showToolbarAddButton = true,
+  enableDrag = false,
+  columnsMenuLabel = "View",
+  getRowId = (row) => String(row.id),
+  batchEntityName = "row",
+  onBatchDelete,
+  renderBatchActions,
+}: {
+  data: TData[]
+  columns: ColumnDef<ResourceTableFeatures, TData, unknown>[]
+  onDataChange?: (data: TData[]) => void
+  searchValue?: string
+  onSearchChange?: (value: string) => void
+  searchPlaceholder?: string
+  filterSlot?: React.ReactNode
+  addLabel?: string
+  onAddClick?: () => void
+  showToolbarAddButton?: boolean
+  enableDrag?: boolean
+  columnsMenuLabel?: string
+  getRowId?: (row: TData) => string
+  batchEntityName?: string
+  onBatchDelete?: (ids: string[]) => void
+  renderBatchActions?: (
+    context: ResourceDataTableBatchContext<TData>,
+  ) => React.ReactNode
+}) {
+  const [rowSelection, setRowSelection] = React.useState({})
+  const [columnVisibility, setColumnVisibility] =
+    React.useState<ColumnVisibilityState>({})
+  const [columnFilters, setColumnFilters] = React.useState<ColumnFiltersState>(
+    [],
+  )
+  const [sorting, setSorting] = React.useState<SortingState>([])
+  const [pagination, setPagination] = React.useState({
+    pageIndex: 0,
+    pageSize: 10,
+  })
+  const sortableId = React.useId()
+  const sensors = useSensors(
+    useSensor(MouseSensor, {}),
+    useSensor(TouchSensor, {}),
+    useSensor(KeyboardSensor, {}),
+  )
+
+  const { lang } = useLanguage()
+  const dataIds = React.useMemo<UniqueIdentifier[]>(
+    () => data.map((row) => row.id),
+    [data],
+  )
+
+  const table = useTable({
+    features: resourceTableFeatures,
+    data,
+    columns,
+    state: {
+      sorting,
+      columnVisibility,
+      rowSelection,
+      columnFilters,
+      pagination,
+    },
+    getRowId,
+    enableRowSelection: true,
+    onRowSelectionChange: setRowSelection,
+    onSortingChange: setSorting,
+    onColumnFiltersChange: setColumnFilters,
+    onColumnVisibilityChange: setColumnVisibility,
+    onPaginationChange: setPagination,
+  })
+
+  function handleDragEnd(event: DragEndEvent) {
+    if (!enableDrag) return
+    const { active, over } = event
+    if (!onDataChange || !active || !over || active.id === over.id) return
+    const oldIndex = dataIds.indexOf(active.id)
+    const newIndex = dataIds.indexOf(over.id)
+    onDataChange(arrayMove(data, oldIndex, newIndex))
+  }
+
+  const batchContext = React.useMemo(
+    (): ResourceDataTableBatchContext<TData> => ({
+      table,
+      selectedRows: table.getFilteredSelectedRowModel().rows,
+      clearSelection: () => table.resetRowSelection(),
+    }),
+    [table, rowSelection],
+  )
+
+  return (
+    <div className="flex w-full flex-col justify-start gap-6">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex min-w-0 flex-1 flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
+          {onSearchChange ? (
+            <div className="relative w-full sm:max-w-xs">
+              <SearchIcon className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
+              <Input
+                className="h-8 pl-8"
+                value={searchValue ?? ""}
+                onChange={(e) => onSearchChange(e.target.value)}
+                placeholder={lang === "id" && searchPlaceholder === "Search…" ? "Cari…" : searchPlaceholder}
+              />
+            </div>
+          ) : null}
+          {filterSlot}
+        </div>
+        <div className="flex items-center gap-2">
+          <DropdownMenu modal={false}>
+            <DropdownMenuTrigger asChild>
+              <Button variant="outline" size="sm" className="ms-auto h-8">
+                <SlidersHorizontalIcon data-icon="inline-start" />
+                {lang === "id" && columnsMenuLabel === "View" ? "Tampilan" : columnsMenuLabel}
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="w-[150px]">
+              <DropdownMenuLabel>{lang === "id" ? "Tampilkan kolom" : "Toggle columns"}</DropdownMenuLabel>
+              <DropdownMenuSeparator />
+              {table
+                .getAllColumns()
+                .filter(
+                  (column) =>
+                    typeof column.accessorFn !== "undefined" &&
+                    column.getCanHide(),
+                )
+                .map((column) => (
+                  <DropdownMenuCheckboxItem
+                    key={column.id}
+                    className="capitalize"
+                    checked={column.getIsVisible()}
+                    onCheckedChange={(value) =>
+                      column.toggleVisibility(!!value)
+                    }
+                  >
+                    {column.id}
+                  </DropdownMenuCheckboxItem>
+                ))}
+            </DropdownMenuContent>
+          </DropdownMenu>
+          {onAddClick && showToolbarAddButton ? (
+            <Button variant="outline" size="sm" onClick={onAddClick}>
+              <PlusIcon data-icon="inline-start" />
+              <span className="hidden lg:inline">{lang === "id" && addLabel === "Add" ? "Tambah" : addLabel}</span>
+            </Button>
+          ) : null}
+        </div>
+      </div>
+
+      <div className="relative flex flex-col gap-4 overflow-auto">
+        <div className="overflow-hidden rounded-lg border">
+          {enableDrag ? (
+            <DndContext
+              collisionDetection={closestCenter}
+              modifiers={[restrictToVerticalAxis]}
+              onDragEnd={handleDragEnd}
+              sensors={sensors}
+              id={sortableId}
+            >
+              <Table>
+                <TableHeader className="sticky top-0 z-10 bg-muted">
+                  {table.getHeaderGroups().map((headerGroup) => (
+                    <TableRow key={headerGroup.id}>
+                      {headerGroup.headers.map((header) => (
+                        <TableHead key={header.id} colSpan={header.colSpan}>
+                          {header.isPlaceholder ? null : (
+                            <FlexRender header={header} />
+                          )}
+                        </TableHead>
+                      ))}
+                    </TableRow>
+                  ))}
+                </TableHeader>
+                <TableBody className="**:data-[slot=table-cell]:first:w-8">
+                  {table.getRowModel().rows?.length ? (
+                    <SortableContext
+                      items={dataIds}
+                      strategy={verticalListSortingStrategy}
+                    >
+                      {table.getRowModel().rows.map((row) => (
+                        <DraggableRow key={row.id} row={row} />
+                      ))}
+                    </SortableContext>
+                  ) : (
+                    <TableRow>
+                      <TableCell
+                        colSpan={columns.length}
+                        className="h-24 text-center"
+                      >
+                        No results.
+                      </TableCell>
+                    </TableRow>
+                  )}
+                </TableBody>
+              </Table>
+            </DndContext>
+          ) : (
+            <Table>
+              <TableHeader className="sticky top-0 z-10 bg-muted">
+                {table.getHeaderGroups().map((headerGroup) => (
+                  <TableRow key={headerGroup.id}>
+                    {headerGroup.headers.map((header) => (
+                      <TableHead key={header.id} colSpan={header.colSpan}>
+                        {header.isPlaceholder ? null : (
+                          <FlexRender header={header} />
+                        )}
+                      </TableHead>
+                    ))}
+                  </TableRow>
+                ))}
+              </TableHeader>
+              <TableBody>
+                {table.getRowModel().rows?.length ? (
+                  table.getRowModel().rows.map((row) => (
+                    <StaticRow key={row.id} row={row} />
+                  ))
+                ) : (
+                  <TableRow>
+                    <TableCell
+                      colSpan={columns.length}
+                      className="h-24 text-center"
+                    >
+                      No results.
+                    </TableCell>
+                  </TableRow>
+                )}
+              </TableBody>
+            </Table>
+          )}
+        </div>
+
+        <DataTablePagination table={table} className="px-1" />
+      </div>
+
+      <ResourceDataTableBatchBar table={table} entityName={batchEntityName}>
+        {renderBatchActions?.(batchContext) ?? (
+          <ResourceDataTableDefaultBatchActions
+            context={batchContext}
+            entityName={batchEntityName}
+            onBatchDelete={onBatchDelete}
+            getRowId={getRowId}
+          />
+        )}
+      </ResourceDataTableBatchBar>
+    </div>
+  )
+}

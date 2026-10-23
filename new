@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# Alias resmi: duplikasi klien dari Tauri-Expo Kit (wizard atau --config).
+#   ./new
+#   ./new --target ../kopi-jaya
+#   ./new --config client.config.json --target ../kopi-jaya --git
+set -euo pipefail
+ROOT="$(cd "$(dirname "$0")" && pwd)"
+exec node "$ROOT/scripts/duplicate-client.ts" "$@"

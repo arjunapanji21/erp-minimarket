@@ -1,0 +1,667 @@
+"use client"
+
+import { useEffect, useMemo, useState, type FormEvent } from "react"
+import { ArrowDownIcon, ArrowUpIcon, CheckIcon, ClipboardCheckIcon, EyeIcon, PencilIcon, PlayIcon, PlusIcon, PowerIcon, SparklesIcon, Trash2Icon, XIcon } from "lucide-react"
+import { Link } from "react-router-dom"
+import { toast } from "sonner"
+import { CreateSheet, CreateSheetSubmit } from "@/components/create-sheet"
+import { computeFacetCounts, DataTableFacetedFilter } from "@/components/data-table-faceted-filter"
+import { Badge } from "@starter/ui/badge"
+import { Button } from "@starter/ui/button"
+import { Checkbox } from "@starter/ui/checkbox"
+import { Input } from "@starter/ui/input"
+import { Label } from "@starter/ui/label"
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@starter/ui/select"
+import { Separator } from "@starter/ui/separator"
+import { Switch } from "@starter/ui/switch"
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@starter/ui/table"
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@starter/ui/tabs"
+import { Textarea } from "@starter/ui/textarea"
+import { Tooltip, TooltipContent, TooltipTrigger } from "@starter/ui/tooltip"
+import { formatMoney } from "@/lib/currency-settings"
+import { useTx } from "@/lib/i18n"
+import { loadRoles } from "@/lib/roles-store"
+import { loadEmployees } from "@/lib/employees-store"
+import { cn } from "@/lib/utils"
+import {
+  APPROVAL_DOC_TYPES, APPROVALS_UPDATED_EVENT, activeWorkflowFor, anyActiveWorkflowFor, approvalCounts, approveRequest, approverLabel,
+  conditionLabel, createRequest, createWorkflow, currentApproverLabel, currentStep, deleteWorkflow, docTypeLabel,
+  formatApprovalDate, loadApprovalStore, persistApprovalStore, rejectRequest, setWorkflowStatus, stepProgressLabel,
+  updateWorkflow, type ApprovalDocType, type ApprovalRequest, type ApprovalStore, type ApprovalWorkflow, type ApproverType,
+} from "@/lib/approval-store"
+
+type Tx = (en: string, id: string) => string
+
+function docTypeLabelTx(t: string, tx: Tx): string {
+  const map: Record<ApprovalDocType, [string, string]> = {
+    "purchase-requisition": ["Purchase Requisition", "Permintaan Pembelian"],
+    "purchase-order": ["Purchase Order", "Pesanan Pembelian"],
+    expense: ["Expense", "Biaya"],
+    leave: ["Leave Request", "Permohonan Cuti"],
+    timesheet: ["Timesheet", "Lembar waktu"],
+    payroll: ["Payroll", "Penggajian"],
+    "sales-quotation": ["Sales Quotation", "Penawaran Penjualan"],
+  }
+  const pair = map[t as ApprovalDocType]
+  return pair ? tx(pair[0], pair[1]) : docTypeLabel(t)
+}
+
+function statusLabelTx(status: string, tx: Tx): string {
+  if (status === "active") return tx("Active", "Aktif")
+  if (status === "inactive") return tx("Inactive", "Nonaktif")
+  if (status === "pending") return tx("Pending", "Menunggu")
+  if (status === "approved") return tx("Approved", "Disetujui")
+  if (status === "rejected") return tx("Rejected", "Ditolak")
+  if (status === "no-workflow") return tx("No workflow", "Tanpa alur")
+  return status
+}
+
+type ApproverOption = { id: string; name: string }
+const FALLBACK_USERS: ApproverOption[] = [
+  { id: "1", name: "Eddie Lake" }, { id: "2", name: "Jamik Tashpulatov" }, { id: "3", name: "Demo User" },
+  { id: "4", name: "Alex Rivera" }, { id: "5", name: "Sarah Chen" }, { id: "6", name: "Morgan Lee" },
+]
+function loadUsers(): ApproverOption[] {
+  try {
+    const raw = localStorage.getItem("starter.team")
+    if (!raw) return FALLBACK_USERS
+    const parsed = JSON.parse(raw) as Array<{ id?: string; name?: string }>
+    const users = Array.isArray(parsed) ? parsed.filter((u) => u?.id && u?.name).map((u) => ({ id: String(u.id), name: String(u.name) })) : []
+    return users.length ? users : FALLBACK_USERS
+  } catch { return FALLBACK_USERS }
+}
+
+type StepDraft = { name: string; approverType: ApproverType; approverId: string }
+const emptyStep = (): StepDraft => ({ name: "", approverType: "role", approverId: "" })
+
+function statusBadge(status: string, tx: Tx) {
+  const label = statusLabelTx(status, tx)
+  if (status === "active" || status === "approved") return <Badge variant="secondary">{label}</Badge>
+  if (status === "pending") return <Badge variant="outline" className="border-amber-300 bg-amber-100/40 text-amber-900 dark:text-amber-200">{label}</Badge>
+  if (status === "rejected") return <Badge variant="destructive">{label}</Badge>
+  if (status === "no-workflow") return <Badge variant="outline">{label}</Badge>
+  return <Badge variant="outline">{label}</Badge>
+}
+
+/** Settings — workflow configuration only (routing rules / steps). */
+export function ApprovalWorkflowsPanel() {
+  return <ApprovalPanel mode="config" />
+}
+
+/** Main-app operational inbox — pending/no-workflow + completed requests. */
+export function ApprovalInboxPanel() {
+  return <ApprovalPanel mode="inbox" />
+}
+
+function ApprovalPanel({ mode }: { mode: "config" | "inbox" }) {
+  const tx = useTx()
+  const [store, setStore] = useState<ApprovalStore>({ workflows: [], requests: [] })
+  const [users, setUsers] = useState<ApproverOption[]>(FALLBACK_USERS)
+  const [roles, setRoles] = useState(() => { try { return loadRoles() } catch { return [] } })
+  const [people, setPeople] = useState<string[]>([])
+  const [tab, setTab] = useState(mode === "inbox" ? "inbox" : "workflows")
+  const [query, setQuery] = useState("")
+  const [docFilters, setDocFilters] = useState<string[]>([])
+  const [statusFilters, setStatusFilters] = useState<string[]>([])
+  const [selectedIds, setSelectedIds] = useState<string[]>([])
+
+  // workflow sheet
+  const [wfSheet, setWfSheet] = useState(false)
+  const [editingId, setEditingId] = useState<string | null>(null)
+  const [wfName, setWfName] = useState("")
+  const [wfDoc, setWfDoc] = useState<string>("purchase-order")
+  const [wfCond, setWfCond] = useState<"always" | "min-amount">("always")
+  const [wfThreshold, setWfThreshold] = useState("")
+  const [wfActive, setWfActive] = useState(true)
+  const [steps, setSteps] = useState<StepDraft[]>([emptyStep()])
+
+  // simulate + detail + reject
+  const [simSheet, setSimSheet] = useState(false)
+  const [simTitle, setSimTitle] = useState("")
+  const [simDoc, setSimDoc] = useState<string>("purchase-order")
+  const [simAmount, setSimAmount] = useState("")
+  const [simRequester, setSimRequester] = useState("")
+  const [detailId, setDetailId] = useState<string | null>(null)
+  const [rejectReason, setRejectReason] = useState("")
+  const [showReject, setShowReject] = useState(false)
+  const [batchRejectOpen, setBatchRejectOpen] = useState(false)
+  const [batchRejectReason, setBatchRejectReason] = useState("")
+
+  useEffect(() => {
+    const sync = () => setStore(loadApprovalStore())
+    window.addEventListener(APPROVALS_UPDATED_EVENT, sync)
+    window.addEventListener("storage", sync)
+    return () => { window.removeEventListener(APPROVALS_UPDATED_EVENT, sync); window.removeEventListener("storage", sync) }
+  }, [])
+
+  useEffect(() => {
+    setStore(loadApprovalStore())
+    setUsers(loadUsers())
+    try { setRoles(loadRoles()) } catch { /* keep */ }
+    try {
+      const emps = loadEmployees().filter((e) => e.status !== "terminated").map((e) => e.name)
+      setPeople([...new Set([...loadUsers().map((u) => u.name), ...emps])])
+    } catch { setPeople(loadUsers().map((u) => u.name)) }
+  }, [])
+
+  function commit(next: ApprovalStore, msg?: string) {
+    persistApprovalStore(next); setStore(next); if (msg) toast.success(msg)
+  }
+  const counts = useMemo(() => approvalCounts(store), [store])
+  const detail = store.requests.find((r) => r.id === detailId) ?? null
+
+  const filteredWorkflows = useMemo(() => store.workflows.filter((w) =>
+    (!query || `${w.name} ${docTypeLabel(w.documentType)}`.toLowerCase().includes(query.toLowerCase())) &&
+    (docFilters.length === 0 || docFilters.includes(w.documentType)) &&
+    (statusFilters.length === 0 || statusFilters.includes(w.status))), [store, query, docFilters, statusFilters])
+  const pendingRequests = useMemo(() => store.requests.filter((r) => r.status === "pending" || r.status === "no-workflow"), [store])
+  const completedRequests = useMemo(() => store.requests.filter((r) => r.status === "approved" || r.status === "rejected"), [store])
+  const filterReqs = (list: ApprovalRequest[]) => list.filter((r) =>
+    (!query || `${r.title} ${r.requester}`.toLowerCase().includes(query.toLowerCase())) &&
+    (docFilters.length === 0 || docFilters.includes(r.documentType)) &&
+    (statusFilters.length === 0 || statusFilters.includes(r.status)))
+  const filteredPending = filterReqs(pendingRequests)
+  const filteredCompleted = filterReqs(completedRequests)
+
+  /* ---------------- workflow CRUD ---------------- */
+  function openCreateWorkflow() {
+    setEditingId(null); setWfName(""); setWfDoc("purchase-order"); setWfCond("always"); setWfThreshold(""); setWfActive(true); setSteps([{ name: "Manager Review", approverType: "role", approverId: roles.find((r) => r.id === "manager")?.id ?? roles[0]?.id ?? "" }]); setWfSheet(true)
+  }
+  function openEditWorkflow(w: ApprovalWorkflow) {
+    setEditingId(w.id); setWfName(w.name); setWfDoc(w.documentType); setWfCond(w.condition.type); setWfThreshold(w.condition.type === "min-amount" ? String(w.condition.threshold) : ""); setWfActive(w.status === "active")
+    setSteps(w.steps.map((s) => ({ name: s.name, approverType: s.approverType, approverId: s.approverId }))); setWfSheet(true)
+  }
+  function approverOptions(type: ApproverType) { return type === "role" ? roles.map((r) => ({ id: r.id, name: r.name })) : users }
+  function labelFor(type: ApproverType, id: string) { return approverOptions(type).find((o) => o.id === id)?.name ?? id }
+
+  function submitWorkflow(e: FormEvent) {
+    e.preventDefault()
+    const input = {
+      name: wfName, documentType: wfDoc as ApprovalWorkflow["documentType"],
+      condition: wfCond === "min-amount" ? { type: "min-amount" as const, threshold: Number(wfThreshold) || 0 } : { type: "always" as const },
+      steps: steps.map((s) => ({ name: s.name, approverType: s.approverType, approverId: s.approverId, approverLabel: labelFor(s.approverType, s.approverId) })),
+      status: wfActive ? "active" as const : "inactive" as const,
+    }
+    const conflict = wfActive ? anyActiveWorkflowFor(store, input.documentType, editingId ?? undefined) : null
+    const result = editingId ? updateWorkflow(store, editingId, input) : createWorkflow(store, input)
+    if ("error" in result) { toast.error(result.error); return }
+    commit(result, editingId ? "Workflow updated" : "Workflow created")
+    if (conflict) toast.message(`“${conflict.name}” was deactivated — only one Active workflow per document type.`)
+    setWfSheet(false)
+  }
+  function toggleWorkflow(w: ApprovalWorkflow) {
+    const nextStatus = w.status === "active" ? "inactive" : "active"
+    const conflict = nextStatus === "active" ? anyActiveWorkflowFor(store, w.documentType, w.id) : null
+    const result = setWorkflowStatus(store, w.id, nextStatus)
+    if ("error" in result) { toast.error(result.error); return }
+    commit(result, nextStatus === "active" ? `“${w.name}” activated` : `“${w.name}” deactivated`)
+    if (conflict) toast.message(`“${conflict.name}” was deactivated — only one Active workflow per document type.`)
+  }
+
+  /* ---------------- requests ---------------- */
+  function submitSimulate(e: FormEvent) {
+    e.preventDefault()
+    const amount = simAmount.trim() === "" ? undefined : Number(simAmount)
+    const wf = activeWorkflowFor(store, simDoc as ApprovalRequest["documentType"], amount)
+    const result = createRequest(store, { title: simTitle, documentType: simDoc as ApprovalRequest["documentType"], amount, requester: simRequester || people[0] || "Demo User" })
+    if ("error" in result) { toast.error(result.error); return }
+    commit(result, wf ? `Test request routed via “${wf.name}” (${wf.steps.length} step${wf.steps.length > 1 ? "s" : ""})` : "Test request created — no active workflow matched, so it was not routed")
+    setSimSheet(false); setSimTitle(""); setSimAmount(""); setTab(wf ? "inbox" : "inbox")
+  }
+  function doApprove(r: ApprovalRequest) {
+    const result = approveRequest(store, r.id)
+    if ("error" in result) { toast.error(result.error); return }
+    const updated = result.requests.find((x) => x.id === r.id)
+    commit(result, updated?.status === "approved"
+      ? tx("Request fully approved", "Permintaan disetujui sepenuhnya")
+      : tx(`Approved — advanced to step ${(updated?.currentStepIndex ?? 0) + 1}`, `Disetujui — lanjut ke langkah ${(updated?.currentStepIndex ?? 0) + 1}`))
+  }
+  function doReject() {
+    if (!detail) return
+    const result = rejectRequest(store, detail.id, rejectReason)
+    if ("error" in result) { toast.error(result.error); return }
+    commit(result, tx("Request rejected", "Permintaan ditolak"))
+    setShowReject(false)
+    setRejectReason("")
+  }
+
+  function clearSelection() {
+    setSelectedIds([])
+  }
+
+  function doBulkApprove(ids: string[]) {
+    let next = store
+    let moved = 0
+    for (const id of ids) {
+      const req = next.requests.find((r) => r.id === id)
+      if (!req || req.status !== "pending") continue
+      const result = approveRequest(next, id)
+      if ("error" in result) continue
+      next = result
+      moved += 1
+    }
+    if (moved === 0) {
+      toast.error(tx("Only pending requests can be approved", "Hanya permintaan menunggu yang bisa disetujui"))
+      return
+    }
+    commit(next, tx(`Approved ${moved} request${moved > 1 ? "s" : ""}`, `Disetujui ${moved} permintaan`))
+    clearSelection()
+  }
+
+  function doBulkReject(ids: string[], reason: string) {
+    let next = store
+    let moved = 0
+    for (const id of ids) {
+      const req = next.requests.find((r) => r.id === id)
+      if (!req || req.status !== "pending") continue
+      const result = rejectRequest(next, id, reason)
+      if ("error" in result) continue
+      next = result
+      moved += 1
+    }
+    if (moved === 0) {
+      toast.error(tx("Only pending requests can be rejected", "Hanya permintaan menunggu yang bisa ditolak"))
+      return
+    }
+    commit(next, tx(`Rejected ${moved} request${moved > 1 ? "s" : ""}`, `Ditolak ${moved} permintaan`))
+    clearSelection()
+    setBatchRejectOpen(false)
+    setBatchRejectReason("")
+  }
+
+  const selectedPending = useMemo(
+    () => selectedIds.filter((id) => store.requests.some((r) => r.id === id && r.status === "pending")),
+    [selectedIds, store.requests],
+  )
+
+  const docOptions = APPROVAL_DOC_TYPES.map((t) => ({ label: docTypeLabelTx(t, tx), value: t }))
+  const wfStatusOptions = [
+    { label: tx("Active", "Aktif"), value: "active" },
+    { label: tx("Inactive", "Nonaktif"), value: "inactive" },
+  ]
+  const reqStatusOptions = [
+    { label: tx("Pending", "Menunggu"), value: "pending" },
+    { label: tx("No workflow", "Tanpa alur"), value: "no-workflow" },
+    { label: tx("Approved", "Disetujui"), value: "approved" },
+    { label: tx("Rejected", "Ditolak"), value: "rejected" },
+  ]
+
+  function toggleRow(id: string, checked: boolean) {
+    setSelectedIds((prev) => checked ? (prev.includes(id) ? prev : [...prev, id]) : prev.filter((x) => x !== id))
+  }
+
+  function requestTable(list: ApprovalRequest[], selectable: boolean) {
+    if (list.length === 0) {
+      return <p className="text-muted-foreground py-8 text-center text-sm">{tx("No requests match.", "Tidak ada permintaan yang cocok.")}</p>
+    }
+    const listIds = list.map((r) => r.id)
+    const allSelected = listIds.length > 0 && listIds.every((id) => selectedIds.includes(id))
+    const someSelected = listIds.some((id) => selectedIds.includes(id))
+    return (
+      <div className="rounded-lg border"><Table>
+        <TableHeader>
+          <TableRow>
+            {selectable ? (
+              <TableHead className="w-10 pe-0">
+                <Checkbox
+                  checked={allSelected ? true : someSelected ? "indeterminate" : false}
+                  onCheckedChange={(v) => {
+                    if (v === true) setSelectedIds((prev) => [...new Set([...prev, ...listIds])])
+                    else setSelectedIds((prev) => prev.filter((id) => !listIds.includes(id)))
+                  }}
+                  aria-label={tx("Select all", "Pilih semua")}
+                />
+              </TableHead>
+            ) : null}
+            <TableHead>{tx("Title", "Judul")}</TableHead>
+            <TableHead>{tx("Document", "Dokumen")}</TableHead>
+            <TableHead>{tx("Requester", "Pemohon")}</TableHead>
+            <TableHead className="text-right">{tx("Amount", "Jumlah")}</TableHead>
+            <TableHead>{tx("Current approver", "Penyetuju saat ini")}</TableHead>
+            <TableHead>{tx("Progress", "Progres")}</TableHead>
+            <TableHead>{tx("Status", "Status")}</TableHead>
+            <TableHead>{tx("Created", "Dibuat")}</TableHead>
+            <TableHead className="text-right">{tx("Actions", "Aksi")}</TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>{list.map((r) => (
+          <TableRow key={r.id} data-state={selectedIds.includes(r.id) ? "selected" : undefined}>
+            {selectable ? (
+              <TableCell className="pe-0">
+                <Checkbox
+                  checked={selectedIds.includes(r.id)}
+                  onCheckedChange={(v) => toggleRow(r.id, v === true)}
+                  aria-label={tx("Select row", "Pilih baris")}
+                />
+              </TableCell>
+            ) : null}
+            <TableCell className="max-w-[220px]"><p className="truncate font-medium">{r.title}</p>{r.workflowName ? <p className="text-muted-foreground text-xs">{r.workflowName}</p> : null}</TableCell>
+            <TableCell><Badge variant="outline">{docTypeLabelTx(r.documentType, tx)}</Badge></TableCell>
+            <TableCell>{r.requester}</TableCell>
+            <TableCell className="text-right tabular-nums">{r.amount != null ? formatMoney(r.amount) : "—"}</TableCell>
+            <TableCell className="text-muted-foreground text-sm">{currentApproverLabel(r)}</TableCell>
+            <TableCell className="text-sm">{stepProgressLabel(r)}</TableCell>
+            <TableCell>{statusBadge(r.status, tx)}</TableCell>
+            <TableCell className="text-muted-foreground text-sm">{formatApprovalDate(r.createdAt)}</TableCell>
+            <TableCell>
+              <div className="flex justify-end">
+                <Button size="sm" variant="ghost" onClick={() => { setDetailId(r.id); setShowReject(false) }}>
+                  <EyeIcon /> {tx("View", "Lihat")}
+                </Button>
+              </div>
+            </TableCell>
+          </TableRow>))}
+        </TableBody>
+      </Table></div>
+    )
+  }
+
+  const stats = mode === "inbox"
+    ? [
+      { label: tx("Pending", "Menunggu"), value: counts.pending },
+      { label: tx("No workflow — needs routing", "Tanpa alur — perlu routing"), value: counts.noWorkflow },
+      { label: tx("Approved (all time)", "Disetujui (semua waktu)"), value: counts.approved },
+      { label: tx("Rejected (all time)", "Ditolak (semua waktu)"), value: counts.rejected },
+    ]
+    : [
+      { label: tx("Active workflows", "Alur aktif"), value: counts.activeWorkflows },
+      { label: tx("Document types covered", "Tipe dokumen tercakup"), value: new Set(store.workflows.map((w) => w.documentType)).size },
+      { label: tx("Total steps", "Total langkah"), value: store.workflows.reduce((s, w) => s + w.steps.length, 0) },
+      { label: tx("Inactive workflows", "Alur nonaktif"), value: store.workflows.filter((w) => w.status === "inactive").length },
+    ]
+
+  const filtersRow = (
+    <div className="mt-3 flex flex-wrap items-center gap-2">
+      <Input value={query} onChange={(e) => setQuery(e.target.value)} placeholder={tx("Search…", "Cari…")} className="h-8 w-56" />
+      <DataTableFacetedFilter title={tx("Document type", "Tipe dokumen")} options={docOptions} value={docFilters} onValueChange={setDocFilters} facets={computeFacetCounts([...store.workflows, ...store.requests], (x) => x.documentType)} />
+      <DataTableFacetedFilter title={tx("Status", "Status")} options={mode === "config" || tab === "workflows" ? wfStatusOptions : reqStatusOptions} value={statusFilters} onValueChange={setStatusFilters} />
+      {(query || docFilters.length || statusFilters.length) ? <Button size="sm" variant="ghost" onClick={() => { setQuery(""); setDocFilters([]); setStatusFilters([]) }}>{tx("Reset", "Reset")}</Button> : null}
+    </div>
+  )
+
+  const workflowsTable = (
+    <>
+      {filteredWorkflows.length === 0 ? <p className="text-muted-foreground py-8 text-center text-sm">No workflows match.</p> : (
+        <div className="rounded-lg border"><Table>
+          <TableHeader><TableRow><TableHead>Name</TableHead><TableHead>Document</TableHead><TableHead>Trigger</TableHead><TableHead>Steps</TableHead><TableHead>Status</TableHead><TableHead>Updated</TableHead><TableHead className="text-right">Actions</TableHead></TableRow></TableHeader>
+          <TableBody>{filteredWorkflows.map((w) => (
+            <TableRow key={w.id}>
+              <TableCell className="font-medium">{w.name}<p className="text-muted-foreground text-xs font-normal">{w.steps.map((s) => approverLabel(s)).join(" → ")}</p></TableCell>
+              <TableCell><Badge variant="outline">{docTypeLabel(w.documentType)}</Badge></TableCell>
+              <TableCell className="text-sm">{conditionLabel(w)}</TableCell>
+              <TableCell>{w.steps.length}</TableCell>
+              <TableCell>{statusBadge(w.status, tx)}</TableCell>
+              <TableCell className="text-muted-foreground text-sm">{formatApprovalDate(w.updatedAt)}</TableCell>
+              <TableCell><div className="flex justify-end gap-1">
+                <Button size="sm" variant="ghost" onClick={() => openEditWorkflow(w)}><PencilIcon /> Edit</Button>
+                <Button size="sm" variant="ghost" onClick={() => toggleWorkflow(w)}><PowerIcon /> {w.status === "active" ? "Deactivate" : "Activate"}</Button>
+                <Button size="sm" variant="ghost" className="text-destructive" onClick={() => { if (!window.confirm(`Delete workflow “${w.name}”? In-flight requests keep their step snapshot.`)) return; const r = deleteWorkflow(store, w.id); if ("error" in r) toast.error(r.error); else commit(r, "Workflow deleted") }}><Trash2Icon /></Button>
+              </div></TableCell>
+            </TableRow>))}
+          </TableBody></Table></div>
+      )}
+      <p className="text-muted-foreground mt-3 text-xs">Only one Active workflow per document type — activating another auto-deactivates the previous one. In-flight requests keep a snapshot of the steps they were routed through.</p>
+    </>
+  )
+
+  return (
+    <div className="space-y-4">
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        {stats.map((c) => (
+          <div key={c.label} className="rounded-lg border p-3"><p className="text-2xl font-semibold tabular-nums">{c.value}</p><p className="text-muted-foreground text-xs">{c.label}</p></div>
+        ))}
+      </div>
+
+      {mode === "config" ? (
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border p-3">
+            <p className="flex items-center gap-2 text-sm"><ClipboardCheckIcon className="size-4" /> Looking for pending requests? They live in the operational inbox.</p>
+            <Button size="sm" variant="outline" asChild><Link to="/approval-inbox">Open Approval{counts.pendingActionable ? ` (${counts.pendingActionable})` : ""}</Link></Button>
+          </div>
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+            <p className="text-sm font-medium">Workflows <Badge variant="secondary" className="ms-1 h-5 px-1.5 text-[10px]">{store.workflows.length}</Badge></p>
+            <Button size="sm" onClick={openCreateWorkflow}><PlusIcon /> New Workflow</Button>
+          </div>
+          {filtersRow}
+          <div className="mt-3">{workflowsTable}</div>
+        </div>
+      ) : (
+        <Tabs
+          value={tab}
+          onValueChange={(v) => { setTab(v); clearSelection() }}
+          className="min-w-0"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <TabsList variant="line" className="justify-start">
+              <TabsTrigger value="inbox">{tx("Inbox", "Kotak masuk")}<Badge variant="secondary" className="ms-1 h-5 px-1.5 text-[10px]">{pendingRequests.length}</Badge></TabsTrigger>
+              <TabsTrigger value="completed">{tx("Completed", "Selesai")}<Badge variant="secondary" className="ms-1 h-5 px-1.5 text-[10px]">{completedRequests.length}</Badge></TabsTrigger>
+            </TabsList>
+            {tab === "inbox" ? <Button size="sm" onClick={() => { setSimRequester(people[0] ?? ""); setSimSheet(true) }}><SparklesIcon /> {tx("Simulate Request", "Simulasikan Permintaan")}</Button> : null}
+          </div>
+          {filtersRow}
+          <TabsContent value="inbox" className="mt-3 min-w-0 outline-none">{requestTable(filteredPending, true)}</TabsContent>
+          <TabsContent value="completed" className="mt-3 min-w-0 outline-none">{requestTable(filteredCompleted, false)}</TabsContent>
+        </Tabs>
+      )}
+
+      {mode === "inbox" && selectedIds.length > 0 ? (
+        <div
+          role="toolbar"
+          aria-label={tx(
+            `Bulk actions for ${selectedIds.length} selected`,
+            `Aksi massal untuk ${selectedIds.length} terpilih`,
+          )}
+          className="pointer-events-none fixed bottom-20 left-1/2 z-50 -translate-x-1/2 sm:bottom-24"
+        >
+          <div className={cn(
+            "pointer-events-auto flex items-center gap-1 rounded-full border bg-background p-1.5 pl-2 shadow-lg",
+            "animate-in fade-in-0 slide-in-from-bottom-4 duration-200",
+          )}>
+            <Button type="button" variant="ghost" size="icon-sm" className="size-8 shrink-0 rounded-full text-muted-foreground" onClick={clearSelection} aria-label={tx("Clear selection", "Hapus pilihan")}>
+              <XIcon className="size-4" />
+            </Button>
+            <Badge className="h-7 rounded-full border-transparent bg-foreground px-3 text-xs font-medium text-background hover:bg-foreground/90">
+              {selectedIds.length} {tx("selected", "terpilih")}
+            </Badge>
+            <Separator orientation="vertical" className="mx-1 data-[orientation=vertical]:h-4" />
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-sm"
+                  className="size-8 rounded-full text-teal-700 dark:text-teal-300"
+                  disabled={selectedPending.length === 0}
+                  onClick={() => doBulkApprove(selectedPending)}
+                  aria-label={tx("Approve selected", "Setujui terpilih")}
+                >
+                  <CheckIcon className="size-4" />
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent>{tx("Approve selected (pending only)", "Setujui terpilih (hanya menunggu)")}</TooltipContent>
+            </Tooltip>
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button
+                  type="button"
+                  size="icon-sm"
+                  className="size-8 rounded-full bg-destructive text-white hover:bg-destructive/90"
+                  disabled={selectedPending.length === 0}
+                  onClick={() => { setBatchRejectReason(""); setBatchRejectOpen(true) }}
+                  aria-label={tx("Reject selected", "Tolak terpilih")}
+                >
+                  <XIcon className="size-4" />
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent>{tx("Reject selected (pending only)", "Tolak terpilih (hanya menunggu)")}</TooltipContent>
+            </Tooltip>
+          </div>
+        </div>
+      ) : null}
+
+      <p className="text-muted-foreground text-xs">
+        {tx(
+          "Note: workflows are configuration + a test inbox simulation for now — approval enforcement inside the Purchase, Expense, Leave, and other document pages is not yet wired (future integration).",
+          "Catatan: alur masih konfigurasi + simulasi kotak masuk uji — penegakan persetujuan di halaman Pembelian, Biaya, Cuti, dan dokumen lain belum dihubungkan (integrasi nanti).",
+        )}
+      </p>
+
+      {/* workflow create/edit */}
+      <CreateSheet open={wfSheet} onOpenChange={setWfSheet} title={editingId ? "Edit workflow" : "New workflow"} description="Sequential steps — each step must approve before the next is asked." footer={<CreateSheetSubmit form="awf-form"><PlusIcon />{editingId ? "Save changes" : "Create workflow"}</CreateSheetSubmit>}>
+        <form id="awf-form" className="space-y-4" onSubmit={submitWorkflow}>
+          <div className="grid gap-2"><Label htmlFor="awf-name">Name</Label><Input id="awf-name" value={wfName} onChange={(e) => setWfName(e.target.value)} placeholder="Purchase Approval" required /></div>
+          <div className="grid gap-2"><Label>Document type</Label>
+            <Select value={wfDoc} onValueChange={setWfDoc}><SelectTrigger className="w-full"><SelectValue /></SelectTrigger><SelectContent>{docOptions.map((o) => <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>)}</SelectContent></Select>
+            {wfActive && anyActiveWorkflowFor(store, wfDoc as ApprovalWorkflow["documentType"], editingId ?? undefined) ? <p className="text-xs text-amber-600 dark:text-amber-400">“{anyActiveWorkflowFor(store, wfDoc as ApprovalWorkflow["documentType"], editingId ?? undefined)?.name}” is already Active for this type and will be deactivated on save.</p> : null}
+          </div>
+          <div className="grid gap-2"><Label>Trigger condition</Label>
+            <Select value={wfCond} onValueChange={(v) => setWfCond(v as "always" | "min-amount")}><SelectTrigger className="w-full"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="always">Always</SelectItem><SelectItem value="min-amount">Amount ≥ threshold</SelectItem></SelectContent></Select>
+          </div>
+          {wfCond === "min-amount" ? <div className="grid gap-2"><Label htmlFor="awf-threshold">Threshold amount</Label><Input id="awf-threshold" type="number" min={0} step="0.01" value={wfThreshold} onChange={(e) => setWfThreshold(e.target.value)} placeholder="1000" /><p className="text-muted-foreground text-xs">{wfThreshold ? formatMoney(Number(wfThreshold) || 0) : ""} and above requires approval.</p></div> : null}
+          <div className="flex items-center justify-between rounded-lg border p-3"><div><Label htmlFor="awf-active">Active</Label><p className="text-muted-foreground text-xs">Active workflows route new simulated requests.</p></div><Switch id="awf-active" checked={wfActive} onCheckedChange={setWfActive} /></div>
+          <Separator />
+          <div className="space-y-3">
+            <div className="flex items-center justify-between"><Label>Steps (in order)</Label><Button type="button" size="sm" variant="outline" onClick={() => setSteps((p) => [...p, emptyStep()])}><PlusIcon /> Add step</Button></div>
+            {steps.map((s, i) => (
+              <div key={i} className="space-y-2 rounded-lg border p-3">
+                <div className="flex items-center justify-between"><span className="text-xs font-medium">Step {i + 1}</span><div className="flex gap-1">
+                  <Button type="button" size="icon" variant="ghost" className="size-7" disabled={i === 0} onClick={() => setSteps((p) => { const n = [...p]; [n[i - 1], n[i]] = [n[i]!, n[i - 1]!]; return n })}><ArrowUpIcon className="size-3.5" /></Button>
+                  <Button type="button" size="icon" variant="ghost" className="size-7" disabled={i === steps.length - 1} onClick={() => setSteps((p) => { const n = [...p]; [n[i + 1], n[i]] = [n[i]!, n[i + 1]!]; return n })}><ArrowDownIcon className="size-3.5" /></Button>
+                  <Button type="button" size="icon" variant="ghost" className="text-destructive size-7" disabled={steps.length === 1} onClick={() => setSteps((p) => p.filter((_, j) => j !== i))}><Trash2Icon className="size-3.5" /></Button>
+                </div></div>
+                <Input value={s.name} onChange={(e) => setSteps((p) => p.map((x, j) => j === i ? { ...x, name: e.target.value } : x))} placeholder="Manager Review" required />
+                <div className="grid grid-cols-2 gap-2">
+                  <Select value={s.approverType} onValueChange={(v) => setSteps((p) => p.map((x, j) => j === i ? { ...x, approverType: v as ApproverType, approverId: "" } : x))}><SelectTrigger className="w-full"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="role">Role</SelectItem><SelectItem value="user">Specific user</SelectItem></SelectContent></Select>
+                  <Select value={s.approverId || undefined} onValueChange={(v) => setSteps((p) => p.map((x, j) => j === i ? { ...x, approverId: v } : x))}><SelectTrigger className="w-full"><SelectValue placeholder={s.approverType === "role" ? "Select role" : "Select user"} /></SelectTrigger><SelectContent>{approverOptions(s.approverType).map((o) => <SelectItem key={o.id} value={o.id}>{o.name}</SelectItem>)}</SelectContent></Select>
+                </div>
+              </div>
+            ))}
+          </div>
+        </form>
+      </CreateSheet>
+
+      {/* simulate request */}
+      <CreateSheet open={simSheet} onOpenChange={setSimSheet} title="Simulate test request" description="Routes through the Active workflow for the chosen document type (steps are snapshotted)." footer={<CreateSheetSubmit form="sim-form"><PlayIcon /> Create & route request</CreateSheetSubmit>}>
+        <form id="sim-form" className="space-y-4" onSubmit={submitSimulate}>
+          <div className="grid gap-2"><Label htmlFor="sim-title">Title</Label><Input id="sim-title" value={simTitle} onChange={(e) => setSimTitle(e.target.value)} placeholder="PO-2026-042 · Office laptops" required /></div>
+          <div className="grid gap-2"><Label>Document type</Label><Select value={simDoc} onValueChange={setSimDoc}><SelectTrigger className="w-full"><SelectValue /></SelectTrigger><SelectContent>{docOptions.map((o) => <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>)}</SelectContent></Select></div>
+          <div className="grid gap-2"><Label htmlFor="sim-amount">Amount (optional)</Label><Input id="sim-amount" type="number" min={0} step="0.01" value={simAmount} onChange={(e) => setSimAmount(e.target.value)} placeholder="4800" /></div>
+          <div className="grid gap-2"><Label>Requester</Label><Select value={simRequester || undefined} onValueChange={setSimRequester}><SelectTrigger className="w-full"><SelectValue placeholder="Select requester" /></SelectTrigger><SelectContent>{people.map((p) => <SelectItem key={p} value={p}>{p}</SelectItem>)}</SelectContent></Select></div>
+          {(() => { const wf = activeWorkflowFor(store, simDoc as ApprovalRequest["documentType"], simAmount.trim() === "" ? undefined : Number(simAmount)); return wf ? <p className="rounded-lg border p-3 text-sm">Will route via <strong>{wf.name}</strong>: {wf.steps.map((s) => approverLabel(s)).join(" → ")}</p> : <p className="text-muted-foreground rounded-lg border p-3 text-sm">No active workflow matches this type/amount — the request will be created as “No workflow”.</p> })()}
+        </form>
+      </CreateSheet>
+
+      {/* detail / reject — approve & reject only here (and via batch bar), not in the row Actions column */}
+      <CreateSheet
+        open={detailId !== null}
+        onOpenChange={(o) => { if (!o) { setDetailId(null); setShowReject(false) } }}
+        title={detail?.title ?? tx("Request", "Permintaan")}
+        description={detail ? `${docTypeLabelTx(detail.documentType, tx)} · ${detail.requester}${detail.amount != null ? ` · ${formatMoney(detail.amount)}` : ""}` : undefined}
+        footer={detail?.status === "pending" ? (
+          <div className="flex w-full gap-2">
+            <Button className="flex-1" onClick={() => doApprove(detail)}>
+              <CheckIcon /> {tx("Approve", "Setujui")}{currentStep(detail) ? ` (${currentStep(detail)?.name})` : ""}
+            </Button>
+            <Button variant="destructive" className="flex-1" onClick={() => setShowReject(true)}>
+              <XIcon /> {tx("Reject", "Tolak")}
+            </Button>
+          </div>
+        ) : undefined}
+      >
+        {detail ? <div className="space-y-4">
+          <div className="flex flex-wrap gap-2">
+            {statusBadge(detail.status, tx)}
+            <Badge variant="outline">{docTypeLabelTx(detail.documentType, tx)}</Badge>
+            {detail.workflowName ? <Badge variant="secondary">{detail.workflowName}</Badge> : null}
+          </div>
+          <div className="space-y-2">
+            <Label>{tx("Chain progress", "Progres rantai")}</Label>
+            {detail.steps.length === 0 ? (
+              <p className="text-muted-foreground text-sm">{tx("Not routed — no workflow matched at creation.", "Belum diarahkan — tidak ada alur yang cocok saat dibuat.")}</p>
+            ) : detail.steps.map((s, i) => {
+              const done = detail.status === "approved" || i < detail.currentStepIndex || (detail.history.some((h) => h.stepIndex === i && (h.action === "approved" || h.action === "step-approved")))
+              const rejectedHere = detail.status === "rejected" && i === detail.currentStepIndex
+              const current = detail.status === "pending" && i === detail.currentStepIndex
+              return (
+                <div key={s.id} className={`flex items-center justify-between rounded-lg border p-3 ${current ? "border-primary/50" : ""}`}>
+                  <div>
+                    <p className="text-sm font-medium">{i + 1}. {s.name}</p>
+                    <p className="text-muted-foreground text-xs">{approverLabel(s)}</p>
+                  </div>
+                  {rejectedHere
+                    ? <Badge variant="destructive">{tx("Rejected", "Ditolak")}</Badge>
+                    : done
+                      ? <Badge variant="secondary">{tx("Approved", "Disetujui")}</Badge>
+                      : current
+                        ? <Badge variant="outline">{tx("Awaiting", "Menunggu")}</Badge>
+                        : <Badge variant="outline">{tx("Queued", "Antrian")}</Badge>}
+                </div>
+              )
+            })}
+          </div>
+          {showReject ? (
+            <div className="space-y-2 rounded-lg border border-destructive/30 p-3">
+              <Label htmlFor="reject-reason">{tx("Rejection reason (required)", "Alasan penolakan (wajib)")}</Label>
+              <Textarea id="reject-reason" value={rejectReason} onChange={(e) => setRejectReason(e.target.value)} rows={3} placeholder={tx("No receipt provided", "Tidak ada bukti/kwitansi")} />
+              <Button variant="destructive" className="w-full" onClick={doReject}>{tx("Confirm rejection", "Konfirmasi penolakan")}</Button>
+            </div>
+          ) : null}
+          <Separator />
+          <div className="space-y-3">
+            <Label>{tx("History", "Riwayat")}</Label>
+            {detail.history.map((h) => (
+              <div key={h.id} className="flex gap-3 text-sm">
+                <div className="bg-muted mt-0.5 flex size-6 shrink-0 items-center justify-center rounded-full">
+                  {h.action === "rejected" ? <XIcon className="size-3" /> : h.action === "created" ? <SparklesIcon className="size-3" /> : <CheckIcon className="size-3" />}
+                </div>
+                <div>
+                  <p>
+                    <strong>{h.actor}</strong>{" "}
+                    {h.action === "created"
+                      ? tx("created the request", "membuat permintaan")
+                      : h.action === "rejected"
+                        ? tx(`rejected${h.stepName ? ` at “${h.stepName}”` : ""}`, `menolak${h.stepName ? ` di “${h.stepName}”` : ""}`)
+                        : tx(`approved${h.stepName ? ` “${h.stepName}”` : ""}`, `menyetujui${h.stepName ? ` “${h.stepName}”` : ""}`)}
+                  </p>
+                  {h.note ? <p className="text-muted-foreground text-xs">“{h.note}”</p> : null}
+                  <p className="text-muted-foreground text-xs">{new Date(h.at).toLocaleString()}</p>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div> : null}
+      </CreateSheet>
+
+      <CreateSheet
+        open={batchRejectOpen}
+        onOpenChange={(o) => { if (!o) { setBatchRejectOpen(false); setBatchRejectReason("") } }}
+        title={tx("Reject selected", "Tolak terpilih")}
+        description={tx(
+          `Reject ${selectedPending.length} pending request${selectedPending.length === 1 ? "" : "s"} with one shared reason.`,
+          `Tolak ${selectedPending.length} permintaan menunggu dengan satu alasan bersama.`,
+        )}
+        footer={
+          <Button
+            variant="destructive"
+            className="w-full"
+            disabled={!batchRejectReason.trim() || selectedPending.length === 0}
+            onClick={() => doBulkReject(selectedPending, batchRejectReason)}
+          >
+            <XIcon /> {tx("Confirm rejection", "Konfirmasi penolakan")}
+          </Button>
+        }
+      >
+        <div className="space-y-2">
+          <Label htmlFor="batch-reject-reason">{tx("Rejection reason (required)", "Alasan penolakan (wajib)")}</Label>
+          <Textarea
+            id="batch-reject-reason"
+            value={batchRejectReason}
+            onChange={(e) => setBatchRejectReason(e.target.value)}
+            rows={3}
+            placeholder={tx("No receipt provided", "Tidak ada bukti/kwitansi")}
+          />
+        </div>
+      </CreateSheet>
+    </div>
+  )
+}

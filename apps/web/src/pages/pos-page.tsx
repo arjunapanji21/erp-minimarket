@@ -1,0 +1,3247 @@
+"use client"
+
+import * as React from "react"
+import { AnimatePresence, motion } from "framer-motion"
+import {
+  KeyboardIcon,
+  LockIcon,
+  MinusIcon,
+  PauseIcon,
+  PlayIcon,
+  PlusIcon,
+  ScanBarcodeIcon,
+  SearchIcon,
+  ShoppingCartIcon,
+  Trash2Icon,
+} from "lucide-react"
+import { toast } from "sonner"
+import { BarcodeScannerDialog } from "@/components/barcode-scanner-dialog"
+import { ShellMainContent } from "@/components/shell-main-content"
+import {
+  Avatar,
+  AvatarFallback,
+  AvatarImage,
+} from "@starter/ui/avatar"
+import { Badge } from "@starter/ui/badge"
+import { Button } from "@starter/ui/button"
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardFooter,
+  CardHeader,
+  CardTitle,
+} from "@starter/ui/card"
+import { usePrefersReducedMotion } from "@/hooks/use-prefers-reduced-motion"
+import { useSessionUser } from "@/hooks/use-session-user"
+import { motionTransition } from "@/lib/page-motion"
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@starter/ui/dialog"
+import { Input } from "@starter/ui/input"
+import { Label } from "@starter/ui/label"
+import { Switch } from "@starter/ui/switch"
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@starter/ui/select"
+import {
+  Sheet,
+  SheetContent,
+  SheetDescription,
+  SheetFooter,
+  SheetHeader,
+  SheetTitle,
+  SheetTrigger,
+} from "@starter/ui/sheet"
+import {
+  CURRENCY_SETTINGS_EVENT,
+  CURRENCY_SETTINGS_KEY,
+  formatMoney as formatCurrency,
+  getCurrencyOption,
+  loadCurrencySettings,
+  roundMoney as roundCurrency,
+  tenderDenomsFor,
+  type CurrencySettings,
+} from "@/lib/currency-settings"
+import {
+  TAX_SETTINGS_EVENT,
+  TAX_SETTINGS_KEY,
+  computeTax,
+  formatTaxLineLabel,
+  loadTaxSettings,
+  type TaxSettings,
+} from "@/lib/tax-settings"
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from "@starter/ui/tooltip"
+import {
+  adjustInventoryQuantity,
+  findInventoryItemBySku,
+  INVENTORY_CATEGORIES,
+  type InventoryCategory,
+  type InventoryUnitConversion,
+  INVENTORY_STORAGE_KEY,
+  INVENTORY_UPDATED_EVENT,
+  loadInventory,
+  maxQtyInUnit,
+  persistInventory,
+  priceForUnit,
+  sellableUnits,
+  toBaseQuantity,
+  type InventoryItem,
+} from "@/lib/inventory-store"
+import { unitLabel } from "@/lib/unit-master-store"
+import { cn } from "@/lib/utils"
+import { useTx } from "@/lib/i18n"
+import {
+  bestAutomaticPromo,
+  countMemberPromoUsageToday,
+  evaluatePromo,
+  findAvailableOffers,
+  findPromoByCode,
+  loadPromos,
+  persistPromos,
+  adjustPromoUsage,
+  scopedPromoLines,
+  PROMO_UPDATED_EVENT,
+  PROMO_STORAGE_KEY,
+  type Promo,
+  type PromoEvaluation,
+} from "@/lib/promo-store"
+import {
+  bestVoucherProgram,
+  issueVoucher,
+  loadVoucherPrograms,
+} from "@/lib/voucher-store"
+import {
+  applySaleToMember,
+  createMember,
+  loadMembers,
+  memberTier,
+  persistMembers,
+  pointsEarnedFor,
+  pointsRedeemValue as calcPointsRedeemValue,
+  reverseSaleFromMember,
+  searchMembers,
+  tierLabel,
+  MEMBER_UPDATED_EVENT,
+  MEMBER_STORAGE_KEY,
+  type Member,
+} from "@/lib/member-store"
+import { getCurrentActor, recordAudit } from "@/lib/audit-store"
+import { loadCompanyInfo } from "@/lib/company-info"
+import { printJob } from "@/lib/print-service"
+import { bindPosShortcuts, POS_SHORTCUTS } from "@/lib/pos-shortcuts"
+import {
+  flushPosOutbox,
+  posMasterEnabled,
+  pushSaleStatusToMaster,
+  pushSaleToMaster,
+  pushShiftCloseToMaster,
+  pushShiftOpenToMaster,
+  verifyApprovalOnMaster,
+} from "@/lib/pos-master-sync"
+import {
+  allocateSaleNo,
+  appendCashMovement,
+  appendPosSale,
+  cashMovementTotals,
+  getRegisterCode,
+  loadCashMovements,
+  loadPosSales,
+  type PosCashMovement,
+  type PosSaleRecord,
+} from "@/lib/pos-sales-store"
+import {
+  appendShiftHistory,
+  evaluatePosAction,
+  expectedShiftCash,
+  isOwnerRole,
+  isPrivilegedRole,
+  loadActiveShift,
+  loadHeldBills,
+  loadPosOperators,
+  loadPosPolicy,
+  saveActiveShift,
+  saveHeldBills,
+  verifyPosPin,
+  POS_SECURITY_EVENT,
+  type ActionRequirement,
+  type PosActionKind,
+  type PosHeldBill,
+  type PosSecurityPolicy,
+  type PosShiftRecord,
+} from "@/lib/pos-security-store"
+
+const CART_KEY = "starter.pos-cart"
+
+type ProductCategory = "all" | InventoryCategory
+
+type Product = {
+  id: string
+  name: string
+  category: Exclude<ProductCategory, "all">
+  /** Harga per satuan dasar. */
+  price: number
+  sku: string
+  /** Stok on-hand dalam satuan dasar. */
+  stock: number
+  /** Satuan dasar. */
+  unit: string
+  conversions: InventoryUnitConversion[]
+  /**
+   * Optional product photo; falls back to letter avatar when empty.
+   * At runtime this is overlaid from Item Masters (`imageUrl` / primary
+   * picture in `starter.inventory`) — see `catalog` in PosPage — so Item
+   * Masters is the single source of truth for product pictures.
+   */
+  image?: string
+}
+
+type CartLine = {
+  productId: string
+  /** Satuan jual baris ini (default = satuan dasar produk). */
+  unit: string
+  quantity: number
+  /** Override harga satuan (hasil persetujuan diskon manual); kosong = harga katalog. */
+  unitPrice?: number
+}
+
+function cartLineKey(productId: string, unit: string): string {
+  return `${productId}::${unit}`
+}
+
+function normalizeCartLines(raw: unknown): CartLine[] {
+  if (!Array.isArray(raw)) return []
+  const out: CartLine[] = []
+  for (const row of raw) {
+    if (!row || typeof row !== "object") continue
+    const productId = String((row as CartLine).productId ?? "")
+    if (!productId) continue
+    const quantity = Math.max(0, Number((row as CartLine).quantity) || 0)
+    if (quantity <= 0) continue
+    const unit = String((row as CartLine).unit || "").trim() || "pcs"
+    const unitPriceRaw = Number((row as CartLine).unitPrice)
+    out.push({
+      productId,
+      unit,
+      quantity,
+      ...(Number.isFinite(unitPriceRaw) && unitPriceRaw > 0
+        ? { unitPrice: unitPriceRaw }
+        : {}),
+    })
+  }
+  return out
+}
+
+const CATEGORIES: { value: ProductCategory; label: string }[] = [
+  { value: "all", label: "All" },
+  ...INVENTORY_CATEGORIES.map((c) => ({ value: c.value as ProductCategory, label: c.label })),
+]
+
+
+const PAYMENT_METHODS = [
+  { value: "card", label: "Card" },
+  { value: "cash", label: "Cash" },
+  { value: "qr", label: "QR / Wallet" },
+] as const
+
+type PaymentMethod = (typeof PAYMENT_METHODS)[number]["value"]
+
+function formatMoney(value: number, settings: CurrencySettings) {
+  return formatCurrency(value, settings)
+}
+
+function roundMoney(value: number, settings: CurrencySettings) {
+  return roundCurrency(value, settings)
+}
+
+/** Format a numeric amount for the tendered input (locale-aware grouping). */
+function formatAmountInput(value: number, settings: CurrencySettings) {
+  if (!Number.isFinite(value)) return ""
+  const option = getCurrencyOption(settings.code)
+  const rounded = roundMoney(value, settings)
+  return new Intl.NumberFormat(settings.locale || option.defaultLocale, {
+    maximumFractionDigits: option.fractionDigits,
+    minimumFractionDigits:
+      option.fractionDigits === 0
+        ? 0
+        : Number.isInteger(rounded)
+          ? 0
+          : option.fractionDigits,
+  }).format(rounded)
+}
+
+/** Keep grouping separators while typing; respect currency fraction digits. */
+function sanitizeAmountInput(raw: string, settings: CurrencySettings) {
+  const option = getCurrencyOption(settings.code)
+  const cleaned = raw.replace(/[^\d.]/g, "")
+  if (!cleaned) return ""
+
+  if (option.fractionDigits === 0) {
+    const digits = cleaned.replace(/\./g, "")
+    return digits.replace(/\B(?=(\d{3})+(?!\d))/g, ",")
+  }
+
+  const firstDot = cleaned.indexOf(".")
+  const intRaw =
+    firstDot === -1 ? cleaned : cleaned.slice(0, firstDot)
+  const decRaw =
+    firstDot === -1 ? undefined : cleaned.slice(firstDot + 1).replace(/\./g, "")
+
+  const intFormatted = intRaw.replace(/\B(?=(\d{3})+(?!\d))/g, ",")
+  if (decRaw === undefined) return intFormatted
+  return `${intFormatted}.${decRaw.slice(0, option.fractionDigits)}`
+}
+
+function parseAmountInput(display: string) {
+  if (!display.trim()) return Number.NaN
+  return Number.parseFloat(display.replace(/,/g, ""))
+}
+
+/** Exact total plus nearest useful tender denominations at or above amount due. */
+function nearestTenderAmounts(total: number, settings: CurrencySettings) {
+  const amount = roundMoney(total, settings)
+  const amounts = new Set<number>()
+  amounts.add(amount)
+
+  const option = getCurrencyOption(settings.code)
+  if (option.fractionDigits > 0) {
+    amounts.add(Math.ceil(amount))
+  }
+
+  for (const denom of tenderDenomsFor(settings)) {
+    const next = Math.ceil(amount / denom) * denom
+    if (next >= amount) amounts.add(roundMoney(next, settings))
+  }
+
+  const epsilon = option.fractionDigits === 0 ? 0.5 : 0.001
+  return [...amounts]
+    .filter((value) => value >= amount - epsilon)
+    .sort((a, b) => a - b)
+    .slice(0, 6)
+}
+
+function loadCart(): CartLine[] {
+  try {
+    const raw = localStorage.getItem(CART_KEY)
+    if (!raw) return []
+    return normalizeCartLines(JSON.parse(raw))
+  } catch {
+    return []
+  }
+}
+
+function saveCart(lines: CartLine[]) {
+  localStorage.setItem(CART_KEY, JSON.stringify(lines))
+}
+
+type ApprovalSource = "master" | "offline-local" | "local" | "self" | "allow"
+
+type PendingPosAction = {
+  kind: PosActionKind
+  title: string
+  targetId: string
+  amount: number
+  requirement: ActionRequirement
+  execute: (ctx: { reason: string; approverUsername: string | null; approvalSource: ApprovalSource }) => void
+}
+
+const REASON_OPTIONS = [
+  "Salah scan",
+  "Pelanggan berubah pikiran",
+  "Item rusak",
+  "Salah kuantitas",
+  "Lainnya",
+] as const
+
+function formatShiftOpenedAt(iso: string) {
+  const date = new Date(iso)
+  if (Number.isNaN(date.getTime())) return "—"
+  return new Intl.DateTimeFormat(undefined, {
+    dateStyle: "medium",
+    timeStyle: "short",
+  }).format(date)
+}
+
+function productInitials(name: string) {
+  return (
+    name
+      .split(/\s+/)
+      .filter(Boolean)
+      .map((part) => part[0])
+      .join("")
+      .slice(0, 2)
+      .toUpperCase() || "?"
+  )
+}
+
+function ProductAvatar({
+  product,
+  className,
+  fallbackClassName,
+}: {
+  product: Pick<Product, "name" | "image">
+  className?: string
+  fallbackClassName?: string
+}) {
+  return (
+    <Avatar className={cn("size-10 rounded-lg after:rounded-lg", className)}>
+      {product.image ? (
+        <AvatarImage
+          src={product.image}
+          alt={product.name}
+          className="rounded-lg"
+        />
+      ) : null}
+      <AvatarFallback
+        className={cn(
+          "rounded-lg bg-primary/15 text-xs font-medium text-primary",
+          fallbackClassName,
+        )}
+      >
+        {productInitials(product.name)}
+      </AvatarFallback>
+    </Avatar>
+  )
+}
+
+function ProductMedia({ product }: { product: Pick<Product, "name" | "image"> }) {
+  if (product.image) {
+    return (
+      <img
+        src={product.image}
+        alt={product.name}
+        className="aspect-square w-full object-cover"
+      />
+    )
+  }
+
+  return (
+    <div
+      className="flex aspect-square w-full items-center justify-center bg-primary/15 text-2xl font-medium tracking-tight text-primary"
+      aria-hidden
+    >
+      {productInitials(product.name)}
+    </div>
+  )
+}
+
+/** Defensive read of a future/legacy `barcode` field (no such field exists yet). */
+function optionalBarcode(value: unknown): string | undefined {
+  if (!value || typeof value !== "object") return undefined
+  const barcode = (value as { barcode?: unknown }).barcode
+  return typeof barcode === "string" && barcode.trim()
+    ? barcode.trim()
+    : undefined
+}
+
+function scanNameTokens(value: string): string[] {
+  return value
+    .toLowerCase()
+    .replace(/\([^)]*\)/g, " ")
+    .replace(/[^a-z0-9]+/g, " ")
+    .split(/\s+/)
+    .filter((token) => token.length > 2)
+}
+
+/** Map an Item Master onto a POS product: SKU → name → shared name tokens. */
+function mapInventoryItemToProduct(
+  item: InventoryItem,
+  catalog: Product[],
+): Product | undefined {
+  const bySku = catalog.find(
+    (product) =>
+      product.sku.toUpperCase() === item.sku.trim().toUpperCase(),
+  )
+  if (bySku) return bySku
+
+  const needle = item.name.trim().toLowerCase()
+  const byName = catalog.find((product) => {
+    const name = product.name.toLowerCase()
+    return name === needle || name.includes(needle) || needle.includes(name)
+  })
+  if (byName) return byName
+
+  const needleTokens = new Set(scanNameTokens(item.name))
+  let best: { product: Product; score: number } | undefined
+  for (const product of catalog) {
+    const score = scanNameTokens(product.name).filter((token) =>
+      needleTokens.has(token),
+    ).length
+    if (score > 0 && (!best || score > best.score)) {
+      best = { product, score }
+    }
+  }
+  return best?.product
+}
+
+/**
+ * Resolve a scanned / typed code to a POS product.
+ * Order: exact POS SKU → inventory (Item Master) SKU linked to a POS
+ * product → `barcode` field if one ever exists → normalized product /
+ * inventory name (for manual entry).
+ */
+function findProductByScannedCode(
+  rawCode: string,
+  catalog: Product[],
+  inventoryItems: InventoryItem[],
+): Product | undefined {
+  const code = rawCode.trim()
+  if (!code) return undefined
+  const upper = code.toUpperCase()
+
+  const bySku = catalog.find((product) => product.sku.toUpperCase() === upper)
+  if (bySku) return bySku
+
+  const inventoryBySku = findInventoryItemBySku(inventoryItems, code)
+  if (inventoryBySku) {
+    const linked = mapInventoryItemToProduct(inventoryBySku, catalog)
+    if (linked) return linked
+  }
+
+  const byBarcode = catalog.find(
+    (product) => optionalBarcode(product)?.toUpperCase() === upper,
+  )
+  if (byBarcode) return byBarcode
+  const inventoryByBarcode = inventoryItems.find(
+    (item) => optionalBarcode(item)?.toUpperCase() === upper,
+  )
+  if (inventoryByBarcode) {
+    const linked = mapInventoryItemToProduct(inventoryByBarcode, catalog)
+    if (linked) return linked
+  }
+
+  const needle = code.toLowerCase()
+  const byName = catalog.find((product) => {
+    const name = product.name.toLowerCase()
+    return name === needle || name.includes(needle) || needle.includes(name)
+  })
+  if (byName) return byName
+  const inventoryByName = inventoryItems.find((item) => {
+    const name = item.name.toLowerCase()
+    return name === needle || name.includes(needle) || needle.includes(name)
+  })
+  if (inventoryByName) {
+    return mapInventoryItemToProduct(inventoryByName, catalog)
+  }
+  return undefined
+}
+
+/** Short confirmation beep via WebAudio; silently no-ops when unavailable. */
+function playScanBeep() {
+  try {
+    const AudioCtor =
+      window.AudioContext ??
+      (window as unknown as { webkitAudioContext?: typeof AudioContext })
+        .webkitAudioContext
+    if (!AudioCtor) return
+    const ctx = new AudioCtor()
+    const oscillator = ctx.createOscillator()
+    const gain = ctx.createGain()
+    oscillator.type = "sine"
+    oscillator.frequency.value = 880
+    gain.gain.value = 0.08
+    oscillator.connect(gain)
+    gain.connect(ctx.destination)
+    oscillator.start()
+    oscillator.stop(ctx.currentTime + 0.09)
+    oscillator.onended = () => void ctx.close().catch(() => undefined)
+  } catch {
+    // Audio is best-effort feedback only.
+  }
+}
+
+export function PosPage() {
+  const tx = useTx()
+  const sessionUser = useSessionUser()
+  const actor = React.useMemo(() => getCurrentActor(), [])
+  const operators = React.useMemo(() => loadPosOperators(), [])
+  const [policy, setPolicy] = React.useState<PosSecurityPolicy>(() => loadPosPolicy())
+  const [query, setQuery] = React.useState("")
+  const [category, setCategory] = React.useState<ProductCategory>("all")
+  const [cart, setCart] = React.useState<CartLine[]>(() => loadCart())
+  const [shift, setShift] = React.useState<PosShiftRecord | null>(() => loadActiveShift())
+  const [locked, setLocked] = React.useState(false)
+  const [lockPin, setLockPin] = React.useState("")
+  const [openCashier, setOpenCashier] = React.useState(() => {
+    const self = loadPosOperators().find((o) => o.username === getCurrentActor().username)
+    return self?.username ?? loadPosOperators()[0]?.username ?? ""
+  })
+  const [openingCashInput, setOpeningCashInput] = React.useState(() =>
+    String(loadPosPolicy().defaultOpeningCash || ""),
+  )
+  const [openPin, setOpenPin] = React.useState("")
+  const [heldBills, setHeldBills] = React.useState<PosHeldBill[]>(() => loadHeldBills())
+  const [heldOpen, setHeldOpen] = React.useState(false)
+  const [pendingAction, setPendingAction] = React.useState<PendingPosAction | null>(null)
+  const [actionReason, setActionReason] = React.useState<string>(REASON_OPTIONS[0])
+  const [approverUsername, setApproverUsername] = React.useState("")
+  const [approverPin, setApproverPin] = React.useState("")
+  const [pinAttempts, setPinAttempts] = React.useState(0)
+  const [closeOpen, setCloseOpen] = React.useState(false)
+  const [countedCashInput, setCountedCashInput] = React.useState("")
+  const [closeApprover, setCloseApprover] = React.useState("")
+  const [closePin, setClosePin] = React.useState("")
+  const [closeReason, setCloseReason] = React.useState<string>(REASON_OPTIONS[0])
+  const [sales, setSales] = React.useState<PosSaleRecord[]>(() => loadPosSales())
+  const [movements, setMovements] = React.useState<PosCashMovement[]>(() => loadCashMovements())
+  const [historyOpen, setHistoryOpen] = React.useState(false)
+  const [printReceipt, setPrintReceipt] = React.useState(true)
+  const [printShiftReport, setPrintShiftReport] = React.useState(true)
+  const [cashMoveKind, setCashMoveKind] = React.useState<"cash-in" | "cash-out" | null>(null)
+  const [cashMoveAmount, setCashMoveAmount] = React.useState("")
+  const [cashMoveReason, setCashMoveReason] = React.useState("")
+  const [promos, setPromos] = React.useState<Promo[]>(() => loadPromos())
+  const [members, setMembers] = React.useState<Member[]>(() => loadMembers())
+  const [selectedMemberId, setSelectedMemberId] = React.useState<string | null>(null)
+  const [memberQuery, setMemberQuery] = React.useState("")
+  const [promoCodeInput, setPromoCodeInput] = React.useState("")
+  const [appliedPromoId, setAppliedPromoId] = React.useState<string | null>(null)
+  const [promoMessage, setPromoMessage] = React.useState<{ ok: boolean; text: string } | null>(null)
+  const [redeemPointsInput, setRedeemPointsInput] = React.useState("")
+  const [quickMemberOpen, setQuickMemberOpen] = React.useState(false)
+  const [quickMemberName, setQuickMemberName] = React.useState("")
+  const [quickMemberPhone, setQuickMemberPhone] = React.useState("")
+  const [discountInput, setDiscountInput] = React.useState("")
+  const [approvedDiscountPercent, setApprovedDiscountPercent] = React.useState(0)
+  const [overrideLine, setOverrideLine] = React.useState<{
+    productId: string
+    unit: string
+    name: string
+    value: string
+  } | null>(null)
+  /** Produk dengan multi-satuan: dialog pilih satuan sebelum masuk cart. */
+  const [unitPickProduct, setUnitPickProduct] = React.useState<Product | null>(null)
+  const [taxSettings, setTaxSettings] = React.useState<TaxSettings>(() =>
+    loadTaxSettings(),
+  )
+  const [currencySettings, setCurrencySettings] =
+    React.useState<CurrencySettings>(() => loadCurrencySettings())
+  const [cartOpen, setCartOpen] = React.useState(false)
+  const [scannerOpen, setScannerOpen] = React.useState(false)
+  const [shortcutsHelpOpen, setShortcutsHelpOpen] = React.useState(false)
+  const [checkoutOpen, setCheckoutOpen] = React.useState(false)
+  const [paymentMethod, setPaymentMethod] =
+    React.useState<PaymentMethod>("card")
+  const [tendered, setTendered] = React.useState("")
+  const [paymentReference, setPaymentReference] = React.useState("")
+  const [cartButtonInView, setCartButtonInView] = React.useState(true)
+  const [cartButtonEl, setCartButtonEl] =
+    React.useState<HTMLButtonElement | null>(null)
+  // Item Masters is the source of truth for product pictures.
+  const [inventoryItems, setInventoryItems] = React.useState<InventoryItem[]>(
+    () => {
+      try {
+        return loadInventory()
+      } catch {
+        return []
+      }
+    },
+  )
+  const searchInputRef = React.useRef<HTMLInputElement>(null)
+  const reducedMotion = usePrefersReducedMotion()
+
+  React.useEffect(() => {
+    saveCart(cart)
+  }, [cart])
+
+  React.useEffect(() => {
+    saveActiveShift(shift)
+  }, [shift])
+
+  React.useEffect(() => {
+    const refresh = () => setPolicy(loadPosPolicy())
+    window.addEventListener(POS_SECURITY_EVENT, refresh)
+    return () => window.removeEventListener(POS_SECURITY_EVENT, refresh)
+  }, [])
+
+  React.useEffect(() => {
+    void flushPosOutbox()
+  }, [])
+
+  React.useEffect(() => {
+    if (locked) return
+    return bindPosShortcuts({
+      showHelp: () => setShortcutsHelpOpen(true),
+      focusSearch: () => {
+        searchInputRef.current?.focus()
+        searchInputRef.current?.select()
+      },
+      openScanner: () => setScannerOpen(true),
+      holdBill: () => holdCurrentCart(),
+      openHeldBills: () => setHeldOpen(true),
+      reprintLast: () => {
+        const last = sales.find((s) => s.status === "completed")
+        if (!last) {
+          toast.message(tx("No completed sale to reprint", "Belum ada penjualan selesai untuk dicetak ulang"))
+          return
+        }
+        void printSaleReceipt(last, "COPY")
+      },
+      openCheckout: () => {
+        if (cart.length === 0) {
+          toast.message(tx("Cart is empty", "Keranjang kosong"))
+          return
+        }
+        openCheckout()
+      },
+      openShift: () => {
+        if (shift) {
+          toast.message(tx("Shift already open", "Shift sudah terbuka"))
+          return
+        }
+        document.getElementById("pos-open-cashier")?.focus()
+      },
+      closeShift: () => {
+        if (!shift) {
+          toast.message(tx("No active shift", "Tidak ada shift aktif"))
+          return
+        }
+        setCloseOpen(true)
+      },
+      closeOverlays: () => {
+        setShortcutsHelpOpen(false)
+        setCheckoutOpen(false)
+        setScannerOpen(false)
+        setHeldOpen(false)
+        setHistoryOpen(false)
+        setCartOpen(false)
+        setQuickMemberOpen(false)
+        setUnitPickProduct(null)
+      },
+      focusDiscount: () => {
+        document.getElementById("pos-discount")?.focus()
+      },
+    })
+    // Intentional: bind stable window listener; handlers close over latest state.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [locked, shift, cart.length, sales, tx])
+
+  React.useEffect(() => {
+    const refresh = () => {
+      setPromos(loadPromos())
+      setMembers(loadMembers())
+    }
+    const onStorage = (event: StorageEvent) => {
+      if (
+        event.key === PROMO_STORAGE_KEY ||
+        event.key === MEMBER_STORAGE_KEY ||
+        event.key === null
+      ) {
+        refresh()
+      }
+    }
+    window.addEventListener(PROMO_UPDATED_EVENT, refresh)
+    window.addEventListener(MEMBER_UPDATED_EVENT, refresh)
+    window.addEventListener("storage", onStorage)
+    return () => {
+      window.removeEventListener(PROMO_UPDATED_EVENT, refresh)
+      window.removeEventListener(MEMBER_UPDATED_EVENT, refresh)
+      window.removeEventListener("storage", onStorage)
+    }
+  }, [])
+
+  React.useEffect(() => {
+    const refreshInventory = () => {
+      try {
+        setInventoryItems(loadInventory())
+      } catch {
+        // Keep last known pictures if storage is temporarily unavailable.
+      }
+    }
+    const onStorageInventory = (event: StorageEvent) => {
+      if (event.key === INVENTORY_STORAGE_KEY || event.key === null) {
+        refreshInventory()
+      }
+    }
+    window.addEventListener(INVENTORY_UPDATED_EVENT, refreshInventory)
+    window.addEventListener("storage", onStorageInventory)
+    return () => {
+      window.removeEventListener(INVENTORY_UPDATED_EVENT, refreshInventory)
+      window.removeEventListener("storage", onStorageInventory)
+    }
+  }, [])
+
+  // Katalog POS = Item Master: harga jual (sellPrice) dan stok (quantity)
+  // berasal dari Inventory sebagai satu-satunya sumber kebenaran. Item
+  // terarsip atau tanpa harga jual tidak dijual di POS.
+  // Item dengan harga dasar 0 tetap masuk jika ada konversi berharga jual.
+  const catalog = React.useMemo<Product[]>(
+    () =>
+      inventoryItems
+        .filter((item) => {
+          if (item.status === "archived") return false
+          if (item.sellPrice > 0) return true
+          return item.conversions.some((c) => (c.sellPrice ?? 0) > 0)
+        })
+        .map((item) => ({
+          id: item.id,
+          name: item.name,
+          category: item.category,
+          price: item.sellPrice,
+          sku: item.sku,
+          stock: item.quantity,
+          unit: item.unit,
+          conversions: item.conversions,
+          image: item.imageUrl || undefined,
+        })),
+    [inventoryItems],
+  )
+
+  React.useEffect(() => {
+    const refreshTax = () => setTaxSettings(loadTaxSettings())
+    const refreshCurrency = () => setCurrencySettings(loadCurrencySettings())
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === TAX_SETTINGS_KEY || event.key === null) refreshTax()
+      if (event.key === CURRENCY_SETTINGS_KEY || event.key === null)
+        refreshCurrency()
+    }
+    window.addEventListener(TAX_SETTINGS_EVENT, refreshTax)
+    window.addEventListener(CURRENCY_SETTINGS_EVENT, refreshCurrency)
+    window.addEventListener("storage", onStorage)
+    return () => {
+      window.removeEventListener(TAX_SETTINGS_EVENT, refreshTax)
+      window.removeEventListener(CURRENCY_SETTINGS_EVENT, refreshCurrency)
+      window.removeEventListener("storage", onStorage)
+    }
+  }, [])
+
+  React.useEffect(() => {
+    if (!cartButtonEl) return
+
+    const observer = new IntersectionObserver(
+      ([entry]) => {
+        setCartButtonInView(entry.isIntersecting)
+      },
+      { threshold: 0 },
+    )
+    observer.observe(cartButtonEl)
+    return () => observer.disconnect()
+  }, [cartButtonEl])
+
+  const showFloatingCartBanner =
+    !cartButtonInView && !cartOpen && !checkoutOpen
+
+  const products = React.useMemo(() => {
+    const q = query.trim().toLowerCase()
+    return catalog.filter((product) => {
+      const matchesCategory =
+        category === "all" || product.category === category
+      const matchesQuery =
+        !q ||
+        product.name.toLowerCase().includes(q) ||
+        product.sku.toLowerCase().includes(q)
+      return matchesCategory && matchesQuery
+    })
+  }, [catalog, category, query])
+
+  const cartDetails = React.useMemo(() => {
+    return cart
+      .map((line) => {
+        const product = catalog.find((item) => item.id === line.productId)
+        if (!product) return null
+        const unit = line.unit || product.unit
+        const catalogPrice = priceForUnit(product, unit)
+        const unitPrice = line.unitPrice ?? catalogPrice
+        return {
+          ...line,
+          unit,
+          unitPrice,
+          catalogPrice,
+          product,
+          lineTotal: unitPrice * line.quantity,
+          baseQuantity: toBaseQuantity(product, line.quantity, unit),
+        }
+      })
+      .filter(Boolean) as {
+      productId: string
+      unit: string
+      quantity: number
+      unitPrice: number
+      catalogPrice: number
+      product: Product
+      lineTotal: number
+      baseQuantity: number
+    }[]
+  }, [cart, catalog])
+
+  /** Stok dasar yang sudah dipesan baris cart lain untuk produk yang sama. */
+  function reservedBaseForProduct(productId: string, exceptUnit?: string): number {
+    return cartDetails
+      .filter(
+        (line) =>
+          line.productId === productId &&
+          (exceptUnit === undefined || line.unit !== exceptUnit),
+      )
+      .reduce((sum, line) => sum + line.baseQuantity, 0)
+  }
+
+  const itemCount = cartDetails.reduce((sum, line) => sum + line.quantity, 0)
+  const subtotal = cartDetails.reduce((sum, line) => sum + line.lineTotal, 0)
+  // Member & promo: satu promo terbaik per transaksi (kode yang diterapkan
+  // menang atas promo otomatis); promo menggantikan diskon manual.
+  const selectedMember =
+    members.find((member) => member.id === selectedMemberId && member.status === "active") ?? null
+  const promoCartLines = cartDetails.map((line) => ({
+    productId: line.productId,
+    category: line.product.category as string,
+    quantity: line.quantity,
+    unitPrice: line.unitPrice,
+    lineTotal: line.lineTotal,
+  }))
+  const hasMember = selectedMember !== null
+  // Batas pemakaian per member per hari ditegakkan dari ledger penjualan.
+  const promoPool = promos.filter(
+    (promo) =>
+      !(
+        promo.maxUsesPerMemberPerDay > 0 &&
+        selectedMember &&
+        countMemberPromoUsageToday(sales, promo.id, selectedMember.id) >=
+          promo.maxUsesPerMemberPerDay
+      ),
+  )
+  const promoEvalOptions = { hasMember, paymentMethod }
+  const appliedCodePromo: PromoEvaluation | null = appliedPromoId
+    ? (() => {
+        const promo = promoPool.find((entry) => entry.id === appliedPromoId)
+        return promo ? evaluatePromo(promo, promoCartLines, promoEvalOptions) : null
+      })()
+    : null
+  const activePromo: PromoEvaluation | null =
+    appliedCodePromo?.eligible
+      ? appliedCodePromo
+      : bestAutomaticPromo(promoPool, promoCartLines, promoEvalOptions)
+  const promoOffers = findAvailableOffers(promoPool, promoCartLines, promoEvalOptions).filter(
+    (offer) => !offer.promo.code || offer.promo.id === appliedPromoId,
+  )
+  const promoDiscount = activePromo?.eligible ? activePromo.discount : 0
+  const promoLineIds = React.useMemo(
+    () =>
+      new Set(
+        activePromo?.eligible
+          ? scopedPromoLines(activePromo.promo, promoCartLines).map((line) => line.productId)
+          : [],
+      ),
+    // promoCartLines diturunkan dari cartDetails setiap render
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [activePromo, cartDetails],
+  )
+  const manualDiscountAmount =
+    approvedDiscountPercent > 0 ? (subtotal * approvedDiscountPercent) / 100 : 0
+  const discountAmount = promoDiscount > 0 ? promoDiscount : manualDiscountAmount
+  // Penukaran poin member: potongan setelah promo/diskon manual.
+  const redeemPointsRequested = Math.max(0, Math.floor(Number(redeemPointsInput) || 0))
+  const redeemPoints = selectedMember
+    ? Math.min(redeemPointsRequested, selectedMember.points)
+    : 0
+  const redeemValueRaw = calcPointsRedeemValue(redeemPoints)
+  const redeemValue = Math.min(
+    redeemValueRaw,
+    Math.max(0, subtotal - discountAmount),
+  )
+  const totalDiscount = discountAmount + redeemValue
+  const taxableSubtotal = Math.max(0, subtotal - totalDiscount)
+  const tax = computeTax(taxableSubtotal, taxSettings)
+  const total = taxableSubtotal + tax
+  const pointsEarnedPreview = selectedMember
+    ? pointsEarnedFor(total, memberTier(selectedMember))
+    : 0
+  const tenderedValue = parseAmountInput(tendered)
+  const tenderedFilled =
+    tendered.trim() !== "" && Number.isFinite(tenderedValue)
+  const change = tenderedFilled ? tenderedValue - total : 0
+  const requiresReference =
+    paymentMethod === "card" || paymentMethod === "qr"
+  const referenceFilled = paymentReference.trim() !== ""
+  const discountPending =
+    promoDiscount === 0 &&
+    (Number(discountInput) || 0) !== approvedDiscountPercent
+  const canCompleteSale =
+    cartDetails.length > 0 &&
+    !discountPending &&
+    tenderedFilled &&
+    (paymentMethod === "cash"
+      ? tenderedValue >= total
+      : referenceFilled)
+  const quickTenders = nearestTenderAmounts(total, currencySettings)
+  const activeHeldBills = heldBills.filter((b) => b.status === "held")
+  const cashierName = shift?.cashierName ?? (sessionUser.name.trim() || "—")
+
+  function createShiftRecord(cashierUsername: string, cashierNameValue: string, openingCash: number, virtual: boolean): PosShiftRecord {
+    return {
+      id: `SHF-${new Date().toISOString().slice(0, 10).replace(/-/g, "")}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`,
+      cashierUsername,
+      cashierName: cashierNameValue,
+      openedAt: new Date().toISOString(),
+      openingCash,
+      transactionCount: 0,
+      cashSalesTotal: 0,
+      virtual,
+    }
+  }
+
+  function ensureShift(): PosShiftRecord | null {
+    if (shift) return shift
+    if (policy.shiftMode === "manual") {
+      toast.error("Buka shift terlebih dahulu sebelum bertransaksi.")
+      return null
+    }
+    const opened = createShiftRecord(actor.username, actor.name, policy.defaultOpeningCash, policy.shiftMode === "virtual-daily")
+    setShift(opened)
+    pushShiftOpenToMaster({
+      id: opened.id,
+      registerCode: getRegisterCode(),
+      cashierUsername: opened.cashierUsername,
+      cashierName: opened.cashierName,
+      openingCash: opened.openingCash,
+    })
+    recordAudit({
+      action: "create",
+      module: "Point of Sale",
+      entity: `Shift ${opened.id}`,
+      details: `Shift ${opened.virtual ? "virtual harian" : "otomatis"} dibuka untuk ${opened.cashierName} dengan modal ${opened.openingCash}.`,
+      metadata: { shiftId: opened.id, virtual: opened.virtual },
+    })
+    return opened
+  }
+
+  async function openShift() {
+    const operator = operators.find((o) => o.username === openCashier)
+    if (!operator) {
+      toast.error("Pilih kasir dari daftar akun.")
+      return
+    }
+    const openingCash = openingCashInput.trim() === "" ? Number.NaN : Number(openingCashInput)
+    if (policy.requireOpeningCash && !Number.isFinite(openingCash)) {
+      toast.error("Modal awal wajib diisi sesuai kebijakan POS.")
+      return
+    }
+    if (operator.username !== actor.username) {
+      const okPin = await verifyPosPin(operator.username, openPin)
+      if (!okPin) {
+        toast.error("PIN kasir terpilih tidak valid.")
+        return
+      }
+    }
+    const opened = createShiftRecord(operator.username, operator.name, Number.isFinite(openingCash) ? openingCash : policy.defaultOpeningCash, false)
+    setShift(opened)
+    pushShiftOpenToMaster({
+      id: opened.id,
+      registerCode: getRegisterCode(),
+      cashierUsername: opened.cashierUsername,
+      cashierName: opened.cashierName,
+      openingCash: opened.openingCash,
+    })
+    setOpenPin("")
+    recordAudit({
+      action: "create",
+      module: "Point of Sale",
+      entity: `Shift ${opened.id}`,
+      details: `Shift dibuka oleh ${opened.cashierName} dengan modal awal ${opened.openingCash}.`,
+      metadata: { shiftId: opened.id, openingCash: opened.openingCash },
+    })
+    toast.success(`Shift dibuka untuk ${operator.name}`)
+  }
+
+  async function unlockShift() {
+    if (!shift) return
+    const okPin = await verifyPosPin(shift.cashierUsername, lockPin)
+    if (!okPin) {
+      toast.error("PIN kasir pemilik shift tidak valid.")
+      return
+    }
+    setLockPin("")
+    setLocked(false)
+  }
+
+  function guardAction(input: {
+    kind: PosActionKind
+    title: string
+    targetId: string
+    amount: number
+    execute: PendingPosAction["execute"]
+  }) {
+    const { requirement } = evaluatePosAction({
+      action: input.kind,
+      actorRole: actor.role,
+      amount: input.amount,
+      policy,
+    })
+    if (requirement === "deny") {
+      toast.error("Aksi ini dilarang oleh kebijakan keamanan POS.")
+      recordAudit({
+        action: "reject",
+        module: "Point of Sale",
+        entity: input.title,
+        details: `Aksi ditolak kebijakan POS: ${input.title}.`,
+        metadata: { actionKind: input.kind, amount: input.amount },
+      })
+      return
+    }
+    if (requirement === "allow") {
+      input.execute({ reason: "", approverUsername: null, approvalSource: "allow" })
+      return
+    }
+    const approvers = operators.filter((o) =>
+      requirement === "owner" ? isOwnerRole(o.role) : isPrivilegedRole(o.role),
+    )
+    setApproverUsername(approvers[0]?.username ?? "")
+    setApproverPin("")
+    setActionReason(REASON_OPTIONS[0])
+    setPendingAction({ ...input, requirement })
+  }
+
+  async function confirmPendingAction() {
+    if (!pendingAction) return
+    let approver: string | null = null
+    let approvalSource: ApprovalSource = "self"
+    if (pendingAction.requirement === "supervisor" || pendingAction.requirement === "owner") {
+      if (pinAttempts >= 5) {
+        toast.error("Terlalu banyak PIN salah. Tunggu dan coba lagi.")
+        return
+      }
+      const operator = operators.find((o) => o.username === approverUsername)
+      if (!operator) {
+        toast.error("Pilih supervisor/owner yang menyetujui.")
+        return
+      }
+      const roleOk = pendingAction.requirement === "owner" ? isOwnerRole(operator.role) : isPrivilegedRole(operator.role)
+      if (!roleOk) {
+        toast.error("Pengguna terpilih tidak berhak menyetujui aksi ini.")
+        return
+      }
+      approver = operator.username
+      if (posMasterEnabled()) {
+        const master = await verifyApprovalOnMaster({
+          action: pendingAction.kind,
+          targetId: pendingAction.targetId,
+          approverUsername: operator.username,
+          pin: approverPin,
+          requestedByUsername: actor.username,
+          reason: actionReason,
+        })
+        if (master.status === "master") {
+          approvalSource = "master"
+        } else if (master.status === "rejected") {
+          setPinAttempts((n) => n + 1)
+          toast.error("Master menolak approval. Periksa PIN/role penyetuju di master.")
+          return
+        } else {
+          // Master tak terjangkau → verifikasi lokal, ditandai offline di audit.
+          const okPin = await verifyPosPin(operator.username, approverPin)
+          if (!okPin) {
+            setPinAttempts((n) => n + 1)
+            toast.error("PIN penyetuju tidak valid.")
+            return
+          }
+          approvalSource = "offline-local"
+          toast.message("Master tak terjangkau — approval offline tercatat dan akan divalidasi saat sync.")
+        }
+      } else {
+        const okPin = await verifyPosPin(operator.username, approverPin)
+        if (!okPin) {
+          setPinAttempts((n) => n + 1)
+          toast.error("PIN penyetuju tidak valid.")
+          return
+        }
+        approvalSource = "local"
+      }
+    }
+    setPinAttempts(0)
+    pendingAction.execute({ reason: actionReason, approverUsername: approver, approvalSource })
+    setPendingAction(null)
+    setApproverPin("")
+  }
+
+  function applyDiscount() {
+    const percent = Number(discountInput)
+    if (!Number.isFinite(percent) || percent < 0 || percent > 100) {
+      toast.error("Diskon harus antara 0–100%.")
+      return
+    }
+    if (percent === 0) {
+      setApprovedDiscountPercent(0)
+      return
+    }
+    const amount = (subtotal * percent) / 100
+    guardAction({
+      kind: "manualDiscount",
+      targetId: shift?.id ?? "cart-aktif",
+      title: `Diskon manual ${percent}%`,
+      amount,
+      execute: (ctx) => {
+        setApprovedDiscountPercent(percent)
+        recordAudit({
+          action: "update",
+          module: "Point of Sale",
+          entity: "Diskon cart POS",
+          details: `Diskon ${percent}% (${amount}) diterapkan. Alasan: ${ctx.reason || "-"}${ctx.approverUsername ? ` · Disetujui ${ctx.approverUsername}` : ""}.`,
+          metadata: { percent, amount, approver: ctx.approverUsername, approvalSource: ctx.approvalSource },
+        })
+        toast.success(`Diskon ${percent}% diterapkan`)
+      },
+    })
+  }
+
+
+  function applyPromoCode() {
+    const code = promoCodeInput.trim().toUpperCase()
+    if (!code) return
+    const promo = findPromoByCode(promos, code)
+    if (
+      promo &&
+      promo.maxUsesPerMemberPerDay > 0 &&
+      selectedMember &&
+      countMemberPromoUsageToday(sales, promo.id, selectedMember.id) >=
+        promo.maxUsesPerMemberPerDay
+    ) {
+      setAppliedPromoId(null)
+      setPromoMessage({
+        ok: false,
+        text: `Batas pemakaian promo ini untuk member hari ini sudah tercapai (${promo.maxUsesPerMemberPerDay}x).`,
+      })
+      return
+    }
+    if (!promo) {
+      setAppliedPromoId(null)
+      setPromoMessage({ ok: false, text: `Kode ${code} tidak ditemukan.` })
+      return
+    }
+    const result = evaluatePromo(promo, promoCartLines, promoEvalOptions)
+    if (!result.eligible) {
+      setAppliedPromoId(null)
+      setPromoMessage({ ok: false, text: result.reason })
+      return
+    }
+    setAppliedPromoId(promo.id)
+    setAppliedDiscountReset()
+    setPromoMessage({
+      ok: true,
+      text: `Promo ${promo.name} diterapkan: -${formatMoney(result.discount, currencySettings)}.`,
+    })
+    toast.success(`Promo ${promo.code || promo.name} diterapkan`)
+  }
+
+  function setAppliedDiscountReset() {
+    setApprovedDiscountPercent(0)
+    setDiscountInput("")
+  }
+
+  function removeAppliedPromo() {
+    setAppliedPromoId(null)
+    setPromoCodeInput("")
+    setPromoMessage(null)
+  }
+
+  function selectMember(member: Member) {
+    setSelectedMemberId(member.id)
+    setMemberQuery("")
+    setRedeemPointsInput("")
+    toast.success(`Member ${member.name} (${tierLabel(memberTier(member))}) dipilih`)
+  }
+
+  function clearMember() {
+    setSelectedMemberId(null)
+    setMemberQuery("")
+    setRedeemPointsInput("")
+  }
+
+  function resetPromoMember() {
+    clearMember()
+    removeAppliedPromo()
+  }
+
+  function submitQuickMember() {
+    const result = createMember(members, {
+      name: quickMemberName,
+      phone: quickMemberPhone,
+      status: "active",
+    })
+    if ("error" in result) {
+      toast.error(result.error)
+      return
+    }
+    const next = [result, ...members]
+    setMembers(next)
+    persistMembers(next)
+    setSelectedMemberId(result.id)
+    setQuickMemberOpen(false)
+    setQuickMemberName("")
+    setQuickMemberPhone("")
+    recordAudit({
+      action: "create",
+      module: "Sales & CRM",
+      entity: `Member ${result.code}`,
+      details: `Member ${result.name} didaftarkan cepat dari POS.`,
+    })
+    toast.success(`Member ${result.code} terdaftar dan dipilih`)
+  }
+
+  function applyPriceOverride() {
+    if (!overrideLine) return
+    const line = cartDetails.find(
+      (l) =>
+        l.productId === overrideLine.productId && l.unit === overrideLine.unit,
+    )
+    const nextPrice = Number(overrideLine.value)
+    if (!line || !Number.isFinite(nextPrice) || nextPrice < 0) {
+      toast.error("Harga baru tidak valid.")
+      return
+    }
+    const difference = Math.abs(nextPrice - line.catalogPrice) * line.quantity
+    guardAction({
+      kind: "manualDiscount",
+      targetId: cartLineKey(overrideLine.productId, overrideLine.unit),
+      title: `Override harga ${overrideLine.name}`,
+      amount: difference,
+      execute: (ctx) => {
+        setCart((prev) =>
+          prev.map((l) =>
+            l.productId === overrideLine.productId && l.unit === overrideLine.unit
+              ? { ...l, unitPrice: nextPrice }
+              : l,
+          ),
+        )
+        recordAudit({
+          action: "update",
+          module: "Point of Sale",
+          entity: `Override harga ${overrideLine.name}`,
+          details: `Harga ${overrideLine.unit} diubah dari ${line.catalogPrice} menjadi ${nextPrice}. Alasan: ${ctx.reason || "-"}${ctx.approverUsername ? ` · Disetujui ${ctx.approverUsername}` : ""}.`,
+          metadata: {
+            productId: overrideLine.productId,
+            unit: overrideLine.unit,
+            from: line.catalogPrice,
+            to: nextPrice,
+            approver: ctx.approverUsername,
+            approvalSource: ctx.approvalSource,
+          },
+        })
+        setOverrideLine(null)
+        toast.success("Harga diperbarui")
+      },
+    })
+  }
+
+  /** Cocokkan baris penjualan ke Item Master via SKU, lalu nama ternormalisasi. */
+  function matchInventoryItem(items: InventoryItem[], sku: string, name: string): InventoryItem | undefined {
+    return (
+      items.find((item) => item.id === sku) ??
+      findInventoryItemBySku(items, sku) ??
+      items.find((item) => item.name.trim().toLowerCase() === name.trim().toLowerCase())
+    )
+  }
+
+  function adjustStockForLines(
+    lines: {
+      productId?: string
+      sku: string
+      name: string
+      quantity: number
+      unit?: string
+      baseQuantity?: number
+    }[],
+    direction: 1 | -1,
+  ): number {
+    const items = loadInventory()
+    let next = items
+    let matched = 0
+    for (const line of lines) {
+      const item = matchInventoryItem(next, line.productId ?? line.sku, line.name)
+      if (!item) continue
+      matched += 1
+      const unit = line.unit || item.unit
+      const baseDelta =
+        line.baseQuantity != null && line.baseQuantity > 0
+          ? line.baseQuantity
+          : toBaseQuantity(item, line.quantity, unit)
+      next = next.map((candidate) =>
+        candidate.id === item.id
+          ? adjustInventoryQuantity(item, direction * baseDelta)
+          : candidate,
+      )
+    }
+    if (matched > 0) {
+      persistInventory(next)
+      setInventoryItems(next)
+    }
+    return matched
+  }
+
+  function changeSaleStatus(sale: PosSaleRecord, status: "refunded" | "voided") {
+    guardAction({
+      kind: "refundSale",
+      targetId: sale.id,
+      title: `${status === "refunded" ? "Refund" : "Void"} penjualan ${sale.saleNo}`,
+      amount: sale.total,
+      execute: (ctx) => {
+        setSales((prev) => {
+          const updated = prev.map((s) => (s.id === sale.id ? { ...s, status } : s))
+          try {
+            localStorage.setItem("starter.pos.sales", JSON.stringify(updated))
+          } catch {
+            // storage unavailable
+          }
+          return updated
+        })
+        if (sale.paymentMethod === "cash" && shift && sale.shiftId === shift.id) {
+          setShift((prev) =>
+            prev ? { ...prev, cashSalesTotal: Math.max(0, prev.cashSalesTotal - sale.total) } : prev,
+          )
+        }
+        pushSaleStatusToMaster(sale.id, status)
+        if (sale.memberId) {
+          const reversed = reverseSaleFromMember(loadMembers(), sale.memberId, {
+            total: sale.total,
+            pointsEarned: sale.pointsEarned ?? 0,
+            pointsRedeemed: sale.pointsRedeemed ?? 0,
+          })
+          setMembers(reversed)
+          persistMembers(reversed)
+        }
+        if (sale.promoId) {
+          const nextPromos = adjustPromoUsage(loadPromos(), sale.promoId, -1)
+          setPromos(nextPromos)
+          persistPromos(nextPromos)
+        }
+        if (sale.issuedVoucherCode) {
+          const voided = loadPromos().map((promo) =>
+            promo.code === sale.issuedVoucherCode && promo.usedCount === 0
+              ? { ...promo, active: false }
+              : promo,
+          )
+          setPromos(voided)
+          persistPromos(voided)
+        }
+        const restored = adjustStockForLines(sale.lines, 1)
+        recordAudit({
+          action: "status-change",
+          module: "Point of Sale",
+          entity: `Penjualan ${sale.saleNo}`,
+          details: `Penjualan ${status === "refunded" ? "di-refund" : "di-void"} (${sale.total}). Stok dipulihkan untuk ${restored} baris. Alasan: ${ctx.reason || "-"}${ctx.approverUsername ? ` · Disetujui ${ctx.approverUsername}` : ""}.`,
+          metadata: { saleNo: sale.saleNo, status, approver: ctx.approverUsername, approvalSource: ctx.approvalSource },
+        })
+        toast.success(`${sale.saleNo} ${status === "refunded" ? "di-refund" : "di-void"}`)
+      },
+    })
+  }
+
+  function holdCurrentCart() {
+    if (!ensureShift()) return
+    if (cart.length === 0) return
+    const bill: PosHeldBill = {
+      id: `HELD-${Date.now().toString(36).toUpperCase()}`,
+      label: `Nota ${new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`,
+      createdAt: new Date().toISOString(),
+      cashierUsername: shift?.cashierUsername ?? actor.username,
+      cashierName: shift?.cashierName ?? actor.name,
+      lines: cart.map((l) => ({ ...l })),
+      total,
+      status: "held",
+    }
+    const next = [bill, ...heldBills]
+    setHeldBills(next)
+    saveHeldBills(next)
+    setCart([])
+    resetPromoMember()
+    setCartOpen(false)
+    recordAudit({
+      action: "create",
+      module: "Point of Sale",
+      entity: `Nota simpan ${bill.id}`,
+      details: `Nota disimpan (${bill.lines.reduce((s, l) => s + l.quantity, 0)} item, total ${bill.total}).`,
+      metadata: { heldBillId: bill.id, total: bill.total },
+    })
+    toast.success("Nota disimpan")
+  }
+
+  function resumeHeldBill(bill: PosHeldBill) {
+    const doResume = (ctx: { reason: string; approverUsername: string | null; approvalSource: ApprovalSource }) => {
+      if (cart.length > 0) {
+        toast.error("Simpan atau kosongkan cart aktif terlebih dahulu.")
+        return
+      }
+      const next = heldBills.filter((b) => b.id !== bill.id)
+      setHeldBills(next)
+      saveHeldBills(next)
+      setCart(
+        normalizeCartLines(
+          bill.lines.map((l) => ({
+            productId: l.productId,
+            quantity: l.quantity,
+            unit: l.unit,
+          })),
+        ),
+      )
+      setHeldOpen(false)
+      recordAudit({
+        action: "status-change",
+        module: "Point of Sale",
+        entity: `Nota simpan ${bill.id}`,
+        details: `Nota simpan dilanjutkan${ctx.approverUsername ? ` dengan persetujuan ${ctx.approverUsername}` : ""}. Alasan: ${ctx.reason || "-"}.`,
+        metadata: { heldBillId: bill.id, approver: ctx.approverUsername, approvalSource: ctx.approvalSource },
+      })
+    }
+    if (bill.cashierUsername !== actor.username) {
+      guardAction({ kind: "resumeOtherHeldBill", targetId: bill.id, title: `Ambil alih nota ${bill.id}`, amount: bill.total, execute: doResume })
+    } else {
+      doResume({ reason: "", approverUsername: null, approvalSource: "self" })
+    }
+  }
+
+  function discardHeldBill(bill: PosHeldBill) {
+    guardAction({
+      kind: "discardHeldBill",
+      targetId: bill.id,
+      title: `Hapus nota simpan ${bill.id}`,
+      amount: bill.total,
+      execute: (ctx) => {
+        const next = heldBills.map((b) =>
+          b.id === bill.id
+            ? { ...b, status: "discarded" as const, discardedAt: new Date().toISOString(), discardReason: ctx.reason }
+            : b,
+        )
+        setHeldBills(next)
+        saveHeldBills(next)
+        recordAudit({
+          action: "delete",
+          module: "Point of Sale",
+          entity: `Nota simpan ${bill.id}`,
+          details: `Nota simpan dihapus (soft delete). Alasan: ${ctx.reason || "-"}${ctx.approverUsername ? ` · Disetujui ${ctx.approverUsername}` : " · self-approved"}.`,
+          metadata: { heldBillId: bill.id, total: bill.total, approver: ctx.approverUsername, approvalSource: ctx.approvalSource },
+        })
+        toast.message("Nota simpan dihapus dan tercatat di audit")
+      },
+    })
+  }
+
+  const countedCash = countedCashInput.trim() === "" ? null : Number(countedCashInput)
+  const expectedCash = shift ? expectedShiftCash(shift, movements) : 0
+  const closeVariance = countedCash !== null && Number.isFinite(countedCash) ? countedCash - expectedCash : null
+  const closeNeedsApproval =
+    closeVariance !== null &&
+    Math.abs(closeVariance) > policy.cashVarianceTolerance &&
+    !policy.singleOperatorMode &&
+    !isPrivilegedRole(actor.role)
+
+  async function printSaleReceipt(sale: PosSaleRecord, copyLabel?: string) {
+    const company = loadCompanyInfo()
+    const receiptInfoLines = [
+      ...(sale.promoName
+        ? [`Promo: ${sale.promoName}${sale.promoCode ? ` (${sale.promoCode})` : ""} -${sale.promoDiscount ?? 0}`]
+        : []),
+      ...(sale.memberName
+        ? [
+            `Member: ${sale.memberName}${sale.memberTier ? ` (${sale.memberTier})` : ""}`,
+            ...(sale.pointsRedeemed ? [`Poin ditukar: -${sale.pointsRedeemed}`] : []),
+            ...(sale.pointsEarned ? [`Poin diperoleh: +${sale.pointsEarned}`] : []),
+          ]
+        : []),
+      ...(sale.issuedVoucherCode
+        ? [
+            `Voucher berikutnya: ${sale.issuedVoucherCode}`,
+            `Berlaku s/d ${sale.issuedVoucherExpiresAt ?? "-"}`,
+          ]
+        : []),
+    ]
+    try {
+      const outcome = await printJob(
+        {
+          kind: "receipt",
+          documentNo: sale.saleNo,
+          copyLabel,
+          storeName: company.name,
+          headerLines: [company.address, company.phone].filter(Boolean),
+          metaLines: [
+            { label: "Kasir", value: sale.cashierName },
+            { label: "Register", value: sale.registerCode },
+            { label: "Shift", value: sale.shiftId ?? "-" },
+            { label: "Tanggal", value: new Date(sale.completedAt).toLocaleString() },
+          ],
+          lines: sale.lines.map((l) => ({
+            name: l.unit ? `${l.name} (${l.unit})` : l.name,
+            qty: l.quantity,
+            unitPrice: l.unitPrice,
+            lineTotal: l.lineTotal,
+          })),
+          footerLines: receiptInfoLines.length > 0 ? receiptInfoLines : undefined,
+          total: sale.total,
+          payments: [{ method: sale.paymentMethod, amount: sale.tendered }],
+          change: sale.change > 0 ? sale.change : undefined,
+          openDrawer: sale.paymentMethod === "cash",
+        },
+        "receipt",
+      )
+      toast.success(
+        outcome.mode === "printer"
+          ? `Struk ${sale.saleNo} tercetak`
+          : `Struk ${sale.saleNo} diunduh sebagai ${outcome.filename} (mode browser)`,
+      )
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Gagal mencetak struk")
+    }
+  }
+
+  function submitCashMovement() {
+    if (!shift || !cashMoveKind) return
+    const amount = Number(cashMoveAmount)
+    if (!Number.isFinite(amount) || amount <= 0) {
+      toast.error("Nominal pergerakan kas harus lebih dari 0.")
+      return
+    }
+    if (!cashMoveReason.trim()) {
+      toast.error("Alasan pergerakan kas wajib diisi.")
+      return
+    }
+    const movement: PosCashMovement = {
+      id: `CASH-${Date.now().toString(36).toUpperCase()}`,
+      shiftId: shift.id,
+      kind: cashMoveKind,
+      amount,
+      reason: cashMoveReason.trim(),
+      actorUsername: actor.username,
+      at: new Date().toISOString(),
+    }
+    setMovements(appendCashMovement(movement))
+    recordAudit({
+      action: "create",
+      module: "Point of Sale",
+      entity: `Pergerakan kas ${movement.id}`,
+      details: `${cashMoveKind === "cash-in" ? "Kas masuk" : "Kas keluar"} ${amount} pada shift ${shift.id}. Alasan: ${movement.reason}.`,
+      metadata: { movementId: movement.id, kind: cashMoveKind, amount },
+    })
+    setCashMoveKind(null)
+    setCashMoveAmount("")
+    setCashMoveReason("")
+    toast.success("Pergerakan kas tercatat")
+  }
+
+  async function closeShift() {
+    if (!shift) return
+    if (cart.length > 0) {
+      toast.error("Kosongkan atau simpan cart aktif sebelum tutup shift.")
+      return
+    }
+    if (activeHeldBills.length > 0) {
+      toast.error("Masih ada nota simpan aktif. Lanjutkan atau hapus terlebih dahulu.")
+      return
+    }
+    if (policy.requireCloseCount && countedCash === null) {
+      toast.error("Hitungan uang laci wajib diisi sesuai kebijakan POS.")
+      return
+    }
+    if (closeNeedsApproval) {
+      const operator = operators.find((o) => o.username === closeApprover)
+      if (!operator || !isPrivilegedRole(operator.role)) {
+        toast.error("Selisih kas memerlukan persetujuan supervisor/manager.")
+        return
+      }
+      const okPin = await verifyPosPin(operator.username, closePin)
+      if (!okPin) {
+        toast.error("PIN penyetuju selisih kas tidak valid.")
+        return
+      }
+    }
+    appendShiftHistory({
+      ...shift,
+      closedAt: new Date().toISOString(),
+      countedCash,
+      expectedCash,
+      variance: closeVariance,
+      closedBy: actor.username,
+    })
+    pushShiftCloseToMaster({ shiftId: shift.id, countedCash, expectedCash, variance: closeVariance })
+    recordAudit({
+      action: "status-change",
+      module: "Point of Sale",
+      entity: `Shift ${shift.id}`,
+      details: `Shift ditutup. Ekspektasi kas ${expectedCash}, hitungan ${countedCash ?? "-"}, selisih ${closeVariance ?? "-"}. Alasan: ${closeReason}${closeNeedsApproval ? ` · Disetujui ${closeApprover}` : ""}.`,
+      metadata: { shiftId: shift.id, expectedCash, countedCash, variance: closeVariance },
+    })
+    if (printShiftReport) {
+      const totals = cashMovementTotals(movements, shift.id)
+      try {
+        await printJob(
+          {
+            kind: "shift-report",
+            documentNo: shift.id,
+            storeName: loadCompanyInfo().name,
+            headerLines: ["Laporan Tutup Shift (Z-Report)"],
+            metaLines: [
+              { label: "Kasir", value: shift.cashierName },
+              { label: "Dibuka", value: new Date(shift.openedAt).toLocaleString() },
+              { label: "Transaksi", value: String(shift.transactionCount) },
+              { label: "Modal awal", value: String(shift.openingCash) },
+              { label: "Kas masuk", value: String(totals.cashIn) },
+              { label: "Kas keluar", value: String(totals.cashOut) },
+              { label: "Ekspektasi", value: String(expectedCash) },
+              { label: "Hitungan", value: String(countedCash ?? "-") },
+              { label: "Selisih", value: String(closeVariance ?? "-") },
+            ],
+            lines: [{ name: "Penjualan tunai", qty: shift.transactionCount, unitPrice: 0, lineTotal: shift.cashSalesTotal }],
+            totalLabel: "Penjualan tunai",
+            total: shift.cashSalesTotal,
+          },
+          "receipt",
+        )
+      } catch {
+        toast.message("Laporan shift gagal dicetak, tetapi shift sudah tertutup dan tercatat.")
+      }
+    }
+    setShift(null)
+    setCloseOpen(false)
+    setCountedCashInput("")
+    setClosePin("")
+    toast.success("Shift ditutup")
+  }
+
+  function addToCart(productId: string, unit?: string) {
+    if (!ensureShift()) return false
+    if (locked) {
+      toast.error("Shift terkunci. Buka kunci untuk bertransaksi.")
+      return false
+    }
+    const product = catalog.find((item) => item.id === productId)
+    if (!product) return false
+
+    const units = sellableUnits(product)
+    if (!unit && units.length > 1) {
+      setUnitPickProduct(product)
+      return false
+    }
+    const sellUnit = unit || product.unit
+    const reserved = reservedBaseForProduct(productId, sellUnit)
+    const maxQty = maxQtyInUnit(product, sellUnit, reserved)
+    const existing = cart.find(
+      (line) => line.productId === productId && line.unit === sellUnit,
+    )
+    if ((existing?.quantity ?? 0) >= maxQty) {
+      toast.error(
+        tx(
+          `${product.name} is out of stock for this sale.`,
+          `${product.name} stok tidak cukup untuk penjualan ini.`,
+        ),
+      )
+      return false
+    }
+
+    setCart((prev) => {
+      const line = prev.find(
+        (item) => item.productId === productId && item.unit === sellUnit,
+      )
+      if (line) {
+        if (line.quantity >= maxQty) return prev
+        return prev.map((item) =>
+          item.productId === productId && item.unit === sellUnit
+            ? { ...item, quantity: item.quantity + 1 }
+            : item,
+        )
+      }
+      return [...prev, { productId, unit: sellUnit, quantity: 1 }]
+    })
+    toast.message(
+      tx(
+        `${product.name} (${sellUnit}) added to cart.`,
+        `${product.name} (${sellUnit}) ditambahkan ke keranjang.`,
+      ),
+    )
+    return true
+  }
+
+  /**
+   * Barcode scanner callback. Returns `true` on success so the scanner
+   * closes immediately (single-scan mode for POS speed); `false` keeps it
+   * open with the code prefilled for a retry.
+   */
+  function handleScan(code: string): boolean {
+    const product = findProductByScannedCode(code, catalog, inventoryItems)
+    if (!product) {
+      toast.error(`No product found for code "${code.trim()}".`)
+      return false
+    }
+    if (product.stock <= 0) {
+      toast.error(`${product.name} is out of stock.`)
+      return false
+    }
+    // Scanner selalu menambah satuan dasar (SKU biasanya untuk unit dasar).
+    const added = addToCart(product.id, product.unit)
+    if (added) playScanBeep()
+    return added
+  }
+
+  function handleSearchKeyDown(event: React.KeyboardEvent<HTMLInputElement>) {
+    if (event.key !== "Enter") return
+    event.preventDefault()
+
+    if (products.length === 1) {
+      const added = addToCart(products[0].id)
+      if (added) setQuery("")
+      return
+    }
+
+    if (products.length > 1) {
+      toast.message("Select which product to add to the cart.")
+      return
+    }
+
+    toast.error("No product found.")
+  }
+
+  function updateQuantity(productId: string, unit: string, nextQuantity: number) {
+    const product = catalog.find((item) => item.id === productId)
+    if (!product) return
+    const sellUnit = unit || product.unit
+
+    if (nextQuantity <= 0) {
+      const line = cartDetails.find(
+        (l) => l.productId === productId && l.unit === sellUnit,
+      )
+      guardAction({
+        kind: "voidLine",
+        targetId: cartLineKey(productId, sellUnit),
+        title: `Hapus item ${product.name} (${sellUnit})`,
+        amount: line?.lineTotal ?? priceForUnit(product, sellUnit),
+        execute: (ctx) => {
+          setCart((prev) =>
+            prev.filter(
+              (l) => !(l.productId === productId && l.unit === sellUnit),
+            ),
+          )
+          recordAudit({
+            action: "delete",
+            module: "Point of Sale",
+            entity: `Item cart ${product.name}`,
+            details: `Item ${sellUnit} dihapus dari cart. Alasan: ${ctx.reason || "-"}${ctx.approverUsername ? ` · Disetujui ${ctx.approverUsername}` : " · self-approved/allow"}.`,
+            metadata: {
+              productId,
+              unit: sellUnit,
+              amount: line?.lineTotal ?? priceForUnit(product, sellUnit),
+              approver: ctx.approverUsername,
+              approvalSource: ctx.approvalSource,
+            },
+          })
+        },
+      })
+      return
+    }
+    const reserved = reservedBaseForProduct(productId, sellUnit)
+    const maxQty = maxQtyInUnit(product, sellUnit, reserved)
+    if (nextQuantity > maxQty) {
+      toast.error(
+        tx(
+          `Only ${maxQty} ${sellUnit} in stock.`,
+          `Hanya ${maxQty} ${sellUnit} stok tersedia.`,
+        ),
+      )
+      return
+    }
+    setCart((prev) =>
+      prev.map((line) =>
+        line.productId === productId && line.unit === sellUnit
+          ? { ...line, quantity: nextQuantity }
+          : line,
+      ),
+    )
+  }
+
+  function changeCartLineUnit(productId: string, fromUnit: string, toUnit: string) {
+    if (fromUnit === toUnit) return
+    const product = catalog.find((item) => item.id === productId)
+    if (!product) return
+    const source = cart.find(
+      (l) => l.productId === productId && l.unit === fromUnit,
+    )
+    if (!source) return
+    const reserved = reservedBaseForProduct(productId, fromUnit)
+    const maxQty = maxQtyInUnit(product, toUnit, reserved)
+    if (maxQty <= 0) {
+      toast.error(
+        tx(
+          `Not enough stock for ${toUnit}.`,
+          `Stok tidak cukup untuk satuan ${toUnit}.`,
+        ),
+      )
+      return
+    }
+    const nextQty = Math.min(source.quantity, maxQty)
+    setCart((prev) => {
+      const withoutSource = prev.filter(
+        (l) => !(l.productId === productId && l.unit === fromUnit),
+      )
+      const existingTarget = withoutSource.find(
+        (l) => l.productId === productId && l.unit === toUnit,
+      )
+      if (existingTarget) {
+        const merged = Math.min(existingTarget.quantity + nextQty, maxQty)
+        return withoutSource.map((l) =>
+          l.productId === productId && l.unit === toUnit
+            ? { ...l, quantity: merged, unitPrice: undefined }
+            : l,
+        )
+      }
+      return [
+        ...withoutSource,
+        { productId, unit: toUnit, quantity: nextQty },
+      ]
+    })
+  }
+
+  function clearCart() {
+    guardAction({
+      kind: "clearCart",
+      targetId: shift?.id ?? "cart-aktif",
+      title: tx("Clear cart", "Kosongkan Keranjang"),
+      amount: total,
+      execute: (ctx) => {
+        setCart([])
+        recordAudit({
+          action: "delete",
+          module: "Point of Sale",
+          entity: "Cart POS aktif",
+          details: `Seluruh cart dikosongkan. Alasan: ${ctx.reason || "-"}${ctx.approverUsername ? ` · Disetujui ${ctx.approverUsername}` : " · self-approved/allow"}.`,
+          metadata: { amount: total, approver: ctx.approverUsername, approvalSource: ctx.approvalSource },
+        })
+        toast.message("Cart cleared.")
+      },
+    })
+  }
+
+  function openCheckout() {
+    setCartOpen(false)
+    setPaymentMethod("card")
+    setTendered("")
+    setPaymentReference("")
+    setCheckoutOpen(true)
+  }
+
+  function selectPaymentMethod(method: PaymentMethod) {
+    setPaymentMethod(method)
+    setTendered("")
+    if (method === "cash") {
+      setPaymentReference("")
+    }
+  }
+
+  async function completeSale() {
+    if (cartDetails.length === 0) {
+      toast.error(tx("Add at least one item before charging.", "Tambahkan minimal satu item sebelum membayar."))
+      return
+    }
+    if (!tenderedFilled) {
+      toast.error(tx("Enter the amount tendered before completing the sale.", "Isi nominal uang diterima sebelum menyelesaikan penjualan."))
+      return
+    }
+    if (paymentMethod === "cash" && tenderedValue < total) {
+      toast.error(tx("Cash tendered must cover the total.", "Uang tunai harus mencukupi total."))
+      return
+    }
+    if (requiresReference && !referenceFilled) {
+      toast.error(tx("Enter a payment reference number.", "Isi nomor referensi pembayaran."))
+      return
+    }
+
+    const refSuffix =
+      requiresReference && referenceFilled
+        ? ` · Ref ${paymentReference.trim()}`
+        : ""
+    const registerCode = getRegisterCode()
+    const sale: PosSaleRecord = {
+      id: `sale-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+      saleNo: allocateSaleNo(registerCode),
+      registerCode,
+      shiftId: shift?.id ?? null,
+      cashierUsername: shift?.cashierUsername ?? actor.username,
+      cashierName: shift?.cashierName ?? actor.name,
+      completedAt: new Date().toISOString(),
+      lines: cartDetails.map((l) => ({
+        productId: l.productId,
+        name: l.product.name,
+        sku: l.product.sku,
+        quantity: l.quantity,
+        unit: l.unit,
+        baseQuantity: l.baseQuantity,
+        unitPrice: l.unitPrice,
+        lineTotal: l.lineTotal,
+      })),
+      itemCount,
+      subtotal,
+      tax,
+      total,
+      paymentMethod,
+      tendered: tenderedValue,
+      change: paymentMethod === "cash" ? Math.max(0, change) : 0,
+      paymentReference: referenceFilled ? paymentReference.trim() : null,
+      status: "completed",
+      promoId: activePromo?.eligible ? activePromo.promo.id : null,
+      promoCode: activePromo?.eligible ? activePromo.promo.code || null : null,
+      promoName: activePromo?.eligible ? activePromo.promo.name : null,
+      promoDiscount,
+      memberId: selectedMember?.id ?? null,
+      memberName: selectedMember?.name ?? null,
+      memberCode: selectedMember?.code ?? null,
+      memberTier: selectedMember ? tierLabel(memberTier(selectedMember)) : null,
+      pointsRedeemed: redeemPoints,
+      pointsRedeemValue: redeemValue,
+      discount: totalDiscount,
+    }
+    // Poin diperoleh dihitung dari tier member sebelum transaksi ini.
+    let earnedPoints = 0
+    if (selectedMember) {
+      const applied = applySaleToMember(members, selectedMember.id, {
+        total,
+        pointsRedeemed: redeemPoints,
+      })
+      earnedPoints = applied.pointsEarned
+      sale.pointsEarned = earnedPoints
+      setMembers(applied.members)
+      persistMembers(applied.members)
+    }
+    let promosAfterSale = promos
+    if (activePromo?.eligible) {
+      promosAfterSale = adjustPromoUsage(promosAfterSale, activePromo.promo.id, 1)
+    }
+    // Voucher belanja berikutnya: program ambang tertinggi yang tercapai.
+    const voucherProgram = bestVoucherProgram(loadVoucherPrograms(), total)
+    if (voucherProgram) {
+      const issued = issueVoucher(voucherProgram, promosAfterSale)
+      if (!("error" in issued)) {
+        promosAfterSale = issued.promos
+        sale.issuedVoucherCode = issued.voucher.code
+        sale.issuedVoucherExpiresAt = issued.voucher.expiresAt
+      }
+    }
+    if (promosAfterSale !== promos) {
+      setPromos(promosAfterSale)
+      persistPromos(promosAfterSale)
+    }
+    setSales(appendPosSale(sale))
+    pushSaleToMaster(sale)
+    const deducted = adjustStockForLines(sale.lines, -1)
+    toast.success(
+      `${tx("Sale completed", "Penjualan selesai")} · ${sale.saleNo} · ${formatMoney(total, currencySettings)}${refSuffix}`,
+    )
+    setShift((prev) =>
+      prev
+        ? {
+            ...prev,
+            transactionCount: prev.transactionCount + 1,
+            cashSalesTotal: prev.cashSalesTotal + (paymentMethod === "cash" ? total : 0),
+          }
+        : prev,
+    )
+    recordAudit({
+      action: "create",
+      module: "Point of Sale",
+      entity: `Penjualan POS ${sale.saleNo}`,
+      details: `Penjualan selesai via ${paymentMethod} sebesar ${total}. Stok terpotong untuk ${deducted} baris yang cocok dengan Item Master.${sale.promoName ? ` Promo ${sale.promoName} (-${promoDiscount}).` : ""}${sale.memberName ? ` Member ${sale.memberName}: +${earnedPoints} poin${redeemPoints ? `, tukar ${redeemPoints} poin` : ""}.` : ""}`,
+      metadata: { shiftId: shift?.id, saleNo: sale.saleNo, total, paymentMethod, stockDeductedLines: deducted, promoId: sale.promoId, promoCode: sale.promoCode, memberId: sale.memberId, pointsEarned: earnedPoints, pointsRedeemed: redeemPoints },
+    })
+    setCart([])
+    setDiscountInput("")
+    setApprovedDiscountPercent(0)
+    resetPromoMember()
+    setCheckoutOpen(false)
+    setTendered("")
+    setPaymentReference("")
+    setPaymentMethod("card")
+    if (printReceipt) await printSaleReceipt(sale)
+  }
+
+  return (
+    <ShellMainContent className="flex flex-1 flex-col gap-4 py-4 md:gap-6 md:py-6">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+        <div>
+          <h2 className="text-lg font-semibold tracking-tight">
+            Kasir: {cashierName}
+          </h2>
+          <p className="text-sm text-muted-foreground">
+            {shift
+              ? `Shift ${shift.id}${shift.virtual ? " (virtual)" : ""} dibuka ${formatShiftOpenedAt(shift.openedAt)} · ${shift.transactionCount} transaksi · Modal ${formatMoney(shift.openingCash, currencySettings)} · Ekspektasi kas ${formatMoney(expectedCash, currencySettings)}`
+              : policy.shiftMode === "manual"
+                ? "Belum ada shift aktif — buka shift untuk mulai bertransaksi"
+                : "Shift akan dibuka otomatis pada transaksi pertama"}
+          </p>
+          {shift ? (
+            <div className="mt-2 flex flex-wrap gap-2">
+              <Button type="button" size="sm" variant="outline" onClick={() => setHeldOpen(true)}>
+                <PauseIcon /> Nota Simpan ({activeHeldBills.length})
+              </Button>
+              <Button type="button" size="sm" variant="outline" onClick={() => setLocked(true)}>
+                <LockIcon /> Kunci
+              </Button>
+              <Button type="button" size="sm" variant="outline" onClick={() => setCashMoveKind("cash-in")}>
+                Kas Masuk
+              </Button>
+              <Button type="button" size="sm" variant="outline" onClick={() => setCashMoveKind("cash-out")}>
+                Kas Keluar
+              </Button>
+              <Button type="button" size="sm" variant="outline" onClick={() => setHistoryOpen(true)}>
+                Riwayat
+              </Button>
+              <Button type="button" size="sm" variant="outline" onClick={() => setCloseOpen(true)}>
+                Tutup Shift
+              </Button>
+              <Button type="button" size="sm" variant="outline" onClick={() => setShortcutsHelpOpen(true)} title="F1">
+                <KeyboardIcon /> {tx("Shortcuts", "Pintasan")}
+              </Button>
+            </div>
+          ) : (
+            <div className="mt-2">
+              <Button type="button" size="sm" variant="outline" onClick={() => setShortcutsHelpOpen(true)} title="F1">
+                <KeyboardIcon /> {tx("Shortcuts", "Pintasan")} (F1)
+              </Button>
+            </div>
+          )}
+        </div>
+        <Sheet open={cartOpen} onOpenChange={setCartOpen}>
+          <SheetTrigger asChild>
+            <Button
+              ref={setCartButtonEl}
+              type="button"
+              variant="outline"
+              className="relative"
+            >
+              <ShoppingCartIcon />
+              Cart
+              {itemCount > 0 ? (
+                <Badge className="ms-1 tabular-nums">{itemCount}</Badge>
+              ) : null}
+            </Button>
+          </SheetTrigger>
+          <SheetContent
+            side="right"
+            className="flex h-full w-full flex-col gap-0 p-0 sm:max-w-md"
+          >
+            <SheetHeader className="shrink-0 border-b p-4 pr-12 text-start">
+              <SheetTitle>Current sale</SheetTitle>
+              <SheetDescription>
+                {itemCount === 0
+                  ? "Tap a product to start"
+                  : `${itemCount} item${itemCount === 1 ? "" : "s"} in cart`}
+              </SheetDescription>
+            </SheetHeader>
+
+            <div className="min-h-0 flex-1 overflow-y-auto p-4">
+              {cartDetails.length === 0 ? (
+                <div className="rounded-lg border border-dashed px-3 py-10 text-center text-sm text-muted-foreground">
+                  Cart is empty
+                </div>
+              ) : (
+                <ul className="flex flex-col gap-3">
+                  {cartDetails.map((line) => (
+                    <li
+                      key={cartLineKey(line.productId, line.unit)}
+                      className="flex items-start justify-between gap-3"
+                    >
+                      <div className="flex min-w-0 flex-1 items-start gap-3">
+                        <ProductAvatar
+                          product={line.product}
+                          className="size-10"
+                          fallbackClassName="text-xs"
+                        />
+                        <div className="min-w-0">
+                          <p className="truncate font-medium">
+                            {line.product.name}
+                            {promoLineIds.has(line.productId) ? (
+                              <Badge variant="secondary" className="ml-1.5 align-middle">Promo</Badge>
+                            ) : null}
+                          </p>
+                          {sellableUnits(line.product).length > 1 ? (
+                            <Select
+                              value={line.unit}
+                              onValueChange={(nextUnit) =>
+                                changeCartLineUnit(
+                                  line.productId,
+                                  line.unit,
+                                  nextUnit,
+                                )
+                              }
+                            >
+                              <SelectTrigger
+                                size="sm"
+                                className="mt-1 h-7 w-auto min-w-20 gap-1 px-2 text-xs"
+                              >
+                                <SelectValue />
+                              </SelectTrigger>
+                              <SelectContent>
+                                {sellableUnits(line.product).map((u) => (
+                                  <SelectItem key={u} value={u}>
+                                    {unitLabel(u)}
+                                  </SelectItem>
+                                ))}
+                              </SelectContent>
+                            </Select>
+                          ) : (
+                            <p className="text-xs text-muted-foreground">
+                              {unitLabel(line.unit)}
+                            </p>
+                          )}
+                          <button
+                            type="button"
+                            className="text-left text-xs text-muted-foreground tabular-nums underline-offset-2 hover:underline"
+                            title="Override harga (perlu persetujuan sesuai kebijakan)"
+                            onClick={() =>
+                              setOverrideLine({
+                                productId: line.productId,
+                                unit: line.unit,
+                                name: `${line.product.name} (${unitLabel(line.unit)})`,
+                                value: String(line.unitPrice),
+                              })
+                            }
+                          >
+                            {formatMoney(line.unitPrice, currencySettings)} / {unitLabel(line.unit)}
+                            {line.unitPrice !== line.catalogPrice ? " · override" : ""}
+                          </button>
+                        </div>
+                      </div>
+                      <div className="flex flex-col items-end gap-2">
+                        <div className="flex items-center gap-1">
+                          <Button
+                            type="button"
+                            size="icon-xs"
+                            variant="outline"
+                            onClick={() =>
+                              updateQuantity(
+                                line.productId,
+                                line.unit,
+                                line.quantity - 1,
+                              )
+                            }
+                            aria-label={`Decrease ${line.product.name}`}
+                          >
+                            <MinusIcon />
+                          </Button>
+                          <span className="min-w-7 text-center text-sm tabular-nums">
+                            {line.quantity}
+                          </span>
+                          <Button
+                            type="button"
+                            size="icon-xs"
+                            variant="outline"
+                            onClick={() =>
+                              updateQuantity(
+                                line.productId,
+                                line.unit,
+                                line.quantity + 1,
+                              )
+                            }
+                            aria-label={`Increase ${line.product.name}`}
+                          >
+                            <PlusIcon />
+                          </Button>
+                          <Button
+                            type="button"
+                            size="icon-xs"
+                            variant="ghost"
+                            className="text-destructive hover:text-destructive"
+                            onClick={() =>
+                              updateQuantity(line.productId, line.unit, 0)
+                            }
+                            aria-label={`Remove ${line.product.name}`}
+                          >
+                            <Trash2Icon />
+                          </Button>
+                        </div>
+                        <span className="text-sm font-medium tabular-nums">
+                          {formatMoney(line.lineTotal, currencySettings)}
+                        </span>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+
+            <SheetFooter className="mt-auto shrink-0 gap-4 border-t p-4 sm:flex-col">
+              <div className="space-y-1.5 text-sm">
+                <div className="flex justify-between">
+                  <span className="text-muted-foreground">Subtotal</span>
+                  <span className="tabular-nums">
+                    {formatMoney(subtotal, currencySettings)}
+                  </span>
+                </div>
+                {promoDiscount > 0 && activePromo ? (
+                  <div className="flex justify-between">
+                    <span className="text-muted-foreground">
+                      Promo {activePromo.promo.name}
+                      {activePromo.promo.code ? ` (${activePromo.promo.code})` : ""}
+                    </span>
+                    <span className="tabular-nums">−{formatMoney(promoDiscount, currencySettings)}</span>
+                  </div>
+                ) : discountAmount > 0 ? (
+                  <div className="flex justify-between">
+                    <span className="text-muted-foreground">Diskon {approvedDiscountPercent}%</span>
+                    <span className="tabular-nums">−{formatMoney(discountAmount, currencySettings)}</span>
+                  </div>
+                ) : null}
+                {redeemValue > 0 ? (
+                  <div className="flex justify-between">
+                    <span className="text-muted-foreground">Tukar poin ({redeemPoints.toLocaleString()})</span>
+                    <span className="tabular-nums">−{formatMoney(redeemValue, currencySettings)}</span>
+                  </div>
+                ) : null}
+                {taxSettings.enabled ? (
+                  <div className="flex justify-between">
+                    <span className="text-muted-foreground">
+                      {formatTaxLineLabel(taxSettings)}
+                    </span>
+                    <span className="tabular-nums">
+                      {formatMoney(tax, currencySettings)}
+                    </span>
+                  </div>
+                ) : null}
+                <div className="flex justify-between text-base font-semibold">
+                  <span>Total</span>
+                  <span className="tabular-nums">
+                    {formatMoney(total, currencySettings)}
+                  </span>
+                </div>
+              </div>
+              <div className="grid gap-2 rounded-lg border p-3">
+                <div className="flex items-center justify-between gap-2">
+                  <Label>Member</Label>
+                  {selectedMember ? (
+                    <Button type="button" size="sm" variant="ghost" onClick={clearMember}>
+                      Lepas
+                    </Button>
+                  ) : (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => {
+                        setQuickMemberName("")
+                        setQuickMemberPhone(memberQuery)
+                        setQuickMemberOpen(true)
+                      }}
+                    >
+                      + Member Baru
+                    </Button>
+                  )}
+                </div>
+                {selectedMember ? (
+                  <div className="text-sm">
+                    <p className="font-medium">
+                      {selectedMember.name}{" "}
+                      <Badge variant="secondary">{tierLabel(memberTier(selectedMember))}</Badge>
+                    </p>
+                    <p className="text-xs text-muted-foreground tabular-nums">
+                      {selectedMember.code} · {selectedMember.points.toLocaleString()} poin · transaksi ini +{pointsEarnedPreview} poin
+                    </p>
+                    <div className="mt-2 flex items-end gap-2">
+                      <div className="grid flex-1 gap-1">
+                        <Label htmlFor="pos-redeem-points">Tukar poin (100 = {formatMoney(1, currencySettings)})</Label>
+                        <Input
+                          id="pos-redeem-points"
+                          type="number"
+                          min={0}
+                          max={selectedMember.points}
+                          step={1}
+                          value={redeemPointsInput}
+                          onChange={(e) => setRedeemPointsInput(e.target.value)}
+                          placeholder="0"
+                        />
+                      </div>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        onClick={() => setRedeemPointsInput(String(selectedMember.points))}
+                      >
+                        Maks
+                      </Button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="grid gap-1.5">
+                    <Input
+                      value={memberQuery}
+                      onChange={(e) => setMemberQuery(e.target.value)}
+                      placeholder="Cari nama / kode / no. telepon member…"
+                      aria-label="Cari member"
+                    />
+                    {memberQuery.trim() ? (
+                      <div className="grid gap-1">
+                        {searchMembers(members, memberQuery)
+                          .filter((member) => member.status === "active")
+                          .slice(0, 5)
+                          .map((member) => (
+                            <button
+                              key={member.id}
+                              type="button"
+                              className="flex items-center justify-between rounded-md border px-2.5 py-1.5 text-left text-sm hover:bg-muted/50"
+                              onClick={() => selectMember(member)}
+                            >
+                              <span className="min-w-0 truncate">
+                                {member.name}{" "}
+                                <span className="text-xs text-muted-foreground">{member.phone}</span>
+                              </span>
+                              <Badge variant="secondary">{tierLabel(memberTier(member))}</Badge>
+                            </button>
+                          ))}
+                        {searchMembers(members, memberQuery).filter((m) => m.status === "active").length === 0 ? (
+                          <p className="text-xs text-muted-foreground">
+                            Member tidak ditemukan — gunakan + Member Baru untuk mendaftarkan.
+                          </p>
+                        ) : null}
+                      </div>
+                    ) : null}
+                  </div>
+                )}
+              </div>
+              <div className="grid gap-2">
+                <div className="flex items-end gap-2">
+                  <div className="grid flex-1 gap-1">
+                    <Label htmlFor="pos-promo-code">Kode promo</Label>
+                    <Input
+                      id="pos-promo-code"
+                      value={promoCodeInput}
+                      onChange={(e) => setPromoCodeInput(e.target.value.toUpperCase())}
+                      placeholder="HEMAT10"
+                      className="font-mono"
+                    />
+                  </div>
+                  <Button type="button" variant="outline" disabled={!promoCodeInput.trim() || cartDetails.length === 0} onClick={applyPromoCode}>
+                    Pakai
+                  </Button>
+                  {appliedPromoId ? (
+                    <Button type="button" variant="ghost" onClick={removeAppliedPromo}>
+                      Hapus
+                    </Button>
+                  ) : null}
+                </div>
+                {promoMessage ? (
+                  <p className={promoMessage.ok ? "text-xs text-emerald-600 dark:text-emerald-400" : "text-xs text-destructive"}>
+                    {promoMessage.text}
+                  </p>
+                ) : activePromo?.eligible && !appliedPromoId ? (
+                  <p className="text-xs text-emerald-600 dark:text-emerald-400">
+                    Promo otomatis: {activePromo.promo.name} −{formatMoney(activePromo.discount, currencySettings)}
+                  </p>
+                ) : null}
+                {promoDiscount > 0 ? (
+                  <p className="text-xs text-muted-foreground">
+                    Promo aktif menggantikan diskon manual pada transaksi ini.
+                  </p>
+                ) : null}
+                {promoOffers.map((offer) => {
+                  const reward = catalog.find((item) => item.id === offer.promo.redeemItemId)
+                  if (!reward) return null
+                  return (
+                    <div
+                      key={offer.promo.id}
+                      className="flex items-center justify-between gap-2 rounded-lg border border-dashed border-emerald-600/40 bg-emerald-500/5 px-2.5 py-2"
+                    >
+                      <p className="min-w-0 text-xs">
+                        <span className="font-medium">
+                          {offer.promo.kind === "free-gift" ? "Hadiah gratis" : "Tebus murah"}:
+                        </span>{" "}
+                        {offer.promo.name} — tambahkan {reward.name}
+                        {offer.promo.kind === "redeem-cheap"
+                          ? ` seharga ${formatMoney(offer.promo.value, currencySettings)}`
+                          : ""}
+                      </p>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="shrink-0"
+                        onClick={() => {
+                          addToCart(offer.promo.redeemItemId)
+                          setAppliedPromoId(offer.promo.id)
+                          toast.success(`${reward.name} ditambahkan — promo diterapkan`)
+                        }}
+                      >
+                        Tambah
+                      </Button>
+                    </div>
+                  )
+                })}
+              </div>
+              <div className="flex items-end gap-2">
+                <div className="grid flex-1 gap-1">
+                  <Label htmlFor="pos-discount">Diskon manual (%)</Label>
+                  <Input
+                    id="pos-discount"
+                    type="number"
+                    min={0}
+                    max={100}
+                    value={discountInput}
+                    onChange={(e) => setDiscountInput(e.target.value)}
+                    placeholder="0"
+                    disabled={promoDiscount > 0}
+                  />
+                </div>
+                <Button type="button" variant="outline" disabled={cartDetails.length === 0 || promoDiscount > 0} onClick={applyDiscount}>
+                  Terapkan
+                </Button>
+              </div>
+              {promoDiscount === 0 && discountAmount > 0 ? (
+                <p className="text-xs text-muted-foreground tabular-nums">
+                  Diskon {approvedDiscountPercent}%: −{formatMoney(discountAmount, currencySettings)}
+                </p>
+              ) : discountPending ? (
+                <p className="text-xs text-amber-600 dark:text-amber-400">
+                  Diskon belum diterapkan — tekan Terapkan sebelum checkout.
+                </p>
+              ) : null}
+              <div className="flex flex-col gap-2">
+                <Button
+                  type="button"
+                  className="w-full"
+                  disabled={cartDetails.length === 0}
+                  onClick={openCheckout}
+                >
+                  {tx("Charge", "Bayar")} {formatMoney(total, currencySettings)}
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="w-full"
+                  disabled={cart.length === 0}
+                  onClick={holdCurrentCart}
+                >
+                  <PauseIcon /> Simpan Nota
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="w-full"
+                  disabled={cart.length === 0}
+                  onClick={clearCart}
+                >
+                  Clear cart
+                </Button>
+              </div>
+            </SheetFooter>
+          </SheetContent>
+        </Sheet>
+      </div>
+
+      {!shift && policy.shiftMode === "manual" ? (
+        <Card>
+          <CardHeader>
+            <CardTitle>Buka Shift Kasir</CardTitle>
+            <CardDescription>
+              Pilih akun kasir (bukan nama bebas) dan modal awal uang laci. Kebijakan: preset {policy.preset}.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="grid gap-3 sm:grid-cols-[1fr_12rem_12rem_auto] sm:items-end">
+            <div className="grid gap-2">
+              <Label htmlFor="pos-open-cashier">Kasir</Label>
+              <Select value={openCashier} onValueChange={setOpenCashier}>
+                <SelectTrigger id="pos-open-cashier"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  {operators.map((op) => (
+                    <SelectItem key={op.username} value={op.username}>
+                      {op.name} ({op.role})
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="grid gap-2">
+              <Label htmlFor="pos-opening-cash">Modal awal{policy.requireOpeningCash ? " (wajib)" : " (opsional)"}</Label>
+              <Input id="pos-opening-cash" type="number" min={0} value={openingCashInput} onChange={(e) => setOpeningCashInput(e.target.value)} placeholder="0" />
+            </div>
+            <div className="grid gap-2">
+              <Label htmlFor="pos-open-pin">PIN kasir (jika membuka untuk orang lain)</Label>
+              <Input id="pos-open-pin" inputMode="numeric" maxLength={6} value={openPin} onChange={(e) => setOpenPin(e.target.value.replace(/\D/g, ""))} placeholder="••••••" />
+            </div>
+            <Button type="button" onClick={() => void openShift()}>
+              <PlayIcon /> Buka Shift
+            </Button>
+          </CardContent>
+        </Card>
+      ) : null}
+
+      {shift && locked ? (
+        <Card>
+          <CardHeader>
+            <CardTitle>Shift Terkunci</CardTitle>
+            <CardDescription>Shift {shift.id} milik {shift.cashierName}. Masukkan PIN kasir untuk melanjutkan.</CardDescription>
+          </CardHeader>
+          <CardContent className="flex max-w-md gap-2">
+            <Input inputMode="numeric" maxLength={6} value={lockPin} onChange={(e) => setLockPin(e.target.value.replace(/\D/g, ""))} placeholder="PIN kasir" />
+            <Button type="button" onClick={() => void unlockShift()}>Buka Kunci</Button>
+          </CardContent>
+        </Card>
+      ) : null}
+
+      <div className="flex min-w-0 flex-col gap-4">
+        <div className="flex flex-wrap items-center gap-2">
+          <Select
+            value={category}
+            onValueChange={(value) => setCategory(value as ProductCategory)}
+          >
+            <SelectTrigger
+              className="w-[8.5rem] shrink-0"
+              aria-label="Filter by category"
+            >
+              <SelectValue placeholder="Category" />
+            </SelectTrigger>
+            <SelectContent>
+              {CATEGORIES.map((item) => (
+                <SelectItem key={item.value} value={item.value}>
+                  {tx(item.label, { All: "Semua", Beverages: "Minuman", Food: "Makanan", Merch: "Merchandise", Supplies: "Perlengkapan", Equipment: "Peralatan" }[item.label] ?? item.label)}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          <div className="relative min-w-0 flex-1 basis-40">
+            <SearchIcon className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
+            <Input
+              ref={searchInputRef}
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              onKeyDown={handleSearchKeyDown}
+              placeholder={tx("Search products or SKU…", "Cari produk atau SKU…")}
+              className="ps-8"
+            />
+          </div>
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button
+                type="button"
+                size="icon"
+                variant="outline"
+                className="shrink-0"
+                aria-label="Scan barcode"
+                title="Scan barcode"
+                onClick={() => setScannerOpen(true)}
+              >
+                <ScanBarcodeIcon />
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent>Scan barcode</TooltipContent>
+          </Tooltip>
+        </div>
+
+        {products.length === 0 ? (
+          <Card>
+            <CardHeader>
+              <CardTitle>{tx("No products found", "Produk tidak ditemukan")}</CardTitle>
+              <CardDescription>
+                {tx("Try another search or category filter.", "Coba kata kunci atau filter kategori lain.")}
+              </CardDescription>
+            </CardHeader>
+          </Card>
+        ) : (
+          <div
+            className="grid gap-3"
+            style={{
+              gridTemplateColumns: "repeat(auto-fill, minmax(10rem, 1fr))",
+            }}
+          >
+            {products.map((product) => (
+              <Card
+                key={product.id}
+                size="sm"
+                className="cursor-pointer gap-0 overflow-hidden bg-card pt-0 transition-colors hover:bg-muted/40"
+                onClick={() => addToCart(product.id)}
+              >
+                <ProductMedia product={product} />
+                <CardHeader className="gap-1.5 pt-3">
+                  <CardTitle className="line-clamp-2 text-sm leading-snug">
+                    {product.name}
+                  </CardTitle>
+                  <CardDescription className="font-mono text-xs">
+                    {product.sku}
+                    {product.conversions.length > 0
+                      ? ` · ${unitLabel(product.unit)}+`
+                      : ` · ${unitLabel(product.unit)}`}
+                  </CardDescription>
+                </CardHeader>
+                <CardFooter className="flex items-center justify-between border-t-0 bg-transparent py-2.5">
+                  <span className="text-sm font-semibold tabular-nums">
+                    {formatMoney(product.price, currencySettings)}
+                    <span className="text-muted-foreground text-[10px] font-normal">
+                      /{unitLabel(product.unit)}
+                    </span>
+                  </span>
+                  <span className="text-[11px] text-muted-foreground">
+                    {product.stock} {unitLabel(product.unit)}
+                  </span>
+                </CardFooter>
+              </Card>
+            ))}
+          </div>
+        )}
+      </div>
+
+      <BarcodeScannerDialog
+        open={scannerOpen}
+        onOpenChange={setScannerOpen}
+        onScan={handleScan}
+      />
+
+      <Dialog open={checkoutOpen} onOpenChange={setCheckoutOpen}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>{tx("Complete sale", "Selesaikan Penjualan")}</DialogTitle>
+            <DialogDescription>
+              {tx("Confirm payment for", "Konfirmasi pembayaran untuk")} {itemCount} item
+              {itemCount === 1 ? "" : "s"} totaling{" "}
+              {formatMoney(total, currencySettings)}.
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="grid gap-4">
+            <div className="grid gap-2">
+              <Label id="payment-method-label">{tx("Payment method", "Metode pembayaran")}</Label>
+              <div
+                role="group"
+                aria-labelledby="payment-method-label"
+                className="grid grid-cols-3 gap-2"
+              >
+                {PAYMENT_METHODS.map((method) => (
+                  <Button
+                    key={method.value}
+                    type="button"
+                    variant={
+                      paymentMethod === method.value ? "default" : "outline"
+                    }
+                    className="h-auto min-h-10 px-2 py-2.5 text-sm"
+                    aria-pressed={paymentMethod === method.value}
+                    onClick={() => selectPaymentMethod(method.value)}
+                  >
+                    {tx(method.label, method.value === "cash" ? "Tunai" : method.value === "card" ? "Kartu" : "QR / Dompet Digital")}
+                  </Button>
+                ))}
+              </div>
+            </div>
+
+            <div className="grid gap-2">
+              <Label htmlFor="tendered">
+                {paymentMethod === "cash" ? tx("Amount tendered", "Uang diterima") : tx("Amount", "Nominal")}
+              </Label>
+              <Input
+                id="tendered"
+                inputMode="decimal"
+                autoComplete="off"
+                placeholder={formatAmountInput(total, currencySettings)}
+                value={tendered}
+                onChange={(event) =>
+                  setTendered(
+                    sanitizeAmountInput(event.target.value, currencySettings),
+                  )
+                }
+              />
+              <div className="flex flex-wrap gap-1.5">
+                {quickTenders.map((amount) => (
+                  <Button
+                    key={amount}
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="h-7 px-2.5 text-xs tabular-nums"
+                    onClick={() =>
+                      setTendered(formatAmountInput(amount, currencySettings))
+                    }
+                  >
+                    {formatMoney(amount, currencySettings)}
+                  </Button>
+                ))}
+              </div>
+              {paymentMethod === "cash" ? (
+                <p
+                  className={cn(
+                    "text-sm tabular-nums",
+                    change < 0
+                      ? "text-destructive"
+                      : change > 0
+                        ? "text-emerald-600 dark:text-emerald-400"
+                        : "text-muted-foreground",
+                  )}
+                >
+                  {tx("Change due", "Kembalian")}: {formatMoney(change, currencySettings)}
+                </p>
+              ) : null}
+            </div>
+
+            {requiresReference ? (
+              <div className="grid gap-2">
+                <Label htmlFor="payment-reference">{tx("Reference number", "Nomor referensi")}</Label>
+                <Input
+                  id="payment-reference"
+                  autoComplete="off"
+                  placeholder="Auth / transaction ID"
+                  value={paymentReference}
+                  onChange={(event) =>
+                    setPaymentReference(event.target.value)
+                  }
+                />
+              </div>
+            ) : null}
+
+            {selectedMember || activePromo?.eligible ? (
+              <div className="grid gap-1 rounded-lg border px-3 py-2 text-sm">
+                {activePromo?.eligible ? (
+                  <div className="flex justify-between">
+                    <span className="text-muted-foreground">Promo {activePromo.promo.name}</span>
+                    <span className="tabular-nums">−{formatMoney(promoDiscount, currencySettings)}</span>
+                  </div>
+                ) : null}
+                {selectedMember ? (
+                  <>
+                    <div className="flex justify-between">
+                      <span className="text-muted-foreground">
+                        Member {selectedMember.name} ({tierLabel(memberTier(selectedMember))})
+                      </span>
+                      <span className="tabular-nums">+{pointsEarnedPreview} poin</span>
+                    </div>
+                    {redeemPoints > 0 ? (
+                      <div className="flex justify-between">
+                        <span className="text-muted-foreground">Tukar poin</span>
+                        <span className="tabular-nums">−{redeemPoints.toLocaleString()} poin</span>
+                      </div>
+                    ) : null}
+                  </>
+                ) : null}
+              </div>
+            ) : null}
+
+            <div className="rounded-lg bg-muted/50 px-3 py-2 text-sm">
+              <div className="flex justify-between font-medium">
+                <span>{tx("Amount due", "Total bayar")}</span>
+                <span className="tabular-nums">
+                  {formatMoney(total, currencySettings)}
+                </span>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-between gap-4">
+              <div className="space-y-0.5">
+                <Label htmlFor="pos-print-receipt">{tx("Print receipt", "Cetak struk")}</Label>
+                <p className="text-muted-foreground text-xs">
+                  {tx("Receipt printer from Settings → Printing (browser downloads a .prn file).", "Printer struk dari Pengaturan → Pencetakan (di browser menjadi file .prn).")}
+                </p>
+              </div>
+              <Switch id="pos-print-receipt" checked={printReceipt} onCheckedChange={setPrintReceipt} />
+            </div>
+          </div>
+
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setCheckoutOpen(false)}
+            >
+              {tx("Cancel", "Batal")}
+            </Button>
+            <Button
+              type="button"
+              disabled={!canCompleteSale}
+              onClick={completeSale}
+            >
+              {tx("Complete sale", "Selesaikan Penjualan")}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={heldOpen} onOpenChange={setHeldOpen}>
+        <DialogContent className="sm:max-w-lg">
+          <DialogHeader>
+            <DialogTitle>Nota Simpan</DialogTitle>
+            <DialogDescription>
+              Nota aktif pada register ini. Menghapus nota bersifat soft delete dan tercatat di audit.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="grid gap-2">
+            {activeHeldBills.length === 0 ? (
+              <p className="rounded-lg border border-dashed px-3 py-6 text-center text-sm text-muted-foreground">Tidak ada nota simpan aktif.</p>
+            ) : activeHeldBills.map((bill) => (
+              <div key={bill.id} className="flex items-center justify-between gap-3 rounded-lg border p-3">
+                <div className="min-w-0">
+                  <p className="truncate text-sm font-medium">{bill.label} · {bill.cashierName}</p>
+                  <p className="text-xs text-muted-foreground">
+                    {bill.lines.reduce((s, l) => s + l.quantity, 0)} item · {formatMoney(bill.total, currencySettings)} · {new Date(bill.createdAt).toLocaleString()}
+                  </p>
+                </div>
+                <div className="flex shrink-0 gap-1">
+                  <Button type="button" size="sm" variant="outline" onClick={() => resumeHeldBill(bill)}>Lanjutkan</Button>
+                  <Button type="button" size="sm" variant="ghost" className="text-destructive" onClick={() => discardHeldBill(bill)}>Hapus</Button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={pendingAction !== null} onOpenChange={(open) => { if (!open) setPendingAction(null) }}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Konfirmasi Aksi POS</DialogTitle>
+            <DialogDescription>
+              {pendingAction?.title} · {pendingAction ? formatMoney(pendingAction.amount, currencySettings) : ""}
+              {pendingAction?.requirement === "supervisor" || pendingAction?.requirement === "owner"
+                ? ". Aksi ini memerlukan persetujuan dan PIN penyetuju."
+                : ". Aksi ini memerlukan alasan dan akan tercatat di audit."}
+            </DialogDescription>
+          </DialogHeader>
+          <div className="grid gap-3">
+            <div className="grid gap-2">
+              <Label>Alasan</Label>
+              <div className="flex flex-wrap gap-1.5">
+                {REASON_OPTIONS.map((reason) => (
+                  <Button key={reason} type="button" size="sm" variant={actionReason === reason ? "default" : "outline"} onClick={() => setActionReason(reason)}>
+                    {reason}
+                  </Button>
+                ))}
+              </div>
+            </div>
+            {pendingAction?.requirement === "supervisor" || pendingAction?.requirement === "owner" ? (
+              <>
+                <div className="grid gap-2">
+                  <Label htmlFor="pos-approver">Disetujui oleh</Label>
+                  <Select value={approverUsername} onValueChange={setApproverUsername}>
+                    <SelectTrigger id="pos-approver"><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      {operators
+                        .filter((o) => (pendingAction.requirement === "owner" ? isOwnerRole(o.role) : isPrivilegedRole(o.role)))
+                        .map((op) => (
+                          <SelectItem key={op.username} value={op.username}>{op.name} ({op.role})</SelectItem>
+                        ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="grid gap-2">
+                  <Label htmlFor="pos-approver-pin">PIN penyetuju</Label>
+                  <Input id="pos-approver-pin" inputMode="numeric" maxLength={6} value={approverPin} onChange={(e) => setApproverPin(e.target.value.replace(/\D/g, ""))} placeholder="••••••" />
+                  {pinAttempts > 0 ? <p className="text-xs text-destructive">PIN salah {pinAttempts}/5 percobaan.</p> : null}
+                </div>
+              </>
+            ) : null}
+          </div>
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={() => setPendingAction(null)}>Batal</Button>
+            <Button type="button" onClick={() => void confirmPendingAction()}>Konfirmasi</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={closeOpen} onOpenChange={setCloseOpen}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Tutup Shift</DialogTitle>
+            <DialogDescription>
+              Modal awal {shift ? formatMoney(shift.openingCash, currencySettings) : "-"} + penjualan tunai {shift ? formatMoney(shift.cashSalesTotal, currencySettings) : "-"} = ekspektasi kas {formatMoney(expectedCash, currencySettings)}.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="grid gap-3">
+            <div className="grid gap-2">
+              <Label htmlFor="pos-counted-cash">Hitungan uang laci{policy.requireCloseCount ? " (wajib)" : " (opsional)"}</Label>
+              <Input id="pos-counted-cash" type="number" min={0} value={countedCashInput} onChange={(e) => setCountedCashInput(e.target.value)} />
+              {closeVariance !== null ? (
+                <p className={cn("text-sm tabular-nums", Math.abs(closeVariance) > policy.cashVarianceTolerance ? "text-destructive" : "text-muted-foreground")}>
+                  Selisih: {formatMoney(closeVariance, currencySettings)} (toleransi {formatMoney(policy.cashVarianceTolerance, currencySettings)})
+                </p>
+              ) : null}
+            </div>
+            {closeNeedsApproval ? (
+              <>
+                <div className="grid gap-2">
+                  <Label>Alasan selisih</Label>
+                  <div className="flex flex-wrap gap-1.5">
+                    {REASON_OPTIONS.map((reason) => (
+                      <Button key={reason} type="button" size="sm" variant={closeReason === reason ? "default" : "outline"} onClick={() => setCloseReason(reason)}>{reason}</Button>
+                    ))}
+                  </div>
+                </div>
+                <div className="grid gap-2">
+                  <Label htmlFor="pos-close-approver">Disetujui oleh</Label>
+                  <Select value={closeApprover} onValueChange={setCloseApprover}>
+                    <SelectTrigger id="pos-close-approver"><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      {operators.filter((o) => isPrivilegedRole(o.role)).map((op) => (
+                        <SelectItem key={op.username} value={op.username}>{op.name} ({op.role})</SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="grid gap-2">
+                  <Label htmlFor="pos-close-pin">PIN penyetuju</Label>
+                  <Input id="pos-close-pin" inputMode="numeric" maxLength={6} value={closePin} onChange={(e) => setClosePin(e.target.value.replace(/\D/g, ""))} placeholder="••••••" />
+                </div>
+              </>
+            ) : null}
+            <div className="flex items-center justify-between gap-4">
+              <div className="space-y-0.5">
+                <Label htmlFor="pos-print-shift-report">Cetak laporan tutup shift</Label>
+                <p className="text-muted-foreground text-xs">Z-report: modal, penjualan tunai, ekspektasi, hitungan, selisih.</p>
+              </div>
+              <Switch id="pos-print-shift-report" checked={printShiftReport} onCheckedChange={setPrintShiftReport} />
+            </div>
+          </div>
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={() => setCloseOpen(false)}>Batal</Button>
+            <Button type="button" onClick={() => void closeShift()}>Tutup Shift</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={shortcutsHelpOpen} onOpenChange={setShortcutsHelpOpen}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>{tx("POS keyboard shortcuts", "Pintasan keyboard kasir")}</DialogTitle>
+            <DialogDescription>
+              {tx(
+                "Speed up checkout without using the mouse. Same idea as classic retail POS F-keys.",
+                "Percepat kasir tanpa mouse. Pola F-key kasir ritel klasik.",
+              )}
+            </DialogDescription>
+          </DialogHeader>
+          <ul className="grid gap-2 text-sm">
+            {POS_SHORTCUTS.map((s) => (
+              <li key={s.key} className="flex items-center justify-between gap-3 border-b border-border/60 py-1.5 last:border-0">
+                <span className="text-muted-foreground">{tx(s.labelEn, s.labelId)}</span>
+                <kbd className="rounded border bg-muted px-2 py-0.5 font-mono text-xs">{s.key}</kbd>
+              </li>
+            ))}
+          </ul>
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={() => setShortcutsHelpOpen(false)}>
+              {tx("Close", "Tutup")}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={historyOpen} onOpenChange={setHistoryOpen}>
+        <DialogContent className="sm:max-w-lg">
+          <DialogHeader>
+            <DialogTitle>Riwayat Penjualan POS</DialogTitle>
+            <DialogDescription>Penjualan terakhir pada perangkat ini (ledger lokal). Gunakan Cetak Ulang untuk salinan struk.</DialogDescription>
+          </DialogHeader>
+          <div className="grid max-h-[60vh] gap-2 overflow-y-auto">
+            {sales.length === 0 ? (
+              <p className="rounded-lg border border-dashed px-3 py-6 text-center text-sm text-muted-foreground">Belum ada penjualan tercatat.</p>
+            ) : sales.slice(0, 20).map((sale) => (
+              <div key={sale.id} className="flex items-center justify-between gap-3 rounded-lg border p-3">
+                <div className="min-w-0">
+                  <p className="truncate text-sm font-medium">
+                    {sale.saleNo} · {sale.cashierName}
+                    {sale.status !== "completed" ? (
+                      <Badge variant="destructive" className="ml-2">{sale.status}</Badge>
+                    ) : null}
+                  </p>
+                  <p className="text-xs text-muted-foreground">
+                    {sale.itemCount} item · {formatMoney(sale.total, currencySettings)} · {sale.paymentMethod} · {new Date(sale.completedAt).toLocaleString()}
+                  </p>
+                  {sale.promoName || sale.memberName ? (
+                    <p className="text-xs text-muted-foreground">
+                      {sale.promoName ? `Promo ${sale.promoName}` : ""}
+                      {sale.promoName && sale.memberName ? " · " : ""}
+                      {sale.memberName ? `Member ${sale.memberName}${sale.pointsEarned ? ` +${sale.pointsEarned} poin` : ""}` : ""}
+                    </p>
+                  ) : null}
+                </div>
+                <div className="flex shrink-0 gap-1">
+                  <Button type="button" size="sm" variant="outline" onClick={() => void printSaleReceipt(sale, "COPY")}>
+                    Cetak Ulang
+                  </Button>
+                  {sale.status === "completed" ? (
+                    <>
+                      <Button type="button" size="sm" variant="ghost" onClick={() => changeSaleStatus(sale, "refunded")}>
+                        Refund
+                      </Button>
+                      <Button type="button" size="sm" variant="ghost" className="text-destructive" onClick={() => changeSaleStatus(sale, "voided")}>
+                        Void
+                      </Button>
+                    </>
+                  ) : null}
+                </div>
+              </div>
+            ))}
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={cashMoveKind !== null} onOpenChange={(open) => { if (!open) setCashMoveKind(null) }}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>{cashMoveKind === "cash-in" ? "Kas Masuk" : "Kas Keluar"}</DialogTitle>
+            <DialogDescription>Pergerakan kas di luar penjualan — tercatat di audit dan memengaruhi ekspektasi kas tutup shift.</DialogDescription>
+          </DialogHeader>
+          <div className="grid gap-3">
+            <div className="grid gap-2">
+              <Label htmlFor="pos-cash-move-amount">Nominal</Label>
+              <Input id="pos-cash-move-amount" type="number" min={0} value={cashMoveAmount} onChange={(e) => setCashMoveAmount(e.target.value)} />
+            </div>
+            <div className="grid gap-2">
+              <Label htmlFor="pos-cash-move-reason">Alasan (wajib)</Label>
+              <Input id="pos-cash-move-reason" value={cashMoveReason} onChange={(e) => setCashMoveReason(e.target.value)} placeholder="Mis. tambah modal kecil / bayar kurir" />
+            </div>
+          </div>
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={() => setCashMoveKind(null)}>Batal</Button>
+            <Button type="button" onClick={submitCashMovement}>Simpan</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={overrideLine !== null} onOpenChange={(open) => { if (!open) setOverrideLine(null) }}>
+        <DialogContent className="sm:max-w-sm">
+          <DialogHeader>
+            <DialogTitle>Override Harga</DialogTitle>
+            <DialogDescription>
+              {overrideLine?.name} — perubahan harga mengikuti aturan Diskon manual & override harga di POS Security.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="grid gap-2">
+            <Label htmlFor="pos-override-price">Harga satuan baru</Label>
+            <Input
+              id="pos-override-price"
+              type="number"
+              min={0}
+              value={overrideLine?.value ?? ""}
+              onChange={(e) => setOverrideLine((prev) => (prev ? { ...prev, value: e.target.value } : prev))}
+            />
+          </div>
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={() => setOverrideLine(null)}>Batal</Button>
+            <Button type="button" onClick={applyPriceOverride}>Terapkan Harga</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog
+        open={unitPickProduct !== null}
+        onOpenChange={(open) => {
+          if (!open) setUnitPickProduct(null)
+        }}
+      >
+        <DialogContent className="sm:max-w-sm">
+          <DialogHeader>
+            <DialogTitle>{tx("Choose unit", "Pilih satuan")}</DialogTitle>
+            <DialogDescription>
+              {unitPickProduct
+                ? tx(
+                    `${unitPickProduct.name} · stock ${unitPickProduct.stock} ${unitPickProduct.unit}`,
+                    `${unitPickProduct.name} · stok ${unitPickProduct.stock} ${unitPickProduct.unit}`,
+                  )
+                : null}
+            </DialogDescription>
+          </DialogHeader>
+          <div className="grid gap-2">
+            {unitPickProduct
+              ? sellableUnits(unitPickProduct).map((unit) => {
+                  const price = priceForUnit(unitPickProduct, unit)
+                  const maxQty = maxQtyInUnit(
+                    unitPickProduct,
+                    unit,
+                    reservedBaseForProduct(unitPickProduct.id),
+                  )
+                  return (
+                    <Button
+                      key={unit}
+                      type="button"
+                      variant="outline"
+                      className="h-auto justify-between px-3 py-2"
+                      disabled={maxQty <= 0 || price <= 0}
+                      onClick={() => {
+                        const productId = unitPickProduct.id
+                        setUnitPickProduct(null)
+                        addToCart(productId, unit)
+                      }}
+                    >
+                      <span className="font-medium">{unitLabel(unit)}</span>
+                      <span className="text-muted-foreground text-xs tabular-nums">
+                        {formatMoney(price, currencySettings)} · max {maxQty}
+                      </span>
+                    </Button>
+                  )
+                })
+              : null}
+          </div>
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={() => setUnitPickProduct(null)}>
+              {tx("Cancel", "Batal")}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={quickMemberOpen} onOpenChange={setQuickMemberOpen}>
+        <DialogContent className="sm:max-w-sm">
+          <DialogHeader>
+            <DialogTitle>Daftarkan Member</DialogTitle>
+            <DialogDescription>
+              Member baru langsung dipilih untuk transaksi ini. Kelola lengkapnya di menu Sales &amp; CRM → Members.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="grid gap-3">
+            <div className="grid gap-2">
+              <Label htmlFor="pos-quick-member-name">Nama</Label>
+              <Input id="pos-quick-member-name" value={quickMemberName} onChange={(e) => setQuickMemberName(e.target.value)} />
+            </div>
+            <div className="grid gap-2">
+              <Label htmlFor="pos-quick-member-phone">Nomor telepon</Label>
+              <Input id="pos-quick-member-phone" inputMode="tel" value={quickMemberPhone} onChange={(e) => setQuickMemberPhone(e.target.value)} placeholder="+62812…" />
+            </div>
+          </div>
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={() => setQuickMemberOpen(false)}>Batal</Button>
+            <Button type="button" onClick={submitQuickMember}>Daftarkan &amp; Pilih</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <AnimatePresence>
+        {showFloatingCartBanner ? (
+          <motion.div
+            key="pos-floating-cart-banner"
+            className="pointer-events-none fixed inset-x-0 bottom-4 z-50 flex justify-center px-4 lg:px-6"
+            initial={reducedMotion ? false : { opacity: 0, y: 20 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={reducedMotion ? { opacity: 0 } : { opacity: 0, y: 12 }}
+            transition={motionTransition(0.22, reducedMotion)}
+          >
+            <Card
+              size="sm"
+              className="pointer-events-auto w-full max-w-md shadow-lg ring-foreground/15"
+              role="status"
+              aria-live="polite"
+            >
+              <CardContent className="flex items-center gap-3 py-0">
+                <div className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-muted">
+                  <ShoppingCartIcon className="size-4" />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-sm font-medium">
+                    {itemCount === 0
+                      ? tx("Cart is empty", "Keranjang kosong")
+                      : `${itemCount} item${itemCount === 1 ? "" : "s"} · ${formatMoney(total, currencySettings)}`}
+                  </p>
+                  <p className="truncate text-xs text-muted-foreground">
+                    {itemCount === 0
+                      ? tx("Tap a product to start a sale", "Ketuk produk untuk mulai menjual")
+                      : tx("Open cart to review or charge", "Buka keranjang untuk meninjau atau membayar")}
+                  </p>
+                </div>
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={() => setCartOpen(true)}
+                >
+                  {itemCount > 0 ? tx("Open cart", "Buka Keranjang") : tx("View cart", "Lihat Keranjang")}
+                </Button>
+              </CardContent>
+            </Card>
+          </motion.div>
+        ) : null}
+      </AnimatePresence>
+    </ShellMainContent>
+  )
+}

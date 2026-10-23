@@ -1,0 +1,15 @@
+{
+  "client": {
+    "slug": "kopi-jaya",
+    "businessName": "Kopi Jaya",
+    "legalName": "CV Kopi Jaya Abadi",
+    "domain": "kopijaya.example.id"
+  },
+  "solutionProfile": "erp",
+  "deploymentMode": "lan",
+  "backend": "nest-sqlite",
+  "publicSite": { "enabled": true, "templateId": "template-2" },
+  "modules": ["inventory", "pos", "sales-crm", "procurement", "finance", "reports-analytics"],
+  "branding": { "primaryColor": "#7c4a21", "logoPath": "branding/logo.png" },
+  "seedProfile": "blank"
+}

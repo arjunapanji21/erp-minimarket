@@ -1,0 +1,109 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
+@import "@fontsource-variable/geist";
+@import "@starter/ui/styles/theme.css";
+
+@custom-variant dark (&:is(.dark *));
+
+/* Scan shared UI package for Tailwind class usage */
+@source "../../../packages/ui/src";
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+    }
+  html {
+    @apply font-sans;
+    }
+  body {
+    background-color: var(--root-background);
+    color: var(--primary-foreground);
+    }
+}
+
+/* Ensure 5-col grids work even if Tailwind hasn't scanned a source yet. */
+@utility grid-cols-5 {
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+}
+
+/* Statement / report printing: hide ERP chrome, expand main content. */
+@media print {
+  @page {
+    margin: 12mm;
+  }
+
+  html,
+  body {
+    background: #fff !important;
+    color: #000 !important;
+    height: auto !important;
+    overflow: visible !important;
+  }
+
+  /* Drop viewport-locked shell so statements can paginate. */
+  [data-slot="sidebar-wrapper"],
+  [data-slot="sidebar-inset"],
+  [data-slot="sidebar-inset"] > div {
+    height: auto !important;
+    max-height: none !important;
+    min-height: 0 !important;
+    overflow: visible !important;
+  }
+
+  [data-slot="sidebar-wrapper"] {
+    display: block !important;
+    background: #fff !important;
+  }
+
+  [data-slot="sidebar-inset"] {
+    margin: 0 !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+    width: 100% !important;
+    max-width: none !important;
+    opacity: 1 !important;
+    transform: none !important;
+    visibility: visible !important;
+    background: #fff !important;
+  }
+
+  /* Sidebar (desktop gap + fixed panel + mobile sheet), header, toasts. */
+  [data-slot="sidebar"],
+  [data-slot="sidebar-gap"],
+  [data-slot="sidebar-container"],
+  [data-slot="sidebar-rail"],
+  [data-slot="sidebar-inset"] > header,
+  [data-sonner-toaster],
+  [data-sonner-toast],
+  .toaster {
+    display: none !important;
+  }
+
+  [data-print-root] {
+    display: block !important;
+    width: 100% !important;
+    max-width: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+
+  [data-print-root] tr,
+  [data-print-root] .print-statement {
+    break-inside: avoid;
+  }
+
+  /* Shared company print header (logo + company info). */
+  [data-print-root] .company-print-header {
+    break-inside: avoid;
+    margin-bottom: 12px;
+    print-color-adjust: exact;
+    -webkit-print-color-adjust: exact;
+  }
+
+  [data-print-root] .company-print-header img {
+    max-height: 56px;
+    print-color-adjust: exact;
+    -webkit-print-color-adjust: exact;
+  }
+}

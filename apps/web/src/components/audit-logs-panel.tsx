@@ -1,0 +1,475 @@
+"use client"
+
+import { useEffect, useMemo, useState, type ReactNode } from "react"
+import {
+  ActivityIcon,
+  DownloadIcon,
+  FlaskConicalIcon,
+  ShieldCheckIcon,
+  Trash2Icon,
+  UsersIcon,
+} from "lucide-react"
+import { toast } from "sonner"
+import {
+  createResourceColumnHelper,
+  ResourceColumnHeader,
+  ResourceDataTable,
+  resourceBaseColumns,
+} from "@/components/resource-data-table"
+import {
+  computeFacetCounts,
+  DataTableFacetedFilter,
+} from "@/components/data-table-faceted-filter"
+import { DataTableToolbarReset } from "@/components/data-table-toolbar-reset"
+import { Avatar, AvatarFallback } from "@starter/ui/avatar"
+import { Badge } from "@starter/ui/badge"
+import { Button } from "@starter/ui/button"
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@starter/ui/card"
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@starter/ui/dialog"
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@starter/ui/select"
+import {
+  Sheet,
+  SheetContent,
+  SheetDescription,
+  SheetHeader,
+  SheetTitle,
+} from "@starter/ui/sheet"
+import { cn } from "@/lib/utils"
+import { downloadCsv } from "@/lib/valuation-store"
+import {
+  auditActionLabel,
+  clearLogs,
+  filterAuditEntries,
+  formatAuditTimestamp,
+  formatRelativeTime,
+  loadEntries,
+  recordAudit,
+  summarizeAuditEntries,
+  AUDIT_LOG_UPDATED_EVENT,
+  AUDIT_RETENTION_LIMIT,
+  type AuditAction,
+  type AuditDateRange,
+  type AuditEntry,
+} from "@/lib/audit-store"
+
+const ACTION_BADGE_STYLES: Record<string, string> = {
+  create: "border-green-200 bg-green-100/40 text-green-900 dark:text-green-200",
+  update: "border-blue-200 bg-blue-100/40 text-blue-900 dark:text-blue-200",
+  delete: "border-red-200 bg-red-100/40 text-red-900 dark:text-red-200",
+  approve: "border-emerald-200 bg-emerald-100/40 text-emerald-900 dark:text-emerald-200",
+  reject: "border-rose-200 bg-rose-100/40 text-rose-900 dark:text-rose-200",
+  login: "border-slate-300 bg-slate-200/40 text-slate-800 dark:text-slate-200",
+  logout: "border-slate-300 bg-slate-200/40 text-slate-800 dark:text-slate-200",
+  export: "border-amber-200 bg-amber-100/40 text-amber-900 dark:text-amber-200",
+  print: "border-amber-200 bg-amber-100/40 text-amber-900 dark:text-amber-200",
+  activate: "border-teal-200 bg-teal-100/40 text-teal-900 dark:text-teal-200",
+  "status-change": "border-cyan-200 bg-cyan-100/40 text-cyan-900 dark:text-cyan-200",
+  "settings-change": "border-violet-200 bg-violet-100/40 text-violet-900 dark:text-violet-200",
+}
+
+const RANGE_OPTIONS: { value: AuditDateRange; label: string }[] = [
+  { value: "today", label: "Today" },
+  { value: "7d", label: "Last 7 days" },
+  { value: "30d", label: "Last 30 days" },
+  { value: "all", label: "All time" },
+]
+
+function initials(name: string): string {
+  return (
+    name
+      .split(/\s+/)
+      .filter(Boolean)
+      .map((part) => part[0])
+      .join("")
+      .slice(0, 2)
+      .toUpperCase() || "?"
+  )
+}
+
+function ActionBadge({ action }: { action: AuditAction }) {
+  return (
+    <Badge
+      variant="outline"
+      className={cn("px-1.5 whitespace-nowrap", ACTION_BADGE_STYLES[action] ?? "bg-muted/40")}
+    >
+      {auditActionLabel(action)}
+    </Badge>
+  )
+}
+
+/** Whole-cell button so a row "click" opens the detail sheet (ResourceDataTable has no onRowClick). */
+function RowButton({ onClick, children, className }: { onClick: () => void; children: ReactNode; className?: string }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className={cn("block w-full cursor-pointer text-left", className)}
+      title="View event details"
+    >
+      {children}
+    </button>
+  )
+}
+
+const columnHelper = createResourceColumnHelper<AuditEntry>()
+
+export function AuditLogsPanel() {
+  const [entries, setEntries] = useState<AuditEntry[]>(() => loadEntries())
+  const [query, setQuery] = useState("")
+  const [actionFilters, setActionFilters] = useState<string[]>([])
+  const [moduleFilters, setModuleFilters] = useState<string[]>([])
+  const [range, setRange] = useState<AuditDateRange>("all")
+  const [selected, setSelected] = useState<AuditEntry | null>(null)
+  const [clearOpen, setClearOpen] = useState(false)
+
+  // Refresh when anything (this panel, login/logout, future instrumentation) records an event.
+  useEffect(() => {
+    const sync = () => setEntries(loadEntries())
+    window.addEventListener(AUDIT_LOG_UPDATED_EVENT, sync)
+    return () => window.removeEventListener(AUDIT_LOG_UPDATED_EVENT, sync)
+  }, [])
+
+  const summary = useMemo(() => summarizeAuditEntries(entries), [entries])
+
+  const filtered = useMemo(
+    () =>
+      filterAuditEntries(entries, {
+        query,
+        actions: actionFilters,
+        modules: moduleFilters,
+        range,
+      }),
+    [entries, query, actionFilters, moduleFilters, range],
+  )
+
+  const actionOptions = useMemo(
+    () =>
+      [...new Set(entries.map((e) => e.action))].map((action) => ({
+        label: auditActionLabel(action),
+        value: action,
+      })),
+    [entries],
+  )
+  const moduleOptions = useMemo(
+    () =>
+      [...new Set(entries.map((e) => e.module))]
+        .sort()
+        .map((module) => ({ label: module, value: module })),
+    [entries],
+  )
+  const actionFacets = useMemo(() => computeFacetCounts(filtered, (e) => e.action), [filtered])
+  const moduleFacets = useMemo(() => computeFacetCounts(filtered, (e) => e.module), [filtered])
+
+  const hasFilters = Boolean(query || actionFilters.length || moduleFilters.length || range !== "all")
+
+  function resetFilters() {
+    setQuery("")
+    setActionFilters([])
+    setModuleFilters([])
+    setRange("all")
+  }
+
+  function onExportCsv() {
+    // Exports the full filtered set (not just the visible page), company preamble via downloadCsv.
+    const stamp = new Date().toISOString().slice(0, 10)
+    downloadCsv(
+      `audit-logs-${stamp}.csv`,
+      ["Time (ISO)", "Time", "Actor", "Username", "Role", "Action", "Module", "Entity", "Details"],
+      filtered.map((e) => [
+        e.at,
+        formatAuditTimestamp(e.at),
+        e.actor.name,
+        e.actor.username,
+        e.actor.role ?? "",
+        auditActionLabel(e.action),
+        e.module,
+        e.entity,
+        e.details,
+      ]),
+      { title: "Audit Logs" },
+    )
+    toast.success(
+      `Exported ${filtered.length} audit event${filtered.length === 1 ? "" : "s"}`,
+    )
+    // Recorded after the download so this export event lands in the log for the next view.
+    recordAudit({
+      action: "export",
+      module: "Settings",
+      entity: "Audit Log",
+      details: `Exported ${filtered.length} audit events to CSV.`,
+      metadata: { format: "csv", rows: filtered.length },
+    })
+  }
+
+  function onTestEvent() {
+    const entry = recordAudit({
+      action: "settings-change",
+      module: "Settings",
+      entity: "Audit Log",
+      details: "Test event recorded from the Audit Logs panel.",
+      metadata: { source: "audit-logs-panel", test: true },
+    })
+    toast.success("Test event recorded", { description: `${entry.actor.name} · just now` })
+  }
+
+  function onClearLogs() {
+    const next = clearLogs()
+    setEntries(next)
+    setSelected(null)
+    setClearOpen(false)
+    toast.success("Audit logs cleared", {
+      description: "A single “Audit logs cleared” entry was kept for traceability.",
+    })
+  }
+
+  const columns = useMemo(
+    () =>
+      columnHelper.columns([
+        ...resourceBaseColumns<AuditEntry>(),
+        columnHelper.accessor("at", {
+          header: ({ column }) => <ResourceColumnHeader column={column} title="Time" />,
+          cell: ({ row }) => (
+            <RowButton onClick={() => setSelected(row.original)}>
+              <span className="block whitespace-nowrap tabular-nums">{formatAuditTimestamp(row.original.at)}</span>
+              <span className="block text-xs text-muted-foreground">{formatRelativeTime(row.original.at)}</span>
+            </RowButton>
+          ),
+        }),
+        columnHelper.display({
+          id: "actor",
+          header: ({ column }) => <ResourceColumnHeader column={column} title="Actor" />,
+          cell: ({ row }) => (
+            <RowButton onClick={() => setSelected(row.original)}>
+              <span className="flex items-center gap-2">
+                <Avatar className="size-7">
+                  <AvatarFallback className="text-[10px]">{initials(row.original.actor.name)}</AvatarFallback>
+                </Avatar>
+                <span className="min-w-0">
+                  <span className="block truncate font-medium">{row.original.actor.name}</span>
+                  <span className="block truncate text-xs text-muted-foreground">
+                    @{row.original.actor.username}
+                    {row.original.actor.role ? ` · ${row.original.actor.role}` : ""}
+                  </span>
+                </span>
+              </span>
+            </RowButton>
+          ),
+        }),
+        columnHelper.accessor("action", {
+          header: ({ column }) => <ResourceColumnHeader column={column} title="Action" />,
+          cell: ({ row }) => (
+            <RowButton onClick={() => setSelected(row.original)} className="w-auto">
+              <ActionBadge action={row.original.action} />
+            </RowButton>
+          ),
+        }),
+        columnHelper.accessor("module", {
+          header: ({ column }) => <ResourceColumnHeader column={column} title="Module" />,
+          cell: ({ row }) => (
+            <RowButton onClick={() => setSelected(row.original)}>
+              <span className="text-muted-foreground">{row.original.module}</span>
+            </RowButton>
+          ),
+        }),
+        columnHelper.accessor("entity", {
+          header: ({ column }) => <ResourceColumnHeader column={column} title="Entity" />,
+          cell: ({ row }) => (
+            <RowButton onClick={() => setSelected(row.original)}>
+              <span className="font-medium">{row.original.entity}</span>
+            </RowButton>
+          ),
+        }),
+        columnHelper.accessor("details", {
+          header: ({ column }) => <ResourceColumnHeader column={column} title="Details" />,
+          cell: ({ row }) => (
+            <RowButton onClick={() => setSelected(row.original)}>
+              <span className="block max-w-72 truncate text-muted-foreground" title={row.original.details}>
+                {row.original.details}
+              </span>
+            </RowButton>
+          ),
+        }),
+      ]),
+    [],
+  )
+
+  const statCards = [
+    { label: "Total Events", value: summary.total, hint: `Keeps latest ${AUDIT_RETENTION_LIMIT} · stored locally`, icon: ActivityIcon },
+    { label: "Today", value: summary.today, hint: "Events since midnight", icon: ActivityIcon },
+    { label: "Active Actors", value: summary.activeActors, hint: "Distinct users, last 7 days", icon: UsersIcon },
+    { label: "Security Events", value: summary.securityEvents, hint: "Sign-ins, sign-outs & activations", icon: ShieldCheckIcon },
+  ]
+
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center justify-end gap-2">
+        <Button type="button" variant="outline" size="sm" onClick={onTestEvent}>
+          <FlaskConicalIcon data-icon="inline-start" />
+          Test Event
+        </Button>
+        <Button type="button" variant="outline" size="sm" onClick={onExportCsv}>
+          <DownloadIcon data-icon="inline-start" />
+          Export CSV
+        </Button>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          className="text-destructive hover:text-destructive"
+          onClick={() => setClearOpen(true)}
+        >
+          <Trash2Icon data-icon="inline-start" />
+          Clear Logs
+        </Button>
+      </div>
+
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        {statCards.map((card) => (
+          <Card key={card.label}>
+            <CardHeader className="pb-2">
+              <CardDescription className="flex items-center gap-1.5">
+                <card.icon className="size-3.5" />
+                {card.label}
+              </CardDescription>
+              <CardTitle className="text-2xl tabular-nums">{card.value}</CardTitle>
+            </CardHeader>
+            <CardContent>
+              <p className="text-sm text-muted-foreground">{card.hint}</p>
+            </CardContent>
+          </Card>
+        ))}
+      </div>
+
+      <ResourceDataTable
+        data={filtered}
+        columns={columns}
+        searchValue={query}
+        onSearchChange={setQuery}
+        searchPlaceholder="Search actor, entity, details…"
+        batchEntityName="event"
+        showToolbarAddButton={false}
+        filterSlot={
+          <div className="flex flex-wrap items-center gap-2">
+            <DataTableFacetedFilter title="Action" options={actionOptions} value={actionFilters} onValueChange={setActionFilters} facets={actionFacets} />
+            <DataTableFacetedFilter title="Module" options={moduleOptions} value={moduleFilters} onValueChange={setModuleFilters} facets={moduleFacets} />
+            <Select value={range} onValueChange={(value) => setRange(value as AuditDateRange)}>
+              <SelectTrigger size="sm" className="h-8 w-[150px]">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {RANGE_OPTIONS.map((option) => (
+                  <SelectItem key={option.value} value={option.value}>
+                    {option.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            {hasFilters ? <DataTableToolbarReset onReset={resetFilters} /> : null}
+          </div>
+        }
+      />
+
+      <p className="text-xs text-muted-foreground">
+        Keeps latest {AUDIT_RETENTION_LIMIT} events · stored locally in this browser. Click any
+        event to see its full details.
+      </p>
+
+      <Sheet open={selected !== null} onOpenChange={(open) => { if (!open) setSelected(null) }}>
+        <SheetContent side="right" className="w-full sm:max-w-md">
+          <SheetHeader>
+            <SheetTitle>Event Details</SheetTitle>
+            <SheetDescription>
+              {selected ? `${auditActionLabel(selected.action)} · ${selected.module}` : ""}
+            </SheetDescription>
+          </SheetHeader>
+          {selected ? (
+            <div className="space-y-4 overflow-y-auto px-4 pb-4">
+              <div className="flex items-center gap-3">
+                <Avatar className="size-9">
+                  <AvatarFallback>{initials(selected.actor.name)}</AvatarFallback>
+                </Avatar>
+                <div className="min-w-0">
+                  <p className="truncate font-medium">{selected.actor.name}</p>
+                  <p className="truncate text-xs text-muted-foreground">
+                    @{selected.actor.username}
+                    {selected.actor.role ? ` · ${selected.actor.role}` : ""}
+                  </p>
+                </div>
+                <span className="ms-auto">
+                  <ActionBadge action={selected.action} />
+                </span>
+              </div>
+              <dl className="space-y-3 text-sm">
+                <div>
+                  <dt className="text-xs text-muted-foreground">Time</dt>
+                  <dd className="tabular-nums">{formatAuditTimestamp(selected.at)} ({formatRelativeTime(selected.at)})</dd>
+                  <dd className="font-mono text-xs text-muted-foreground">{selected.at}</dd>
+                </div>
+                <div>
+                  <dt className="text-xs text-muted-foreground">Module</dt>
+                  <dd>{selected.module}</dd>
+                </div>
+                <div>
+                  <dt className="text-xs text-muted-foreground">Entity</dt>
+                  <dd className="font-medium">{selected.entity}</dd>
+                </div>
+                <div>
+                  <dt className="text-xs text-muted-foreground">Details</dt>
+                  <dd className="text-muted-foreground">{selected.details}</dd>
+                </div>
+                <div>
+                  <dt className="text-xs text-muted-foreground">Event ID</dt>
+                  <dd className="font-mono text-xs break-all">{selected.id}</dd>
+                </div>
+                {selected.metadata ? (
+                  <div>
+                    <dt className="text-xs text-muted-foreground">Metadata</dt>
+                    <dd>
+                      <pre className="max-h-64 overflow-auto rounded-lg border bg-muted/30 p-3 font-mono text-xs whitespace-pre-wrap break-words">
+                        {JSON.stringify(selected.metadata, null, 2)}
+                      </pre>
+                    </dd>
+                  </div>
+                ) : null}
+              </dl>
+            </div>
+          ) : null}
+        </SheetContent>
+      </Sheet>
+
+      <Dialog open={clearOpen} onOpenChange={setClearOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Clear audit logs?</DialogTitle>
+            <DialogDescription>
+              This removes all {entries.length} stored events from this browser. A single
+              “Audit logs cleared” entry will be recorded so the clear itself stays traceable.
+              This cannot be undone.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={() => setClearOpen(false)}>
+              Cancel
+            </Button>
+            <Button type="button" variant="destructive" onClick={onClearLogs}>
+              Clear Logs
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </div>
+  )
+}

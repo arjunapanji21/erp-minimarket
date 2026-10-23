@@ -1,0 +1,1655 @@
+"use client"
+
+import { useEffect, useMemo, useState, type FormEvent } from "react"
+import {
+  AlertTriangleIcon,
+  BanknoteIcon,
+  CheckCircle2Icon,
+  ClockIcon,
+  EllipsisVerticalIcon,
+  FileTextIcon,
+  PauseCircleIcon,
+  PlusIcon,
+  ReceiptIcon,
+  InboxIcon,
+  UsersIcon,
+  WalletIcon,
+} from "lucide-react"
+import { toast } from "sonner"
+import {
+  CreateSheet,
+  CreateSheetSubmit,
+} from "@/components/create-sheet"
+import {
+  computeFacetCounts,
+  DataTableFacetedFilter,
+} from "@/components/data-table-faceted-filter"
+import { DataTableToolbarReset } from "@/components/data-table-toolbar-reset"
+import {
+  createResourceColumnHelper,
+  ResourceColumnHeader,
+  ResourceDataTable,
+  resourceBaseColumns,
+} from "@/components/resource-data-table"
+import { ShellMainContent } from "@/components/shell-main-content"
+import { Badge } from "@starter/ui/badge"
+import { Button } from "@starter/ui/button"
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@starter/ui/card"
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@starter/ui/dialog"
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@starter/ui/dropdown-menu"
+import { Input } from "@starter/ui/input"
+import { Label } from "@starter/ui/label"
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@starter/ui/select"
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@starter/ui/tabs"
+import { Textarea } from "@starter/ui/textarea"
+import {
+  agingBucketLabel,
+  AP_AGING_BUCKETS,
+  AP_VENDOR_STATUSES,
+  AP_DUE_SOON_DAYS,
+  AP_BILL_STATUSES,
+  buildVendorRows,
+  createApVendor,
+  createApBill,
+  vendorStatusLabel,
+  daysPastDue,
+  deleteApVendor,
+  deleteApBill,
+  deriveBillStatus,
+  formatApMoney,
+  billOutstanding,
+  billStatusLabel,
+  loadApStore,
+  nextBillNumber,
+  persistApStore,
+  recordApPayment,
+  sortBillsNewestFirst,
+  summarizeAging,
+  summarizePayables,
+  updateApVendor,
+  updateApBill,
+  type ApVendor,
+  type ApVendorRow,
+  type ApVendorStatus,
+  type ApBill,
+  type ApBillStatus,
+  type ApStore,
+} from "@/lib/ap-store"
+import {
+  CURRENCY_OPTIONS,
+  CURRENCY_SETTINGS_EVENT,
+  CURRENCY_SETTINGS_KEY,
+  formatMoney,
+  loadCurrencySettings,
+  type CurrencyCode,
+  type CurrencySettings,
+} from "@/lib/currency-settings"
+import { cn } from "@/lib/utils"
+
+const vendorColumnHelper = createResourceColumnHelper<ApVendorRow>()
+const billColumnHelper = createResourceColumnHelper<ApBill>()
+
+type VendorFormState = {
+  name: string
+  email: string
+  company: string
+  status: ApVendorStatus
+}
+
+const EMPTY_VENDOR_FORM: VendorFormState = {
+  name: "",
+  email: "",
+  company: "",
+  status: "active",
+}
+
+type BillFormState = {
+  number: string
+  vendorId: string
+  status: Exclude<ApBillStatus, "overdue">
+  amount: string
+  currency: CurrencyCode
+  issueDate: string
+  dueDate: string
+  memo: string
+}
+
+function emptyBillForm(
+  currency: CurrencyCode,
+  number = "",
+): BillFormState {
+  const today = new Date().toISOString().slice(0, 10)
+  const due = new Date()
+  due.setDate(due.getDate() + 30)
+  return {
+    number,
+    vendorId: "",
+    status: "draft",
+    amount: "",
+    currency,
+    issueDate: today,
+    dueDate: due.toISOString().slice(0, 10),
+    memo: "",
+  }
+}
+
+type ApPaymentFormState = {
+  billId: string
+  amount: string
+  date: string
+  memo: string
+}
+
+function emptyApPaymentForm(billId = ""): ApPaymentFormState {
+  return {
+    billId,
+    amount: "",
+    date: new Date().toISOString().slice(0, 10),
+    memo: "",
+  }
+}
+
+function VendorStatusBadge({ status }: { status: ApVendorStatus }) {
+  if (status === "active") {
+    return (
+      <Badge variant="outline" className="gap-1 px-1.5 text-muted-foreground">
+        <CheckCircle2Icon className="size-3.5 text-primary" />
+        {vendorStatusLabel(status)}
+      </Badge>
+    )
+  }
+  return (
+    <Badge variant="outline" className="gap-1 px-1.5 text-muted-foreground">
+      <PauseCircleIcon className="size-3.5" />
+      {vendorStatusLabel(status)}
+    </Badge>
+  )
+}
+
+function BillStatusBadge({ status }: { status: ApBillStatus }) {
+  if (status === "paid") {
+    return (
+      <Badge
+        variant="outline"
+        className="gap-1 border-emerald-500/25 bg-emerald-500/10 px-1.5 text-emerald-700 dark:text-emerald-400"
+      >
+        <CheckCircle2Icon className="size-3.5" />
+        {billStatusLabel(status)}
+      </Badge>
+    )
+  }
+  if (status === "overdue") {
+    return (
+      <Badge
+        variant="outline"
+        className="gap-1 border-destructive/30 bg-destructive/10 px-1.5 text-destructive"
+      >
+        <AlertTriangleIcon className="size-3.5" />
+        {billStatusLabel(status)}
+      </Badge>
+    )
+  }
+  if (status === "partial") {
+    return (
+      <Badge
+        variant="outline"
+        className="gap-1 border-amber-500/25 bg-amber-500/10 px-1.5 text-amber-700 dark:text-amber-400"
+      >
+        <BanknoteIcon className="size-3.5" />
+        {billStatusLabel(status)}
+      </Badge>
+    )
+  }
+  if (status === "received") {
+    return (
+      <Badge variant="outline" className="gap-1 px-1.5 text-muted-foreground">
+        <InboxIcon className="size-3.5" />
+        {billStatusLabel(status)}
+      </Badge>
+    )
+  }
+  return (
+    <Badge variant="secondary" className="gap-1 px-1.5">
+      <FileTextIcon className="size-3.5" />
+      {billStatusLabel(status)}
+    </Badge>
+  )
+}
+
+export function AccountsPayablePage() {
+  const [store, setStore] = useState<ApStore>({
+    vendors: [],
+    bills: [],
+    payments: [],
+  })
+  const [currencySettings, setCurrencySettings] = useState<CurrencySettings>(
+    () => loadCurrencySettings(),
+  )
+  const [selectedVendorId, setSelectedVendorId] = useState<string | null>(
+    null,
+  )
+  const [activeTab, setActiveTab] = useState("vendors")
+
+  const [vendorQuery, setVendorQuery] = useState("")
+  const [vendorStatusFilters, setVendorStatusFilters] = useState<string[]>(
+    [],
+  )
+  const [billQuery, setBillQuery] = useState("")
+  const [billStatusFilters, setBillStatusFilters] = useState<string[]>(
+    [],
+  )
+
+  const [vendorSheetOpen, setVendorSheetOpen] = useState(false)
+  const [editingVendorId, setEditingVendorId] = useState<string | null>(
+    null,
+  )
+  const [vendorForm, setVendorForm] =
+    useState<VendorFormState>(EMPTY_VENDOR_FORM)
+
+  const [billSheetOpen, setBillSheetOpen] = useState(false)
+  const [editingBillId, setEditingBillId] = useState<string | null>(null)
+  const [billForm, setBillForm] = useState<BillFormState>(() =>
+    emptyBillForm("USD"),
+  )
+
+  const [paymentOpen, setPaymentOpen] = useState(false)
+  const [paymentForm, setPaymentForm] = useState<ApPaymentFormState>(
+    emptyApPaymentForm(),
+  )
+
+  useEffect(() => {
+    const loaded = loadApStore()
+    setStore(loaded)
+    setCurrencySettings(loadCurrencySettings())
+    const first =
+      loaded.vendors.find((vendor) => vendor.status === "active") ??
+      loaded.vendors[0]
+    if (first) setSelectedVendorId(first.id)
+  }, [])
+
+  useEffect(() => {
+    const refresh = () => setCurrencySettings(loadCurrencySettings())
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === CURRENCY_SETTINGS_KEY || event.key === null) refresh()
+    }
+    window.addEventListener(CURRENCY_SETTINGS_EVENT, refresh)
+    window.addEventListener("storage", onStorage)
+    return () => {
+      window.removeEventListener(CURRENCY_SETTINGS_EVENT, refresh)
+      window.removeEventListener("storage", onStorage)
+    }
+  }, [])
+
+  const vendorById = useMemo(() => {
+    const map = new Map<string, ApVendor>()
+    for (const vendor of store.vendors) map.set(vendor.id, vendor)
+    return map
+  }, [store.vendors])
+
+  const selectedVendor = useMemo(
+    () =>
+      store.vendors.find((vendor) => vendor.id === selectedVendorId) ??
+      null,
+    [store.vendors, selectedVendorId],
+  )
+
+  const payable = useMemo(
+    () => summarizePayables(store.bills, currencySettings.code),
+    [store.bills, currencySettings.code],
+  )
+
+  const aging = useMemo(
+    () => summarizeAging(store.bills, currencySettings.code),
+    [store.bills, currencySettings.code],
+  )
+
+  const vendorRows = useMemo(
+    () => buildVendorRows(store, currencySettings.code),
+    [store, currencySettings.code],
+  )
+
+  const vendorQueryFiltered = useMemo(() => {
+    const q = vendorQuery.trim().toLowerCase()
+    if (!q) return vendorRows
+    return vendorRows.filter(
+      (vendor) =>
+        vendor.name.toLowerCase().includes(q) ||
+        (vendor.company?.toLowerCase().includes(q) ?? false) ||
+        (vendor.email?.toLowerCase().includes(q) ?? false),
+    )
+  }, [vendorRows, vendorQuery])
+
+  const vendorStatusFacets = useMemo(
+    () =>
+      computeFacetCounts(vendorQueryFiltered, (vendor) => vendor.status),
+    [vendorQueryFiltered],
+  )
+
+  const filteredVendors = useMemo(
+    () =>
+      vendorQueryFiltered.filter((vendor) => {
+        if (
+          vendorStatusFilters.length > 0 &&
+          !vendorStatusFilters.includes(vendor.status)
+        ) {
+          return false
+        }
+        return true
+      }),
+    [vendorQueryFiltered, vendorStatusFilters],
+  )
+
+  const vendorsFiltered =
+    vendorQuery.trim().length > 0 || vendorStatusFilters.length > 0
+
+  const billBase = useMemo(() => {
+    const list = selectedVendorId
+      ? store.bills.filter(
+          (bill) => bill.vendorId === selectedVendorId,
+        )
+      : store.bills
+    return sortBillsNewestFirst(list)
+  }, [store.bills, selectedVendorId])
+
+  const billQueryFiltered = useMemo(() => {
+    const q = billQuery.trim().toLowerCase()
+    if (!q) return billBase
+    return billBase.filter((bill) => {
+      const vendor = vendorById.get(bill.vendorId)
+      const status = deriveBillStatus(bill)
+      return (
+        bill.number.toLowerCase().includes(q) ||
+        (bill.memo?.toLowerCase().includes(q) ?? false) ||
+        billStatusLabel(status).toLowerCase().includes(q) ||
+        (vendor?.name.toLowerCase().includes(q) ?? false) ||
+        (vendor?.company?.toLowerCase().includes(q) ?? false)
+      )
+    })
+  }, [billBase, billQuery, vendorById])
+
+  const billStatusFacets = useMemo(
+    () =>
+      computeFacetCounts(billQueryFiltered, (bill) =>
+        deriveBillStatus(bill),
+      ),
+    [billQueryFiltered],
+  )
+
+  const filteredBills = useMemo(
+    () =>
+      billQueryFiltered.filter((bill) => {
+        if (billStatusFilters.length === 0) return true
+        return billStatusFilters.includes(deriveBillStatus(bill))
+      }),
+    [billQueryFiltered, billStatusFilters],
+  )
+
+  const billsFiltered =
+    billQuery.trim().length > 0 || billStatusFilters.length > 0
+
+  const payableBills = useMemo(
+    () =>
+      store.bills.filter(
+        (bill) =>
+          bill.status !== "draft" && billOutstanding(bill) > 0,
+      ),
+    [store.bills],
+  )
+
+  const paymentBill = useMemo(
+    () =>
+      store.bills.find((bill) => bill.id === paymentForm.billId) ??
+      null,
+    [store.bills, paymentForm.billId],
+  )
+
+  function commitStore(next: ApStore) {
+    setStore(next)
+    persistApStore(next)
+  }
+
+  function selectVendor(id: string | null, options?: { switchToBills?: boolean }) {
+    setSelectedVendorId(id)
+    if (options?.switchToBills && id) {
+      setActiveTab("bills")
+    }
+  }
+
+  function resetVendorForm() {
+    setVendorForm(EMPTY_VENDOR_FORM)
+    setEditingVendorId(null)
+  }
+
+  function onVendorSheetOpenChange(open: boolean) {
+    setVendorSheetOpen(open)
+    if (!open) resetVendorForm()
+  }
+
+  function openCreateVendor() {
+    resetVendorForm()
+    setVendorSheetOpen(true)
+  }
+
+  function openEditVendor(vendor: ApVendor) {
+    setEditingVendorId(vendor.id)
+    setVendorForm({
+      name: vendor.name,
+      email: vendor.email ?? "",
+      company: vendor.company ?? "",
+      status: vendor.status,
+    })
+    setVendorSheetOpen(true)
+  }
+
+  function resetBillForm() {
+    setBillForm(
+      emptyBillForm(
+        currencySettings.code,
+        nextBillNumber(store.bills),
+      ),
+    )
+    setEditingBillId(null)
+  }
+
+  function onBillSheetOpenChange(open: boolean) {
+    setBillSheetOpen(open)
+    if (!open) resetBillForm()
+  }
+
+  function openCreateBill(vendorId?: string) {
+    const form = emptyBillForm(
+      currencySettings.code,
+      nextBillNumber(store.bills),
+    )
+    form.vendorId =
+      vendorId ??
+      selectedVendorId ??
+      store.vendors.find((vendor) => vendor.status === "active")?.id ??
+      ""
+    setEditingBillId(null)
+    setBillForm(form)
+    setBillSheetOpen(true)
+  }
+
+  function openEditBill(bill: ApBill) {
+    setEditingBillId(bill.id)
+    setBillForm({
+      number: bill.number,
+      vendorId: bill.vendorId,
+      status: bill.status,
+      amount: String(bill.amount),
+      currency: bill.currency,
+      issueDate: bill.issueDate,
+      dueDate: bill.dueDate,
+      memo: bill.memo ?? "",
+    })
+    setBillSheetOpen(true)
+  }
+
+  function openPayment(billId?: string) {
+    const targetId =
+      billId ??
+      payableBills.find(
+        (bill) =>
+          !selectedVendorId || bill.vendorId === selectedVendorId,
+      )?.id ??
+      payableBills[0]?.id ??
+      ""
+    const bill = store.bills.find((item) => item.id === targetId)
+    setPaymentForm({
+      ...emptyApPaymentForm(targetId),
+      amount: bill ? String(billOutstanding(bill)) : "",
+    })
+    setPaymentOpen(true)
+  }
+
+  function onSaveVendor(event: FormEvent) {
+    event.preventDefault()
+    if (!vendorForm.name.trim()) {
+      toast.error("Name is required")
+      return
+    }
+
+    if (editingVendorId) {
+      const result = updateApVendor(store, editingVendorId, vendorForm)
+      if ("error" in result) {
+        toast.error(result.error)
+        return
+      }
+      commitStore(result)
+      toast.success("Vendor updated")
+    } else {
+      const vendor = createApVendor(vendorForm)
+      commitStore({
+        ...store,
+        vendors: [vendor, ...store.vendors],
+      })
+      setSelectedVendorId(vendor.id)
+      toast.success("Vendor added")
+    }
+
+    setVendorSheetOpen(false)
+    resetVendorForm()
+  }
+
+  function onDeleteVendor(id: string) {
+    const result = deleteApVendor(store, id)
+    if ("error" in result) {
+      toast.error(result.error)
+      return
+    }
+    commitStore(result)
+    if (selectedVendorId === id) {
+      setSelectedVendorId(result.vendors[0]?.id ?? null)
+    }
+    toast.success("Vendor removed")
+  }
+
+  function onBulkDeleteVendors(ids: string[]) {
+    let next = store
+    for (const id of ids) {
+      const result = deleteApVendor(next, id)
+      if ("error" in result) continue
+      next = result
+    }
+    commitStore(next)
+    if (selectedVendorId && ids.includes(selectedVendorId)) {
+      setSelectedVendorId(next.vendors[0]?.id ?? null)
+    }
+    toast.success(
+      `Removed ${ids.length} vendor${ids.length > 1 ? "s" : ""}`,
+    )
+  }
+
+  function onSaveBill(event: FormEvent) {
+    event.preventDefault()
+    if (!billForm.number.trim()) {
+      toast.error("Bill number is required")
+      return
+    }
+    if (!billForm.vendorId) {
+      toast.error("Select a vendor")
+      return
+    }
+    const amount = Number(billForm.amount)
+    if (!Number.isFinite(amount) || amount < 0) {
+      toast.error("Enter a valid amount")
+      return
+    }
+
+    if (editingBillId) {
+      const result = updateApBill(store, editingBillId, {
+        number: billForm.number,
+        vendorId: billForm.vendorId,
+        status: billForm.status,
+        amount,
+        currency: billForm.currency,
+        issueDate: billForm.issueDate,
+        dueDate: billForm.dueDate,
+        memo: billForm.memo,
+      })
+      if ("error" in result) {
+        toast.error(result.error)
+        return
+      }
+      commitStore(result)
+      toast.success("Bill updated")
+    } else {
+      const bill = createApBill({
+        number: billForm.number,
+        vendorId: billForm.vendorId,
+        status: billForm.status,
+        amount,
+        currency: billForm.currency,
+        issueDate: billForm.issueDate,
+        dueDate: billForm.dueDate,
+        memo: billForm.memo,
+      })
+      commitStore({
+        ...store,
+        bills: [bill, ...store.bills],
+      })
+      setSelectedVendorId(bill.vendorId)
+      toast.success("Bill created")
+    }
+
+    setBillSheetOpen(false)
+    resetBillForm()
+  }
+
+  function onDeleteBill(id: string) {
+    const result = deleteApBill(store, id)
+    if ("error" in result) {
+      toast.error(result.error)
+      return
+    }
+    commitStore(result)
+    toast.success("Bill removed")
+  }
+
+  function onBulkDeleteBills(ids: string[]) {
+    let next = store
+    for (const id of ids) {
+      const result = deleteApBill(next, id)
+      if ("error" in result) continue
+      next = result
+    }
+    commitStore(next)
+    toast.success(
+      `Removed ${ids.length} bill${ids.length > 1 ? "s" : ""}`,
+    )
+  }
+
+  function onMarkReceived(bill: ApBill) {
+    if (bill.status !== "draft") return
+    const result = updateApBill(store, bill.id, { status: "received" })
+    if ("error" in result) {
+      toast.error(result.error)
+      return
+    }
+    commitStore(result)
+    toast.success("Bill marked as received")
+  }
+
+  function onConfirmPayment(event: FormEvent) {
+    event.preventDefault()
+    const amount = Number(paymentForm.amount)
+    if (!Number.isFinite(amount) || amount <= 0) {
+      toast.error("Enter a valid amount")
+      return
+    }
+    const result = recordApPayment(store, {
+      billId: paymentForm.billId,
+      amount,
+      date: paymentForm.date,
+      memo: paymentForm.memo,
+    })
+    if ("error" in result) {
+      toast.error(result.error)
+      return
+    }
+    commitStore(result)
+    setPaymentOpen(false)
+    toast.success("Payment recorded")
+  }
+
+  const vendorColumns = useMemo(
+    () =>
+      vendorColumnHelper.columns([
+        ...resourceBaseColumns<ApVendorRow>(),
+        vendorColumnHelper.accessor("name", {
+          header: ({ column }) => (
+            <ResourceColumnHeader column={column} title="Vendor" />
+          ),
+          cell: ({ row }) => (
+            <button
+              type="button"
+              className="flex min-w-0 flex-col gap-0.5 text-left"
+              onClick={() =>
+                selectVendor(row.original.id, { switchToBills: true })
+              }
+            >
+              <span className="font-medium">{row.original.name}</span>
+              <span className="text-xs text-muted-foreground">
+                {row.original.company || row.original.email || "—"}
+              </span>
+            </button>
+          ),
+          enableHiding: false,
+        }),
+        vendorColumnHelper.accessor("outstanding", {
+          header: ({ column }) => (
+            <ResourceColumnHeader column={column} title="Outstanding" />
+          ),
+          cell: ({ row }) => (
+            <span className="tabular-nums font-medium">
+              {formatApMoney(row.original.outstanding, currencySettings.code)}
+            </span>
+          ),
+        }),
+        vendorColumnHelper.accessor("overdue", {
+          header: ({ column }) => (
+            <ResourceColumnHeader column={column} title="Overdue" />
+          ),
+          cell: ({ row }) => (
+            <span
+              className={cn(
+                "tabular-nums font-medium",
+                row.original.overdue > 0 && "text-destructive",
+              )}
+            >
+              {formatApMoney(row.original.overdue, currencySettings.code)}
+            </span>
+          ),
+        }),
+        vendorColumnHelper.accessor("openBills", {
+          header: ({ column }) => (
+            <ResourceColumnHeader column={column} title="Open" />
+          ),
+          cell: ({ row }) => (
+            <span className="tabular-nums text-muted-foreground">
+              {row.original.openBills}
+            </span>
+          ),
+        }),
+        vendorColumnHelper.accessor("status", {
+          header: ({ column }) => (
+            <ResourceColumnHeader column={column} title="Status" />
+          ),
+          cell: ({ row }) => (
+            <VendorStatusBadge status={row.original.status} />
+          ),
+        }),
+        vendorColumnHelper.display({
+          id: "actions",
+          cell: ({ row }) => (
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button
+                  variant="ghost"
+                  className="flex size-8 text-muted-foreground data-[state=open]:bg-muted"
+                  size="icon"
+                  onClick={(event) => event.stopPropagation()}
+                >
+                  <EllipsisVerticalIcon />
+                  <span className="sr-only">Open menu</span>
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="w-44">
+                <DropdownMenuItem
+                  onClick={() =>
+                    selectVendor(row.original.id, { switchToBills: true })
+                  }
+                >
+                  View bills
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  onClick={() => openCreateBill(row.original.id)}
+                >
+                  New bill
+                </DropdownMenuItem>
+                <DropdownMenuItem onClick={() => openEditVendor(row.original)}>
+                  Edit
+                </DropdownMenuItem>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem
+                  variant="destructive"
+                  onClick={() => onDeleteVendor(row.original.id)}
+                >
+                  Delete
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          ),
+        }),
+      ]),
+    [currencySettings.code, store.vendors, store.bills],
+  )
+
+  const billColumns = useMemo(
+    () =>
+      billColumnHelper.columns([
+        ...resourceBaseColumns<ApBill>(),
+        billColumnHelper.accessor("number", {
+          header: ({ column }) => (
+            <ResourceColumnHeader column={column} title="Bill" />
+          ),
+          cell: ({ row }) => (
+            <div className="flex min-w-0 flex-col gap-0.5">
+              <span className="font-medium">{row.original.number}</span>
+              <span className="text-xs text-muted-foreground">
+                {row.original.memo || "—"}
+              </span>
+            </div>
+          ),
+          enableHiding: false,
+        }),
+        billColumnHelper.accessor("vendorId", {
+          header: ({ column }) => (
+            <ResourceColumnHeader column={column} title="Vendor" />
+          ),
+          cell: ({ row }) => {
+            const vendor = vendorById.get(row.original.vendorId)
+            return (
+              <button
+                type="button"
+                className="text-left font-medium hover:underline"
+                onClick={() => selectVendor(row.original.vendorId)}
+              >
+                {vendor?.name ?? "Unknown"}
+              </button>
+            )
+          },
+        }),
+        billColumnHelper.accessor("status", {
+          header: ({ column }) => (
+            <ResourceColumnHeader column={column} title="Status" />
+          ),
+          cell: ({ row }) => (
+            <BillStatusBadge status={deriveBillStatus(row.original)} />
+          ),
+        }),
+        billColumnHelper.accessor("amount", {
+          header: ({ column }) => (
+            <ResourceColumnHeader column={column} title="Amount" />
+          ),
+          cell: ({ row }) => (
+            <span className="tabular-nums font-medium">
+              {formatApMoney(row.original.amount, row.original.currency)}
+            </span>
+          ),
+        }),
+        billColumnHelper.display({
+          id: "outstanding",
+          header: ({ column }) => (
+            <ResourceColumnHeader column={column} title="Balance" />
+          ),
+          cell: ({ row }) => {
+            const outstanding = billOutstanding(row.original)
+            return (
+              <span
+                className={cn(
+                  "tabular-nums font-medium",
+                  outstanding > 0 &&
+                    deriveBillStatus(row.original) === "overdue" &&
+                    "text-destructive",
+                )}
+              >
+                {formatApMoney(outstanding, row.original.currency)}
+              </span>
+            )
+          },
+        }),
+        billColumnHelper.accessor("dueDate", {
+          header: ({ column }) => (
+            <ResourceColumnHeader column={column} title="Due" />
+          ),
+          cell: ({ row }) => {
+            const days = daysPastDue(row.original.dueDate)
+            const outstanding = billOutstanding(row.original)
+            return (
+              <div className="flex flex-col gap-0.5">
+                <span className="tabular-nums text-muted-foreground">
+                  {row.original.dueDate}
+                </span>
+                {outstanding > 0 && row.original.status !== "draft" ? (
+                  <span
+                    className={cn(
+                      "text-xs",
+                      days > 0
+                        ? "text-destructive"
+                        : days >= -AP_DUE_SOON_DAYS
+                          ? "text-amber-700 dark:text-amber-400"
+                          : "text-muted-foreground",
+                    )}
+                  >
+                    {days > 0
+                      ? `${days}d overdue`
+                      : days === 0
+                        ? "Due today"
+                        : `In ${Math.abs(days)}d`}
+                  </span>
+                ) : null}
+              </div>
+            )
+          },
+        }),
+        billColumnHelper.display({
+          id: "actions",
+          cell: ({ row }) => {
+            const outstanding = billOutstanding(row.original)
+            const canPay =
+              row.original.status !== "draft" && outstanding > 0
+            return (
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button
+                    variant="ghost"
+                    className="flex size-8 text-muted-foreground data-[state=open]:bg-muted"
+                    size="icon"
+                    onClick={(event) => event.stopPropagation()}
+                  >
+                    <EllipsisVerticalIcon />
+                    <span className="sr-only">Open menu</span>
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end" className="w-44">
+                  <DropdownMenuItem
+                    onClick={() => openEditBill(row.original)}
+                  >
+                    Edit
+                  </DropdownMenuItem>
+                  {row.original.status === "draft" ? (
+                    <DropdownMenuItem
+                      onClick={() => onMarkReceived(row.original)}
+                    >
+                      Mark as received
+                    </DropdownMenuItem>
+                  ) : null}
+                  {canPay ? (
+                    <DropdownMenuItem
+                      onClick={() => openPayment(row.original.id)}
+                    >
+                      Record payment
+                    </DropdownMenuItem>
+                  ) : null}
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem
+                    variant="destructive"
+                    onClick={() => onDeleteBill(row.original.id)}
+                  >
+                    Delete
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            )
+          },
+        }),
+      ]),
+    [vendorById, store.bills],
+  )
+
+  const selectedVendorRow = filteredVendors.find(
+    (vendor) => vendor.id === selectedVendorId,
+  )
+
+  return (
+    <div className="flex flex-1 flex-col">
+      <ShellMainContent className="@container/main flex flex-1 flex-col gap-2">
+        <div className="flex flex-col gap-4 py-4 md:gap-6 md:py-6">
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+            <div>
+              <h2 className="text-lg font-semibold tracking-tight">
+                Accounts Payable
+              </h2>
+              <p className="text-sm text-muted-foreground">
+                Vendor balances, bills, and payments — stored offline in
+                localStorage.
+              </p>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => openPayment()}
+                disabled={payableBills.length === 0}
+              >
+                <BanknoteIcon />
+                Record payment
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => openCreateVendor()}
+              >
+                <UsersIcon />
+                Add vendor
+              </Button>
+              <Button size="sm" onClick={() => openCreateBill()}>
+                <PlusIcon />
+                New bill
+              </Button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-4 @xl/main:grid-cols-3">
+            <Card>
+              <CardHeader className="pb-2">
+                <CardDescription className="flex items-center gap-1.5">
+                  <WalletIcon className="size-3.5" />
+                  Total payable
+                </CardDescription>
+                <CardTitle className="text-2xl tabular-nums">
+                  {formatMoney(payable.totalPayable, {
+                    code: payable.currency,
+                    locale: currencySettings.locale,
+                  })}
+                </CardTitle>
+              </CardHeader>
+              <CardContent>
+                <Badge variant="secondary">
+                  {payable.openBillCount} open · {payable.currency}
+                </Badge>
+              </CardContent>
+            </Card>
+            <Card>
+              <CardHeader className="pb-2">
+                <CardDescription className="flex items-center gap-1.5">
+                  <AlertTriangleIcon className="size-3.5" />
+                  Overdue
+                </CardDescription>
+                <CardTitle className="text-2xl tabular-nums text-destructive">
+                  {formatMoney(payable.overdue, {
+                    code: payable.currency,
+                    locale: currencySettings.locale,
+                  })}
+                </CardTitle>
+              </CardHeader>
+              <CardContent>
+                <Badge
+                  variant="outline"
+                  className="border-destructive/30 text-destructive"
+                >
+                  {payable.overdueBillCount} bill
+                  {payable.overdueBillCount === 1 ? "" : "s"}
+                </Badge>
+              </CardContent>
+            </Card>
+            <Card>
+              <CardHeader className="pb-2">
+                <CardDescription className="flex items-center gap-1.5">
+                  <ClockIcon className="size-3.5" />
+                  Due soon
+                </CardDescription>
+                <CardTitle className="text-2xl tabular-nums">
+                  {formatMoney(payable.dueSoon, {
+                    code: payable.currency,
+                    locale: currencySettings.locale,
+                  })}
+                </CardTitle>
+              </CardHeader>
+              <CardContent>
+                <Badge variant="outline">
+                  Next {AP_DUE_SOON_DAYS} days · {payable.currency}
+                </Badge>
+              </CardContent>
+            </Card>
+          </div>
+
+          <div className="grid gap-3 sm:grid-cols-2 @3xl/main:grid-cols-4">
+            {AP_AGING_BUCKETS.map((bucket) => (
+              <div
+                key={bucket.value}
+                className="rounded-xl border bg-card p-4"
+              >
+                <p className="text-xs font-medium text-muted-foreground">
+                  {agingBucketLabel(bucket.value)}
+                </p>
+                <p className="mt-2 text-lg font-semibold tabular-nums tracking-tight">
+                  {formatMoney(aging[bucket.value], {
+                    code: currencySettings.code,
+                    locale: currencySettings.locale,
+                  })}
+                </p>
+              </div>
+            ))}
+          </div>
+
+          {selectedVendor ? (
+            <div className="flex flex-wrap items-center gap-2 rounded-lg border bg-muted/30 px-3 py-2">
+              <span className="text-sm text-muted-foreground">Selected:</span>
+              <span className="text-sm font-medium">
+                {selectedVendor.name}
+              </span>
+              {selectedVendorRow ? (
+                <span className="text-sm tabular-nums text-muted-foreground">
+                  {formatApMoney(
+                    selectedVendorRow.outstanding,
+                    currencySettings.code,
+                  )}{" "}
+                  outstanding
+                </span>
+              ) : null}
+              <div className="ml-auto flex flex-wrap gap-1.5">
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => openCreateBill(selectedVendor.id)}
+                >
+                  <ReceiptIcon />
+                  New bill
+                </Button>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => openEditVendor(selectedVendor)}
+                >
+                  Edit
+                </Button>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => selectVendor(null)}
+                >
+                  Clear
+                </Button>
+              </div>
+            </div>
+          ) : null}
+
+          <Tabs
+            value={activeTab}
+            onValueChange={setActiveTab}
+            className="min-w-0 gap-4"
+          >
+            <TabsList
+              variant="line"
+              className="w-full justify-start"
+            >
+              <TabsTrigger value="vendors">
+                Vendors
+                <Badge
+                  variant="secondary"
+                  className="ms-1 h-5 px-1.5 text-[10px]"
+                >
+                  {filteredVendors.length}
+                </Badge>
+              </TabsTrigger>
+              <TabsTrigger value="bills">
+                Bills
+                <Badge
+                  variant="secondary"
+                  className="ms-1 h-5 px-1.5 text-[10px]"
+                >
+                  {filteredBills.length}
+                </Badge>
+              </TabsTrigger>
+            </TabsList>
+
+            <TabsContent value="vendors" className="min-w-0 outline-none">
+              <div className="flex flex-col gap-3">
+                <div>
+                  <h3 className="text-base font-semibold tracking-tight">
+                    Vendors
+                  </h3>
+                  <p className="text-sm text-muted-foreground">
+                    Outstanding payables and overdue amounts in workspace
+                    currency ({currencySettings.code}).
+                  </p>
+                </div>
+                <ResourceDataTable
+                  data={filteredVendors}
+                  columns={vendorColumns}
+                  searchValue={vendorQuery}
+                  onSearchChange={setVendorQuery}
+                  searchPlaceholder="Search name, company, email…"
+                  batchEntityName="vendor"
+                  onBatchDelete={onBulkDeleteVendors}
+                  addLabel="Add vendor"
+                  onAddClick={openCreateVendor}
+                  filterSlot={
+                    <div className="flex flex-wrap items-center gap-2">
+                      <DataTableFacetedFilter
+                        title="Status"
+                        options={AP_VENDOR_STATUSES}
+                        value={vendorStatusFilters}
+                        onValueChange={setVendorStatusFilters}
+                        facets={vendorStatusFacets}
+                      />
+                      {vendorsFiltered ? (
+                        <DataTableToolbarReset
+                          onReset={() => {
+                            setVendorQuery("")
+                            setVendorStatusFilters([])
+                          }}
+                        />
+                      ) : null}
+                    </div>
+                  }
+                />
+              </div>
+            </TabsContent>
+
+            <TabsContent value="bills" className="min-w-0 outline-none">
+              <div className="flex flex-col gap-3">
+                <div className="flex flex-col gap-1 sm:flex-row sm:items-end sm:justify-between">
+                  <div>
+                    <h3 className="text-base font-semibold tracking-tight">
+                      Bills
+                    </h3>
+                    <p className="text-sm text-muted-foreground">
+                      {selectedVendor
+                        ? `Bills for ${selectedVendor.name}.`
+                        : "All vendor bills and payment status."}
+                    </p>
+                  </div>
+                  {selectedVendorId ? (
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => selectVendor(null)}
+                    >
+                      Show all vendors
+                    </Button>
+                  ) : null}
+                </div>
+                <ResourceDataTable
+                  data={filteredBills}
+                  columns={billColumns}
+                  searchValue={billQuery}
+                  onSearchChange={setBillQuery}
+                  searchPlaceholder="Search bill, vendor, memo…"
+                  batchEntityName="bill"
+                  onBatchDelete={onBulkDeleteBills}
+                  addLabel="New bill"
+                  onAddClick={() => openCreateBill()}
+                  filterSlot={
+                    <div className="flex flex-wrap items-center gap-2">
+                      <DataTableFacetedFilter
+                        title="Status"
+                        options={AP_BILL_STATUSES}
+                        value={billStatusFilters}
+                        onValueChange={setBillStatusFilters}
+                        facets={billStatusFacets}
+                      />
+                      {billsFiltered ? (
+                        <DataTableToolbarReset
+                          onReset={() => {
+                            setBillQuery("")
+                            setBillStatusFilters([])
+                          }}
+                        />
+                      ) : null}
+                    </div>
+                  }
+                />
+              </div>
+            </TabsContent>
+          </Tabs>
+        </div>
+      </ShellMainContent>
+
+      <CreateSheet
+        open={vendorSheetOpen}
+        onOpenChange={onVendorSheetOpenChange}
+        title={editingVendorId ? "Edit vendor" : "New vendor"}
+        description="Vendors used on AP bills. Balances are computed from open bills."
+        footer={
+          <CreateSheetSubmit form="ap-vendor-form">
+            <PlusIcon />
+            {editingVendorId ? "Save changes" : "Add vendor"}
+          </CreateSheetSubmit>
+        }
+      >
+        <form
+          id="ap-vendor-form"
+          className="grid gap-4"
+          onSubmit={onSaveVendor}
+        >
+          <div className="grid gap-2">
+            <Label htmlFor="ap-vendor-name">Name</Label>
+            <Input
+              id="ap-vendor-name"
+              value={vendorForm.name}
+              onChange={(e) =>
+                setVendorForm((prev) => ({ ...prev, name: e.target.value }))
+              }
+              placeholder="e.g. Rina Wulandari"
+            />
+          </div>
+          <div className="grid gap-2">
+            <Label htmlFor="ap-vendor-company">Company</Label>
+            <Input
+              id="ap-vendor-company"
+              value={vendorForm.company}
+              onChange={(e) =>
+                setVendorForm((prev) => ({
+                  ...prev,
+                  company: e.target.value,
+                }))
+              }
+              placeholder="e.g. PaperTrail Office Supplies"
+            />
+          </div>
+          <div className="grid gap-2">
+            <Label htmlFor="ap-vendor-email">Email</Label>
+            <Input
+              id="ap-vendor-email"
+              type="email"
+              value={vendorForm.email}
+              onChange={(e) =>
+                setVendorForm((prev) => ({ ...prev, email: e.target.value }))
+              }
+              placeholder="billing@example.com"
+            />
+          </div>
+          <div className="grid gap-2">
+            <Label>Status</Label>
+            <Select
+              value={vendorForm.status}
+              onValueChange={(value) =>
+                setVendorForm((prev) => ({
+                  ...prev,
+                  status: value as ApVendorStatus,
+                }))
+              }
+            >
+              <SelectTrigger className="w-full">
+                <SelectValue placeholder="Status" />
+              </SelectTrigger>
+              <SelectContent>
+                {AP_VENDOR_STATUSES.map((status) => (
+                  <SelectItem key={status.value} value={status.value}>
+                    {status.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+        </form>
+      </CreateSheet>
+
+      <CreateSheet
+        open={billSheetOpen}
+        onOpenChange={onBillSheetOpenChange}
+        title={editingBillId ? "Edit bill" : "New bill"}
+        description={
+          editingBillId
+            ? "Update bill details. Payments are recorded separately."
+            : "Create a vendor bill in the local AP ledger."
+        }
+        footer={
+          <CreateSheetSubmit form="ap-bill-form">
+            <PlusIcon />
+            {editingBillId ? "Save changes" : "Create bill"}
+          </CreateSheetSubmit>
+        }
+      >
+        <form
+          id="ap-bill-form"
+          className="grid gap-4"
+          onSubmit={onSaveBill}
+        >
+          <div className="grid grid-cols-2 gap-3">
+            <div className="grid gap-2">
+              <Label htmlFor="ap-bill-number">Number</Label>
+              <Input
+                id="ap-bill-number"
+                value={billForm.number}
+                onChange={(e) =>
+                  setBillForm((prev) => ({
+                    ...prev,
+                    number: e.target.value,
+                  }))
+                }
+                placeholder="BILL-2009"
+              />
+            </div>
+            <div className="grid gap-2">
+              <Label>Status</Label>
+              <Select
+                value={billForm.status}
+                onValueChange={(value) =>
+                  setBillForm((prev) => ({
+                    ...prev,
+                    status: value as Exclude<ApBillStatus, "overdue">,
+                  }))
+                }
+              >
+                <SelectTrigger className="w-full">
+                  <SelectValue placeholder="Status" />
+                </SelectTrigger>
+                <SelectContent>
+                  {AP_BILL_STATUSES.filter(
+                    (status) => status.value !== "overdue",
+                  ).map((status) => (
+                    <SelectItem key={status.value} value={status.value}>
+                      {status.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+          </div>
+          <div className="grid gap-2">
+            <Label>Vendor</Label>
+            <Select
+              value={billForm.vendorId}
+              onValueChange={(value) =>
+                setBillForm((prev) => ({ ...prev, vendorId: value }))
+              }
+            >
+              <SelectTrigger className="w-full">
+                <SelectValue placeholder="Select vendor" />
+              </SelectTrigger>
+              <SelectContent>
+                {store.vendors.map((vendor) => (
+                  <SelectItem key={vendor.id} value={vendor.id}>
+                    {vendor.name}
+                    {vendor.company ? ` · ${vendor.company}` : ""}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div className="grid gap-2">
+              <Label htmlFor="ap-bill-amount">Amount</Label>
+              <Input
+                id="ap-bill-amount"
+                type="number"
+                min={0}
+                step="any"
+                inputMode="decimal"
+                value={billForm.amount}
+                onChange={(e) =>
+                  setBillForm((prev) => ({
+                    ...prev,
+                    amount: e.target.value,
+                  }))
+                }
+                placeholder="0.00"
+              />
+            </div>
+            <div className="grid gap-2">
+              <Label>Currency</Label>
+              <Select
+                value={billForm.currency}
+                onValueChange={(value) =>
+                  setBillForm((prev) => ({
+                    ...prev,
+                    currency: value as CurrencyCode,
+                  }))
+                }
+              >
+                <SelectTrigger className="w-full">
+                  <SelectValue placeholder="Currency" />
+                </SelectTrigger>
+                <SelectContent>
+                  {CURRENCY_OPTIONS.map((option) => (
+                    <SelectItem key={option.code} value={option.code}>
+                      {option.code}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div className="grid gap-2">
+              <Label htmlFor="ap-bill-issue">Issue date</Label>
+              <Input
+                id="ap-bill-issue"
+                type="date"
+                value={billForm.issueDate}
+                onChange={(e) =>
+                  setBillForm((prev) => ({
+                    ...prev,
+                    issueDate: e.target.value,
+                  }))
+                }
+              />
+            </div>
+            <div className="grid gap-2">
+              <Label htmlFor="ap-bill-due">Due date</Label>
+              <Input
+                id="ap-bill-due"
+                type="date"
+                value={billForm.dueDate}
+                onChange={(e) =>
+                  setBillForm((prev) => ({
+                    ...prev,
+                    dueDate: e.target.value,
+                  }))
+                }
+              />
+            </div>
+          </div>
+          <div className="grid gap-2">
+            <Label htmlFor="ap-bill-memo">Memo</Label>
+            <Textarea
+              id="ap-bill-memo"
+              value={billForm.memo}
+              onChange={(e) =>
+                setBillForm((prev) => ({ ...prev, memo: e.target.value }))
+              }
+              placeholder="Optional note"
+              rows={3}
+            />
+          </div>
+        </form>
+      </CreateSheet>
+
+      <Dialog
+        open={paymentOpen}
+        onOpenChange={(open) => {
+          if (!open) setPaymentOpen(false)
+        }}
+      >
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Record payment</DialogTitle>
+            <DialogDescription>
+              Apply a collection against an open bill. Reduces outstanding
+              balance.
+            </DialogDescription>
+          </DialogHeader>
+          <form className="grid gap-4" onSubmit={onConfirmPayment}>
+            <div className="grid gap-2">
+              <Label>Bill</Label>
+              <Select
+                value={paymentForm.billId}
+                onValueChange={(value) => {
+                  const bill = store.bills.find(
+                    (item) => item.id === value,
+                  )
+                  setPaymentForm((prev) => ({
+                    ...prev,
+                    billId: value,
+                    amount: bill
+                      ? String(billOutstanding(bill))
+                      : prev.amount,
+                  }))
+                }}
+              >
+                <SelectTrigger className="w-full">
+                  <SelectValue placeholder="Select bill" />
+                </SelectTrigger>
+                <SelectContent>
+                  {payableBills.map((bill) => {
+                    const vendor = vendorById.get(bill.vendorId)
+                    return (
+                      <SelectItem key={bill.id} value={bill.id}>
+                        {bill.number} · {vendor?.name ?? "Unknown"} (
+                        {formatApMoney(
+                          billOutstanding(bill),
+                          bill.currency,
+                        )}
+                        )
+                      </SelectItem>
+                    )
+                  })}
+                </SelectContent>
+              </Select>
+            </div>
+            {paymentBill ? (
+              <p className="text-sm text-muted-foreground">
+                Outstanding{" "}
+                <span className="font-medium text-foreground">
+                  {formatApMoney(
+                    billOutstanding(paymentBill),
+                    paymentBill.currency,
+                  )}
+                </span>
+              </p>
+            ) : null}
+            <div className="grid grid-cols-2 gap-3">
+              <div className="grid gap-2">
+                <Label htmlFor="ap-pay-amount">Amount</Label>
+                <Input
+                  id="ap-pay-amount"
+                  type="number"
+                  min={0}
+                  step="any"
+                  inputMode="decimal"
+                  value={paymentForm.amount}
+                  onChange={(e) =>
+                    setPaymentForm((prev) => ({
+                      ...prev,
+                      amount: e.target.value,
+                    }))
+                  }
+                  placeholder="0.00"
+                />
+              </div>
+              <div className="grid gap-2">
+                <Label htmlFor="ap-pay-date">Date</Label>
+                <Input
+                  id="ap-pay-date"
+                  type="date"
+                  value={paymentForm.date}
+                  onChange={(e) =>
+                    setPaymentForm((prev) => ({
+                      ...prev,
+                      date: e.target.value,
+                    }))
+                  }
+                />
+              </div>
+            </div>
+            <div className="grid gap-2">
+              <Label htmlFor="ap-pay-memo">Memo</Label>
+              <Textarea
+                id="ap-pay-memo"
+                value={paymentForm.memo}
+                onChange={(e) =>
+                  setPaymentForm((prev) => ({
+                    ...prev,
+                    memo: e.target.value,
+                  }))
+                }
+                placeholder="Optional note"
+                rows={3}
+              />
+            </div>
+            <DialogFooter>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => setPaymentOpen(false)}
+              >
+                Cancel
+              </Button>
+              <Button type="submit">Record payment</Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+    </div>
+  )
+}

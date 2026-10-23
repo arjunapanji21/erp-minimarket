@@ -1,0 +1,21 @@
+{
+  "name": "@starter/shared",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts",
+    "./schema": "./src/schema.sql"
+  },
+  "scripts": {
+    "lint": "echo \"no lint yet\""
+  },
+  "dependencies": {
+    "@electric-sql/client": "^1.5.28"
+  },
+  "devDependencies": {
+    "typescript": "~6.0.2"
+  }
+}

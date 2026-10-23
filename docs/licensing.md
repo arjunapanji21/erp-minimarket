@@ -1,0 +1,167 @@
+# Lisensi Offline-First (HWID + Ed25519 Signed Key)
+
+Validasi lisensi **offline penuh**: tidak ada server aktivasi. Keamanan berasal dari
+**tanda tangan asimetris Ed25519** — client hanya membawa *public key*, vendor memegang
+*private key*. Skema lama "hash + salt" **ditolak** sebagai mekanisme utama: siapa pun yang
+tahu salt (tertanam di client) bisa memalsukan key. Dengan signature, key palsu selalu
+gagal verifikasi walau formatnya benar (dibuktikan di self-check skenario private-key-salah).
+
+## Format key
+
+```
+LIC1.<base64url(payloadJSON)>.<base64url(signature)>
+```
+
+Payload: `{ v:1, product, hwid (SHA-256 hex), issuedAt, expiresAt (unix detik), features[], edition?, licensee? }`.
+Yang ditandatangani adalah string ASCII `LIC1.<payloadSegment>` persis — tamper 1 karakter pun gagal.
+Verifikasi selalu **signature dulu**, baru cek versi → product → HWID → expiry.
+
+`features` memetakan modul ERP (`pos`, `inventory`, `finance`, `procurement`, `hr`, … sesuai `apps/web/src/lib/erp-modules.ts`).
+
+## Arsitektur
+
+| Lapisan | Lokasi |
+|---|---|
+| Core crypto (verify-only, platform-agnostic) | `packages/license-core/src/` (`index.ts`) |
+| Signing (vendor-only ⚠️ jangan bundle) | `packages/license-core/src/vendor.ts` → export `@starter/license-core/vendor` |
+| Vendor CLI | `tools/license-generator/generate-keypair.mjs`, `generate-license.mjs` |
+| HWID desktop (Rust) | `apps/web/src-tauri/src/machine_id.rs` → command `get_machine_id` / `get_hwid` (std-only, tanpa crate baru) |
+| Adapter web/desktop | `apps/web/src/lib/licensing/` (`device.ts`, `storage.ts`, `use-license.ts`, `config.ts`) |
+| UI web | `apps/web/src/components/licensing/` (`license-gate.tsx`, `license-status-badge.tsx`, `license-settings-panel.tsx`) |
+| Adapter + UI Expo | `apps/mobile/src/licensing/` (`device.ts` expo-application, `storage.ts` expo-secure-store, `license-gate.tsx`) — tidak pernah masuk bundle web |
+
+Algoritma & dependency: **Ed25519 via `@noble/curves` + SHA-256 via `@noble/hashes`**
+(di `packages/license-core`). Alasan: WebCrypto tidak menyediakan Ed25519 di semua
+runtime (Safari/Hermes), noble kecil, auditable, murni JS, jalan identik di browser,
+Tauri WebView, Node, dan React Native. Hanya 2 dependency kecil di satu package bersama.
+
+## Alur aktivasi
+
+```mermaid
+sequenceDiagram
+  participant U as Pengguna
+  participant A as App (Gate)
+  participant V as Vendor
+  A->>A: Baca raw machine id (Rust/expo-application, fallback DEV web)
+  A->>A: HWID = SHA-256("starter-license-hwid:v1:" + PREFIX:RAW)
+  U->>V: Kirim HWID (Salin di layar Aktivasi)
+  V->>V: generate-license.mjs (private key dari env/file lokal)
+  V-->>U: License key LIC1.…
+  U->>A: Tempel key → Aktivasi
+  A->>A: verifyLicense: signature → product → HWID → expiry (+ clock-rollback)
+  A->>A: Simpan key (localStorage web / SecureStore mobile)
+```
+
+## Model aktivasi (TERKUNCI — ADR-008)
+
+**Aplikasi klien tidak pernah terhubung ke sistem internal vendor.** Alur resminya manual:
+aplikasi menampilkan HWID → user mengirimkannya ke tim Lunakeras → tim menerbitkan
+license key dari License Center internal (kini: CLI di bawah; kelak: aplikasi internal
+vendor yang terpisah) → user mengimpor key ke perangkat. License Center adalah register +
+generator untuk tim internal, **bukan server aktivasi**. Lisensi terikat pada
+master/instansi (HWID Tauri; Installation ID server pada mode full-online), bukan per
+perangkat slave. Pencabutan offline tidak bisa instan — mitigasi resminya adalah masa
+berlaku terbatas. Lihat `docs/architecture.md` §10 dan `docs/decisions.md` ADR-008.
+
+## Cara vendor membuat lisensi
+
+```bash
+# 1) Sekali saja — buat keypair. Private key masuk secret manager, BUKAN repo.
+node tools/license-generator/generate-keypair.mjs --out .license-keys
+# 2) Per pelanggan — HWID dari layar aktivasi pelanggan:
+LICENSE_PRIVATE_KEY_FILE=.license-keys/private-key.txt \
+node tools/license-generator/generate-license.mjs \
+  --hwid <HWID_HEX> --expires 2027-12-31 --edition Pro \
+  --features pos,inventory,finance --licensee "PT Pelanggan"
+# Output satu baris LIC1.… → kirim ke pelanggan (copy-paste friendly)
+```
+
+Penyimpanan private key: file `.license-keys/` sudah di-`.gitignore` (mode 0600);
+untuk produksi pindahkan ke secret manager / HSM, akses hanya mesin/personel vendor.
+Public key **bukan rahasia** — aman di env client / bundle.
+
+## Mengaktifkan enforcement penuh
+
+Default workspace ini **tidak terkunci**: gate pass-through dengan `console.warn` bila
+public key belum dikonfigurasi **atau** `VITE_LICENSE_REQUIRED` bukan `true`.
+
+Web/Tauri (`apps/web/.env`, lihat `.env.example`):
+
+```bash
+VITE_LICENSE_PUBLIC_KEY_B64URL=<public key 43 char base64url>
+VITE_LICENSE_REQUIRED=true
+```
+
+Mobile: `EXPO_PUBLIC_LICENSE_PUBLIC_KEY_B64URL` + `EXPO_PUBLIC_LICENSE_REQUIRED=true`
+(`apps/mobile/src/licensing/config.ts`). Catatan Expo: perlu development build
+(`npx expo run:android|ios` / EAS) setelah menambah `expo-application` &
+`expo-secure-store` — tidak tersedia penuh di Expo Go.
+
+Integrasi kode utama (sudah dilakukan di repo ini):
+
+- Web: `App.tsx` membungkus `<Routes>` dengan `<LicenseGate>`; Settings mendapat tab
+  **Lisensi** (`?tab=license`) dengan `LicenseSettingsPanel`.
+- Tauri: `lib.rs` mendaftarkan `machine_id::get_machine_id` di `invoke_handler`.
+  Command kustom Tauri v2 tidak butuh permission tambahan di `capabilities/default.json`.
+- Expo: `App.tsx` membungkus konten dengan `<LicenseGate>` dari `src/licensing/`.
+
+Untuk proyek Tauri/Expo **terpisah**: salin `packages/license-core`, folder
+`apps/web/src/lib/licensing` + `components/licensing` (web), `apps/mobile/src/licensing`
+(mobile), dan `machine_id.rs` (Rust) — antarmukanya hanya `LicenseStorage` +
+`getDeviceHwid()`, tidak bergantung pada ERP starter ini.
+
+## Matrix perilaku gagal
+
+| Reason | Arti | Pesan/pemulihan |
+|---|---|---|
+| `malformed` | Key kosong/rusak/>4096 char/format salah | Salin ulang key lengkap |
+| `bad-signature` | Key diubah / bukan dari vendor / private key lain | Minta key resmi vendor |
+| `hwid-mismatch` | Key untuk perangkat lain | Kirim HWID perangkat ini, minta re-issue |
+| `expired` | `now >= expiresAt` | Perpanjangan ke vendor |
+| `product-mismatch` | Key untuk produk lain | Minta key produk yang benar |
+| `unsupported-version` | `v != 1` | Perbarui app / minta key v1 |
+| `clock-rollback` | Jam mundur > 5 menit dari `lastSeenAt` tersimpan | Betulkan jam sistem |
+| `not-found` (UI) | Belum ada key tersimpan | Aktivasi pertama kali |
+
+## Caveat per platform
+
+- **Windows** MachineGuid berubah bila Windows diinstal ulang. **Linux** `/etc/machine-id`
+  berubah bila image OS di-clone ulang/regenerasi. **macOS** IOPlatformUUID berubah bila
+  logic board diganti. Semua itu = HWID baru → vendor re-issue (proses bisnis, bukan bug).
+- **Android ID** berubah setelah factory reset & per app-signing-key. **iOS IDFV** berubah
+  bila semua app vendor dihapus. Tablet bersama (shared device) = satu lisensi per perangkat.
+- Fallback **web-dev** (`WEBDEV:starter-web-dev-device-v1`, sticky di localStorage) hanya
+  untuk Vite browser dev, ditandai `isSecureSource=false` + badge DEV. Jangan pernah
+  menerbitkan lisensi produksi untuk HWID sumber tidak aman.
+- Manipulasi jam: mitigasi `lastSeenAt` monotonik (`checkClockRollback`, toleransi 5 menit)
+  menahan rollback kasar, tapi pengguna dengan akses file lokal tetap bisa menghapus
+  storage — ini *deterrent*, bukan DRM absolut.
+- HWID adalah hash satu arah SHA-256 atas raw id ber-prefix platform — raw MachineGuid /
+  Android ID tidak pernah dikirim ke vendor / disimpan di license payload.
+
+## Lisensi DEV contoh
+
+Keypair DEV dibuat lokal saat pengembangan (private key di `.license-keys/dev/`,
+gitignored, **tidak** di repo). Lihat `apps/web/.env.example` untuk public key DEV,
+license contoh untuk HWID `WEBDEV:` fallback, dan perintah regenerasinya. Ganti dengan
+keypair produksi sebelum rilis — anggap keypair DEV sudah publik & tidak aman.
+
+## Verifikasi
+
+```bash
+pnpm --filter @starter/license-core test   # 8 skenario: valid/HWID/expired/tamper/key-salah/product/malformed
+pnpm --filter @starter/web build           # tsc + vite build
+cargo check --manifest-path apps/web/src-tauri/Cargo.toml
+```
+
+## Roadmap hardening (singkat)
+
+Obfuscation/minify bukan security — penyerang lokal selalu bisa mem-patch binary;
+signature mencegah *pemalsuan key*, bukan *patching app*. Lanjutan bila perlu:
+(1) simpan key desktop di file app-data-dir + OS keychain menggantikan localStorage
+(adapter sudah disiapkan), (2) batas jumlah perangkat ditegakkan oleh master saat pairing
+slave (lisensi terikat master, ADR-008) — **tanpa** server aktivasi yang terhubung ke
+sistem internal vendor; bila kelak dibutuhkan, layanan aktivasi mini yang *terpisah*
+(tanpa private key) dapat dipertimbangkan lewat ADR baru, (3) rotasi keypair per major
+release dengan daftar public key terpercaya, (4) atestasi perangkat (Play Integrity /
+App Attest) di mobile.

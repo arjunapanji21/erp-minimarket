@@ -1,0 +1,646 @@
+/**
+ * Payroll — frontend/localStorage only.
+ *
+ * Route is under Human Resources (`/hr/payroll`, HR module), so the key
+ * follows the module convention: `starter.hr.payroll`. One atomic store
+ * holds payroll runs (with snapshot lines) and per-employee salary configs.
+ *
+ * Sources consumed at Generate time (snapshotted into lines, never live):
+ *   - Employees master (`starter.employees`) — no salary fields there, so
+ *     base salary + default allowances live in `salaryConfigs` here.
+ *   - Timesheets (`starter.projects.timesheets`) — APPROVED overtime hours
+ *     via `getApprovedHoursByEmployee` for the run month.
+ *   - Attendance & Leaves (`starter.hr.attendance-leaves`) — approved
+ *     Unpaid leave working days (deducted) + Absent days (informational).
+ *
+ * SIMPLIFIED INDONESIA MATH — demo only, NOT official PPh 21 / TER / BPJS:
+ *   overtimeRate        = (baseSalary / OT_DIVISOR) × OT_MULTIPLIER
+ *                         (OT_DIVISOR = 173, flat 1.5× — first-hour style
+ *                         simplification applied to every overtime hour)
+ *   dailyRate           = baseSalary / WORKING_DAYS_PER_MONTH (21)
+ *   unpaidLeaveDeduct.  = unpaidLeaveDays × dailyRate
+ *   PPh 21 (simplified) = monthly-ised UU HPP progressive brackets applied
+ *                         to gross (see MONTHLY_TAX_BRACKETS) — no PTKP,
+ *                         no TER category, no annualisation / natura.
+ *   BPJS employee       = Kesehatan 1% × min(base, Rp 12jt cap)
+ *                         + JHT 2% × base. (JP pension ignored.)
+ * All money math flows through `computePayrollLine` — the single source.
+ */
+import { roundMoney } from "@/lib/currency-settings"
+import {
+  workingDaysBetween,
+  type AttendanceRecord,
+  type LeaveRequest,
+} from "@/lib/attendance-store"
+
+export const PAYROLL_STORAGE_KEY = "starter.hr.payroll"
+export const PAYROLL_UPDATED_EVENT = "starter:payroll-updated"
+
+export const WORKING_DAYS_PER_MONTH = 21
+export const OT_DIVISOR = 173
+export const OT_MULTIPLIER = 1.5
+export const BPJS_KESEHATAN_RATE = 0.01
+export const BPJS_KESEHATAN_CAP = 12_000_000
+export const BPJS_JHT_RATE = 0.02
+
+/** Simplified monthly-ised UU HPP brackets (annual 60jt / 250jt / 500jt / 700jt ÷ 12). */
+export const MONTHLY_TAX_BRACKETS: { upTo: number; rate: number }[] = [
+  { upTo: 5_000_000, rate: 0.05 },
+  { upTo: 20_833_333, rate: 0.15 },
+  { upTo: 41_666_667, rate: 0.25 },
+  { upTo: 58_333_333, rate: 0.3 },
+  { upTo: Number.POSITIVE_INFINITY, rate: 0.35 },
+]
+
+export type PayrollRunStatus = "draft" | "approved" | "paid" | "cancelled"
+
+export type SalaryConfig = {
+  employeeId: string
+  baseSalary: number
+  transportAllowance: number
+  mealAllowance: number
+  otherAllowance: number
+}
+
+export type PayrollLine = {
+  id: string
+  employeeId: string
+  employeeName: string
+  department: string
+  title: string
+  baseSalary: number
+  transportAllowance: number
+  mealAllowance: number
+  otherAllowance: number
+  overtimeHours: number
+  overtimeRate: number
+  overtimePay: number
+  bonus: number
+  absentDays: number
+  unpaidLeaveDays: number
+  tax: number
+  bpjsKesehatan: number
+  bpjsJht: number
+  bpjsEmployee: number
+  unpaidLeaveDeduction: number
+  otherDeduction: number
+  gross: number
+  totalDeductions: number
+  net: number
+}
+
+export type PayrollRun = {
+  id: string
+  number: string
+  /** "YYYY-MM" */
+  period: string
+  payDate: string
+  status: PayrollRunStatus
+  lines: PayrollLine[]
+  createdAt: string
+  updatedAt: string
+  paidAt?: string
+}
+
+export type PayrollStore = {
+  runs: PayrollRun[]
+  salaryConfigs: SalaryConfig[]
+}
+
+export const PAYROLL_RUN_STATUSES: { label: string; value: PayrollRunStatus }[] = [
+  { label: "Draft", value: "draft" },
+  { label: "Approved", value: "approved" },
+  { label: "Paid", value: "paid" },
+  { label: "Cancelled", value: "cancelled" },
+]
+
+export function payrollRunStatusLabel(s: PayrollRunStatus): string {
+  return PAYROLL_RUN_STATUSES.find((x) => x.value === s)?.label ?? s
+}
+
+/* ------------------------------------------------------------------ */
+/* Period / date helpers                                               */
+/* ------------------------------------------------------------------ */
+
+export function currentPeriod(today = new Date()): string {
+  return `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}`
+}
+export function shiftPeriod(period: string, months: number): string {
+  const [y, m] = period.split("-").map(Number)
+  const d = new Date(y || 2000, (m || 1) - 1 + months, 1)
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`
+}
+export function periodLabel(period: string): string {
+  const d = new Date(`${period}-01T12:00:00`)
+  return Number.isNaN(d.getTime())
+    ? period
+    : d.toLocaleDateString(undefined, { month: "long", year: "numeric" })
+}
+export function periodRange(period: string): { from: string; to: string } {
+  const [y, m] = period.split("-").map(Number)
+  const last = new Date(y || 2000, m || 1, 0).getDate()
+  return { from: `${period}-01`, to: `${period}-${String(last).padStart(2, "0")}` }
+}
+
+/* ------------------------------------------------------------------ */
+/* Money math — single source of truth                                 */
+/* ------------------------------------------------------------------ */
+
+export type PayrollLineInput = {
+  employeeId: string
+  employeeName: string
+  department: string
+  title: string
+  baseSalary: number
+  transportAllowance: number
+  mealAllowance: number
+  otherAllowance: number
+  overtimeHours: number
+  bonus: number
+  absentDays: number
+  unpaidLeaveDays: number
+  otherDeduction: number
+}
+
+const money = (v: number) => Math.max(0, roundMoney(Number.isFinite(v) ? v : 0))
+const hours = (v: number) => Math.max(0, Math.round((Number(v) || 0) * 10) / 10)
+
+/** Simplified progressive tax on monthly gross (see header — not official PPh 21). */
+export function simplifiedMonthlyTax(gross: number): number {
+  let tax = 0
+  let lower = 0
+  for (const bracket of MONTHLY_TAX_BRACKETS) {
+    if (gross <= lower) break
+    tax += (Math.min(gross, bracket.upTo) - lower) * bracket.rate
+    lower = bracket.upTo
+  }
+  return money(tax)
+}
+
+export function computePayrollLine(input: PayrollLineInput): Omit<PayrollLine, "id"> {
+  const baseSalary = money(input.baseSalary)
+  const transportAllowance = money(input.transportAllowance)
+  const mealAllowance = money(input.mealAllowance)
+  const otherAllowance = money(input.otherAllowance)
+  const overtimeHours = hours(input.overtimeHours)
+  const overtimeRate = money((baseSalary / OT_DIVISOR) * OT_MULTIPLIER)
+  const overtimePay = money(overtimeHours * overtimeRate)
+  const bonus = money(input.bonus)
+  const unpaidLeaveDays = Math.max(0, Math.round(Number(input.unpaidLeaveDays) || 0))
+  const dailyRate = baseSalary / WORKING_DAYS_PER_MONTH
+  const unpaidLeaveDeduction = money(unpaidLeaveDays * dailyRate)
+
+  const gross = money(
+    baseSalary + transportAllowance + mealAllowance + otherAllowance + overtimePay + bonus,
+  )
+  const tax = simplifiedMonthlyTax(gross)
+  const bpjsKesehatan = money(Math.min(baseSalary, BPJS_KESEHATAN_CAP) * BPJS_KESEHATAN_RATE)
+  const bpjsJht = money(baseSalary * BPJS_JHT_RATE)
+  const bpjsEmployee = money(bpjsKesehatan + bpjsJht)
+  const otherDeduction = money(input.otherDeduction)
+  const totalDeductions = money(tax + bpjsEmployee + unpaidLeaveDeduction + otherDeduction)
+
+  return {
+    employeeId: input.employeeId,
+    employeeName: input.employeeName,
+    department: input.department,
+    title: input.title,
+    baseSalary,
+    transportAllowance,
+    mealAllowance,
+    otherAllowance,
+    overtimeHours,
+    overtimeRate,
+    overtimePay,
+    bonus,
+    absentDays: Math.max(0, Math.round(Number(input.absentDays) || 0)),
+    unpaidLeaveDays,
+    tax,
+    bpjsKesehatan,
+    bpjsJht,
+    bpjsEmployee,
+    unpaidLeaveDeduction,
+    otherDeduction,
+    gross,
+    totalDeductions,
+    net: money(gross - totalDeductions),
+  }
+}
+
+export function runTotals(run: Pick<PayrollRun, "lines">) {
+  return {
+    employees: run.lines.length,
+    gross: money(run.lines.reduce((s, l) => s + l.gross, 0)),
+    totalDeductions: money(run.lines.reduce((s, l) => s + l.totalDeductions, 0)),
+    net: money(run.lines.reduce((s, l) => s + l.net, 0)),
+    overtimePay: money(run.lines.reduce((s, l) => s + l.overtimePay, 0)),
+    overtimeHours: Math.round(run.lines.reduce((s, l) => s + l.overtimeHours, 0) * 10) / 10,
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Attendance / Leaves consumption (pure)                              */
+/* ------------------------------------------------------------------ */
+
+/** Approved Unpaid leave working days intersecting the period (Mon–Fri). */
+export function unpaidLeaveDaysInPeriod(
+  leaves: LeaveRequest[],
+  employeeId: string,
+  period: string,
+): number {
+  const { from, to } = periodRange(period)
+  let days = 0
+  for (const leave of leaves) {
+    if (leave.employeeId !== employeeId) continue
+    if (leave.status !== "approved" || leave.leaveType !== "unpaid") continue
+    const start = leave.startDate < from ? from : leave.startDate
+    const end = leave.endDate > to ? to : leave.endDate
+    if (end >= start) days += workingDaysBetween(start, end)
+  }
+  return days
+}
+
+/** Absent attendance days in the period — informational only, never auto-deducted. */
+export function absentDaysInPeriod(
+  attendance: AttendanceRecord[],
+  employeeId: string,
+  period: string,
+): number {
+  return attendance.filter(
+    (r) => r.employeeId === employeeId && r.status === "absent" && r.date.startsWith(period),
+  ).length
+}
+
+/* ------------------------------------------------------------------ */
+/* Salary configs                                                      */
+/* ------------------------------------------------------------------ */
+
+export function salaryConfigFor(
+  configs: SalaryConfig[],
+  employeeId: string,
+): SalaryConfig {
+  return (
+    configs.find((c) => c.employeeId === employeeId) ?? {
+      employeeId,
+      baseSalary: 0,
+      transportAllowance: 0,
+      mealAllowance: 0,
+      otherAllowance: 0,
+    }
+  )
+}
+
+export function upsertSalaryConfig(
+  store: PayrollStore,
+  input: SalaryConfig,
+): PayrollStore {
+  const config: SalaryConfig = {
+    employeeId: input.employeeId,
+    baseSalary: money(input.baseSalary),
+    transportAllowance: money(input.transportAllowance),
+    mealAllowance: money(input.mealAllowance),
+    otherAllowance: money(input.otherAllowance),
+  }
+  const exists = store.salaryConfigs.some((c) => c.employeeId === input.employeeId)
+  return {
+    ...store,
+    salaryConfigs: exists
+      ? store.salaryConfigs.map((c) => (c.employeeId === input.employeeId ? config : c))
+      : [...store.salaryConfigs, config],
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Run generation + lifecycle                                          */
+/* ------------------------------------------------------------------ */
+
+function nowIso(): string {
+  return new Date().toISOString()
+}
+function createId(prefix: string): string {
+  return `${prefix}_${Math.random().toString(36).slice(2, 10)}${Date.now().toString(36).slice(-4)}`
+}
+
+export function nextRunNumber(runs: PayrollRun[]): string {
+  const max = runs.reduce((acc, r) => {
+    const n = Number(/^PAY-(\d+)$/.exec(r.number)?.[1] ?? 0)
+    return Math.max(acc, n)
+  }, 1000)
+  return `PAY-${max + 1}`
+}
+
+export type BuildLineSources = {
+  overtimeHoursByEmployee: Map<string, number>
+  unpaidLeaveDaysByEmployee: Map<string, number>
+  absentDaysByEmployee: Map<string, number>
+}
+
+/** Snapshot lines for the given (active) employees from configs + sources. */
+export function buildPayrollLines(
+  employees: { id: string; name: string; department: string; title: string }[],
+  configs: SalaryConfig[],
+  sources: BuildLineSources,
+): PayrollLine[] {
+  return employees.map((emp) => {
+    const config = salaryConfigFor(configs, emp.id)
+    return {
+      id: createId("pline"),
+      ...computePayrollLine({
+        employeeId: emp.id,
+        employeeName: emp.name,
+        department: emp.department,
+        title: emp.title,
+        baseSalary: config.baseSalary,
+        transportAllowance: config.transportAllowance,
+        mealAllowance: config.mealAllowance,
+        otherAllowance: config.otherAllowance,
+        overtimeHours: sources.overtimeHoursByEmployee.get(emp.id) ?? 0,
+        bonus: 0,
+        absentDays: sources.absentDaysByEmployee.get(emp.id) ?? 0,
+        unpaidLeaveDays: sources.unpaidLeaveDaysByEmployee.get(emp.id) ?? 0,
+        otherDeduction: 0,
+      }),
+    }
+  })
+}
+
+export function createPayrollRun(
+  store: PayrollStore,
+  input: { period: string; payDate: string; lines: PayrollLine[] },
+): PayrollStore | { error: string } {
+  if (!/^\d{4}-\d{2}$/.test(input.period)) return { error: "Pick a payroll period month" }
+  if (!input.payDate) return { error: "Pick a pay date" }
+  if (input.lines.length === 0) return { error: "No active employees to pay — add employees first" }
+  const duplicate = store.runs.some(
+    (r) => r.period === input.period && r.status !== "cancelled",
+  )
+  if (duplicate) {
+    return { error: `A non-cancelled run already exists for ${periodLabel(input.period)} — open it instead` }
+  }
+  const run: PayrollRun = {
+    id: createId("payrun"),
+    number: nextRunNumber(store.runs),
+    period: input.period,
+    payDate: input.payDate.slice(0, 10),
+    status: "draft",
+    lines: input.lines,
+    createdAt: nowIso(),
+    updatedAt: nowIso(),
+  }
+  return { ...store, runs: [run, ...store.runs] }
+}
+
+export type PayrollLineEdits = Pick<
+  PayrollLineInput,
+  | "baseSalary" | "transportAllowance" | "mealAllowance" | "otherAllowance"
+  | "overtimeHours" | "bonus" | "unpaidLeaveDays" | "otherDeduction"
+>
+
+export function updatePayrollLine(
+  store: PayrollStore,
+  runId: string,
+  lineId: string,
+  edits: PayrollLineEdits,
+): PayrollStore | { error: string } {
+  const run = store.runs.find((r) => r.id === runId)
+  if (!run) return { error: "Payroll run not found" }
+  if (run.status !== "draft") return { error: "Only draft runs can be edited — approved / paid runs are locked" }
+  const line = run.lines.find((l) => l.id === lineId)
+  if (!line) return { error: "Payslip line not found" }
+  const recomputed = computePayrollLine({
+    employeeId: line.employeeId,
+    employeeName: line.employeeName,
+    department: line.department,
+    title: line.title,
+    absentDays: line.absentDays,
+    ...edits,
+  })
+  return {
+    ...store,
+    runs: store.runs.map((r) =>
+      r.id === runId
+        ? { ...r, updatedAt: nowIso(), lines: r.lines.map((l) => (l.id === lineId ? { ...recomputed, id: l.id } : l)) }
+        : r,
+    ),
+  }
+}
+
+function transitionRun(
+  store: PayrollStore,
+  runId: string,
+  from: PayrollRunStatus[],
+  to: PayrollRunStatus,
+  patch?: Partial<PayrollRun>,
+): PayrollStore | { error: string } {
+  const run = store.runs.find((r) => r.id === runId)
+  if (!run) return { error: "Payroll run not found" }
+  if (!from.includes(run.status)) {
+    return {
+      error: `Only ${from.map(payrollRunStatusLabel).join(" / ")} runs can move to ${payrollRunStatusLabel(to)}`,
+    }
+  }
+  return {
+    ...store,
+    runs: store.runs.map((r) =>
+      r.id === runId ? { ...r, ...patch, status: to, updatedAt: nowIso() } : r,
+    ),
+  }
+}
+
+/** Draft → Approved (locks lines). */
+export function approvePayrollRun(store: PayrollStore, runId: string) {
+  return transitionRun(store, runId, ["draft"], "approved")
+}
+/** Approved → Draft (unlocks lines again). */
+export function reopenPayrollRun(store: PayrollStore, runId: string) {
+  return transitionRun(store, runId, ["approved"], "draft")
+}
+/** Approved → Paid (terminal). Does NOT post to Cash & Bank — record that separately. */
+export function payPayrollRun(store: PayrollStore, runId: string) {
+  return transitionRun(store, runId, ["approved"], "paid", { paidAt: nowIso() })
+}
+/** Draft / Approved → Cancelled. Paid runs can never be cancelled. */
+export function cancelPayrollRun(store: PayrollStore, runId: string) {
+  return transitionRun(store, runId, ["draft", "approved"], "cancelled")
+}
+export function deletePayrollRun(store: PayrollStore, runId: string): PayrollStore | { error: string } {
+  const run = store.runs.find((r) => r.id === runId)
+  if (!run) return { error: "Payroll run not found" }
+  if (run.status !== "draft" && run.status !== "cancelled") {
+    return { error: "Only draft or cancelled runs can be deleted" }
+  }
+  return { ...store, runs: store.runs.filter((r) => r.id !== runId) }
+}
+
+/* ------------------------------------------------------------------ */
+/* Seed                                                                */
+/* ------------------------------------------------------------------ */
+
+type SeedEmployee = { id: string; name: string; department: string; title: string }
+
+const SEED_EMPLOYEES: SeedEmployee[] = [
+  { id: "emp_eddie", name: "Eddie Lake", department: "Operations", title: "Operations Director" },
+  { id: "emp_jamik", name: "Jamik Tashpulatov", department: "Engineering", title: "Engineering Lead" },
+  { id: "emp_demo", name: "Demo User", department: "Sales", title: "Account Manager" },
+  { id: "emp_priya", name: "Priya Nair", department: "Warehouse", title: "Shift Supervisor" },
+  { id: "emp_carlos", name: "Carlos Mendes", department: "Finance", title: "AP Specialist" },
+  { id: "emp_hana", name: "Hana Wijaya", department: "Human Resources", title: "HR Generalist" },
+  { id: "emp_alex", name: "Alex Rivera", department: "Sales", title: "Retail Associate" },
+]
+
+function seedConfigs(): SalaryConfig[] {
+  const cfg = (
+    employeeId: string, baseSalary: number, transportAllowance: number, mealAllowance: number, otherAllowance = 0,
+  ): SalaryConfig => ({ employeeId, baseSalary, transportAllowance, mealAllowance, otherAllowance })
+  // Varied by title seniority — demo figures (see simplified-math header).
+  return [
+    cfg("emp_eddie", 22_000_000, 1_000_000, 750_000, 1_500_000),
+    cfg("emp_jamik", 20_000_000, 800_000, 600_000, 1_000_000),
+    cfg("emp_demo", 9_000_000, 600_000, 500_000),
+    cfg("emp_priya", 8_500_000, 700_000, 550_000),
+    cfg("emp_carlos", 7_500_000, 500_000, 450_000),
+    cfg("emp_hana", 6_500_000, 400_000, 400_000),
+    cfg("emp_alex", 5_500_000, 450_000, 400_000),
+  ]
+}
+
+function seedLines(
+  configs: SalaryConfig[],
+  variants: Record<string, { overtimeHours: number; bonus?: number; unpaidLeaveDays?: number; absentDays?: number }>,
+): PayrollLine[] {
+  // Active master employees only (Carlos is on leave, Hana is a contractor).
+  const active = SEED_EMPLOYEES.filter((e) => ["emp_eddie", "emp_jamik", "emp_demo", "emp_priya", "emp_alex"].includes(e.id))
+  return active.map((emp, i) => {
+    const config = salaryConfigFor(configs, emp.id)
+    const v = variants[emp.id] ?? { overtimeHours: 0 }
+    return {
+      id: `pline_seed_${String(i + 1).padStart(2, "0")}`,
+      ...computePayrollLine({
+        employeeId: emp.id, employeeName: emp.name, department: emp.department, title: emp.title,
+        baseSalary: config.baseSalary, transportAllowance: config.transportAllowance,
+        mealAllowance: config.mealAllowance, otherAllowance: config.otherAllowance,
+        overtimeHours: v.overtimeHours, bonus: v.bonus ?? 0,
+        absentDays: v.absentDays ?? 0, unpaidLeaveDays: v.unpaidLeaveDays ?? 0, otherDeduction: 0,
+      }),
+    }
+  })
+}
+
+export function createSeedPayrollStore(): PayrollStore {
+  const configs = seedConfigs()
+  const ts = "2026-01-01T09:00:00.000Z"
+  const prev = shiftPeriod(currentPeriod(), -1)
+  const current = currentPeriod()
+  // Static snapshot lines (hand-set OT 4–10h) — seed timesheets are relative
+  // to "last week", so deriving OT at seed time would usually yield ~0.
+  const paidRun: PayrollRun = {
+    id: "payrun_seed_01", number: "PAY-1001", period: prev,
+    payDate: `${prev}-25`, status: "paid", paidAt: ts, createdAt: ts, updatedAt: ts,
+    lines: seedLines(configs, {
+      emp_eddie: { overtimeHours: 10, bonus: 500_000 },
+      emp_jamik: { overtimeHours: 8 },
+      emp_demo: { overtimeHours: 4, bonus: 250_000 },
+      emp_priya: { overtimeHours: 9, unpaidLeaveDays: 1, absentDays: 1 },
+      emp_alex: { overtimeHours: 5 },
+    }),
+  }
+  const draftRun: PayrollRun = {
+    id: "payrun_seed_02", number: "PAY-1002", period: current,
+    payDate: `${current}-25`, status: "draft", createdAt: ts, updatedAt: ts,
+    lines: seedLines(configs, {
+      emp_eddie: { overtimeHours: 6 },
+      emp_jamik: { overtimeHours: 5 },
+      emp_demo: { overtimeHours: 2 },
+      emp_priya: { overtimeHours: 7, absentDays: 1 },
+      emp_alex: { overtimeHours: 3 },
+    }),
+  }
+  // Re-number seed line ids per run so they stay unique across runs.
+  draftRun.lines = draftRun.lines.map((l, i) => ({ ...l, id: `pline_seed_cur_${String(i + 1).padStart(2, "0")}` }))
+  return { runs: [draftRun, paidRun], salaryConfigs: configs }
+}
+
+/* ------------------------------------------------------------------ */
+/* Persistence                                                         */
+/* ------------------------------------------------------------------ */
+
+function isRunStatus(v: unknown): v is PayrollRunStatus {
+  return PAYROLL_RUN_STATUSES.some((s) => s.value === v)
+}
+
+function normalizeConfig(raw: Partial<SalaryConfig>): SalaryConfig | null {
+  if (!raw.employeeId) return null
+  return {
+    employeeId: String(raw.employeeId),
+    baseSalary: money(Number(raw.baseSalary) || 0),
+    transportAllowance: money(Number(raw.transportAllowance) || 0),
+    mealAllowance: money(Number(raw.mealAllowance) || 0),
+    otherAllowance: money(Number(raw.otherAllowance) || 0),
+  }
+}
+
+function normalizeLine(raw: Partial<PayrollLine> & { id: string }): PayrollLine | null {
+  if (!raw.id || !raw.employeeId) return null
+  // Recompute derived money from stored inputs so math stays single-source.
+  const computed = computePayrollLine({
+    employeeId: String(raw.employeeId),
+    employeeName: String(raw.employeeName || "Unknown employee"),
+    department: String(raw.department || ""),
+    title: String(raw.title || ""),
+    baseSalary: Number(raw.baseSalary) || 0,
+    transportAllowance: Number(raw.transportAllowance) || 0,
+    mealAllowance: Number(raw.mealAllowance) || 0,
+    otherAllowance: Number(raw.otherAllowance) || 0,
+    overtimeHours: Number(raw.overtimeHours) || 0,
+    bonus: Number(raw.bonus) || 0,
+    absentDays: Number(raw.absentDays) || 0,
+    unpaidLeaveDays: Number(raw.unpaidLeaveDays) || 0,
+    otherDeduction: Number(raw.otherDeduction) || 0,
+  })
+  return { ...computed, id: raw.id }
+}
+
+function normalizeRun(raw: Partial<PayrollRun> & { id: string }): PayrollRun | null {
+  if (!raw.id || !raw.period) return null
+  return {
+    id: raw.id,
+    number: String(raw.number || "PAY-1001"),
+    period: String(raw.period).slice(0, 7),
+    payDate: String(raw.payDate || `${String(raw.period).slice(0, 7)}-25`).slice(0, 10),
+    status: isRunStatus(raw.status) ? raw.status : "draft",
+    lines: Array.isArray(raw.lines)
+      ? raw.lines.map((l) => normalizeLine(l as Partial<PayrollLine> & { id: string })).filter((l): l is PayrollLine => Boolean(l))
+      : [],
+    createdAt: String(raw.createdAt || nowIso()),
+    updatedAt: String(raw.updatedAt || nowIso()),
+    paidAt: raw.paidAt ? String(raw.paidAt) : undefined,
+  }
+}
+
+export function persistPayrollStore(store: PayrollStore): boolean {
+  try {
+    localStorage.setItem(PAYROLL_STORAGE_KEY, JSON.stringify(store))
+  } catch { return false }
+  if (typeof window !== "undefined") window.dispatchEvent(new Event(PAYROLL_UPDATED_EVENT))
+  return true
+}
+
+export function loadPayrollStore(): PayrollStore {
+  try {
+    const raw = localStorage.getItem(PAYROLL_STORAGE_KEY)
+    if (!raw) { const seed = createSeedPayrollStore(); persistPayrollStore(seed); return seed }
+    const parsed = JSON.parse(raw) as Partial<PayrollStore>
+    const runs = Array.isArray(parsed.runs)
+      ? parsed.runs.map((r) => normalizeRun(r as Partial<PayrollRun> & { id: string })).filter((r): r is PayrollRun => Boolean(r))
+      : []
+    const salaryConfigs = Array.isArray(parsed.salaryConfigs)
+      ? parsed.salaryConfigs.map(normalizeConfig).filter((c): c is SalaryConfig => Boolean(c))
+      : []
+    if (runs.length === 0 && salaryConfigs.length === 0) {
+      const seed = createSeedPayrollStore(); persistPayrollStore(seed); return seed
+    }
+    return { runs, salaryConfigs }
+  } catch {
+    const seed = createSeedPayrollStore(); persistPayrollStore(seed); return seed
+  }
+}

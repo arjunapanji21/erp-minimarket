@@ -1,0 +1,71 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
+@import "@fontsource-variable/geist";
+@import "@starter/ui/styles/theme.css";
+
+@custom-variant dark (&:is(.dark *));
+
+@source "../../../../packages/ui/src";
+@source "../";
+
+@theme inline {
+  --font-display: var(--font-syne), "Syne", sans-serif;
+  /* Template 2 — Studioix-parity faces (vars injected by next/font on <html>) */
+  --font-t2-display: var(--font-cabinet), "Cabinet Grotesk", sans-serif;
+  --font-t2-body: var(--font-archivo), "Archivo", sans-serif;
+}
+
+/* Lenis smooth scroll (Template 2) */
+html.lenis,
+html.lenis body {
+  height: auto;
+}
+
+.lenis.lenis-smooth {
+  scroll-behavior: auto !important;
+}
+
+.lenis.lenis-smooth [data-lenis-prevent] {
+  overscroll-behavior: contain;
+}
+
+.lenis.lenis-stopped {
+  overflow: hidden;
+}
+
+@keyframes t2-nav-in {
+  from {
+    opacity: 0;
+    transform: translateY(-100px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.t2-nav-enter {
+  animation: t2-nav-in 0.55s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .t2-nav-enter {
+    animation: none !important;
+  }
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+
+  html {
+    @apply scroll-smooth;
+    scroll-padding-top: 5.5rem;
+  }
+
+  body {
+    @apply bg-background font-sans text-foreground antialiased;
+  }
+}

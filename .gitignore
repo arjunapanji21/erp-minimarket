@@ -1,0 +1,22 @@
+node_modules
+.pnpm-store/
+dist
+.next
+.DS_Store
+*.local
+.env
+.env.*.local
+apps/web/src-tauri/target
+.expo
+apps/mobile/.expo
+apps/mobile/dist
+*.log
+.turbo
+coverage
+.idea
+.vscode/*
+!.vscode/extensions.json
+# License vendor secrets — JANGAN PERNAH commit private key
+.license-keys/
+tools/license-generator/*.private*
+*.license-private-key.txt

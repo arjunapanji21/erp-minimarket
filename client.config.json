@@ -1,0 +1,24 @@
+{
+  "client": {
+    "slug": "erp-minimarket",
+    "businessName": "Alfarizqi Mart"
+  },
+  "solutionProfile": "erp",
+  "deploymentMode": "lan",
+  "backend": "nest-postgres",
+  "publicSite": {
+    "enabled": true,
+    "templateId": "template-1"
+  },
+  "modules": [
+    "inventory",
+    "pos",
+    "sales-crm",
+    "procurement"
+  ],
+  "branding": {
+    "primaryColor": "Y",
+    "logoPath": "branding/logo.png"
+  },
+  "seedProfile": "blank"
+}
