@@ -20,6 +20,9 @@ import {
 import { toast } from "sonner"
 import { CreateSheet, CreateSheetSubmit } from "@/components/create-sheet"
 import { computeFacetCounts, DataTableFacetedFilter } from "@/components/data-table-faceted-filter"
+import { LoadMoreFromMaster, useMasterHistoryPages } from "@/components/load-more-from-master"
+import { STOCK_MOVEMENTS_HYDRATE_LIMIT } from "@/lib/business-collections"
+import { mergeById } from "@/lib/master-history"
 import { DataTableToolbarReset } from "@/components/data-table-toolbar-reset"
 import {
   createResourceColumnHelper,
@@ -49,7 +52,7 @@ import {
   cancelTransfer, createTransfer, deleteTransfer, locationLabel,
   MOVEMENT_STORAGE_KEY, MOVEMENT_TYPES, movementTypeLabel,
   loadMovementStore, nextTransferNumber, persistMovementStore, receiveTransfer, sendTransfer,
-  sortMovementsNewestFirst, sortTransfersNewestFirst, STOCK_LOCATIONS,
+  sortMovementsNewestFirst, sortTransfersNewestFirst, STOCK_LOCATIONS, normalizeMovement,
   summarizeMovements, TRANSFER_STATUSES, transferQtySummary, transferStatusLabel, updateTransfer,
   type MovementStore, type MovementType, type StockMovement, type StockTransfer, type TransferStatus,
 } from "@/lib/movement-store"
@@ -120,6 +123,12 @@ function MovementBadge({ type }: { type: StockMovement["type"] }) {
     : <Badge variant="outline" className="gap-1 border-amber-500/25 bg-amber-500/10 px-1.5 text-amber-700 dark:text-amber-400">{label}</Badge>
 }
 
+/** Baris server stock_movements → StockMovement (transfer diabaikan di tab riwayat). */
+function normalizeOlderMovement(row: Record<string, unknown>): StockMovement | null {
+  if (row._kind !== "movement" || typeof row.id !== "string") return null
+  return normalizeMovement(row as Partial<StockMovement> & { id: string })
+}
+
 export function StockMovementsPage() {
   const tx = useTx()
   const [store, setStore] = useState<MovementStore>({ transfers: [], movements: [] })
@@ -169,7 +178,16 @@ export function StockMovementsPage() {
     [queryFilteredTransfers, statusFilters])
   const isTransferFiltered = query.trim().length > 0 || statusFilters.length > 0
 
-  const sortedMovements = useMemo(() => sortMovementsNewestFirst(store.movements), [store.movements])
+  // Mutasi lama (di luar cache 5000 baris terbaru) dimuat per halaman dari master (B31).
+  const olderMovements = useMasterHistoryPages<StockMovement>({
+    collection: "stock_movements",
+    startOffset: STOCK_MOVEMENTS_HYDRATE_LIMIT,
+    normalize: normalizeOlderMovement,
+  })
+  const sortedMovements = useMemo(
+    () => sortMovementsNewestFirst(mergeById(store.movements, olderMovements.rows)),
+    [store.movements, olderMovements.rows],
+  )
   const queryFilteredMovements = useMemo(() => {
     const q = movementQuery.trim().toLowerCase()
     if (!q) return sortedMovements
@@ -496,6 +514,13 @@ export function StockMovementsPage() {
                       {isMovementFiltered ? <DataTableToolbarReset onReset={() => { setMovementQuery(""); setTypeFilters([]) }} /> : null}
                     </div>
                   }
+                />
+                <LoadMoreFromMaster
+                  shown={sortedMovements.length}
+                  total={olderMovements.total}
+                  loading={olderMovements.loading}
+                  error={olderMovements.error}
+                  onLoadMore={() => void olderMovements.loadMore()}
                 />
               </div>
             </TabsContent>

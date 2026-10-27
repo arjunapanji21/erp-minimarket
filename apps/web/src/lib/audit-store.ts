@@ -162,7 +162,7 @@ export function getCurrentActor(): AuditActor {
   }
 }
 
-function normalizeEntry(raw: unknown): AuditEntry | null {
+export function normalizeEntry(raw: unknown): AuditEntry | null {
   if (!raw || typeof raw !== "object") return null
   const e = raw as Partial<AuditEntry>
   if (typeof e.id !== "string" || typeof e.at !== "string") return null

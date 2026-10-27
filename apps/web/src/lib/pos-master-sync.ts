@@ -280,7 +280,7 @@ export function startPosAutoFlush(): void {
   scheduleAutoFlush(1_000)
 }
 
-function coercePosSale(raw: Record<string, unknown>): PosSaleRecord | null {
+export function coercePosSale(raw: Record<string, unknown>): PosSaleRecord | null {
   if (!raw || typeof raw.id !== "string" || typeof raw.saleNo !== "string") return null
   return {
     id: raw.id,
@@ -317,13 +317,38 @@ function coercePosSale(raw: Record<string, unknown>): PosSaleRecord | null {
   }
 }
 
-/** Tarik semua penjualan dari Nest agar dashboard master melihat penjualan slave. */
+/** Satu halaman riwayat penjualan dari master (terbaru dulu) + total di master. */
+export async function fetchPosSalesPage(input: {
+  limit: number
+  offset: number
+}): Promise<{ rows: PosSaleRecord[]; total: number } | null> {
+  const base = apiUrl()
+  if (!base) return null
+  try {
+    const res = await fetch(`${base}/pos/sales?limit=${input.limit}&offset=${input.offset}`, {
+      headers: await authHeaders(),
+    })
+    if (!res.ok) return null
+    const raw = (await res.json()) as Record<string, unknown>[]
+    if (!Array.isArray(raw)) return null
+    const rows = raw.map(coercePosSale).filter((s): s is PosSaleRecord => Boolean(s))
+    const total = Number(res.headers.get("x-total-count"))
+    return { rows, total: Number.isFinite(total) ? total : input.offset + rows.length }
+  } catch {
+    return null
+  }
+}
+
+/** Ledger lokal menyimpan 500 nota terbaru; riwayat lama dibuka per halaman dari master (B31). */
+export const POS_SALES_HYDRATE_LIMIT = 500
+
+/** Tarik penjualan terbaru dari Nest agar dashboard master melihat penjualan slave. */
 export async function hydratePosSalesFromMaster(): Promise<number> {
   const base = apiUrl()
   if (!base) return 0
   try {
     await ensureLanDeviceToken()
-    const res = await fetch(`${base}/pos/sales`, { headers: await authHeaders() })
+    const res = await fetch(`${base}/pos/sales?limit=${POS_SALES_HYDRATE_LIMIT}`, { headers: await authHeaders() })
     if (!res.ok) return 0
     const rows = (await res.json()) as Record<string, unknown>[]
     if (!Array.isArray(rows)) return 0

@@ -162,7 +162,10 @@ import {
   pushCashMovementToMaster,
   pushShiftOpenToMaster,
   verifyApprovalOnMaster,
+  fetchPosSalesPage,
 } from "@/lib/pos-master-sync"
+import { mergeById } from "@/lib/master-history"
+import { LoadMoreFromMaster } from "@/components/load-more-from-master"
 import { isLanSlaveDevice } from "@/lib/lan-role-store"
 import {
   type PosApprovalMarker,
@@ -615,6 +618,30 @@ export function PosPage() {
   const [sales, setSales] = React.useState<PosSaleRecord[]>(() => loadPosSales())
   const [movements, setMovements] = React.useState<PosCashMovement[]>(() => loadCashMovements())
   const [historyOpen, setHistoryOpen] = React.useState(false)
+  // Riwayat nota: 20 per tampilan dari ledger lokal (500 terbaru), lalu halaman lama dari master (B31).
+  const [historyShown, setHistoryShown] = React.useState(20)
+  const [olderSales, setOlderSales] = React.useState<PosSaleRecord[]>([])
+  const [salesTotal, setSalesTotal] = React.useState<number | null>(null)
+  const [historyLoading, setHistoryLoading] = React.useState(false)
+  const [historyError, setHistoryError] = React.useState<string | null>(null)
+  const historySales = React.useMemo(() => mergeById(sales, olderSales), [sales, olderSales])
+  const loadMoreHistory = React.useCallback(async () => {
+    if (historyShown < historySales.length) {
+      setHistoryShown((n) => n + 20)
+      return
+    }
+    setHistoryLoading(true)
+    setHistoryError(null)
+    const page = await fetchPosSalesPage({ limit: 50, offset: historySales.length })
+    setHistoryLoading(false)
+    if (!page) {
+      setHistoryError("master tidak terjangkau")
+      return
+    }
+    setSalesTotal(page.total)
+    setOlderSales((prev) => mergeById(prev, page.rows))
+    setHistoryShown((n) => n + 20)
+  }, [historyShown, historySales.length])
   const [printReceipt, setPrintReceipt] = React.useState(true)
   const [printShiftReport, setPrintShiftReport] = React.useState(true)
   const [cashMoveKind, setCashMoveKind] = React.useState<"cash-in" | "cash-out" | null>(null)
@@ -3456,12 +3483,12 @@ export function PosPage() {
         <DialogContent className="sm:max-w-lg">
           <DialogHeader>
             <DialogTitle>Riwayat Penjualan POS</DialogTitle>
-            <DialogDescription>Penjualan terakhir pada perangkat ini (ledger lokal). Gunakan Cetak Ulang untuk salinan struk.</DialogDescription>
+            <DialogDescription>Penjualan terbaru (ledger lokal), nota lama dimuat dari master. Gunakan Cetak Ulang untuk salinan struk.</DialogDescription>
           </DialogHeader>
           <div className="grid max-h-[60vh] gap-2 overflow-y-auto">
             {sales.length === 0 ? (
               <p className="rounded-lg border border-dashed px-3 py-6 text-center text-sm text-muted-foreground">Belum ada penjualan tercatat.</p>
-            ) : sales.slice(0, 20).map((sale) => (
+            ) : historySales.slice(0, historyShown).map((sale) => (
               <div key={sale.id} className="flex items-center justify-between gap-3 rounded-lg border p-3">
                 <div className="min-w-0">
                   <p className="truncate text-sm font-medium">
@@ -3499,6 +3526,13 @@ export function PosPage() {
               </div>
             ))}
           </div>
+          <LoadMoreFromMaster
+            shown={Math.min(historyShown, historySales.length)}
+            total={salesTotal}
+            loading={historyLoading}
+            error={historyError}
+            onLoadMore={() => void loadMoreHistory()}
+          />
         </DialogContent>
       </Dialog>
 

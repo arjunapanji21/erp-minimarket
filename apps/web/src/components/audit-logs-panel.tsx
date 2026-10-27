@@ -56,6 +56,7 @@ import {
   formatAuditTimestamp,
   formatRelativeTime,
   loadEntries,
+  normalizeEntry,
   recordAudit,
   summarizeAuditEntries,
   AUDIT_LOG_UPDATED_EVENT,
@@ -64,6 +65,9 @@ import {
   type AuditEntry,
 } from "@/lib/audit-store"
 import { businessDate } from "@/lib/business-day"
+import { AUDIT_HYDRATE_LIMIT } from "@/lib/business-collections"
+import { mergeById } from "@/lib/master-history"
+import { LoadMoreFromMaster, useMasterHistoryPages } from "@/components/load-more-from-master"
 
 const ACTION_BADGE_STYLES: Record<string, string> = {
   create: "border-green-200 bg-green-100/40 text-green-900 dark:text-green-200",
@@ -120,7 +124,14 @@ function RowButton({ onClick, children, className }: { onClick: () => void; chil
 const columnHelper = createResourceColumnHelper<AuditEntry>()
 
 export function AuditLogsPanel() {
-  const [entries, setEntries] = useState<AuditEntry[]>(() => loadEntries())
+  const [localEntries, setEntries] = useState<AuditEntry[]>(() => loadEntries())
+  // Riwayat lama (di luar 500 terbaru) dimuat per halaman dari master (B31).
+  const history = useMasterHistoryPages<AuditEntry>({
+    collection: "audit_logs",
+    startOffset: AUDIT_HYDRATE_LIMIT,
+    normalize: normalizeEntry,
+  })
+  const entries = useMemo(() => mergeById(localEntries, history.rows), [localEntries, history.rows])
   const [query, setQuery] = useState("")
   const [actionFilters, setActionFilters] = useState<string[]>([])
   const [moduleFilters, setModuleFilters] = useState<string[]>([])
@@ -333,7 +344,7 @@ export function AuditLogsPanel() {
   )
 
   const statCards = [
-    { label: "Total Events", value: summary.total, hint: `Keeps latest ${AUDIT_RETENTION_LIMIT} · stored locally`, icon: ActivityIcon },
+    { label: "Total Events", value: summary.total, hint: `Cache ${AUDIT_RETENTION_LIMIT} terbaru · arsip lengkap di master`, icon: ActivityIcon },
     { label: "Today", value: summary.today, hint: "Events since midnight", icon: ActivityIcon },
     { label: "Active Actors", value: summary.activeActors, hint: "Distinct users, last 7 days", icon: UsersIcon },
     { label: "Security Events", value: summary.securityEvents, hint: "Sign-ins, sign-outs & activations", icon: ShieldCheckIcon },
@@ -405,9 +416,16 @@ export function AuditLogsPanel() {
         }
       />
 
+      <LoadMoreFromMaster
+        shown={entries.length}
+        total={history.total}
+        loading={history.loading}
+        error={history.error}
+        onLoadMore={() => void history.loadMore()}
+      />
       <p className="text-xs text-muted-foreground">
-        Keeps latest {AUDIT_RETENTION_LIMIT} events · stored locally in this browser. Click any
-        event to see its full details.
+        {AUDIT_RETENTION_LIMIT} event terbaru di-cache di perangkat ini; arsip lengkap tersimpan permanen di
+        master (muat lebih banyak untuk melihat yang lebih lama). Klik event untuk detail.
       </p>
 
       <Sheet open={selected !== null} onOpenChange={(open) => { if (!open) setSelected(null) }}>

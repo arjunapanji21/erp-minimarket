@@ -494,7 +494,7 @@ function normalizeLine(raw: Partial<TransferLine> & { id?: string }): TransferLi
   }
 }
 
-function normalizeTransfer(raw: Partial<StockTransfer> & { id: string }): StockTransfer | null {
+export function normalizeTransfer(raw: Partial<StockTransfer> & { id: string }): StockTransfer | null {
   if (!raw.id || !raw.number) return null
   const lines = Array.isArray(raw.lines)
     ? raw.lines.map((l) => normalizeLine(l as Partial<TransferLine>)).filter((l): l is TransferLine => Boolean(l))
@@ -513,7 +513,7 @@ function normalizeTransfer(raw: Partial<StockTransfer> & { id: string }): StockT
   }
 }
 
-function normalizeMovement(raw: Partial<StockMovement> & { id: string }): StockMovement | null {
+export function normalizeMovement(raw: Partial<StockMovement> & { id: string }): StockMovement | null {
   if (!raw.id || !isMovementType(raw.type)) return null
   return {
     id: raw.id,
@@ -558,7 +558,8 @@ export function loadMovementStore(): MovementStore {
     const movements = Array.isArray(parsed.movements)
       ? parsed.movements.map((r) => normalizeMovement(r as Partial<StockMovement> & { id: string })).filter((m): m is StockMovement => Boolean(m))
       : []
-    if (transfers.length === 0) {
+    // Dulu: tanpa transfer → seluruh riwayat mutasi dibuang (mutasi dari GR/opname hilang).
+    if (transfers.length === 0 && movements.length === 0) {
       if (isSeedBlank()) return { transfers: [], movements: [] }
       const seed = createSeedMovementStore()
       persistMovementStore(seed)
