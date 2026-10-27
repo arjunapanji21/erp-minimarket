@@ -1,3 +1,4 @@
+import { bigStorageKeys } from "@/lib/big-storage"
 /**
  * Satu kali: hapus key localStorage bisnis yang berisi demo seed,
  * agar seedProfile blank tidak dihidupkan ulang dari data lama.
@@ -104,6 +105,8 @@ export function purgeDemoStorageIfNeeded(): void {
       const key = localStorage.key(i)
       if (key) keys.push(key)
     }
+    // Kunci besar tinggal di IndexedDB (big-storage) — ikut dipurge.
+    keys.push(...bigStorageKeys())
     for (const key of keys) {
       if (shouldPurgeKey(key)) localStorage.removeItem(key)
     }
