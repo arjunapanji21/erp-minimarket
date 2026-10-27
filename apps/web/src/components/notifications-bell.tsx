@@ -6,12 +6,14 @@ import { BellIcon } from "lucide-react"
 import { Button } from "@starter/ui/button"
 import { hasPermission } from "@/lib/access-control"
 import { appNavigate } from "@/lib/app-navigate"
+import { useTx } from "@/lib/i18n"
 import {
   getUnreadCount,
   NOTIFICATIONS_INBOX_EVENT,
 } from "@/lib/notifications-inbox"
 
 export function NotificationsBell() {
+  const tx = useTx()
   const navigate = useNavigate()
   const [unread, setUnread] = useState(0)
   const canOpen = hasPermission("dashboard:notifications")
@@ -33,8 +35,8 @@ export function NotificationsBell() {
 
   const label =
     unread > 0
-      ? `Notifications, ${unread} unread`
-      : "Notifications"
+      ? tx(`Notifications, ${unread} unread`, `Notifikasi, ${unread} belum dibaca`)
+      : tx("Notifications", "Notifikasi")
 
   return (
     <Button

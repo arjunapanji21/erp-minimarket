@@ -13,6 +13,7 @@ import {
 } from "@starter/ui/select"
 import { Separator } from "@starter/ui/separator"
 import { Switch } from "@starter/ui/switch"
+import { useTx } from "@/lib/i18n"
 import { getCurrentActor, loadEntries, recordAudit } from "@/lib/audit-store"
 import {
   hasPosPin,
@@ -76,7 +77,7 @@ function PosExceptionSummary() {
           </p>
         ))}
         {entries.length === 0 ? (
-          <p className="text-muted-foreground text-xs">Belum ada event POS. Detail lengkap tersedia di Settings → Audit Logs (filter modul “Point of Sale”).</p>
+          <p className="text-muted-foreground text-xs">Belum ada event POS. Detail lengkap tersedia di Pengaturan → Log Audit (filter modul “Point of Sale”).</p>
         ) : null}
       </div>
     </div>
@@ -84,6 +85,7 @@ function PosExceptionSummary() {
 }
 
 export function PosSecuritySettingsPanel() {
+  const tx = useTx()
   const actor = getCurrentActor()
   const canManage = isPrivilegedRole(actor.role)
   const [policy, setPolicy] = useState<PosSecurityPolicy>(() => loadPosPolicy())
@@ -165,7 +167,7 @@ export function PosSecuritySettingsPanel() {
     <div className="space-y-6">
       <div className="space-y-1">
         <h3 className="flex items-center gap-2 text-lg font-medium">
-          <ShieldCheckIcon className="size-5" /> POS Security
+          <ShieldCheckIcon className="size-5" /> {tx("POS Security", "Keamanan POS")}
         </h3>
         <p className="text-muted-foreground text-sm">
           Atur seberapa ketat POS: shift kasir, modal awal, dan kapan PIN supervisor diperlukan.

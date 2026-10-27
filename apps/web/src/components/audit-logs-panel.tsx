@@ -206,7 +206,7 @@ export function AuditLogsPanel() {
         e.entity,
         e.details,
       ]),
-      { title: "Audit Logs" },
+      { title: "Log Audit" },
     )
     toast.success(
       `Exported ${filtered.length} audit event${filtered.length === 1 ? "" : "s"}`,

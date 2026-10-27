@@ -1121,16 +1121,20 @@ export function InventoryPage() {
               </Button>
             </div>
             <p className="text-xs text-muted-foreground">
-              Uploads are resized to max 800px before saving, so local storage
-              does not fill up quickly.
+              {tx(
+                "Uploads are resized to max 800px before saving, so local storage does not fill up quickly.",
+                "Unggahan diperkecil maks. 800px sebelum disimpan agar penyimpanan lokal tidak cepat penuh.",
+              )}
             </p>
           </div>
           <div className="flex items-center justify-between gap-3 rounded-lg border p-3">
             <div className="grid gap-0.5">
-              <Label htmlFor="inv-show-public">Show on Public Page</Label>
+              <Label htmlFor="inv-show-public">{tx("Show on Public Page", "Tampilkan di Halaman Publik")}</Label>
               <p className="text-xs text-muted-foreground">
-                Allow this item (with its primary picture) to appear on a
-                future public page.
+                {tx(
+                  "Allow this item (with its primary picture) to appear on a future public page.",
+                  "Izinkan item ini (beserta gambar utamanya) tampil di halaman publik.",
+                )}
               </p>
             </div>
             <Switch
