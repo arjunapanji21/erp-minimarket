@@ -416,6 +416,16 @@ async function main() {
     const reuseAppr = await call("POST", "/pos/sales/sale-0009/status", slave1, { status: "voided", approvalId: appr.body.approvalId });
     check("approval sekali pakai", reuseAppr.status === 409 || reuseAppr.status === 400, reuseAppr);
 
+    console.log("Kas masuk/keluar tercatat di master");
+    const cin = await call("POST", "/pos/shifts/shift-1/cash-movements", slave1, { id: "mv-1", kind: "cash-in", amount: 20000, reason: "Tambah modal", actorUsername: "kasir1" });
+    const cinRetry = await call("POST", "/pos/shifts/shift-1/cash-movements", slave1, { id: "mv-1", kind: "cash-in", amount: 20000, reason: "Tambah modal", actorUsername: "kasir1" });
+    const cout = await call("POST", "/pos/shifts/shift-1/cash-movements", slave1, { id: "mv-2", kind: "cash-out", amount: 5000, reason: "Beli plastik", actorUsername: "kasir1" });
+    check("kas masuk/keluar diterima & idempoten", cin.status === 201 && cinRetry.status === 201 && cout.status === 201, { cin, cout });
+    const foreignMove = await call("POST", "/pos/shifts/shift-1/cash-movements", slave2, { id: "mv-3", kind: "cash-out", amount: 99999, reason: "x" });
+    check("perangkat lain tidak bisa mencatat kas di shift ini", foreignMove.status === 403, foreignMove);
+    const badMove = await call("POST", "/pos/shifts/shift-1/cash-movements", slave1, { id: "mv-4", kind: "cash-out", amount: -5, reason: "x" });
+    check("nominal kas negatif ditolak", badMove.status === 400, badMove);
+
     console.log("Tutup shift (B14)");
     const noCloser = await call("POST", "/pos/shifts/shift-1/close", slave1, { countedCash: 0, expectedCash: 1, variance: 0 });
     check("tutup shift tanpa closedByUsername ditolak", noCloser.status === 400, noCloser);
@@ -427,7 +437,8 @@ async function main() {
     check("force-close dari perangkat lain wajib approval master", forceNoAppr.status === 403, forceNoAppr);
     const closed = await call("POST", "/pos/shifts/shift-1/close", slave1, { countedCash: 103885, expectedCash: 1, variance: 0, closedByUsername: "kasir1" });
     // kas: 100000 + 3885 (0009) + 10×5000 (teh) ; 0008 di-void
-    const expected = 100000 + 3885 + 50000;
+    // + kas masuk 20000 − kas keluar 5000
+    const expected = 100000 + 3885 + 50000 + 20000 - 5000;
     check("expectedCash dihitung server", closed.status === 201 && closed.body.expectedCash === expected && closed.body.variance === 103885 - expected && closed.body.clientExpectedCash === 1, closed.body);
     const afterClose = await call("POST", "/pos/sales", slave1, sale({ register: reg1, shiftId: "shift-1", no: "3001", lines: [line("mie", 1, 3500)] }));
     check("penjualan ke shift tertutup ditolak", afterClose.status === 409, afterClose);

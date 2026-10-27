@@ -64,6 +64,15 @@ export class PosController {
     return this.pos.closeShift(requestDevice(request), id, body ?? {});
   }
 
+  @Post("shifts/:id/cash-movements")
+  recordCashMovement(
+    @Req() request: AuthedRequest,
+    @Param("id") id: string,
+    @Body() body: { id?: string; kind?: string; amount?: number; reason?: string; actorUsername?: string; at?: string },
+  ) {
+    return this.pos.recordCashMovement(requestDevice(request), id, body ?? {});
+  }
+
   @Get("shifts")
   listShifts(@Query("status") status?: string, @Query("registerCode") registerCode?: string) {
     return this.pos.listShifts({ status, registerCode });

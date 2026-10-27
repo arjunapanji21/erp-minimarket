@@ -40,6 +40,7 @@ const SHIFTS = "pos_shifts";
 const SALES = "pos_sales";
 const APPROVALS = "pos_approvals";
 const EXCEPTIONS = "pos_exceptions";
+const CASH_MOVEMENTS = "pos_cash_movements";
 const SETTINGS = "pos_server_settings";
 /** Koleksi Item Master yang di-dual-write dari web (`starter.inventory`). */
 const INVENTORY = "inventory";
@@ -369,6 +370,8 @@ export class PosService {
     expectedCash: number;
     cashSales: number;
     cashRefunds: number;
+    cashIn: number;
+    cashOut: number;
   }> {
     const id = String(shift.id);
     const sales = await this.db.all(SALES);
@@ -387,8 +390,74 @@ export class PosService {
         cashRefunds += total;
       }
     }
+    let cashIn = 0;
+    let cashOut = 0;
+    for (const m of await this.db.all(CASH_MOVEMENTS)) {
+      if (m.deletedAt || m.shiftId !== id) continue;
+      const amount = Number(m.amount ?? 0) || 0;
+      if (m.kind === "cash-in") cashIn += amount;
+      else if (m.kind === "cash-out") cashOut += amount;
+    }
     const opening = Number(shift.openingCash ?? 0) || 0;
-    return { expectedCash: opening + cashSales - cashRefunds, cashSales, cashRefunds };
+    return {
+      expectedCash: opening + cashSales - cashRefunds + cashIn - cashOut,
+      cashSales,
+      cashRefunds,
+      cashIn,
+      cashOut,
+    };
+  }
+
+  /**
+   * Kas masuk/keluar laci (bukan penjualan) — dicatat di master agar expected
+   * cash tutup shift memperhitungkannya. Hanya pemilik shift di perangkatnya.
+   */
+  async recordCashMovement(
+    device: AuthedDevice,
+    shiftId: string,
+    input: { id?: string; kind?: string; amount?: number; reason?: string; actorUsername?: string; at?: string },
+  ): Promise<EntityRow> {
+    return this.exclusive(async () => {
+      const id = String(input?.id ?? "").trim();
+      if (!id) throw new BadRequestException("id pergerakan kas wajib");
+      const existing = await this.db.get(CASH_MOVEMENTS, id);
+      if (existing) {
+        if (existing.shiftId === shiftId && existing.deviceId === device.id) return existing;
+        throw new ConflictException(`Id pergerakan kas ${id} sudah dipakai`);
+      }
+      const kind = String(input.kind ?? "");
+      if (kind !== "cash-in" && kind !== "cash-out") {
+        throw new BadRequestException("kind harus cash-in atau cash-out");
+      }
+      const amount = Number(input.amount);
+      if (!Number.isFinite(amount) || amount <= 0) throw new BadRequestException("Nominal tidak valid");
+      const reason = String(input.reason ?? "").trim();
+      if (!reason) throw new BadRequestException("Alasan wajib diisi");
+      const shift = await this.db.get(SHIFTS, shiftId);
+      if (!shift) throw new NotFoundException("Shift tidak ditemukan");
+      if (shift.status !== "open") throw new ConflictException("Shift sudah tertutup");
+      if (device.role !== "master" && shift.deviceId && shift.deviceId !== device.id) {
+        throw new ForbiddenException("Shift milik perangkat lain");
+      }
+      const digits = (await this.settings()).currencyFractionDigits;
+      const movement: EntityRow = {
+        id,
+        shiftId,
+        registerCode: shift.registerCode ?? null,
+        kind,
+        amount: roundTo(amount, digits),
+        reason: reason.slice(0, 200),
+        actorUsername: norm(input.actorUsername) || String(shift.cashierUsername ?? ""),
+        at: typeof input.at === "string" ? input.at : new Date().toISOString(),
+        deviceId: device.id,
+        serverReceivedAt: new Date().toISOString(),
+        version: 1,
+        updatedAt: new Date().toISOString(),
+        deletedAt: null,
+      };
+      await this.save(CASH_MOVEMENTS, movement, "insert", device.id);
+      return movement;
+    });
   }
 
   async closeShift(
@@ -471,6 +540,8 @@ export class PosService {
         variance: counted === null ? null : counted - server.expectedCash,
         serverCashSales: server.cashSales,
         serverCashRefunds: server.cashRefunds,
+        serverCashIn: server.cashIn,
+        serverCashOut: server.cashOut,
         clientExpectedCash: Number.isFinite(Number(input.expectedCash))
           ? Number(input.expectedCash)
           : null,

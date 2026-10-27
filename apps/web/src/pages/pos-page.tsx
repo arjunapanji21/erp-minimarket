@@ -159,6 +159,7 @@ import {
   pushSaleStatusToMaster,
   pushSaleToMaster,
   pushShiftCloseToMaster,
+  pushCashMovementToMaster,
   pushShiftOpenToMaster,
   verifyApprovalOnMaster,
 } from "@/lib/pos-master-sync"
@@ -1893,7 +1894,7 @@ export function PosPage() {
       return
     }
     const movement: PosCashMovement = {
-      id: `CASH-${Date.now().toString(36).toUpperCase()}`,
+      id: `CASH-${Date.now().toString(36).toUpperCase()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`,
       shiftId: owned.id,
       kind: cashMoveKind,
       amount,
@@ -1902,6 +1903,7 @@ export function PosPage() {
       at: new Date().toISOString(),
     }
     setMovements(appendCashMovement(movement))
+    if (posMasterEnabled()) pushCashMovementToMaster(movement)
     recordAudit({
       action: "create",
       module: "Point of Sale",

@@ -34,6 +34,10 @@ type OutboxItem =
       approvalId?: string
       refundShiftId?: string
     }
+  | {
+      kind: "cash-movement"
+      movement: { id: string; shiftId: string; kind: "cash-in" | "cash-out"; amount: number; reason: string; actorUsername: string; at: string }
+    }
   | { kind: "shift-open"; shift: { id: string; registerCode: string; cashierUsername: string; cashierName: string; openingCash: number } }
   | {
       kind: "shift-close"
@@ -173,6 +177,8 @@ export async function flushPosOutbox(): Promise<number> {
             ...(item.refundShiftId ? { refundShiftId: item.refundShiftId } : {}),
           })
           inventoryTouched = true
+        } else if (item.kind === "cash-movement") {
+          await post(`/pos/shifts/${encodeURIComponent(item.movement.shiftId)}/cash-movements`, item.movement)
         } else if (item.kind === "shift-open") {
           await post("/pos/shifts/open", item.shift)
         } else {
@@ -434,6 +440,13 @@ export function pushSaleStatusToMaster(
 
 export function pushShiftOpenToMaster(shift: Extract<OutboxItem, { kind: "shift-open" }>["shift"]): void {
   enqueue({ kind: "shift-open", shift })
+}
+
+/** Kas masuk/keluar → master, agar expected cash tutup shift resmi ikut menghitungnya. */
+export function pushCashMovementToMaster(
+  movement: Extract<OutboxItem, { kind: "cash-movement" }>["movement"],
+): void {
+  enqueue({ kind: "cash-movement", movement })
 }
 
 export function pushShiftCloseToMaster(input: {
