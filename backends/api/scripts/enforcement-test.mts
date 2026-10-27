@@ -498,6 +498,26 @@ async function main() {
       { a: pull1.body?.nextCursor, b: pull2.body?.nextCursor, more: pull1.body?.hasMore },
     );
 
+    console.log("Refresh harga/stok berkala (pull per koleksi)");
+    const liveCur = await call("GET", "/sync/cursor", slave1);
+    await call("PUT", "/collections/inventory/teh", master, { sellPrice: 5500 });
+    await call("POST", "/collections/customers", master, { id: "cust-refresh", name: "X" });
+    const live = await call("GET", `/sync/pull?sinceCursor=${liveCur.body?.cursor}&entities=inventory,promos`, slave1);
+    const liveEntities = new Set((live.body?.changes ?? []).map((c: any) => c.entity));
+    check(
+      "GET /sync/cursor + pull ?entities= hanya koleksi diminta, harga baru ikut",
+      liveCur.status === 200 && live.status === 200 && liveEntities.size === 1 && liveEntities.has("inventory") &&
+        live.body.changes.some((c: any) => c.entityId === "teh" && c.payload?.sellPrice === 5500),
+      { cursor: liveCur.body, entities: [...liveEntities] },
+    );
+    const idle = await call("GET", `/sync/pull?sinceCursor=${live.body?.nextCursor}&entities=promos`, slave1);
+    const idle2 = await call("GET", `/sync/pull?sinceCursor=${live.body?.nextCursor}&entities=inventory`, slave1);
+    check(
+      "cursor maju melewati baris tersaring (tanpa pindai ulang)",
+      idle.body?.changes?.length === 0 && Number(idle.body?.nextCursor) >= Number(live.body?.nextCursor) && idle2.body?.changes?.length === 0,
+      { a: live.body?.nextCursor, b: idle.body?.nextCursor },
+    );
+
     console.log("Retur per baris (B24)");
     for (const [id, price] of [["ret-a", 3500], ["ret-b", 5000]] as const) {
       await call("POST", "/collections/inventory", master, { id, sku: id.toUpperCase(), name: id, quantity: 100, sellPrice: price, unit: "pcs" });

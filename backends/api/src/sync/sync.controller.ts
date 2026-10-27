@@ -20,7 +20,13 @@ export class SyncController {
     @Req() request: AuthedRequest,
     @Query("sinceCursor") sinceCursor?: string,
     @Query("limit") limit?: string,
+    @Query("entities") entities?: string,
   ) {
-    return this.sync.pull(request.device?.id ?? "anonymous", sinceCursor, limit);
+    return this.sync.pull(request.device?.id ?? "anonymous", sinceCursor, limit, entities);
+  }
+
+  @Get("cursor")
+  cursor() {
+    return this.sync.cursor();
   }
 }

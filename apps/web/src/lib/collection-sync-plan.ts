@@ -122,3 +122,66 @@ export function mergePendingLocalRows<T extends Record<string, unknown>>(input: 
   })
   return pending.length ? [...pending, ...input.serverRows] : input.serverRows
 }
+
+export type RemoteChange = {
+  entityId: string
+  operation: string
+  payload: Record<string, unknown> | null
+}
+
+/**
+ * Terapkan perubahan dari master (sync/pull) ke baris lokal + basis, tanpa
+ * mengunduh ulang koleksi. Field yang sedang diubah lokal (berbeda dari basis
+ * dan belum terkirim) dipertahankan; field milik server (qty inventory) selalu
+ * mengikuti server. Basis diperbarui ke versi server agar sync berikutnya
+ * tidak mengirim balik nilai lama.
+ */
+export function applyRemoteChanges(input: {
+  collection: string
+  localRows: SyncRow[]
+  base: BaseSnapshot
+  changes: RemoteChange[]
+}): { rows: SyncRow[]; base: BaseSnapshot; changed: number } {
+  const serverOwned = new Set(serverOwnedFields(input.collection))
+  const base: BaseSnapshot = { ...input.base }
+  const order: string[] = []
+  const byId = new Map<string, SyncRow>()
+  for (const row of input.localRows) {
+    if (!row || typeof row.id !== "string" || byId.has(row.id)) continue
+    byId.set(row.id, row)
+    order.push(row.id)
+  }
+  let changed = 0
+  for (const change of input.changes) {
+    const id = change.entityId
+    if (!id) continue
+    const payload = change.payload
+    if (change.operation === "delete" || !payload || payload.deletedAt) {
+      if (byId.delete(id)) changed++
+      delete base[id]
+      continue
+    }
+    const server = { ...payload, id } as SyncRow
+    const known = input.base[id]
+    const local = byId.get(id)
+    let next: SyncRow = server
+    if (local && known) {
+      next = { ...server }
+      for (const [key, value] of Object.entries(local)) {
+        if (BASE_META_KEYS.has(key) || serverOwned.has(key)) continue
+        const pending = known[key] === undefined ? !(key in server) : known[key] !== hashValue(value)
+        if (pending) next[key] = value
+      }
+    }
+    if (!local) order.push(id)
+    byId.set(id, next)
+    base[id] = fieldHashes(server)
+    changed++
+  }
+  const rows: SyncRow[] = []
+  for (const id of order) {
+    const row = byId.get(id)
+    if (row) rows.push(row)
+  }
+  return { rows, base, changed }
+}

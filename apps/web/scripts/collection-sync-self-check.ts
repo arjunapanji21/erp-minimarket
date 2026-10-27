@@ -3,6 +3,7 @@
 import assert from "node:assert/strict"
 import {
   applyOpToBase,
+  applyRemoteChanges,
   fieldHashes,
   mergePendingLocalRows,
   planSyncFromBase,
@@ -84,6 +85,42 @@ ok("20k item tanpa perubahan direncanakan < 400 ms", () => {
   console.log(`    (rencana 20k item: ${ms.toFixed(0)} ms)`)
   assert.equal(ops.length, 0)
   assert.ok(ms < 400)
+})
+
+ok("perubahan master diterapkan: harga baru, qty server, edit lokal pending tetap", () => {
+  const base = baseOf(server)
+  const local = [{ ...server[0], name: "Teh Manis (edit lokal)" }, server[1]]
+  const res = applyRemoteChanges({
+    collection: "inventory",
+    localRows: local,
+    base,
+    changes: [
+      { entityId: "a", operation: "update", payload: { ...server[0], price: 3200, quantity: 7, version: 3 } },
+      { entityId: "c", operation: "insert", payload: { id: "c", name: "Susu", price: 8000, quantity: 1 } },
+      { entityId: "b", operation: "delete", payload: { ...server[1], deletedAt: "2026-01-02" } },
+    ],
+  })
+  assert.deepEqual(res.rows.map((r) => r.id), ["a", "c"])
+  assert.equal(res.rows[0].price, 3200)
+  assert.equal(res.rows[0].quantity, 7)
+  assert.equal(res.rows[0].name, "Teh Manis (edit lokal)")
+  assert.equal(res.base.b, undefined)
+  // Basis = versi server → edit lokal nama tetap terkirim, harga tidak dikirim balik.
+  const ops = planSyncFromBase({ collection: "inventory", rows: res.rows, base: res.base })
+  assert.deepEqual(ops, [{ kind: "update", id: "a", patch: { name: "Teh Manis (edit lokal)" } }])
+})
+
+ok("20k item: terapkan 50 perubahan < 300 ms", () => {
+  const big = Array.from({ length: 20000 }, (_, i) => ({ id: `itm-${i}`, name: `Item ${i}`, sellPrice: 1000 + i, quantity: i }))
+  const base = baseOf(big)
+  const changes = Array.from({ length: 50 }, (_, i) => ({ entityId: `itm-${i * 7}`, operation: "update", payload: { ...big[i * 7], sellPrice: 1 } }))
+  const t = performance.now()
+  const res = applyRemoteChanges({ collection: "inventory", localRows: big, base, changes })
+  const ms = performance.now() - t
+  console.log(`    (terapkan 50 perubahan ke 20k item: ${ms.toFixed(0)} ms)`)
+  assert.equal(res.rows.length, 20000)
+  assert.equal(res.rows[7].sellPrice, 1)
+  assert.ok(ms < 300)
 })
 
 console.log(`collection-sync self-check: ${n} lulus`)

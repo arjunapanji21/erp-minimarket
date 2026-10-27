@@ -73,7 +73,9 @@ async function boot() {
     if (slave) setLanStatus('connecting')
     const reachable = await probeMaster(1500)
     if (reachable) {
-      hydrate = hydrateFromMaster()
+      const { primeLiveCursor, commitPrimedLiveCursor } = await import('@/lib/live-refresh')
+      const primed = await primeLiveCursor()
+      hydrate = hydrateFromMaster().then(() => commitPrimedLiveCursor(primed))
       await Promise.race([hydrate, sleep(hasLocalCache() ? 2500 : 6000)])
     }
   }
@@ -89,6 +91,10 @@ async function boot() {
       window.dispatchEvent(new Event('starter:hydrated'))
       const { startPosAutoFlush } = await import('@/lib/pos-master-sync')
       startPosAutoFlush()
+      if (canHydrate) {
+        const { startLiveRefresh } = await import('@/lib/live-refresh')
+        startLiveRefresh()
+      }
       if (!slave) {
         const { publishMasterLicenseStatus } = await import('@/lib/licensing/master-license')
         void publishMasterLicenseStatus()

@@ -799,12 +799,12 @@ export function PosPage() {
 
   React.useEffect(() => {
     void flushPosOutbox()
-    // Multi-kasir: tarik qty Item Master dari Nest agar stok antar perangkat konsisten.
+    // Multi-kasir: tarik harga/stok/promo terbaru dari master (inkremental,
+    // hanya baris yang berubah) agar konsisten antar perangkat.
     void (async () => {
       try {
-        const { hydrateBusinessCollection } = await import("@/lib/business-collections")
-        await hydrateBusinessCollection("inventory")
-        window.dispatchEvent(new Event("starter:inventory-updated"))
+        const { refreshLiveCollections } = await import("@/lib/live-refresh")
+        await refreshLiveCollections()
       } catch {
         /* best-effort */
       }

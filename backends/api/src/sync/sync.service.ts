@@ -97,9 +97,20 @@ export class SyncService {
     return { acceptedChangeIds: accepted, rejected, cursor: String(nextCursor) };
   }
 
-  async pull(deviceId: string, sinceCursor?: string, limit?: string) {
+  async pull(deviceId: string, sinceCursor?: string, limit?: string, entities?: string) {
     const cursor = Number(sinceCursor ?? 0) || 0;
-    const { rows, nextCursor, hasMore } = await this.db.changesSince(cursor, deviceId, Number(limit) || 1000);
+    // Filter koleksi opsional (refresh harga/stok berkala di slave).
+    const collections = (entities ?? "")
+      .split(",")
+      .map((name) => name.trim())
+      .filter((name) => /^[a-z0-9_]{1,64}$/.test(name))
+      .slice(0, 50);
+    const { rows, nextCursor, hasMore } = await this.db.changesSince(
+      cursor,
+      deviceId,
+      Number(limit) || 1000,
+      collections.length ? collections : undefined,
+    );
     return {
       changes: rows
         .filter((row) => !isReservedCollection(row.collection))
@@ -118,5 +129,10 @@ export class SyncService {
       nextCursor: String(nextCursor),
       hasMore,
     };
+  }
+
+  /** Cursor terbaru — perangkat baru mulai dari sini setelah hydrate penuh. */
+  async cursor() {
+    return { cursor: String(await this.db.latestCursor()) };
   }
 }

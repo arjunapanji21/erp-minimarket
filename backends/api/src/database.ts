@@ -67,6 +67,7 @@ export interface DataStore {
     cursor: number,
     excludeDeviceId?: string,
     limit?: number,
+    collections?: string[],
   ): Promise<{ rows: ChangeRow[]; nextCursor: number; hasMore: boolean }>;
   /** seq terakhir sync_log (tanpa memuat seluruh log). */
   latestCursor(): Promise<number>;
@@ -313,21 +314,31 @@ class SqliteStore implements DataStore {
     return Boolean(this.db.prepare("SELECT change_id FROM sync_log WHERE change_id = ?").get(changeId));
   }
 
-  async changesSince(cursor: number, excludeDeviceId?: string, limit = 1000) {
+  async changesSince(cursor: number, excludeDeviceId?: string, limit = 1000, collections?: string[]) {
     // Halaman terbatas (B31): limit+1 untuk mendeteksi hasMore. Tanpa origin
-    // filter, perangkat sendiri juga menerima (dipakai master).
+    // filter, perangkat sendiri juga menerima (dipakai master). Dibatasi ke seq
+    // terakhir saat ini agar cursor bisa maju melewati baris yang tersaring
+    // (perangkat sendiri / koleksi lain) tanpa memindai ulang tiap poll.
     const take = Math.max(1, Math.min(5000, Math.floor(limit))) + 1;
-    const rows = (
-      excludeDeviceId
-        ? this.db
-            .prepare("SELECT * FROM sync_log WHERE seq > ? AND origin_device_id != ? ORDER BY seq ASC LIMIT ?")
-            .all(cursor, excludeDeviceId, take)
-        : this.db.prepare("SELECT * FROM sync_log WHERE seq > ? ORDER BY seq ASC LIMIT ?").all(cursor, take)
-    ) as unknown as ChangeRow[];
+    const latest = await this.latestCursor();
+    const where: string[] = ["seq > ?", "seq <= ?"];
+    const params: Array<string | number> = [cursor, latest];
+    if (excludeDeviceId) {
+      where.push("origin_device_id != ?");
+      params.push(excludeDeviceId);
+    }
+    if (collections?.length) {
+      where.push(`collection IN (${collections.map(() => "?").join(",")})`);
+      params.push(...collections);
+    }
+    params.push(take);
+    const rows = this.db
+      .prepare(`SELECT * FROM sync_log WHERE ${where.join(" AND ")} ORDER BY seq ASC LIMIT ?`)
+      .all(...params) as unknown as ChangeRow[];
     const hasMore = rows.length === take;
     const page = hasMore ? rows.slice(0, take - 1) : rows;
-    // Lewati baris milik perangkat sendiri di antara halaman: cursor = seq terakhir yang dipindai.
-    return { rows: page, nextCursor: page.length ? page[page.length - 1].seq : cursor, hasMore };
+    const nextCursor = hasMore ? page[page.length - 1].seq : Math.max(cursor, latest);
+    return { rows: page, nextCursor, hasMore };
   }
 
   async latestCursor(): Promise<number> {
@@ -447,18 +458,29 @@ class PostgresStore implements DataStore {
     return rows.length > 0;
   }
 
-  async changesSince(cursor: number, excludeDeviceId?: string, limit = 1000) {
+  async changesSince(cursor: number, excludeDeviceId?: string, limit = 1000, collections?: string[]) {
     const take = Math.max(1, Math.min(5000, Math.floor(limit))) + 1;
-    const { rows } = excludeDeviceId
-      ? await this.pool.query(
-          "SELECT * FROM sync_log WHERE seq > $1 AND origin_device_id != $2 ORDER BY seq ASC LIMIT $3",
-          [cursor, excludeDeviceId, take],
-        )
-      : await this.pool.query("SELECT * FROM sync_log WHERE seq > $1 ORDER BY seq ASC LIMIT $2", [cursor, take]);
+    const latest = await this.latestCursor();
+    const where: string[] = ["seq > $1", "seq <= $2"];
+    const params: unknown[] = [cursor, latest];
+    if (excludeDeviceId) {
+      params.push(excludeDeviceId);
+      where.push(`origin_device_id != $${params.length}`);
+    }
+    if (collections?.length) {
+      params.push(collections);
+      where.push(`collection = ANY($${params.length})`);
+    }
+    params.push(take);
+    const { rows } = await this.pool.query(
+      `SELECT * FROM sync_log WHERE ${where.join(" AND ")} ORDER BY seq ASC LIMIT $${params.length}`,
+      params,
+    );
     const mapped = (rows as ChangeRow[]).map((row) => ({ ...row, seq: Number(row.seq) }));
     const hasMore = mapped.length === take;
     const page = hasMore ? mapped.slice(0, take - 1) : mapped;
-    return { rows: page, nextCursor: page.length ? page[page.length - 1].seq : cursor, hasMore };
+    const nextCursor = hasMore ? page[page.length - 1].seq : Math.max(cursor, latest);
+    return { rows: page, nextCursor, hasMore };
   }
 
   async latestCursor(): Promise<number> {

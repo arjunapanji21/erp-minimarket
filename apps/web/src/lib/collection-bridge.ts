@@ -66,6 +66,11 @@ function saveBase(name: string, base: BaseSnapshot): void {
   }
 }
 
+/** Simpan basis hasil perubahan inkremental dari master (live refresh). */
+export function saveServerBase(name: string, base: BaseSnapshot): void {
+  saveBase(name, base)
+}
+
 /** Catat data server terbaru sebagai basis merge (dipanggil setelah hydrate). */
 export function rememberServerBase(name: string, rows: Array<Record<string, unknown>>): void {
   const base: BaseSnapshot = {}

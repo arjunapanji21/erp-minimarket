@@ -7,9 +7,15 @@ import {
   hydrateCollection,
   loadBase,
   readLocalCache,
+  saveServerBase,
   writeLocalCache,
 } from "@/lib/collection-bridge"
-import { mergePendingLocalRows, type AppendOnlyPolicy } from "@/lib/collection-sync-plan"
+import {
+  applyRemoteChanges,
+  mergePendingLocalRows,
+  type AppendOnlyPolicy,
+  type RemoteChange,
+} from "@/lib/collection-sync-plan"
 
 export type CollectionBinding = {
   collection: string
@@ -637,6 +643,45 @@ async function hydrateBusinessCollectionDetailed(collection: string): Promise<Hy
     }
   }
   return "written"
+}
+
+/** Event "data berubah" per kunci cache (literal: hindari circular import). */
+const CHANGE_EVENTS: Record<string, string> = {
+  "starter.inventory": "starter:inventory-updated",
+  "starter.pos.promos": "starter:promos-updated",
+  "starter.pos.members": "starter:members-updated",
+  "starter.pos.voucher-programs": "starter:voucher-programs-updated",
+  "starter.pos.security-policy": "starter:pos-security",
+  "starter.unit-master": "starter:unit-master-updated",
+}
+
+/**
+ * Terapkan perubahan sync/pull ke cache lokal satu koleksi (tanpa unduh ulang).
+ * `false` = koleksi tidak bisa diterapkan inkremental (pakai hydrate penuh).
+ */
+export function applyRemoteCollectionChanges(collection: string, changes: RemoteChange[]): boolean {
+  const binding = ALL_COLLECTION_BINDINGS.find((b) => b.collection === collection)
+  if (!binding || collection === "auth_accounts" || binding.hydrateLimit) return false
+  const base = loadBase(collection)
+  // Belum pernah hydrate di perangkat ini → butuh data penuh dulu.
+  if (!base) return false
+  if (changes.length === 0) return true
+  const localRows = defaultToRows(binding, readLocalCache<unknown>(binding.storageKey, null))
+  const result = applyRemoteChanges({ collection, localRows, base, changes })
+  saveServerBase(collection, result.base)
+  if (result.changed === 0) return true
+  const next = defaultFromRows(binding, result.rows)
+  if (next === null || next === undefined) return true
+  writeLocalCache(binding.storageKey, next)
+  const eventName = CHANGE_EVENTS[binding.storageKey] ?? HYDRATE_EVENTS[binding.storageKey]
+  if (eventName && typeof window !== "undefined") {
+    try {
+      window.dispatchEvent(new Event(eventName))
+    } catch {
+      /* ignore */
+    }
+  }
+  return true
 }
 
 /* ── Hydrate per modul aktif (B30) ───────────────────────────────────
