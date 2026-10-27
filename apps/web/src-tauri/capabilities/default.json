@@ -1,14 +1,12 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "enables the default permissions",
-  "windows": ["main"],
+  "description": "Izin minimum: core + sql:default (load/select/close). Plugin SQL tidak dipakai UI; sql:allow-execute dicabut (B33).",
+  "windows": [
+    "main"
+  ],
   "permissions": [
     "core:default",
-    "sql:default",
-    "sql:allow-execute",
-    "sql:allow-select",
-    "sql:allow-load",
-    "sql:allow-close"
+    "sql:default"
   ]
 }

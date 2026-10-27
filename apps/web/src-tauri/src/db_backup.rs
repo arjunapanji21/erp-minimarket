@@ -2,10 +2,14 @@
 //! Nama file dibentuk di UI: `backup_{outlet}_{yyyymmdd}_{hhiiss}.db`
 
 use std::fs;
-use std::path::PathBuf;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::io::{Read, Write};
+use std::net::TcpStream;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-fn data_dir() -> Result<PathBuf, String> {
+use tauri::Manager;
+
+pub(crate) fn data_dir() -> Result<PathBuf, String> {
     #[cfg(target_os = "windows")]
     {
         let appdata = std::env::var_os("APPDATA").ok_or("APPDATA tidak tersedia")?;
@@ -25,7 +29,7 @@ fn data_dir() -> Result<PathBuf, String> {
     }
 }
 
-fn db_path() -> Result<PathBuf, String> {
+pub(crate) fn db_path() -> Result<PathBuf, String> {
     if let Ok(custom) = std::env::var("KIT_API_DB") {
         let trimmed = custom.trim();
         if !trimmed.is_empty() {
@@ -70,7 +74,66 @@ fn sanitize_backup_name(raw: &str) -> Result<String, String> {
     Ok(name)
 }
 
-/// Salin `kit-master.db` → `backups/{fileName}` (disarankan dari UI).
+/// Minta sidecar Nest membuat snapshot konsisten (`VACUUM INTO`) — aman walau
+/// server sedang menulis (B32). `Ok(false)` = sidecar tidak berjalan.
+fn snapshot_via_sidecar(dest: &Path) -> Result<bool, String> {
+    let port = crate::sidecar::health_port();
+    let mut stream = match TcpStream::connect(format!("127.0.0.1:{port}")) {
+        Ok(stream) => stream,
+        Err(_) => return Ok(false),
+    };
+    stream.set_read_timeout(Some(Duration::from_secs(120))).ok();
+    stream.set_write_timeout(Some(Duration::from_secs(5))).ok();
+    let body = serde_json::json!({ "path": dest.to_string_lossy() }).to_string();
+    let admin_key = crate::pairing::ensure_pairing_code();
+    let req = format!(
+        "POST /admin/backup HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nx-kit-admin: {admin_key}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    stream
+        .write_all(req.as_bytes())
+        .map_err(|e| format!("Gagal meminta snapshot: {e}"))?;
+    let mut response = String::new();
+    stream
+        .read_to_string(&mut response)
+        .map_err(|e| format!("Gagal membaca respons snapshot: {e}"))?;
+    let status_line = response.lines().next().unwrap_or_default();
+    if status_line.contains(" 200 ") || status_line.contains(" 201 ") {
+        return Ok(true);
+    }
+    let detail = response.split("\r\n\r\n").nth(1).unwrap_or(status_line);
+    Err(format!("Sidecar menolak snapshot: {detail}"))
+}
+
+fn stop_sidecar(app: &tauri::AppHandle) -> bool {
+    let Some(state) = app.try_state::<crate::SidecarProcess>() else {
+        return false;
+    };
+    let Ok(mut guard) = state.child.lock() else {
+        return false;
+    };
+    match guard.take() {
+        Some(mut child) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            true
+        }
+        None => false,
+    }
+}
+
+fn start_sidecar(app: &tauri::AppHandle) {
+    if let Some(state) = app.try_state::<crate::SidecarProcess>() {
+        let child = crate::spawn_api_sidecar(state.resource_dir.clone());
+        if let Ok(mut guard) = state.child.lock() {
+            *guard = child;
+        }
+    }
+}
+
+/// Snapshot `kit-master.db` → `backups/{fileName}` (disarankan dari UI).
+/// Sidecar berjalan → `VACUUM INTO` lewat API lokal; sidecar mati → salin file
+/// (aman karena tidak ada penulis).
 #[tauri::command]
 pub fn backup_master_db(file_name: String) -> Result<String, String> {
     let src = db_path()?;
@@ -82,13 +145,20 @@ pub fn backup_master_db(file_name: String) -> Result<String, String> {
     }
     let name = sanitize_backup_name(&file_name)?;
     let dest = backups_dir()?.join(&name);
-    fs::copy(&src, &dest).map_err(|e| format!("Gagal salin backup: {e}"))?;
+    if dest.exists() {
+        return Err(format!("Backup {name} sudah ada"));
+    }
+    if !snapshot_via_sidecar(&dest)? {
+        fs::copy(&src, &dest).map_err(|e| format!("Gagal salin backup: {e}"))?;
+    }
     Ok(dest.to_string_lossy().into_owned())
 }
 
 /// Pulihkan dari nama file di folder backups/ (hanya basename).
+/// Sidecar dihentikan dulu (tidak ada penulis/handle terbuka di Windows), file
+/// WAL/SHM lama dibuang, lalu sidecar dijalankan lagi (B32).
 #[tauri::command]
-pub fn restore_master_db(filename: String) -> Result<String, String> {
+pub fn restore_master_db(app: tauri::AppHandle, filename: String) -> Result<String, String> {
     let name = sanitize_backup_name(&filename)?;
     let src = backups_dir()?.join(&name);
     if !src.is_file() {
@@ -100,9 +170,23 @@ pub fn restore_master_db(filename: String) -> Result<String, String> {
     }
     if dest.is_file() {
         let safety = backups_dir()?.join(format!("pre_restore_{}.db", epoch_stamp()));
-        let _ = fs::copy(&dest, &safety);
+        // Snapshot konsisten sebelum menimpa; gagal → batalkan restore.
+        if !snapshot_via_sidecar(&safety)? {
+            fs::copy(&dest, &safety).map_err(|e| format!("Gagal membuat cadangan pra-restore: {e}"))?;
+        }
     }
-    fs::copy(&src, &dest).map_err(|e| format!("Gagal restore: {e}"))?;
+    let was_running = stop_sidecar(&app);
+    let copy_result = fs::copy(&src, &dest).map_err(|e| format!("Gagal restore: {e}"));
+    if copy_result.is_ok() {
+        for suffix in ["-wal", "-shm", "-journal"] {
+            let side = PathBuf::from(format!("{}{suffix}", dest.to_string_lossy()));
+            let _ = fs::remove_file(side);
+        }
+    }
+    if was_running {
+        start_sidecar(&app);
+    }
+    copy_result?;
     Ok(dest.to_string_lossy().into_owned())
 }
 

@@ -48,6 +48,8 @@ export interface DataStore {
   appendChange(change: ChangeInput): Promise<boolean>;
   changeExists(changeId: string): Promise<boolean>;
   changesSince(cursor: number, excludeDeviceId?: string): Promise<{ rows: ChangeRow[]; nextCursor: number }>;
+  /** Snapshot konsisten (SQLite `VACUUM INTO`) — aman saat server berjalan (B32). */
+  snapshotTo?(file: string): Promise<void>;
 }
 
 const SQL_CREATE = `
@@ -88,6 +90,11 @@ class SqliteStore implements DataStore {
   constructor(file: string) {
     if (file !== ":memory:") mkdirSync(dirname(file), { recursive: true });
     this.db = new DatabaseSync(file);
+  }
+
+  async snapshotTo(file: string): Promise<void> {
+    mkdirSync(dirname(file), { recursive: true });
+    this.db.exec(`VACUUM INTO '${file.replace(/'/g, "''")}'`);
   }
 
   async init(): Promise<void> {

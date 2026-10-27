@@ -5,11 +5,45 @@ mod pairing;
 mod print;
 mod sidecar;
 
-use std::process::{Child, Command};
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
 use tauri::Manager;
 
-struct SidecarProcess(Mutex<Option<Child>>);
+/// Proses sidecar Nest milik aplikasi ini + resource dir untuk spawn ulang
+/// (dipakai restore DB: hentikan → salin → jalankan lagi, B32).
+pub(crate) struct SidecarProcess {
+    pub(crate) child: Mutex<Option<Child>>,
+    pub(crate) resource_dir: Option<PathBuf>,
+}
+
+/// Windows: jangan munculkan jendela konsol hitam untuk node.exe (B09).
+#[cfg(windows)]
+fn hide_console(cmd: &mut Command) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    cmd.creation_flags(CREATE_NO_WINDOW);
+}
+
+#[cfg(not(windows))]
+fn hide_console(_cmd: &mut Command) {}
+
+/// stdout/stderr sidecar → `<data>/logs/api-sidecar.log` (log produksi, B33).
+fn sidecar_log_stdio() -> (Stdio, Stdio) {
+    let opened = db_backup::data_dir().ok().and_then(|dir| {
+        let logs = dir.join("logs");
+        std::fs::create_dir_all(&logs).ok()?;
+        let path = logs.join("api-sidecar.log");
+        // Rotasi sederhana: >5 MB → .1
+        if std::fs::metadata(&path).map(|m| m.len() > 5 * 1024 * 1024).unwrap_or(false) {
+            let _ = std::fs::rename(&path, logs.join("api-sidecar.log.1"));
+        }
+        let file = std::fs::OpenOptions::new().create(true).append(true).open(&path).ok()?;
+        let err = file.try_clone().ok()?;
+        Some((Stdio::from(file), Stdio::from(err)))
+    });
+    opened.unwrap_or_else(|| (Stdio::null(), Stdio::null()))
+}
 
 /// Mode LAN (Fase D): jalankan backend kanonis (@starter/api) sebagai
 /// sidecar Node bila perangkat ini master.
@@ -19,7 +53,7 @@ struct SidecarProcess(Mutex<Option<Child>>);
 ///
 /// Produksi: set `KIT_API_ENTRY` ke `backends/api/dist/main.js`, atau bundel
 /// file itu ke resource Tauri sebagai `api/main.js` (lihat DEPLOYMENT.md).
-fn spawn_api_sidecar(resource_dir: Option<std::path::PathBuf>) -> Option<Child> {
+pub(crate) fn spawn_api_sidecar(resource_dir: Option<PathBuf>) -> Option<Child> {
     // Slave (KIT_MODE atau lan-role.txt dari UI) tidak menjalankan Nest lokal.
     if lan_role::is_slave_device() {
         log::info!("LAN role=slave — sidecar Nest tidak dijalankan");
@@ -35,30 +69,33 @@ fn spawn_api_sidecar(resource_dir: Option<std::path::PathBuf>) -> Option<Child> 
         }
     };
     let node_bin = sidecar::resolve_node_bin(resource_dir.as_ref());
-    // SQLite file: KIT_API_DB, else %APPDATA%/LUNAKERAS ERP/kit-master.db (Windows)
-    // atau ./kit-master.db di platform lain.
-    let default_db = std::env::var("APPDATA")
-        .ok()
-        .map(|appdata| {
-            let dir = std::path::PathBuf::from(appdata).join("LUNAKERAS ERP");
-            let _ = std::fs::create_dir_all(&dir);
-            dir.join("kit-master.db").to_string_lossy().into_owned()
-        })
-        .unwrap_or_else(|| "kit-master.db".into());
+    // SQLite file: KIT_API_DB, else <data>/kit-master.db — %APPDATA%/LUNAKERAS ERP
+    // (Windows) atau ~/.local/share/LUNAKERAS ERP; sama dengan backup/restore.
+    // Tidak pernah relatif ke cwd (dulu membuat kit-master.db di repo).
+    let db_file = match db_backup::db_path() {
+        Ok(path) => path.to_string_lossy().into_owned(),
+        Err(error) => {
+            log::error!("API sidecar: folder data tidak tersedia: {error}");
+            return None;
+        }
+    };
     // Pairing code wajib non-kosong saat REQUIRE_DEVICE_TOKEN (produksi LAN).
     let pairing_code = pairing::ensure_pairing_code();
     log::info!("LAN pairing code siap ({} digit)", pairing_code.len());
     log::info!("API sidecar node binary: {node_bin}");
-    let child = Command::new(&node_bin)
+    let (stdout, stderr) = sidecar_log_stdio();
+    let mut cmd = Command::new(&node_bin);
+    hide_console(&mut cmd);
+    let child = cmd
         .arg(&entry)
         .env("PORT", std::env::var("KIT_API_PORT").unwrap_or_else(|_| "8787".into()))
         .env("DATABASE_KIND", "sqlite")
-        .env(
-            "DATABASE_FILE",
-            std::env::var("KIT_API_DB").unwrap_or(default_db),
-        )
+        .env("DATABASE_FILE", db_file)
         .env("REQUIRE_DEVICE_TOKEN", "true")
         .env("PAIRING_CODE", pairing_code)
+        .stdin(Stdio::null())
+        .stdout(stdout)
+        .stderr(stderr)
         .spawn();
     match child {
         Ok(child) => {
@@ -90,16 +127,19 @@ pub fn run() {
             print::print_raw
         ])
         .setup(|app| {
-            if cfg!(debug_assertions) {
-                app.handle().plugin(
-                    tauri_plugin_log::Builder::default()
-                        .level(log::LevelFilter::Info)
-                        .build(),
-                )?;
-            }
+            // Log juga di build rilis (file di folder log aplikasi) — B33.
+            app.handle().plugin(
+                tauri_plugin_log::Builder::default()
+                    .level(log::LevelFilter::Info)
+                    .max_file_size(2_000_000)
+                    .build(),
+            )?;
             let resource_dir = app.path().resource_dir().ok();
-            app.handle()
-                .manage(SidecarProcess(Mutex::new(spawn_api_sidecar(resource_dir))));
+            let child = spawn_api_sidecar(resource_dir.clone());
+            app.handle().manage(SidecarProcess {
+                child: Mutex::new(child),
+                resource_dir,
+            });
             Ok(())
         })
         .build(tauri::generate_context!())
@@ -108,7 +148,7 @@ pub fn run() {
     app.run(|app_handle, event| {
         if let tauri::RunEvent::Exit = event {
             if let Some(state) = app_handle.try_state::<SidecarProcess>() {
-                if let Ok(mut guard) = state.0.lock() {
+                if let Ok(mut guard) = state.child.lock() {
                     if let Some(mut child) = guard.take() {
                         let _ = child.kill();
                     }

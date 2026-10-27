@@ -76,7 +76,7 @@ pub fn resolve_api_entry(resource_dir: Option<PathBuf>) -> Option<String> {
     None
 }
 
-fn health_port() -> u16 {
+pub(crate) fn health_port() -> u16 {
     std::env::var("KIT_API_PORT")
         .ok()
         .and_then(|p| p.parse().ok())

@@ -4,7 +4,7 @@
  * Jalankan: pnpm --filter @starter/api test  (build dulu otomatis).
  */
 import { spawn, type ChildProcess } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { networkInterfaces, tmpdir } from "node:os";
 import { join } from "node:path";
 import { pbkdf2Sync, randomBytes } from "node:crypto";
@@ -448,6 +448,28 @@ async function main() {
     const code5 = await call("POST", "/devices/pairing-codes", master);
     const hijack = await call("POST", "/devices/pair", null, { code: code5.body.code, name: "Penyusup", registerCode: reg1 });
     check("register perangkat aktif tidak bisa direbut saat pairing", hijack.status === 201 && hijack.body.registerCode !== reg1, hijack.body);
+
+    console.log("Backup snapshot master (B32)");
+    const backupPath = join(dir, "backups", "backup_test_20261027_120000.db");
+    const postAdmin = (headers: Record<string, string>, body: unknown, base = BASE) =>
+      fetch(`${base}/admin/backup`, { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) });
+    const noKey = await postAdmin({}, { path: backupPath });
+    check("backup tanpa kunci admin → 403", noKey.status === 403);
+    const badPath = await postAdmin({ "x-kit-admin": MASTER_CODE }, { path: join(dir, "evil.db") });
+    check("backup ke path tidak valid → 400", badPath.status === 400);
+    if (LAN_BASE) {
+      const remote = await postAdmin({ "x-kit-admin": MASTER_CODE }, { path: backupPath }, LAN_BASE);
+      check("backup dari IP LAN (non-loopback) → 403", remote.status === 403);
+    }
+    const ok = await postAdmin({ "x-kit-admin": MASTER_CODE }, { path: backupPath });
+    check("backup snapshot dari loopback → 200 + file ada", ok.status === 200 && existsSync(backupPath));
+    if (existsSync(backupPath)) {
+      const { DatabaseSync } = await import("node:sqlite");
+      const snap = new DatabaseSync(backupPath, { readOnly: true });
+      const n = (snap.prepare("SELECT COUNT(*) AS n FROM entities WHERE collection = 'pos_sales'").get() as { n: number }).n;
+      snap.close();
+      check("snapshot berisi data penjualan", n > 0, n);
+    }
   } finally {
     child.kill();
     rmSync(dir, { recursive: true, force: true });
