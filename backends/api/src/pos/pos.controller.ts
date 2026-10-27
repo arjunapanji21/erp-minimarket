@@ -97,7 +97,13 @@ export class PosController {
   updateSaleStatus(
     @Req() request: AuthedRequest,
     @Param("id") id: string,
-    @Body() body: { status: string; approvalId?: string; refundShiftId?: string },
+    @Body()
+    body: {
+      status: string;
+      approvalId?: string;
+      refundShiftId?: string;
+      offlineApproval?: { approverUsername?: string; reason?: string; approvedAt?: string };
+    },
   ) {
     return this.pos.updateSaleStatus(
       requestDevice(request),
@@ -105,6 +111,7 @@ export class PosController {
       body?.status,
       body?.approvalId,
       body?.refundShiftId,
+      body?.offlineApproval ?? null,
     );
   }
 

@@ -417,6 +417,22 @@ async function main() {
     const reuseAppr = await call("POST", "/pos/sales/sale-0009/status", slave1, { status: "voided", approvalId: appr.body.approvalId });
     check("approval sekali pakai", reuseAppr.status === 409 || reuseAppr.status === 400, reuseAppr);
 
+    console.log("Void saat master tak terjangkau (approval PIN lokal)");
+    await call("POST", "/pos/sales", slave1, sale({ register: reg1, shiftId: "shift-1", no: "0077", lines: [line("mie", 1, 3500)], extra: { id: "sale-0077" } }));
+    const offBad = await call("POST", "/pos/sales/sale-0077/status", slave1, { status: "voided", offlineApproval: { approverUsername: "kasir1", reason: "x" } });
+    check("approval offline oleh kasir (bukan supervisor) ditolak", offBad.status === 403, offBad.status);
+    const offRefund = await call("POST", "/pos/sales/sale-0077/status", slave1, { status: "refunded", offlineApproval: { approverUsername: "spv", reason: "x" } });
+    check("refund offline (uang keluar) tetap wajib approval master", offRefund.status === 403, offRefund.status);
+    const offVoid = await call("POST", "/pos/sales/sale-0077/status", slave1, { status: "voided", offlineApproval: { approverUsername: "spv", reason: "Salah scan", approvedAt: new Date().toISOString() } });
+    const offEx = await call("GET", "/pos/exceptions", master);
+    check(
+      "void offline dengan PIN supervisor lokal diterima (tidak ke antrean gagal) + ditandai review & exception",
+      offVoid.status === 201 && offVoid.body.status === "voided" && offVoid.body.reviewRequired === true &&
+        (offVoid.body.reviewReasons ?? []).includes("approval-offline-lokal") &&
+        (offEx.body ?? []).some((e: any) => e.type === "action-offline-unverified" && e.targetId === "sale-0077"),
+      { s: offVoid.status, reasons: offVoid.body?.reviewReasons },
+    );
+
     console.log("Kas masuk/keluar tercatat di master");
     const cin = await call("POST", "/pos/shifts/shift-1/cash-movements", slave1, { id: "mv-1", kind: "cash-in", amount: 20000, reason: "Tambah modal", actorUsername: "kasir1" });
     const cinRetry = await call("POST", "/pos/shifts/shift-1/cash-movements", slave1, { id: "mv-1", kind: "cash-in", amount: 20000, reason: "Tambah modal", actorUsername: "kasir1" });

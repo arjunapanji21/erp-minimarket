@@ -371,6 +371,8 @@ type PendingPosAction = {
   targetId: string
   amount: number
   requirement: ActionRequirement
+  /** Slave offline boleh memakai PIN supervisor lokal (master meninjau saat sync). */
+  offlineAllowed?: boolean
   execute: (ctx: {
     reason: string
     approverUsername: string | null
@@ -1339,6 +1341,7 @@ export function PosPage() {
     title: string
     targetId: string
     amount: number
+    offlineAllowed?: boolean
     execute: PendingPosAction["execute"]
   }) {
     let { requirement } = evaluatePosAction({
@@ -1428,7 +1431,7 @@ export function PosPage() {
           setPinAttempts((n) => n + 1)
           toast.error("Master menolak approval. Periksa PIN/role penyetuju di master.")
           return
-        } else if (isLanSlaveDevice() && pendingAction.kind === "refundSale") {
+        } else if (isLanSlaveDevice() && pendingAction.kind === "refundSale" && !pendingAction.offlineAllowed) {
           toast.error(
             "Master tidak terjangkau — void/refund dari kasir memerlukan approval master. Coba lagi setelah koneksi pulih.",
           )
@@ -1710,6 +1713,8 @@ export function PosPage() {
       targetId: sale.id,
       title: `${status === "refunded" ? "Refund" : "Void"} penjualan ${sale.saleNo}`,
       amount: sale.total,
+      // Void (uang belum keluar dari laci berbeda) boleh offline; refund tetap wajib master.
+      offlineAllowed: status === "voided",
       execute: (ctx) => {
         setSales((prev) => {
           const updated = prev.map((s) => (s.id === sale.id ? { ...s, status } : s))
@@ -1727,7 +1732,15 @@ export function PosPage() {
             prev ? { ...prev, cashSalesTotal: prev.cashSalesTotal - sale.total } : prev,
           )
         }
-        pushSaleStatusToMaster(sale.id, status, ctx.approvalId ?? undefined, shift?.id)
+        pushSaleStatusToMaster(
+          sale.id,
+          status,
+          ctx.approvalId ?? undefined,
+          shift?.id,
+          ctx.approvalSource === "offline-local" && ctx.approverUsername
+            ? { approverUsername: ctx.approverUsername, reason: ctx.reason, approvedAt: new Date().toISOString() }
+            : undefined,
+        )
         if (sale.memberId) {
           const reversed = reverseSaleFromMember(loadMembers(), sale.memberId, {
             total: sale.total,

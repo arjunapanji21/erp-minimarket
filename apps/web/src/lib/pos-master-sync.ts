@@ -25,6 +25,8 @@ const OUTBOX_KEY = "starter.pos.master-outbox"
 const OUTBOX_DEAD_KEY = "starter.pos.master-outbox-dead"
 export const POS_OUTBOX_EVENT = "starter:pos-outbox"
 
+export type OfflineApproval = { approverUsername: string; reason: string; approvedAt: string }
+
 type OutboxItem =
   | { kind: "sale"; sale: PosSaleRecord }
   | {
@@ -33,6 +35,8 @@ type OutboxItem =
       status: "refunded" | "voided"
       approvalId?: string
       refundShiftId?: string
+      /** PIN supervisor diverifikasi lokal saat master tak terjangkau (ditinjau master). */
+      offlineApproval?: OfflineApproval
     }
   | {
       kind: "sale-return"
@@ -187,6 +191,7 @@ export async function flushPosOutbox(): Promise<number> {
             status: item.status,
             ...(item.approvalId ? { approvalId: item.approvalId } : {}),
             ...(item.refundShiftId ? { refundShiftId: item.refundShiftId } : {}),
+            ...(item.offlineApproval ? { offlineApproval: item.offlineApproval } : {}),
           })
           inventoryTouched = true
         } else if (item.kind === "sale-return") {
@@ -234,13 +239,13 @@ export async function flushPosOutbox(): Promise<number> {
     saveOutbox(remaining)
     if (queue.length > 0) setLanStatus(networkFailed ? "offline" : "online")
     // SoT stok di Nest — tarik ulang inventory agar qty master menang (hindari drift multi-kasir).
-    if (inventoryTouched) {
+    if (inventoryTouched && !networkFailed) {
       try {
-        const { hydrateBusinessCollection } = await import("@/lib/business-collections")
-        await hydrateBusinessCollection("inventory")
-        window.dispatchEvent(new Event("starter:inventory-updated"))
+        // Inkremental: hanya baris stok yang berubah (bukan unduh ulang seluruh katalog).
+        const { refreshLiveCollections } = await import("@/lib/live-refresh")
+        await refreshLiveCollections()
       } catch {
-        /* hydrate best-effort */
+        /* best-effort */
       }
     }
     if (!networkFailed) await hydratePosSalesFromMaster()
@@ -481,8 +486,9 @@ export function pushSaleStatusToMaster(
   status: "refunded" | "voided",
   approvalId?: string,
   refundShiftId?: string,
+  offlineApproval?: OfflineApproval,
 ): void {
-  enqueue({ kind: "sale-status", saleId, status, approvalId, refundShiftId })
+  enqueue({ kind: "sale-status", saleId, status, approvalId, refundShiftId, offlineApproval })
 }
 
 /** Retur per baris ke master (idempoten per payload.id). */

@@ -2,6 +2,7 @@ import {
   BadRequestException,
   ConflictException,
   ForbiddenException,
+  GoneException,
   Inject,
   Injectable,
   NotFoundException,
@@ -282,7 +283,8 @@ export class PosService {
       ? Date.parse(String(approval.createdAt)) + maxAgeMs
       : Date.parse(String(approval.expiresAt));
     if (!Number.isFinite(deadline) || deadline < Date.now()) {
-      throw new UnauthorizedException("Approval sudah kedaluwarsa");
+      // 410, bukan 401: klien membaca 401 sebagai token perangkat dicabut.
+      throw new GoneException("Approval sudah kedaluwarsa");
     }
     if (!allowed.includes(String(approval.action)) || approval.targetId !== targetId) {
       throw new BadRequestException("Approval tidak cocok dengan aksi/target ini");
@@ -524,12 +526,12 @@ export class PosService {
           );
         } else if (input.forceClosePin && sameDevice) {
           const actor = await this.db.get(USERS, closer);
-          if (!actor) throw new UnauthorizedException("Akun force-close tidak terdaftar di master");
+          if (!actor) throw new ForbiddenException("Akun force-close tidak terdaftar di master");
           if (!isApproverRole(actor.role)) {
-            throw new UnauthorizedException("Hanya supervisor yang dapat force-close shift");
+            throw new ForbiddenException("Hanya supervisor yang dapat force-close shift");
           }
           const ok = await this.verifyPin(closer, input.forceClosePin);
-          if (!ok) throw new UnauthorizedException("PIN force-close tidak valid");
+          if (!ok) throw new ForbiddenException("PIN force-close tidak valid");
         } else {
           throw new ForbiddenException(
             "Force-close shift kasir/perangkat lain memerlukan approvalId supervisor dari master",
@@ -651,6 +653,65 @@ export class PosService {
       throw new ForbiddenException("Shift ini milik perangkat lain");
     }
     return shift;
+  }
+
+  /**
+   * Approval aksi void/refund/retur yang tiba lewat outbox.
+   * - approvalId master yang lewat 15 menit karena outbox tertahan (LAN/master
+   *   mati) tetap diterima bila ≤12 jam, belum dipakai & cocok → ditandai review.
+   * - Void dari kasir saat master tak terjangkau (PIN supervisor diverifikasi
+   *   lokal, `offlineApproval`) → diterima + exception untuk ditinjau master,
+   *   sama seperti diskon manual offline. Tidak lagi berakhir di antrean gagal.
+   * Mengembalikan alasan review (kosong = approval master normal).
+   */
+  private async resolveActionApproval(
+    device: AuthedDevice,
+    input: {
+      approvalId?: string;
+      offlineApproval?: { approverUsername?: unknown; reason?: unknown; approvedAt?: unknown } | null;
+      actions: string[];
+      targetId: string;
+      allowOffline: boolean;
+      forbiddenMessage: string;
+    },
+  ): Promise<{ reviewReasons: string[]; exceptions: EntityRow[] }> {
+    if (input.approvalId) {
+      try {
+        await this.consumeApproval(input.approvalId, input.actions, input.targetId, ACTION_APPROVAL_MAX_AGE_MS);
+        return { reviewReasons: [], exceptions: [] };
+      } catch (error) {
+        if (!(error instanceof GoneException)) throw error;
+        await this.consumeApproval(input.approvalId, input.actions, input.targetId, LATE_APPROVAL_MAX_AGE_MS);
+        return {
+          reviewReasons: ["approval-master-terlambat-sync"],
+          exceptions: [
+            this.exception(device, "approval-late-sync", { targetId: input.targetId, approvalId: input.approvalId }),
+          ],
+        };
+      }
+    }
+    if (device.role === "master") return { reviewReasons: [], exceptions: [] };
+    const offline = input.offlineApproval;
+    if (input.allowOffline && offline && typeof offline === "object") {
+      const approverName = norm(String(offline.approverUsername ?? ""));
+      const approver = approverName ? await this.db.get(USERS, approverName) : null;
+      if (!approver || approver.deletedAt || !isApproverRole(approver.role)) {
+        throw new ForbiddenException("Penyetuju offline tidak terdaftar sebagai supervisor di master");
+      }
+      return {
+        reviewReasons: ["approval-offline-lokal"],
+        exceptions: [
+          this.exception(device, "action-offline-unverified", {
+            targetId: input.targetId,
+            actions: input.actions,
+            approverUsername: approver.username,
+            reason: String(offline.reason ?? ""),
+            approvedAt: typeof offline.approvedAt === "string" ? offline.approvedAt : null,
+          }),
+        ],
+      };
+    }
+    throw new ForbiddenException(input.forbiddenMessage);
   }
 
   private exception(
@@ -981,6 +1042,7 @@ export class PosService {
     status: string,
     approvalId?: string,
     refundShiftId?: string,
+    offlineApproval?: { approverUsername?: unknown; reason?: unknown; approvedAt?: unknown } | null,
   ): Promise<EntityRow> {
     return this.exclusive(async () => {
       if (status !== "refunded" && status !== "voided") {
@@ -998,18 +1060,14 @@ export class PosService {
           "Nota ini sudah diretur sebagian — retur sisa baris lewat menu Retur (bukan refund/void penuh)",
         );
       }
-      if (approvalId) {
-        await this.consumeApproval(
-          approvalId,
-          ["refundSale", "voidSale"],
-          id,
-          ACTION_APPROVAL_MAX_AGE_MS,
-        );
-      } else if (device.role !== "master") {
-        throw new ForbiddenException(
-          "Void/refund dari perangkat kasir wajib approval supervisor yang diverifikasi master",
-        );
-      }
+      const review = await this.resolveActionApproval(device, {
+        approvalId,
+        offlineApproval,
+        actions: ["refundSale", "voidSale"],
+        targetId: id,
+        allowOffline: status === "voided",
+        forbiddenMessage: "Void/refund dari perangkat kasir wajib approval supervisor yang diverifikasi master",
+      });
       // Refund dari shift lain dicatat ke laci shift aktif (B24).
       let refundedInShiftId: string | null = null;
       if (refundShiftId) {
@@ -1032,10 +1090,20 @@ export class PosService {
         statusUpdatedAt: now,
         statusUpdatedByDeviceId: device.id,
         refundedInShiftId,
+        ...(review.reviewReasons.length
+          ? {
+              reviewRequired: true,
+              reviewReasons: [
+                ...(Array.isArray(sale.reviewReasons) ? (sale.reviewReasons as string[]) : []),
+                ...review.reviewReasons,
+              ],
+            }
+          : {}),
         version: Number(sale.version ?? 1) + 1,
         updatedAt: now,
       };
       await this.save(SALES, updated, "update", device.id);
+      for (const ex of review.exceptions) await this.save(EXCEPTIONS, ex, "insert", device.id);
       // Kembalikan stok sebesar yang benar-benar dipotong.
       const lines = Array.isArray(sale.lines) ? (sale.lines as SaleLine[]) : [];
       for (const line of lines) {
@@ -1109,11 +1177,13 @@ export class PosService {
           );
         }
       }
-      if (input.approvalId) {
-        await this.consumeApproval(input.approvalId, ["refundSale", "returnSale"], saleId, ACTION_APPROVAL_MAX_AGE_MS);
-      } else if (device.role !== "master") {
-        throw new ForbiddenException("Retur dari perangkat kasir wajib approval supervisor yang diverifikasi master");
-      }
+      const review = await this.resolveActionApproval(device, {
+        approvalId: input.approvalId,
+        actions: ["refundSale", "returnSale"],
+        targetId: saleId,
+        allowOffline: false,
+        forbiddenMessage: "Retur dari perangkat kasir wajib approval supervisor yang diverifikasi master",
+      });
       // Laci yang membayar: shift tujuan (aktif) atau shift asal bila masih terbuka.
       let refundShiftId: string | null = null;
       if (input.refundShiftId) {
@@ -1183,10 +1253,20 @@ export class PosService {
         returnIds: [...(Array.isArray(sale.returnIds) ? (sale.returnIds as string[]) : []), returnId],
         status: fully ? "refunded" : "completed",
         ...(fully ? { statusUpdatedAt: now, statusUpdatedByDeviceId: device.id, refundedInShiftId: refundShiftId } : {}),
+        ...(review.reviewReasons.length
+          ? {
+              reviewRequired: true,
+              reviewReasons: [
+                ...(Array.isArray(sale.reviewReasons) ? (sale.reviewReasons as string[]) : []),
+                ...review.reviewReasons,
+              ],
+            }
+          : {}),
         version: Number(sale.version ?? 1) + 1,
         updatedAt: now,
       };
       await this.save(SALES, updated, "update", device.id);
+      for (const ex of review.exceptions) await this.save(EXCEPTIONS, ex, "insert", device.id);
       return { sale: updated, return: doc };
     });
   }
