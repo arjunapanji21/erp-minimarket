@@ -102,6 +102,7 @@ import {
 } from "@/lib/currency-settings"
 import { cn } from "@/lib/utils"
 import { businessDate } from "@/lib/business-day"
+import { useLatestHandlers } from "@/lib/use-latest-handlers"
 
 const accountColumnHelper = createResourceColumnHelper<CashBankAccount>()
 const movementColumnHelper = createResourceColumnHelper<CashBankMovement>()
@@ -508,6 +509,7 @@ export function CashBankPage() {
     )
   }
 
+  const rowActions = useLatestHandlers({ openMovement, onDeleteAccount })
   const accountColumns = useMemo(
     () =>
       accountColumnHelper.columns([
@@ -596,24 +598,24 @@ export function CashBankPage() {
                   Edit
                 </DropdownMenuItem>
                 <DropdownMenuItem
-                  onClick={() => openMovement("deposit", row.original.id)}
+                  onClick={() => rowActions.openMovement("deposit", row.original.id)}
                 >
                   Deposit
                 </DropdownMenuItem>
                 <DropdownMenuItem
-                  onClick={() => openMovement("withdrawal", row.original.id)}
+                  onClick={() => rowActions.openMovement("withdrawal", row.original.id)}
                 >
                   Withdraw
                 </DropdownMenuItem>
                 <DropdownMenuItem
-                  onClick={() => openMovement("transfer", row.original.id)}
+                  onClick={() => rowActions.openMovement("transfer", row.original.id)}
                 >
                   Transfer
                 </DropdownMenuItem>
                 <DropdownMenuSeparator />
                 <DropdownMenuItem
                   variant="destructive"
-                  onClick={() => onDeleteAccount(row.original.id)}
+                  onClick={() => rowActions.onDeleteAccount(row.original.id)}
                 >
                   Delete
                 </DropdownMenuItem>
@@ -622,7 +624,7 @@ export function CashBankPage() {
           ),
         }),
       ]),
-    [store.accounts],
+    [store.accounts, rowActions],
   )
 
   const movementColumns = useMemo(

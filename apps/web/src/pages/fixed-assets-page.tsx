@@ -102,6 +102,7 @@ import {
   type CurrencySettings,
 } from "@/lib/currency-settings"
 import { businessDate } from "@/lib/business-day"
+import { useLatestHandlers } from "@/lib/use-latest-handlers"
 
 const assetColumnHelper = createResourceColumnHelper<FaAssetRow>()
 const runColumnHelper = createResourceColumnHelper<FaDepreciationRun>()
@@ -607,6 +608,7 @@ export function FixedAssetsPage() {
     ? assetById.get(disposeForm.assetId)
     : undefined
 
+  const rowActions2 = useLatestHandlers({ onDeleteAsset })
   const assetColumns = useMemo(
     () =>
       assetColumnHelper.columns([
@@ -762,7 +764,7 @@ export function FixedAssetsPage() {
                   ) : null}
                   <DropdownMenuItem
                     variant="destructive"
-                    onClick={() => onDeleteAsset(asset.id)}
+                    onClick={() => rowActions2.onDeleteAsset(asset.id)}
                   >
                     Delete
                   </DropdownMenuItem>
@@ -774,9 +776,10 @@ export function FixedAssetsPage() {
           enableHiding: false,
         }),
       ]),
-    [currencySettings.code, store],
+    [currencySettings.code, store, rowActions2],
   )
 
+  const rowActions = useLatestHandlers({ onDeleteRun })
   const runColumns = useMemo(
     () =>
       runColumnHelper.columns([
@@ -866,7 +869,7 @@ export function FixedAssetsPage() {
                   <DropdownMenuItem
                     variant="destructive"
                     disabled={!isNewest}
-                    onClick={() => onDeleteRun(row.original.id)}
+                    onClick={() => rowActions.onDeleteRun(row.original.id)}
                   >
                     <Trash2Icon />
                     Reverse run
@@ -879,7 +882,7 @@ export function FixedAssetsPage() {
           enableHiding: false,
         }),
       ]),
-    [currencySettings.code, assetById, runBase, store],
+    [currencySettings.code, assetById, runBase, store, rowActions],
   )
 
   return (

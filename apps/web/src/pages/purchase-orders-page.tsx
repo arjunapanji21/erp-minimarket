@@ -113,6 +113,7 @@ import {
 import { cn } from "@/lib/utils"
 import { useTx } from "@/lib/i18n"
 import { businessDate } from "@/lib/business-day"
+import { useLatestHandlers } from "@/lib/use-latest-handlers"
 
 const columnHelper = createResourceColumnHelper<PurchaseOrder>()
 
@@ -689,6 +690,7 @@ export function PurchaseOrdersPage() {
     return true
   }
 
+  const rowActions = useLatestHandlers({ onSend, onDelete, onClose, onMarkPartial, onMarkReceived, onCancel })
   const columns = useMemo(
     () =>
       columnHelper.columns([
@@ -786,31 +788,31 @@ export function PurchaseOrdersPage() {
                     {canEditPo(item.status) ? "Edit" : "View details"}
                   </DropdownMenuItem>
                   {canSendPo(item.status) ? (
-                    <DropdownMenuItem onClick={() => onSend(item.id)}>
+                    <DropdownMenuItem onClick={() => rowActions.onSend(item.id)}>
                       <SendIcon className="size-3.5" />
                       Send
                     </DropdownMenuItem>
                   ) : null}
                   {canMarkPartial(item.status) ? (
-                    <DropdownMenuItem onClick={() => onMarkPartial(item.id)}>
+                    <DropdownMenuItem onClick={() => rowActions.onMarkPartial(item.id)}>
                       <CircleDotIcon className="size-3.5" />
                       Mark partial
                     </DropdownMenuItem>
                   ) : null}
                   {canMarkReceived(item.status) ? (
-                    <DropdownMenuItem onClick={() => onMarkReceived(item.id)}>
+                    <DropdownMenuItem onClick={() => rowActions.onMarkReceived(item.id)}>
                       <PackageCheckIcon className="size-3.5" />
                       Mark received
                     </DropdownMenuItem>
                   ) : null}
                   {canClosePo(item.status) ? (
-                    <DropdownMenuItem onClick={() => onClose(item.id)}>
+                    <DropdownMenuItem onClick={() => rowActions.onClose(item.id)}>
                       <CheckCircle2Icon className="size-3.5" />
                       Close
                     </DropdownMenuItem>
                   ) : null}
                   {canCancelPo(item.status) ? (
-                    <DropdownMenuItem onClick={() => onCancel(item.id)}>
+                    <DropdownMenuItem onClick={() => rowActions.onCancel(item.id)}>
                       <XCircleIcon className="size-3.5" />
                       Cancel
                     </DropdownMenuItem>
@@ -823,7 +825,7 @@ export function PurchaseOrdersPage() {
                       item.status === "received" ||
                       item.status === "closed"
                     }
-                    onClick={() => onDelete(item.id)}
+                    onClick={() => rowActions.onDelete(item.id)}
                   >
                     Delete
                   </DropdownMenuItem>
@@ -833,7 +835,7 @@ export function PurchaseOrdersPage() {
           },
         }),
       ]),
-    [store.orders],
+    [store.orders, rowActions],
   )
 
   const prSelectOptions = useMemo(() => {

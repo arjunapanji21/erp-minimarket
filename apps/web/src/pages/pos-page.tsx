@@ -1027,7 +1027,7 @@ export function PosPage() {
       baseQuantity: number
       priceOverride?: PosApprovalMarker
     }[]
-  }, [cart, catalog])
+  }, [cart, catalogIndex])
 
   /** Stok dasar yang sudah dipesan baris cart lain untuk produk yang sama. */
   function reservedBaseForProduct(productId: string, exceptUnit?: string): number {

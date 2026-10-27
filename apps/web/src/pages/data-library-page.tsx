@@ -42,6 +42,7 @@ import {
   SelectValue,
 } from "@starter/ui/select"
 import { businessDate } from "@/lib/business-day"
+import { useLatestHandlers } from "@/lib/use-latest-handlers"
 
 const LIBRARY_KEY = "starter.data-library"
 
@@ -293,6 +294,7 @@ export function DataLibraryPage() {
     toast.success(`Removed ${removed} dataset${removed > 1 ? "s" : ""}`)
   }
 
+  const rowActions = useLatestHandlers({ onDelete })
   const columns = useMemo(
     () =>
       columnHelper.columns([
@@ -379,7 +381,7 @@ export function DataLibraryPage() {
                 <DropdownMenuSeparator />
                 <DropdownMenuItem
                   variant="destructive"
-                  onClick={() => onDelete(row.original.id)}
+                  onClick={() => rowActions.onDelete(row.original.id)}
                 >
                   Delete
                 </DropdownMenuItem>
@@ -388,7 +390,7 @@ export function DataLibraryPage() {
           ),
         }),
       ]),
-    [datasets],
+    [datasets, rowActions],
   )
 
   return (

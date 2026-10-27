@@ -57,6 +57,7 @@ import {
   type MovementStore, type MovementType, type StockMovement, type StockTransfer, type TransferStatus,
 } from "@/lib/movement-store"
 import { businessDate } from "@/lib/business-day"
+import { useLatestHandlers } from "@/lib/use-latest-handlers"
 
 const transferColumnHelper = createResourceColumnHelper<StockTransfer>()
 const movementColumnHelper = createResourceColumnHelper<StockMovement>()
@@ -295,6 +296,7 @@ export function StockMovementsPage() {
     )
   }
 
+  const rowActions = useLatestHandlers({ onDelete })
   const transferColumns = useMemo(
     () =>
       transferColumnHelper.columns([
@@ -352,14 +354,14 @@ export function StockMovementsPage() {
                   {canReceiveTransfer(t.status) ? <DropdownMenuItem onClick={() => applyResult(receiveTransfer(store, t.id), tx("Transfer received — completed", "Transfer diterima — selesai"))}><CheckCircle2Icon className="size-3.5" />{tx("Receive / complete", "Terima / selesaikan")}</DropdownMenuItem> : null}
                   {canCancelTransfer(t.status) ? <DropdownMenuItem onClick={() => applyResult(cancelTransfer(store, t.id), tx("Transfer cancelled", "Transfer dibatalkan"))}><XCircleIcon className="size-3.5" />{tx("Cancel", "Batalkan")}</DropdownMenuItem> : null}
                   <DropdownMenuSeparator />
-                  <DropdownMenuItem variant="destructive" disabled={!canDeleteTransfer(t.status)} onClick={() => onDelete(t.id)}>{tx("Delete", "Hapus")}</DropdownMenuItem>
+                  <DropdownMenuItem variant="destructive" disabled={!canDeleteTransfer(t.status)} onClick={() => rowActions.onDelete(t.id)}>{tx("Delete", "Hapus")}</DropdownMenuItem>
                 </DropdownMenuContent>
               </DropdownMenu>
             )
           },
         }),
       ]),
-    [store, tx],
+    [store, tx, rowActions],
   )
 
   const movementColumns = useMemo(

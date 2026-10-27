@@ -111,6 +111,7 @@ import {
 } from "@/lib/currency-settings"
 import { cn } from "@/lib/utils"
 import { businessDate } from "@/lib/business-day"
+import { useLatestHandlers } from "@/lib/use-latest-handlers"
 
 const vendorColumnHelper = createResourceColumnHelper<ApVendorRow>()
 const billColumnHelper = createResourceColumnHelper<ApBill>()
@@ -699,6 +700,7 @@ export function AccountsPayablePage() {
     toast.success("Payment recorded")
   }
 
+  const rowActions2 = useLatestHandlers({ onDeleteVendor, openCreateBill })
   const vendorColumns = useMemo(
     () =>
       vendorColumnHelper.columns([
@@ -790,7 +792,7 @@ export function AccountsPayablePage() {
                   View bills
                 </DropdownMenuItem>
                 <DropdownMenuItem
-                  onClick={() => openCreateBill(row.original.id)}
+                  onClick={() => rowActions2.openCreateBill(row.original.id)}
                 >
                   New bill
                 </DropdownMenuItem>
@@ -800,7 +802,7 @@ export function AccountsPayablePage() {
                 <DropdownMenuSeparator />
                 <DropdownMenuItem
                   variant="destructive"
-                  onClick={() => onDeleteVendor(row.original.id)}
+                  onClick={() => rowActions2.onDeleteVendor(row.original.id)}
                 >
                   Delete
                 </DropdownMenuItem>
@@ -809,9 +811,10 @@ export function AccountsPayablePage() {
           ),
         }),
       ]),
-    [currencySettings.code, store.vendors, store.bills],
+    [currencySettings.code, store.vendors, store.bills, rowActions2],
   )
 
+  const rowActions = useLatestHandlers({ onDeleteBill, onMarkReceived, openPayment })
   const billColumns = useMemo(
     () =>
       billColumnHelper.columns([
@@ -947,14 +950,14 @@ export function AccountsPayablePage() {
                   </DropdownMenuItem>
                   {row.original.status === "draft" ? (
                     <DropdownMenuItem
-                      onClick={() => onMarkReceived(row.original)}
+                      onClick={() => rowActions.onMarkReceived(row.original)}
                     >
                       Mark as received
                     </DropdownMenuItem>
                   ) : null}
                   {canPay ? (
                     <DropdownMenuItem
-                      onClick={() => openPayment(row.original.id)}
+                      onClick={() => rowActions.openPayment(row.original.id)}
                     >
                       Record payment
                     </DropdownMenuItem>
@@ -962,7 +965,7 @@ export function AccountsPayablePage() {
                   <DropdownMenuSeparator />
                   <DropdownMenuItem
                     variant="destructive"
-                    onClick={() => onDeleteBill(row.original.id)}
+                    onClick={() => rowActions.onDeleteBill(row.original.id)}
                   >
                     Delete
                   </DropdownMenuItem>
@@ -972,7 +975,7 @@ export function AccountsPayablePage() {
           },
         }),
       ]),
-    [vendorById, store.bills],
+    [vendorById, store.bills, rowActions],
   )
 
   const selectedVendorRow = filteredVendors.find(

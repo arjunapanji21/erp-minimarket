@@ -95,6 +95,7 @@ import { cn } from "@/lib/utils"
 import { useTx } from "@/lib/i18n"
 import { downloadCsv } from "@/lib/valuation-store"
 import { businessDate } from "@/lib/business-day"
+import { useLatestHandlers } from "@/lib/use-latest-handlers"
 
 const columnHelper = createResourceColumnHelper<InventoryItem>()
 
@@ -757,6 +758,7 @@ export function InventoryPage() {
     )
   }
 
+  const rowActions = useLatestHandlers({ onDelete })
   const columns = useMemo(
     () =>
       columnHelper.columns([
@@ -879,7 +881,7 @@ export function InventoryPage() {
                 <DropdownMenuSeparator />
                 <DropdownMenuItem
                   variant="destructive"
-                  onClick={() => onDelete(row.original.id)}
+                  onClick={() => rowActions.onDelete(row.original.id)}
                 >
                   Delete
                 </DropdownMenuItem>
@@ -888,7 +890,7 @@ export function InventoryPage() {
           ),
         }),
       ]),
-    [items],
+    [items, rowActions, tx],
   )
 
   return (

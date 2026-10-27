@@ -63,6 +63,7 @@ import {
   type ProjectStatus,
 } from "@/lib/projects"
 import { cn } from "@/lib/utils"
+import { useLatestHandlers } from "@/lib/use-latest-handlers"
 
 const AVATAR_GROUP_MAX = 3
 
@@ -284,6 +285,7 @@ export function ProjectsPage() {
     toast.success(`Removed ${removed} project${removed > 1 ? "s" : ""}`)
   }
 
+  const rowActions = useLatestHandlers({ onDelete })
   const columns = useMemo(
     () =>
       columnHelper.columns([
@@ -395,7 +397,7 @@ export function ProjectsPage() {
                 <DropdownMenuSeparator />
                 <DropdownMenuItem
                   variant="destructive"
-                  onClick={() => onDelete(row.original.id)}
+                  onClick={() => rowActions.onDelete(row.original.id)}
                 >
                   Delete
                 </DropdownMenuItem>
@@ -404,7 +406,7 @@ export function ProjectsPage() {
           ),
         }),
       ]),
-    [navigate, projects],
+    [navigate, projects, rowActions],
   )
 
   return (

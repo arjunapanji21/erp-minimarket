@@ -106,6 +106,7 @@ import {
 import { cn } from "@/lib/utils"
 import { useTx } from "@/lib/i18n"
 import { businessDate } from "@/lib/business-day"
+import { useLatestHandlers } from "@/lib/use-latest-handlers"
 
 const columnHelper = createResourceColumnHelper<RequestForQuotation>()
 
@@ -617,6 +618,7 @@ export function RequestForQuotationPage() {
     })
   }
 
+  const rowActions = useLatestHandlers({ onDelete, onSend, onCancel })
   const columns = useMemo(
     () =>
       columnHelper.columns([
@@ -719,7 +721,7 @@ export function RequestForQuotationPage() {
                     {canEditRfq(item.status) ? "Edit" : "View details"}
                   </DropdownMenuItem>
                   {canSendRfq(item.status) ? (
-                    <DropdownMenuItem onClick={() => onSend(item.id)}>
+                    <DropdownMenuItem onClick={() => rowActions.onSend(item.id)}>
                       <SendIcon className="size-3.5" />
                       Send
                     </DropdownMenuItem>
@@ -737,7 +739,7 @@ export function RequestForQuotationPage() {
                     </DropdownMenuItem>
                   ) : null}
                   {canCancelRfq(item.status) ? (
-                    <DropdownMenuItem onClick={() => onCancel(item.id)}>
+                    <DropdownMenuItem onClick={() => rowActions.onCancel(item.id)}>
                       <XCircleIcon className="size-3.5" />
                       Cancel
                     </DropdownMenuItem>
@@ -746,7 +748,7 @@ export function RequestForQuotationPage() {
                   <DropdownMenuItem
                     variant="destructive"
                     disabled={item.status === "awarded"}
-                    onClick={() => onDelete(item.id)}
+                    onClick={() => rowActions.onDelete(item.id)}
                   >
                     Delete
                   </DropdownMenuItem>
@@ -756,7 +758,7 @@ export function RequestForQuotationPage() {
           },
         }),
       ]),
-    [store.rfqs],
+    [store.rfqs, rowActions],
   )
 
   const prSelectOptions = useMemo(() => {

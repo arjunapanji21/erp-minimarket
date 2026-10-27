@@ -98,6 +98,7 @@ import {
 } from "@/lib/currency-settings"
 import { cn } from "@/lib/utils"
 import { businessDate } from "@/lib/business-day"
+import { useLatestHandlers } from "@/lib/use-latest-handlers"
 
 const accountColumnHelper = createResourceColumnHelper<GlAccountRow>()
 const journalColumnHelper = createResourceColumnHelper<GlJournalEntry>()
@@ -598,6 +599,7 @@ export function GeneralLedgerPage() {
     }))
   }
 
+  const rowActions2 = useLatestHandlers({ onDeleteAccount })
   const accountColumns = useMemo(
     () =>
       accountColumnHelper.columns([
@@ -673,7 +675,7 @@ export function GeneralLedgerPage() {
                 <DropdownMenuSeparator />
                 <DropdownMenuItem
                   variant="destructive"
-                  onClick={() => onDeleteAccount(row.original.id)}
+                  onClick={() => rowActions2.onDeleteAccount(row.original.id)}
                 >
                   Delete
                 </DropdownMenuItem>
@@ -682,9 +684,10 @@ export function GeneralLedgerPage() {
           ),
         }),
       ]),
-    [currencySettings.code, store],
+    [currencySettings.code, store, rowActions2],
   )
 
+  const rowActions = useLatestHandlers({ onDeleteJournal, onPostJournal })
   const journalColumns = useMemo(
     () =>
       journalColumnHelper.columns([
@@ -787,7 +790,7 @@ export function GeneralLedgerPage() {
                       Edit
                     </DropdownMenuItem>
                     <DropdownMenuItem
-                      onClick={() => onPostJournal(row.original.id)}
+                      onClick={() => rowActions.onPostJournal(row.original.id)}
                     >
                       <SendIcon className="size-3.5" />
                       Post entry
@@ -795,7 +798,7 @@ export function GeneralLedgerPage() {
                     <DropdownMenuSeparator />
                     <DropdownMenuItem
                       variant="destructive"
-                      onClick={() => onDeleteJournal(row.original.id)}
+                      onClick={() => rowActions.onDeleteJournal(row.original.id)}
                     >
                       Delete
                     </DropdownMenuItem>
@@ -810,7 +813,7 @@ export function GeneralLedgerPage() {
           ),
         }),
       ]),
-    [accountById, currencySettings.code, store],
+    [accountById, currencySettings.code, store, rowActions],
   )
 
   const trialColumns = useMemo(

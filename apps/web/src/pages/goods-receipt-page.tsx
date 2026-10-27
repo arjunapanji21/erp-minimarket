@@ -100,6 +100,7 @@ import {
 } from "@/lib/po-store"
 import { unitLabel } from "@/lib/unit-master-store"
 import { businessDate } from "@/lib/business-day"
+import { useLatestHandlers } from "@/lib/use-latest-handlers"
 
 const columnHelper = createResourceColumnHelper<GoodsReceipt>()
 
@@ -717,6 +718,7 @@ export function GoodsReceiptPage() {
     return [...map.values()]
   }, [receivablePos, form.poKey, form.vendor, form.date])
 
+  const rowActions = useLatestHandlers({ onDelete, openEdit, onPost, onReverse, onCancel })
   const columns = useMemo(
     () =>
       columnHelper.columns([
@@ -729,7 +731,7 @@ export function GoodsReceiptPage() {
             <button
               type="button"
               className="font-medium text-left hover:underline"
-              onClick={() => openEdit(row.original)}
+              onClick={() => rowActions.openEdit(row.original)}
             >
               {row.original.number}
             </button>
@@ -800,25 +802,25 @@ export function GoodsReceiptPage() {
                   </Button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end" className="w-52">
-                  <DropdownMenuItem onClick={() => openEdit(item)}>
+                  <DropdownMenuItem onClick={() => rowActions.openEdit(item)}>
                     {canEditGr(item.status)
                       ? tx("Edit", "Edit")
                       : tx("View details", "Lihat detail")}
                   </DropdownMenuItem>
                   {canPostGr(item.status) ? (
-                    <DropdownMenuItem onClick={() => onPost(item.id)}>
+                    <DropdownMenuItem onClick={() => rowActions.onPost(item.id)}>
                       <ClipboardCheckIcon className="size-3.5" />
                       {tx("Post receipt", "Posting penerimaan")}
                     </DropdownMenuItem>
                   ) : null}
                   {canReverseGr(item.status) ? (
-                    <DropdownMenuItem onClick={() => onReverse(item.id)}>
+                    <DropdownMenuItem onClick={() => rowActions.onReverse(item.id)}>
                       <XCircleIcon className="size-3.5" />
                       {tx("Reverse & void", "Batalkan & reverse stok")}
                     </DropdownMenuItem>
                   ) : null}
                   {canCancelGr(item.status) ? (
-                    <DropdownMenuItem onClick={() => onCancel(item.id)}>
+                    <DropdownMenuItem onClick={() => rowActions.onCancel(item.id)}>
                       <XCircleIcon className="size-3.5" />
                       {tx("Cancel draft", "Batalkan draft")}
                     </DropdownMenuItem>
@@ -827,7 +829,7 @@ export function GoodsReceiptPage() {
                   <DropdownMenuItem
                     variant="destructive"
                     disabled={!canDeleteGr(item.status)}
-                    onClick={() => onDelete(item.id)}
+                    onClick={() => rowActions.onDelete(item.id)}
                   >
                     {tx("Delete", "Hapus")}
                   </DropdownMenuItem>
@@ -837,7 +839,7 @@ export function GoodsReceiptPage() {
           },
         }),
       ]),
-    [store.receipts, tx],
+    [store.receipts, tx, rowActions],
   )
 
   return (

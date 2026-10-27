@@ -111,6 +111,7 @@ import {
 } from "@/lib/currency-settings"
 import { cn } from "@/lib/utils"
 import { businessDate } from "@/lib/business-day"
+import { useLatestHandlers } from "@/lib/use-latest-handlers"
 
 const customerColumnHelper = createResourceColumnHelper<ArCustomerRow>()
 const invoiceColumnHelper = createResourceColumnHelper<ArInvoice>()
@@ -699,6 +700,7 @@ export function AccountsReceivablePage() {
     toast.success("Payment recorded")
   }
 
+  const rowActions2 = useLatestHandlers({ openCreateInvoice, onDeleteCustomer })
   const customerColumns = useMemo(
     () =>
       customerColumnHelper.columns([
@@ -790,7 +792,7 @@ export function AccountsReceivablePage() {
                   View invoices
                 </DropdownMenuItem>
                 <DropdownMenuItem
-                  onClick={() => openCreateInvoice(row.original.id)}
+                  onClick={() => rowActions2.openCreateInvoice(row.original.id)}
                 >
                   New invoice
                 </DropdownMenuItem>
@@ -800,7 +802,7 @@ export function AccountsReceivablePage() {
                 <DropdownMenuSeparator />
                 <DropdownMenuItem
                   variant="destructive"
-                  onClick={() => onDeleteCustomer(row.original.id)}
+                  onClick={() => rowActions2.onDeleteCustomer(row.original.id)}
                 >
                   Delete
                 </DropdownMenuItem>
@@ -809,9 +811,10 @@ export function AccountsReceivablePage() {
           ),
         }),
       ]),
-    [currencySettings.code, store.customers, store.invoices],
+    [currencySettings.code, store.customers, store.invoices, rowActions2],
   )
 
+  const rowActions = useLatestHandlers({ onMarkSent, openPayment, onDeleteInvoice })
   const invoiceColumns = useMemo(
     () =>
       invoiceColumnHelper.columns([
@@ -947,14 +950,14 @@ export function AccountsReceivablePage() {
                   </DropdownMenuItem>
                   {row.original.status === "draft" ? (
                     <DropdownMenuItem
-                      onClick={() => onMarkSent(row.original)}
+                      onClick={() => rowActions.onMarkSent(row.original)}
                     >
                       Mark as sent
                     </DropdownMenuItem>
                   ) : null}
                   {canPay ? (
                     <DropdownMenuItem
-                      onClick={() => openPayment(row.original.id)}
+                      onClick={() => rowActions.openPayment(row.original.id)}
                     >
                       Record payment
                     </DropdownMenuItem>
@@ -962,7 +965,7 @@ export function AccountsReceivablePage() {
                   <DropdownMenuSeparator />
                   <DropdownMenuItem
                     variant="destructive"
-                    onClick={() => onDeleteInvoice(row.original.id)}
+                    onClick={() => rowActions.onDeleteInvoice(row.original.id)}
                   >
                     Delete
                   </DropdownMenuItem>
@@ -972,7 +975,7 @@ export function AccountsReceivablePage() {
           },
         }),
       ]),
-    [customerById, store.invoices],
+    [customerById, store.invoices, rowActions],
   )
 
   const selectedCustomerRow = filteredCustomers.find(

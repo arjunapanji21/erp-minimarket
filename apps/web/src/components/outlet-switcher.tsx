@@ -53,6 +53,7 @@ import {
   type OutletRecord,
 } from "@/lib/outlets-store"
 import { recordAudit } from "@/lib/audit-store"
+import { useLatestHandlers } from "@/lib/use-latest-handlers"
 
 const ALL_OUTLETS_ID = "all"
 
@@ -169,6 +170,7 @@ export function OutletSwitcher() {
     setActiveOutletId(outlet.id)
   }
 
+  const outletActions = useLatestHandlers({ selectOutlet })
   React.useEffect(() => {
     if (!allowOutletManage) return
     const onKeyDown = (event: KeyboardEvent) => {
@@ -181,12 +183,12 @@ export function OutletSwitcher() {
       }
       event.preventDefault()
       const target = selectable[index]
-      if (target) selectOutlet(target)
+      if (target) outletActions.selectOutlet(target)
     }
 
     window.addEventListener("keydown", onKeyDown)
     return () => window.removeEventListener("keydown", onKeyDown)
-  }, [selectable, allowOutletManage])
+  }, [selectable, allowOutletManage, outletActions])
 
   function openCreate() {
     if (!allowOutletManage) {

@@ -96,6 +96,7 @@ import {
 import { cn } from "@/lib/utils"
 import { useTx } from "@/lib/i18n"
 import { businessDate } from "@/lib/business-day"
+import { useLatestHandlers } from "@/lib/use-latest-handlers"
 
 const columnHelper = createResourceColumnHelper<PurchaseRequisition>()
 
@@ -486,6 +487,7 @@ export function PurchaseRequisitionsPage() {
     })
   }
 
+  const rowActions = useLatestHandlers({ onDelete, onSubmit, onReject, onApprove })
   const columns = useMemo(
     () =>
       columnHelper.columns([
@@ -582,18 +584,18 @@ export function PurchaseRequisitionsPage() {
                     {canEditPr(item.status) ? "Edit" : "View details"}
                   </DropdownMenuItem>
                   {canSubmitPr(item.status) ? (
-                    <DropdownMenuItem onClick={() => onSubmit(item.id)}>
+                    <DropdownMenuItem onClick={() => rowActions.onSubmit(item.id)}>
                       <SendIcon className="size-3.5" />
                       Submit
                     </DropdownMenuItem>
                   ) : null}
                   {canApproveOrRejectPr(item.status) ? (
                     <>
-                      <DropdownMenuItem onClick={() => onApprove(item.id)}>
+                      <DropdownMenuItem onClick={() => rowActions.onApprove(item.id)}>
                         <ThumbsUpIcon className="size-3.5" />
                         Approve
                       </DropdownMenuItem>
-                      <DropdownMenuItem onClick={() => onReject(item.id)}>
+                      <DropdownMenuItem onClick={() => rowActions.onReject(item.id)}>
                         <ThumbsDownIcon className="size-3.5" />
                         Reject
                       </DropdownMenuItem>
@@ -610,7 +612,7 @@ export function PurchaseRequisitionsPage() {
                   <DropdownMenuItem
                     variant="destructive"
                     disabled={item.status === "ordered"}
-                    onClick={() => onDelete(item.id)}
+                    onClick={() => rowActions.onDelete(item.id)}
                   >
                     Delete
                   </DropdownMenuItem>
@@ -620,7 +622,7 @@ export function PurchaseRequisitionsPage() {
           },
         }),
       ]),
-    [store.requisitions],
+    [store.requisitions, rowActions],
   )
 
   return (

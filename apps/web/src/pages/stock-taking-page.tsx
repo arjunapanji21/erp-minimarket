@@ -62,6 +62,7 @@ import {
 } from "@/lib/stock-taking-store"
 import { cn } from "@/lib/utils"
 import { businessDate } from "@/lib/business-day"
+import { useLatestHandlers } from "@/lib/use-latest-handlers"
 
 const columnHelper = createResourceColumnHelper<StockTakingSession>()
 
@@ -429,6 +430,7 @@ export function StockTakingPage() {
     )
   }
 
+  const rowActions = useLatestHandlers({ onDelete, onStart, onCancel, onComplete })
   const columns = useMemo(
     () =>
       columnHelper.columns([
@@ -498,18 +500,18 @@ export function StockTakingPage() {
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end" className="w-52">
                   <DropdownMenuItem onClick={() => openEdit(s)}>{canEditSession(s.status) ? tx("Edit / count", "Edit / hitung") : tx("View details", "Lihat detail")}</DropdownMenuItem>
-                  {canStartCounting(s.status) ? <DropdownMenuItem onClick={() => onStart(s.id)}><PlayIcon className="size-3.5" />{tx("Start counting", "Mulai hitung")}</DropdownMenuItem> : null}
-                  {canCompleteSession(s.status) ? <DropdownMenuItem onClick={() => onComplete(s.id)}><CheckCircle2Icon className="size-3.5" />{tx("Complete & post adjustments", "Selesai & posting penyesuaian")}</DropdownMenuItem> : null}
-                  {canCancelSession(s.status) ? <DropdownMenuItem onClick={() => onCancel(s.id)}><XCircleIcon className="size-3.5" />{tx("Cancel", "Batalkan")}</DropdownMenuItem> : null}
+                  {canStartCounting(s.status) ? <DropdownMenuItem onClick={() => rowActions.onStart(s.id)}><PlayIcon className="size-3.5" />{tx("Start counting", "Mulai hitung")}</DropdownMenuItem> : null}
+                  {canCompleteSession(s.status) ? <DropdownMenuItem onClick={() => rowActions.onComplete(s.id)}><CheckCircle2Icon className="size-3.5" />{tx("Complete & post adjustments", "Selesai & posting penyesuaian")}</DropdownMenuItem> : null}
+                  {canCancelSession(s.status) ? <DropdownMenuItem onClick={() => rowActions.onCancel(s.id)}><XCircleIcon className="size-3.5" />{tx("Cancel", "Batalkan")}</DropdownMenuItem> : null}
                   <DropdownMenuSeparator />
-                  <DropdownMenuItem variant="destructive" disabled={!canDeleteSession(s.status)} onClick={() => onDelete(s.id)}>{tx("Delete", "Hapus")}</DropdownMenuItem>
+                  <DropdownMenuItem variant="destructive" disabled={!canDeleteSession(s.status)} onClick={() => rowActions.onDelete(s.id)}>{tx("Delete", "Hapus")}</DropdownMenuItem>
                 </DropdownMenuContent>
               </DropdownMenu>
             )
           },
         }),
       ]),
-    [store, items, tx],
+    [store, items, tx, rowActions],
   )
 
   const summaryCards = useMemo(
