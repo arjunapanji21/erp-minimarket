@@ -21,6 +21,15 @@ export type PosSaleLine = {
   baseQuantity?: number
   unitPrice: number
   lineTotal: number
+  /** Penanda override harga (approval master bila ada) — divalidasi server (B15). */
+  priceOverride?: PosApprovalMarker
+}
+
+export type PosApprovalMarker = {
+  approvalId?: string | null
+  approverUsername?: string | null
+  source?: string
+  targetId?: string
 }
 
 export type PosSaleRecord = {
@@ -61,6 +70,8 @@ export type PosSaleRecord = {
   /** Voucher belanja berikutnya yang diterbitkan transaksi ini, bila ada. */
   issuedVoucherCode?: string | null
   issuedVoucherExpiresAt?: string | null
+  /** Approval diskon manual (bila ada) — divalidasi server. */
+  discountApproval?: PosApprovalMarker | null
 }
 
 export type PosCashMovement = {

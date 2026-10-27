@@ -17,13 +17,14 @@ import {
   persistLanMasterHost,
   resolveLanApiBaseUrl,
   resolveLanDeviceRole,
-  resolveMasterPairingCode,
+  createSlavePairingCode,
 } from "@/lib/lan-role-store"
 import {
   clearPosOutboxDeadLetters,
   POS_OUTBOX_EVENT,
   posOutboxDeadCount,
   posOutboxPendingCount,
+  requeuePosDeadLetters,
   retryPosOutboxFlush,
 } from "@/lib/pos-master-sync"
 
@@ -33,6 +34,7 @@ export function LanRoleSettingsPanel() {
   const [role, setRole] = useState(() => resolveLanDeviceRole())
   const [apiPreview, setApiPreview] = useState(() => resolveLanApiBaseUrl())
   const [pairingCode, setPairingCode] = useState("")
+  const [pairingExpiresAt, setPairingExpiresAt] = useState<string | null>(null)
   const [slaveCode, setSlaveCode] = useState("")
   const [slaveName, setSlaveName] = useState("Kasir")
   const [paired, setPaired] = useState(() => Boolean(loadLanDeviceToken()))
@@ -63,16 +65,26 @@ export function LanRoleSettingsPanel() {
   useEffect(() => {
     if (role !== "master") {
       setPairingCode("")
-      return
-    }
-    let cancelled = false
-    void resolveMasterPairingCode().then((code) => {
-      if (!cancelled) setPairingCode(code)
-    })
-    return () => {
-      cancelled = true
+      setPairingExpiresAt(null)
     }
   }, [role])
+
+  async function generatePairingCode() {
+    setBusy(true)
+    try {
+      const result = await createSlavePairingCode()
+      setPairingCode(result.code)
+      setPairingExpiresAt(result.expiresAt)
+    } catch (error) {
+      toast.error(
+        error instanceof Error
+          ? error.message
+          : tx("Could not create a pairing code", "Gagal membuat kode pairing"),
+      )
+    } finally {
+      setBusy(false)
+    }
+  }
 
   function save() {
     if (!persistLanMasterHost(host)) {
@@ -255,8 +267,23 @@ export function LanRoleSettingsPanel() {
             <Button
               type="button"
               size="sm"
+              variant="outline"
+              onClick={() => {
+                const n = requeuePosDeadLetters()
+                setOutboxDead(0)
+                toast.message(tx(`${n} item(s) re-queued`, `${n} item dikirim ulang`))
+              }}
+            >
+              {tx("Re-send dead letters", "Kirim ulang dead letter")}
+            </Button>
+          ) : null}
+          {outboxDead > 0 ? (
+            <Button
+              type="button"
+              size="sm"
               variant="ghost"
               onClick={() => {
+                if (!window.confirm(tx("Delete failed items permanently?", "Hapus item gagal secara permanen? Data penjualan ini tidak akan sampai ke master."))) return
                 clearPosOutboxDeadLetters()
                 setOutboxDead(0)
                 toast.message(tx("Dead letters cleared", "Dead letter dibersihkan"))
@@ -302,17 +329,35 @@ export function LanRoleSettingsPanel() {
           <div className="grid gap-2 rounded-lg border p-3">
             <Label>{tx("Slave pairing code", "Kode pairing slave")}</Label>
             <div className="flex flex-wrap items-center gap-2">
-              <code className="bg-muted rounded-md px-3 py-2 font-mono text-sm tracking-widest">
-                {pairingCode || "……"}
-              </code>
-              <Button type="button" size="sm" variant="outline" disabled={!pairingCode} onClick={() => void copyPairingCode()}>
-                {tx("Copy", "Salin")}
+              <Button type="button" size="sm" disabled={busy} onClick={() => void generatePairingCode()}>
+                {tx("Create one-time code", "Buat kode pairing")}
               </Button>
+              {pairingCode ? (
+                <>
+                  <code className="bg-muted rounded-md px-3 py-2 font-mono text-sm tracking-widest">
+                    {pairingCode}
+                  </code>
+                  <Button type="button" size="sm" variant="outline" onClick={() => void copyPairingCode()}>
+                    {tx("Copy", "Salin")}
+                  </Button>
+                </>
+              ) : null}
             </div>
+            {pairingExpiresAt ? (
+              <p className="text-xs text-muted-foreground">
+                {tx("Valid once, until", "Berlaku sekali, sampai")}{" "}
+                {new Date(pairingExpiresAt).toLocaleTimeString("id-ID", {
+                  hour: "2-digit",
+                  minute: "2-digit",
+                  timeZone: "Asia/Jakarta",
+                })}{" "}
+                WIB
+              </p>
+            ) : null}
             <p className="text-xs text-muted-foreground">
               {tx(
-                "Share this code only on the store LAN. Slaves must enter it once under Settings → LAN Role. Restart the desktop app after changing KIT_PAIRING_CODE.",
-                "Bagikan kode ini hanya di LAN toko. Slave memasukkannya sekali di Settings → Peran LAN. Restart app desktop setelah mengubah KIT_PAIRING_CODE.",
+                "Each code works for one cashier PC and expires after 10 minutes. Enter it on the slave under Settings → LAN Role (or the first-run wizard).",
+                "Setiap kode hanya untuk satu PC kasir dan kedaluwarsa dalam 10 menit. Masukkan di slave lewat Pengaturan → Peran LAN (atau wizard awal).",
               )}
             </p>
           </div>

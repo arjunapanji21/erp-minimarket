@@ -227,11 +227,16 @@ async function hashPin(pin: string, salt: string): Promise<string> {
   }
 }
 
-export async function setPosPin(username: string, pin: string): Promise<void> {
+export async function setPosPin(
+  username: string,
+  pin: string,
+  options: { skipMaster?: boolean } = {},
+): Promise<void> {
   const salt = randomSalt()
   const credentials = loadCredentials()
   credentials[username] = { salt, hash: await hashPin(pin, salt), updatedAt: new Date().toISOString() }
   localStorage.setItem(POS_PIN_KEY, JSON.stringify(credentials))
+  if (options.skipMaster) return
   // Dual-write Nest (scrypt) agar slave verifikasi ke master.
   try {
     const { registerUserOnMaster } = await import("@/lib/pos-master-sync")

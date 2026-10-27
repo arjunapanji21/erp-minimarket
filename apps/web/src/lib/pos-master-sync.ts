@@ -10,6 +10,7 @@ import {
   resolveLanApiBaseUrl,
   resolveLanDeviceRole,
 } from "@/lib/lan-role-store"
+import { getLanStatus, LAN_RECONNECTED_EVENT, probeMaster, setLanStatus } from "@/lib/lan-status"
 
 /**
  * Dorongan data POS ke NestJS+SQLite (master lokal atau master jarak jauh).
@@ -31,6 +32,7 @@ type OutboxItem =
       saleId: string
       status: "refunded" | "voided"
       approvalId?: string
+      refundShiftId?: string
     }
   | { kind: "shift-open"; shift: { id: string; registerCode: string; cashierUsername: string; cashierName: string; openingCash: number } }
   | {
@@ -92,7 +94,8 @@ function loadDeadLetters(): DeadLetterItem[] {
 
 function saveDeadLetters(items: DeadLetterItem[]): void {
   try {
-    localStorage.setItem(OUTBOX_DEAD_KEY, JSON.stringify(items.slice(0, 50)))
+    // Jangan buang penjualan gagal diam-diam (B18): batas besar + tetap terlihat di Pengaturan LAN.
+    localStorage.setItem(OUTBOX_DEAD_KEY, JSON.stringify(items.slice(0, 2000)))
     emitOutboxChanged()
   } catch {
     /* ignore */
@@ -143,9 +146,11 @@ async function post(path: string, body: unknown): Promise<void> {
 
 let flushing = false
 
-export async function flushPosOutbox(): Promise<void> {
-  if (!posMasterEnabled() || flushing) return
+/** Dorong outbox ke master. Mengembalikan sisa antrean (0 = semua terkirim). */
+export async function flushPosOutbox(): Promise<number> {
+  if (!posMasterEnabled() || flushing) return loadOutbox().length
   flushing = true
+  let networkFailed = false
   let inventoryTouched = false
   try {
     await ensureLanDeviceToken()
@@ -165,6 +170,7 @@ export async function flushPosOutbox(): Promise<void> {
           await post(`/pos/sales/${encodeURIComponent(item.saleId)}/status`, {
             status: item.status,
             ...(item.approvalId ? { approvalId: item.approvalId } : {}),
+            ...(item.refundShiftId ? { refundShiftId: item.refundShiftId } : {}),
           })
           inventoryTouched = true
         } else if (item.kind === "shift-open") {
@@ -200,10 +206,12 @@ export async function flushPosOutbox(): Promise<void> {
           continue
         }
         blocked = true
+        networkFailed = true
         remaining.push(item)
       }
     }
     saveOutbox(remaining)
+    if (queue.length > 0) setLanStatus(networkFailed ? "offline" : "online")
     // SoT stok di Nest — tarik ulang inventory agar qty master menang (hindari drift multi-kasir).
     if (inventoryTouched) {
       try {
@@ -214,10 +222,56 @@ export async function flushPosOutbox(): Promise<void> {
         /* hydrate best-effort */
       }
     }
-    await hydratePosSalesFromMaster()
+    if (!networkFailed) await hydratePosSalesFromMaster()
+    return remaining.length
   } finally {
     flushing = false
   }
+}
+
+let autoFlushStarted = false
+let autoFlushTimer: ReturnType<typeof setTimeout> | null = null
+let autoFlushDelay = 5_000
+
+function scheduleAutoFlush(ms: number): void {
+  if (autoFlushTimer) clearTimeout(autoFlushTimer)
+  autoFlushTimer = setTimeout(() => void autoFlushTick(), ms)
+}
+
+async function autoFlushTick(): Promise<void> {
+  if (!posMasterEnabled()) {
+    scheduleAutoFlush(30_000)
+    return
+  }
+  const pending = loadOutbox().length
+  if (pending === 0) {
+    // Tetap pantau status master agar banner offline hilang saat master kembali.
+    if (getLanStatus() === "offline" && isLanSlaveDevice()) await probeMaster(2_000)
+    autoFlushDelay = 5_000
+    scheduleAutoFlush(getLanStatus() === "offline" ? 10_000 : 30_000)
+    return
+  }
+  const remaining = await flushPosOutbox()
+  // Backoff eksponensial saat master tak terjangkau (B28), cepat lagi saat berhasil.
+  autoFlushDelay = remaining === 0 ? 5_000 : Math.min(autoFlushDelay * 2, 60_000)
+  scheduleAutoFlush(autoFlushDelay)
+}
+
+/**
+ * Kirim ulang outbox otomatis (N03): saat online/reconnect, dan berkala dengan
+ * backoff — tidak lagi menunggu POS dibuka atau tombol "coba lagi".
+ */
+export function startPosAutoFlush(): void {
+  if (autoFlushStarted || typeof window === "undefined") return
+  autoFlushStarted = true
+  const now = () => {
+    autoFlushDelay = 5_000
+    scheduleAutoFlush(0)
+  }
+  window.addEventListener("online", now)
+  window.addEventListener(LAN_RECONNECTED_EVENT, now)
+  window.addEventListener("focus", now)
+  scheduleAutoFlush(1_000)
 }
 
 function coercePosSale(raw: Record<string, unknown>): PosSaleRecord | null {
@@ -324,24 +378,44 @@ export async function verifyApprovalOnMaster(input: {
   return { status: "master", approvalId: data.approvalId, approverUsername: data.approverUsername }
 }
 
-/** Daftarkan/perbarui user POS (termasuk PIN) di master; false bila master tak terjangkau. */
+export type RegisterUserResult =
+  | { status: "ok" }
+  | { status: "rejected"; message: string }
+  | { status: "unreachable" }
+
+/**
+ * Daftarkan/perbarui user POS (termasuk PIN) di master.
+ * Slave hanya boleh mendaftarkan kasir baru, atau mengganti PIN dengan PIN lama
+ * (`currentPin`) — role lain diatur di PC master (B10).
+ */
 export async function registerUserOnMaster(input: {
   username: string
   name: string
   role: string
   pin: string
-}): Promise<boolean> {
+  currentPin?: string
+}): Promise<RegisterUserResult> {
   const base = apiUrl()
-  if (!base) return false
+  if (!base) return { status: "unreachable" }
   try {
     const res = await fetch(`${base}/pos/users`, {
       method: "POST",
       headers: await authHeaders(),
       body: JSON.stringify(input),
     })
-    return res.ok
+    if (res.ok) return { status: "ok" }
+    let message = `HTTP ${res.status}`
+    try {
+      const body = (await res.json()) as { message?: string | string[] }
+      if (typeof body.message === "string") message = body.message
+      else if (Array.isArray(body.message)) message = body.message.join(", ")
+    } catch {
+      /* ignore */
+    }
+    if (res.status >= 500) return { status: "unreachable" }
+    return { status: "rejected", message }
   } catch {
-    return false
+    return { status: "unreachable" }
   }
 }
 
@@ -353,8 +427,9 @@ export function pushSaleStatusToMaster(
   saleId: string,
   status: "refunded" | "voided",
   approvalId?: string,
+  refundShiftId?: string,
 ): void {
-  enqueue({ kind: "sale-status", saleId, status, approvalId })
+  enqueue({ kind: "sale-status", saleId, status, approvalId, refundShiftId })
 }
 
 export function pushShiftOpenToMaster(shift: Extract<OutboxItem, { kind: "shift-open" }>["shift"]): void {
@@ -387,4 +462,15 @@ export function clearPosOutboxDeadLetters(): void {
 
 export function retryPosOutboxFlush(): void {
   void flushPosOutbox()
+}
+
+/** Masukkan kembali item dead-letter ke antrean (mis. setelah pairing ulang / koreksi di master). */
+export function requeuePosDeadLetters(): number {
+  const dead = loadDeadLetters()
+  if (dead.length === 0) return 0
+  const items: OutboxItem[] = dead.map(({ failedAt: _f, error: _e, attempts: _a, ...item }) => item as OutboxItem)
+  saveOutbox([...loadOutbox(), ...items.reverse()])
+  saveDeadLetters([])
+  void flushPosOutbox()
+  return items.length
 }

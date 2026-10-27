@@ -2,7 +2,12 @@
  * Registry koleksi bisnis → localStorage + hydrate/sync Nest SQLite.
  * Keys disimpan sebagai literal (hindari circular import dengan *-store).
  */
-import { scheduleCollectionSync, hydrateCollection, writeLocalCache } from "@/lib/collection-bridge"
+import {
+  scheduleCollectionSync,
+  hydrateCollection,
+  readLocalCache,
+  writeLocalCache,
+} from "@/lib/collection-bridge"
 
 export type CollectionBinding = {
   collection: string
@@ -545,6 +550,26 @@ function localCacheNonEmpty(storageKey: string): boolean {
   }
 }
 
+/**
+ * Slave tidak menerima hash akun dari master (B11). Pertahankan verifier lokal
+ * (dibuat saat login sukses di perangkat ini) agar login offline tetap jalan.
+ */
+function mergeLocalVerifiers(
+  binding: CollectionBinding,
+  rows: Array<Record<string, unknown>>,
+): Array<Record<string, unknown>> {
+  if (binding.collection !== "auth_accounts") return rows
+  const local = readLocalCache<Array<Record<string, unknown>>>(binding.storageKey, [])
+  if (!Array.isArray(local) || local.length === 0) return rows
+  const byId = new Map(local.map((row) => [String(row.id), row]))
+  return rows.map((row) => {
+    if (typeof row.hash === "string" && row.hash) return row
+    const prev = byId.get(String(row.id))
+    if (!prev || typeof prev.hash !== "string" || !prev.hash) return row
+    return { ...row, salt: prev.salt, hash: prev.hash }
+  })
+}
+
 export async function hydrateBusinessCollection(collection: string): Promise<boolean> {
   const binding = ALL_COLLECTION_BINDINGS.find((b) => b.collection === collection)
   if (!binding) return false
@@ -557,7 +582,7 @@ export async function hydrateBusinessCollection(collection: string): Promise<boo
     )
     return false
   }
-  const next = defaultFromRows(binding, rows)
+  const next = defaultFromRows(binding, mergeLocalVerifiers(binding, rows))
   // Jangan timpa cache lokal dengan null/undefined dari koleksi Nest kosong.
   if (next === null || next === undefined) return false
   writeLocalCache(binding.storageKey, next)
@@ -575,9 +600,14 @@ export async function hydrateBusinessCollection(collection: string): Promise<boo
 export async function hydrateAllBusinessCollections(
   bindings: CollectionBinding[] = ALL_COLLECTION_BINDINGS,
 ): Promise<void> {
-  for (const binding of bindings) {
-    await hydrateBusinessCollection(binding.collection)
-  }
+  // Paralel terbatas (B30): ±45 koleksi tidak lagi di-hydrate berurutan.
+  const queue = [...bindings]
+  const workers = Array.from({ length: Math.min(6, queue.length) }, async () => {
+    for (let next = queue.shift(); next; next = queue.shift()) {
+      await hydrateBusinessCollection(next.collection)
+    }
+  })
+  await Promise.all(workers)
 }
 
 export function scheduleBindingSync(binding: CollectionBinding, cached: unknown): void {

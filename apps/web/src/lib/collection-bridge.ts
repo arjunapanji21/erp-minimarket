@@ -5,7 +5,7 @@
  */
 import type { BaseEntity, Result } from "@starter/contracts"
 import { getKitDataClient, prepareKitDataClient } from "@/lib/kit-data-client"
-import { loadLanDeviceId } from "@/lib/lan-role-store"
+import { isLanSlaveDevice, loadLanDeviceId } from "@/lib/lan-role-store"
 
 /** Ukuran batch mutasi per koleksi (selaras maxSyncBatchSize kontrak). */
 export const COLLECTION_SYNC_BATCH_SIZE = 100
@@ -23,6 +23,66 @@ function deviceId(): string {
 
 function nowIso(): string {
   return new Date().toISOString()
+}
+
+/* ── Basis 3-arah (B06) ──────────────────────────────────────────────
+ * Simpan sidik per-field dari data server terakhir yang dilihat perangkat ini.
+ * Saat sync, hanya field yang benar-benar diubah lokal yang dikirim, dan hanya
+ * baris yang dulu dikenal lalu dihapus lokal yang di-remove. Dengan begitu
+ * snapshot lokal yang basi tidak menimpa perubahan perangkat lain.
+ */
+const BASE_META_KEYS = new Set(["id", "createdAt", "updatedAt", "version", "deletedAt", "originDeviceId"])
+type FieldHashes = Record<string, string>
+type BaseSnapshot = Record<string, FieldHashes>
+
+function baseKey(name: string): string {
+  return `starter.bridge.base.${name}`
+}
+
+function hashValue(value: unknown): string {
+  const text = JSON.stringify(value) ?? "undefined"
+  let h = 0x811c9dc5
+  for (let i = 0; i < text.length; i++) {
+    h ^= text.charCodeAt(i)
+    h = Math.imul(h, 0x01000193)
+  }
+  return (h >>> 0).toString(36)
+}
+
+function fieldHashes(row: Record<string, unknown>): FieldHashes {
+  const out: FieldHashes = {}
+  for (const [key, value] of Object.entries(row)) {
+    if (!BASE_META_KEYS.has(key)) out[key] = hashValue(value)
+  }
+  return out
+}
+
+function loadBase(name: string): BaseSnapshot | null {
+  try {
+    const raw = localStorage.getItem(baseKey(name))
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as unknown
+    return parsed && typeof parsed === "object" ? (parsed as BaseSnapshot) : null
+  } catch {
+    return null
+  }
+}
+
+function saveBase(name: string, base: BaseSnapshot): void {
+  try {
+    localStorage.setItem(baseKey(name), JSON.stringify(base))
+  } catch {
+    /* kuota penuh — sync tetap jalan dengan perilaku lama */
+  }
+}
+
+/** Catat data server terbaru sebagai basis merge (dipanggil setelah hydrate). */
+export function rememberServerBase(name: string, rows: Array<Record<string, unknown>>): void {
+  const base: BaseSnapshot = {}
+  for (const row of rows) {
+    if (typeof row.id === "string" && !row.deletedAt) base[row.id] = fieldHashes(row)
+  }
+  saveBase(name, base)
 }
 
 /** Bandingkan payload domain (abaikan metadata BaseEntity yang sering berubah di server). */
@@ -57,11 +117,13 @@ export async function hydrateCollection(name: string): Promise<CollectionEntity[
   try {
     await prepareKitDataClient()
     const repo = getKitDataClient().collection<CollectionEntity>(name)
-    // auth_accounts: butuh salt/hash untuk login slave (opt-in includeSecrets).
-    return await repo.list({
+    // auth_accounts: hanya master yang membaca salt/hash (server menolak untuk slave, B11).
+    const rows = await repo.list({
       includeDeleted: false,
-      includeSecrets: name === "auth_accounts",
+      includeSecrets: name === "auth_accounts" && !isLanSlaveDevice(),
     })
+    rememberServerBase(name, rows)
+    return rows
   } catch (error) {
     console.warn(`[collection-bridge] hydrate ${name} gagal:`, error)
     return null
@@ -82,10 +144,12 @@ export async function syncCollectionSnapshot(
     const repo = getKitDataClient().collection<CollectionEntity>(name)
     const existing = await repo.list({
       includeDeleted: true,
-      includeSecrets: name === "auth_accounts",
+      includeSecrets: name === "auth_accounts" && !isLanSlaveDevice(),
     })
     const byId = new Map(existing.map((row) => [row.id, row]))
     const nextIds = new Set(rows.map((row) => row.id))
+    const base = loadBase(name)
+    const nextBase: BaseSnapshot = { ...(base ?? {}) }
 
     type Op =
       | { kind: "create"; row: Record<string, unknown> & { id: string } }
@@ -96,10 +160,10 @@ export async function syncCollectionSnapshot(
     const ops: Op[] = []
 
     for (const row of rows) {
-      const { id, ...rest } = row
+      const { id, version: _version, ...rest } = row
       const prev = byId.get(id)
       // Item Master: qty SoT di Nest (POS adjust). Jangan timpa dengan snapshot lokal basi.
-      const patch =
+      const domain =
         name === "inventory" && prev && !prev.deletedAt
           ? (() => {
               const { quantity: _q, ...meta } = rest as Record<string, unknown> & {
@@ -109,17 +173,33 @@ export async function syncCollectionSnapshot(
             })()
           : rest
       if (prev && !prev.deletedAt) {
+        const known = base?.[id]
+        let patch: Record<string, unknown> = domain
+        if (known) {
+          // Kirim hanya field yang berubah lokal sejak data server terakhir dilihat.
+          patch = {}
+          for (const [key, value] of Object.entries(domain)) {
+            if (BASE_META_KEYS.has(key)) continue
+            if (known[key] !== hashValue(value)) patch[key] = value
+          }
+          if (Object.keys(patch).length === 0) continue
+        }
         if (domainFingerprint({ ...prev, ...patch, id }) === domainFingerprint(prev)) continue
         ops.push({ kind: "update", id, patch })
       } else if (prev?.deletedAt) {
-        ops.push({ kind: "undelete", id, patch: { ...patch, deletedAt: null } })
+        // Dihapus perangkat lain: hidupkan lagi hanya bila baris ini diubah lokal.
+        const known = base?.[id]
+        const changedLocally =
+          !known || Object.entries(domain).some(([k, v]) => !BASE_META_KEYS.has(k) && known[k] !== hashValue(v))
+        if (changedLocally) ops.push({ kind: "undelete", id, patch: { ...domain, deletedAt: null } })
       } else {
         ops.push({ kind: "create", row })
       }
     }
 
     for (const row of existing) {
-      if (!row.deletedAt && !nextIds.has(row.id)) {
+      // Hapus hanya baris yang dulu dikenal perangkat ini lalu dihapus lokal (B06).
+      if (!row.deletedAt && !nextIds.has(row.id) && base && base[row.id]) {
         ops.push({ kind: "remove", id: row.id })
       }
     }
@@ -128,6 +208,7 @@ export async function syncCollectionSnapshot(
       for (const op of batch) {
         if (op.kind === "create") {
           const { id, ...rest } = op.row
+          nextBase[id] = fieldHashes(rest)
           unwrapResult(
             await repo.create({
               id,
@@ -142,11 +223,15 @@ export async function syncCollectionSnapshot(
           )
         } else if (op.kind === "update" || op.kind === "undelete") {
           unwrapResult(await repo.update(op.id, op.patch), `${op.kind} ${name}/${op.id}`)
+          // Basis = turunan salinan lokal: field yang dikirim + basis lama untuk field lain.
+          nextBase[op.id] = { ...(nextBase[op.id] ?? {}), ...fieldHashes(op.patch) }
         } else {
           unwrapResult(await repo.remove(op.id), `remove ${name}/${op.id}`)
+          delete nextBase[op.id]
         }
       }
     }
+    saveBase(name, nextBase)
   } catch (error) {
     console.warn(`[collection-bridge] sync ${name} gagal:`, error)
   }

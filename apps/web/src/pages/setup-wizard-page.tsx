@@ -210,8 +210,8 @@ export function SetupWizardPage() {
               </h2>
               <p className="text-sm text-primary-foreground/70">
                 {tx(
-                  "Ask the master PC for its LAN IP and 8-digit pairing code.",
-                  "Minta IP LAN dan kode pairing 8 digit dari PC master.",
+                  "Ask the master PC for its LAN IP and a one-time pairing code (Settings → LAN Role → Create one-time code, valid 10 minutes).",
+                  "Minta IP LAN dan kode pairing sekali pakai dari PC master (Pengaturan → Peran LAN → Buat kode pairing, berlaku 10 menit).",
                 )}
               </p>
             </div>

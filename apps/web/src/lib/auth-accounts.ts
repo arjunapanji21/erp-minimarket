@@ -6,7 +6,11 @@
  */
 
 import { scheduleCollectionSync } from "@/lib/collection-bridge"
-import { isLanSlaveDevice } from "@/lib/lan-role-store"
+import {
+  isLanSlaveDevice,
+  loadLanDeviceToken,
+  resolveLanApiBaseUrl,
+} from "@/lib/lan-role-store"
 
 export const AUTH_ACCOUNTS_KEY = "starter.auth.accounts"
 
@@ -17,6 +21,7 @@ export type AuthAccount = {
   username: string
   name: string
   role: string
+  /** Kosong di slave sampai akun pernah login di perangkat ini (hash tidak dikirim master, B11). */
   salt: string
   hash: string
   createdAt: string
@@ -72,9 +77,7 @@ async function hashPassword(password: string, salt: string): Promise<string> {
 function coerceAccount(row: Record<string, unknown>): AuthAccount | null {
   if (
     typeof row.id !== "string" ||
-    typeof row.email !== "string" ||
-    typeof row.hash !== "string" ||
-    typeof row.salt !== "string"
+    typeof row.email !== "string"
   ) {
     return null
   }
@@ -89,8 +92,8 @@ function coerceAccount(row: Record<string, unknown>): AuthAccount | null {
     username,
     name: typeof row.name === "string" ? row.name : username,
     role: typeof row.role === "string" ? row.role : "cashier",
-    salt: row.salt,
-    hash: row.hash,
+    salt: typeof row.salt === "string" ? row.salt : "",
+    hash: typeof row.hash === "string" ? row.hash : "",
     createdAt:
       typeof row.createdAt === "string" ? row.createdAt : new Date().toISOString(),
   }
@@ -295,12 +298,68 @@ export function deleteAuthAccountByEmail(email: string): boolean {
   return true
 }
 
+type MasterVerifyResult =
+  | { status: "ok"; profile: Record<string, unknown> }
+  | { status: "rejected" }
+  | { status: "unreachable" }
+
+/** Slave: cocokkan kata sandi di master (hash tidak pernah dikirim ke slave). */
+async function verifyPasswordOnMaster(login: string, password: string): Promise<MasterVerifyResult> {
+  const base = resolveLanApiBaseUrl()
+  const token = loadLanDeviceToken()
+  if (!base || !token) return { status: "unreachable" }
+  try {
+    const { getSafeFetch } = await import("@starter/client-sdk")
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), 5_000)
+    let res: Response
+    try {
+      res = await getSafeFetch()(`${base}/auth/verify`, {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-device-token": token },
+        body: JSON.stringify({ login, password }),
+        signal: controller.signal,
+      })
+    } finally {
+      clearTimeout(timer)
+    }
+    if (res.ok) return { status: "ok", profile: (await res.json()) as Record<string, unknown> }
+    if (res.status === 401 || res.status === 429) return { status: "rejected" }
+    return { status: "unreachable" }
+  } catch {
+    return { status: "unreachable" }
+  }
+}
+
+/**
+ * Simpan verifier lokal (salt+hash baru dibuat di perangkat ini) setelah master
+ * menerima kata sandi, agar login offline berikutnya tetap bisa.
+ */
+async function cacheLocalVerifier(profile: Record<string, unknown>, password: string): Promise<AuthAccount | null> {
+  const salt = randomSalt()
+  const base = coerceAccount({ ...profile, salt, hash: await hashPassword(password, salt) })
+  if (!base) return null
+  const others = loadAuthAccounts().filter((a) => a.id !== base.id && a.email !== base.email)
+  try {
+    localStorage.setItem(AUTH_ACCOUNTS_KEY, JSON.stringify([...others, base]))
+  } catch {
+    /* ignore */
+  }
+  return base
+}
+
 export async function verifyAuthPassword(
   login: string,
   password: string,
 ): Promise<AuthAccount | null> {
+  if (isLanSlaveDevice()) {
+    const remote = await verifyPasswordOnMaster(login.trim(), password)
+    if (remote.status === "ok") return cacheLocalVerifier(remote.profile, password)
+    if (remote.status === "rejected") return null
+    // Master tak terjangkau → verifier lokal (hanya akun yang pernah login di sini).
+  }
   const account = findAuthAccountByLogin(login)
-  if (!account) return null
+  if (!account || !account.hash || !account.salt) return null
   const hash = await hashPassword(password, account.salt)
   return hash === account.hash ? account : null
 }
@@ -312,6 +371,9 @@ export async function changeAuthPassword(input: {
   newPassword: string
 }): Promise<AuthAccount> {
   const email = normalizeEmail(input.email)
+  if (isLanSlaveDevice()) {
+    throw new Error("Ganti kata sandi dilakukan di PC master (akun disimpan di master)")
+  }
   if (input.newPassword.length < 8) {
     throw new Error("Kata sandi baru minimal 8 karakter")
   }

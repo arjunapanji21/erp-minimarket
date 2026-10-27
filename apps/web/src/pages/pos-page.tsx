@@ -162,7 +162,9 @@ import {
   pushShiftOpenToMaster,
   verifyApprovalOnMaster,
 } from "@/lib/pos-master-sync"
+import { isLanSlaveDevice } from "@/lib/lan-role-store"
 import {
+  type PosApprovalMarker,
   allocateSaleNo,
   appendCashMovement,
   appendPosSale,
@@ -234,6 +236,8 @@ type CartLine = {
   quantity: number
   /** Override harga satuan (hasil persetujuan diskon manual); kosong = harga katalog. */
   unitPrice?: number
+  /** Bukti approval override harga (dikirim ke master untuk validasi). */
+  priceOverride?: PosApprovalMarker
 }
 
 function cartLineKey(productId: string, unit: string): string {
@@ -627,6 +631,8 @@ export function PosPage() {
   const [quickMemberPhone, setQuickMemberPhone] = React.useState("")
   const [discountInput, setDiscountInput] = React.useState("")
   const [approvedDiscountPercent, setApprovedDiscountPercent] = React.useState(0)
+  /** Bukti approval diskon manual untuk validasi master (B15). */
+  const [discountApproval, setDiscountApproval] = React.useState<PosApprovalMarker | null>(null)
   const [overrideLine, setOverrideLine] = React.useState<{
     productId: string
     unit: string
@@ -976,6 +982,7 @@ export function PosPage() {
       product: Product
       lineTotal: number
       baseQuantity: number
+      priceOverride?: PosApprovalMarker
     }[]
   }, [cart, catalog])
 
@@ -1293,12 +1300,20 @@ export function PosPage() {
     amount: number
     execute: PendingPosAction["execute"]
   }) {
-    const { requirement } = evaluatePosAction({
+    let { requirement } = evaluatePosAction({
       action: input.kind,
       actorRole: actor.role,
       amount: input.amount,
       policy,
     })
+    // Void/refund dari slave wajib approval supervisor yang diverifikasi master (B13).
+    if (
+      isLanSlaveDevice() &&
+      input.kind === "refundSale" &&
+      (requirement === "allow" || requirement === "reason")
+    ) {
+      requirement = "supervisor"
+    }
     if (requirement === "deny") {
       toast.error("Aksi ini dilarang oleh kebijakan keamanan POS.")
       recordAudit({
@@ -1319,8 +1334,11 @@ export function PosPage() {
       })
       return
     }
-    const approvers = operators.filter((o) =>
-      requirement === "owner" ? isOwnerRole(o.role) : isPrivilegedRole(o.role),
+    // Tidak ada self-approval (B10): penyetuju harus orang lain.
+    const approvers = operators.filter(
+      (o) =>
+        o.username !== actor.username &&
+        (requirement === "owner" ? isOwnerRole(o.role) : isPrivilegedRole(o.role)),
     )
     setApproverUsername(approvers[0]?.username ?? "")
     setApproverPin("")
@@ -1349,6 +1367,10 @@ export function PosPage() {
         return
       }
       approver = operator.username
+      if (operator.username === actor.username) {
+        toast.error("Tidak boleh menyetujui aksi sendiri — minta supervisor lain.")
+        return
+      }
       if (posMasterEnabled()) {
         const master = await verifyApprovalOnMaster({
           action: pendingAction.kind,
@@ -1364,6 +1386,11 @@ export function PosPage() {
         } else if (master.status === "rejected") {
           setPinAttempts((n) => n + 1)
           toast.error("Master menolak approval. Periksa PIN/role penyetuju di master.")
+          return
+        } else if (isLanSlaveDevice() && pendingAction.kind === "refundSale") {
+          toast.error(
+            "Master tidak terjangkau — void/refund dari kasir memerlukan approval master. Coba lagi setelah koneksi pulih.",
+          )
           return
         } else {
           // Master tak terjangkau → verifikasi lokal, ditandai offline di audit.
@@ -1405,16 +1432,31 @@ export function PosPage() {
     }
     if (percent === 0) {
       setApprovedDiscountPercent(0)
+      setDiscountApproval(null)
+      return
+    }
+    if (promoDiscount > 0) {
+      // Aturan eksplisit (B25): promo dan diskon manual tidak digabung.
+      toast.error(
+        "Promo sedang aktif — diskon manual tidak bisa digabung dengan promo. Lepas promo dulu bila ingin memakai diskon manual.",
+      )
       return
     }
     const amount = (subtotal * percent) / 100
+    const discountTarget = shift?.id ?? "cart-aktif"
     guardAction({
       kind: "manualDiscount",
-      targetId: shift?.id ?? "cart-aktif",
+      targetId: discountTarget,
       title: `Diskon manual ${percent}%`,
       amount,
       execute: (ctx) => {
         setApprovedDiscountPercent(percent)
+        setDiscountApproval({
+          approvalId: ctx.approvalId ?? null,
+          approverUsername: ctx.approverUsername,
+          source: ctx.approvalSource,
+          targetId: discountTarget,
+        })
         recordAudit({
           action: "update",
           module: "Point of Sale",
@@ -1468,6 +1510,7 @@ export function PosPage() {
 
   function setAppliedDiscountReset() {
     setApprovedDiscountPercent(0)
+    setDiscountApproval(null)
     setDiscountInput("")
   }
 
@@ -1542,7 +1585,15 @@ export function PosPage() {
         setCart((prev) =>
           prev.map((l) =>
             l.productId === overrideLine.productId && l.unit === overrideLine.unit
-              ? { ...l, unitPrice: nextPrice }
+              ? {
+                  ...l,
+                  unitPrice: nextPrice,
+                  priceOverride: {
+                    approvalId: ctx.approvalId ?? null,
+                    approverUsername: ctx.approverUsername,
+                    source: ctx.approvalSource,
+                  },
+                }
               : l,
           ),
         )
@@ -1628,12 +1679,14 @@ export function PosPage() {
           }
           return updated
         })
-        if (sale.paymentMethod === "cash" && shift && sale.shiftId === shift.id) {
+        // Uang refund keluar dari laci shift yang sedang aktif, termasuk untuk
+        // penjualan shift sebelumnya (B24).
+        if (sale.paymentMethod === "cash" && shift) {
           setShift((prev) =>
-            prev ? { ...prev, cashSalesTotal: Math.max(0, prev.cashSalesTotal - sale.total) } : prev,
+            prev ? { ...prev, cashSalesTotal: prev.cashSalesTotal - sale.total } : prev,
           )
         }
-        pushSaleStatusToMaster(sale.id, status, ctx.approvalId ?? undefined)
+        pushSaleStatusToMaster(sale.id, status, ctx.approvalId ?? undefined, shift?.id)
         if (sale.memberId) {
           const reversed = reverseSaleFromMember(loadMembers(), sale.memberId, {
             total: sale.total,
@@ -2224,6 +2277,9 @@ export function PosPage() {
         baseQuantity: l.baseQuantity,
         unitPrice: l.unitPrice,
         lineTotal: l.lineTotal,
+        ...(l.unitPrice < l.catalogPrice
+          ? { priceOverride: l.priceOverride ?? { approvalId: null, source: "local" } }
+          : {}),
       })),
       itemCount,
       subtotal,
@@ -2245,6 +2301,7 @@ export function PosPage() {
       pointsRedeemed: redeemPoints,
       pointsRedeemValue: redeemValue,
       discount: totalDiscount,
+      discountApproval: promoDiscount === 0 && manualDiscountAmount > 0 ? discountApproval : null,
     }
     // Poin diperoleh dihitung dari tier member sebelum transaksi ini.
     let earnedPoints = 0
@@ -2297,6 +2354,7 @@ export function PosPage() {
     setCart([])
     setDiscountInput("")
     setApprovedDiscountPercent(0)
+    setDiscountApproval(null)
     resetPromoMember()
     setCheckoutOpen(false)
     setTendered("")

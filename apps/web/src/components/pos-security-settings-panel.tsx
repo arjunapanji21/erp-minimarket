@@ -28,6 +28,7 @@ import {
 } from "@/lib/pos-security-store"
 import { getRegisterCode, setRegisterCode } from "@/lib/pos-sales-store"
 import { posMasterEnabled, registerUserOnMaster } from "@/lib/pos-master-sync"
+import { isLanSlaveDevice } from "@/lib/lan-role-store"
 
 const RULE_FIELDS: { key: keyof PosSecurityPolicy["rules"]; label: string; thresholdLabel: string }[] = [
   { key: "voidLine", label: "Hapus item dari cart", thresholdLabel: "Cukup alasan sampai nilai item" },
@@ -87,6 +88,7 @@ export function PosSecuritySettingsPanel() {
   const [policy, setPolicy] = useState<PosSecurityPolicy>(() => loadPosPolicy())
   const [pinUser, setPinUser] = useState("")
   const [newPin, setNewPin] = useState("")
+  const [currentPin, setCurrentPin] = useState("")
   const [registerCode, setRegisterCodeInput] = useState(() => getRegisterCode())
   const operators = loadPosOperators()
 
@@ -124,23 +126,36 @@ export function PosSecuritySettingsPanel() {
       toast.error("PIN harus 4–6 digit angka")
       return
     }
-    await setPosPin(pinUser, newPin)
     const operator = operators.find((o) => o.username === pinUser)
+    const slave = isLanSlaveDevice()
     if (posMasterEnabled() && operator) {
-      const registered = await registerUserOnMaster({
+      const result = await registerUserOnMaster({
         username: operator.username,
         name: operator.name,
         role: operator.role,
         pin: newPin,
+        ...(currentPin ? { currentPin } : {}),
       })
+      if (result.status === "rejected") {
+        toast.error(`Master menolak: ${result.message}`)
+        return
+      }
+      if (result.status === "unreachable" && slave) {
+        // PIN dikelola master; slave tidak boleh mengubahnya sendiri saat offline.
+        toast.error("Master tak terjangkau — PIN hanya bisa diubah saat terhubung ke master.")
+        return
+      }
+      await setPosPin(pinUser, newPin, { skipMaster: true })
       setNewPin("")
-      if (registered) {
+      setCurrentPin("")
+      if (result.status === "ok") {
         toast.success(`PIN POS untuk ${pinUser} diperbarui lokal & terdaftar di master`)
       } else {
         toast.message(`PIN ${pinUser} diperbarui lokal; master tak terjangkau — daftarkan ulang saat master tersedia`)
       }
       return
     }
+    await setPosPin(pinUser, newPin, { skipMaster: true })
     setNewPin("")
     toast.success(`PIN POS untuk ${pinUser} diperbarui`)
   }
@@ -357,6 +372,12 @@ export function PosSecuritySettingsPanel() {
               <Label htmlFor="pos-pin-new">PIN baru (4–6 digit)</Label>
               <Input id="pos-pin-new" inputMode="numeric" maxLength={6} value={newPin} onChange={(e) => setNewPin(e.target.value.replace(/\D/g, ""))} className="w-36" />
             </div>
+            {isLanSlaveDevice() ? (
+              <div className="grid gap-2">
+                <Label htmlFor="pos-pin-current">PIN lama (wajib di kasir)</Label>
+                <Input id="pos-pin-current" inputMode="numeric" maxLength={6} value={currentPin} onChange={(e) => setCurrentPin(e.target.value.replace(/\D/g, ""))} className="w-36" />
+              </div>
+            ) : null}
             <Button type="button" variant="outline" onClick={() => void savePin()}>Atur PIN</Button>
           </div>
         </div>

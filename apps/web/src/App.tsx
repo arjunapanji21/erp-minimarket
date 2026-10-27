@@ -50,6 +50,7 @@ import { PerformancePage } from '@/pages/performance-page'
 import { TimesheetsPage } from '@/pages/timesheets-page'
 import { getPlaceholderItems } from '@/lib/erp-modules'
 import { LicenseGate } from '@/components/licensing/license-gate'
+import { LanStatusBanner } from '@/components/lan-status-banner'
 
 /** Placeholders under `/projects/*` must be registered before `/projects/:id`. */
 const PROJECT_PLACEHOLDER_PREFIX = '/projects/'
@@ -64,6 +65,7 @@ const otherPlaceholders = allPlaceholders.filter(
 export default function App() {
   return (
     <AppProviders>
+      <LanStatusBanner />
       <LicenseGate>
       <Routes>
         <Route path="/setup" element={<SetupWizardPage />} />
