@@ -119,3 +119,33 @@ export function planSaleReturn(
     returnedAmount: roundTo(prev + finalAmount, fractionDigits),
   }
 }
+
+/**
+ * Efek retur ke member loyalitas. Poin yang diperoleh dibalik proporsional
+ * terhadap uang yang diretur (kumulatif, dibulatkan ke bawah — tidak pernah
+ * melebihi poin transaksi; retur terakhir menutup sisanya). Poin yang ditukar
+ * dan kunjungan hanya dikembalikan saat nota diretur penuh (uang retur sudah
+ * net setelah potongan poin). Kuota promo/voucher juga dilepas saat penuh.
+ */
+export function memberReturnEffect(input: {
+  total: number
+  pointsEarned?: number
+  pointsRedeemed?: number
+  returnedBefore?: number
+  amount: number
+  fully: boolean
+}): { total: number; pointsEarned: number; pointsRedeemed: number; countVisit: boolean } {
+  const earned = Math.max(0, Math.floor(Number(input.pointsEarned) || 0))
+  const total = Math.max(0, Number(input.total) || 0)
+  const before = Math.max(0, Number(input.returnedBefore) || 0)
+  const amount = Math.max(0, Number(input.amount) || 0)
+  const reversedAt = (returned: number) =>
+    total > 0 ? Math.min(earned, Math.floor((earned * Math.min(returned, total)) / total + 1e-9)) : earned
+  const after = input.fully ? earned : reversedAt(before + amount)
+  return {
+    total: amount,
+    pointsEarned: Math.max(0, after - reversedAt(before)),
+    pointsRedeemed: input.fully ? Math.max(0, Math.floor(Number(input.pointsRedeemed) || 0)) : 0,
+    countVisit: input.fully,
+  }
+}

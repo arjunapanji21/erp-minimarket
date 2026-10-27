@@ -1,6 +1,6 @@
 // Self-check B24: retur per baris (cermin aturan master). Jalankan: node scripts/pos-returns-self-check.ts
 import assert from "node:assert/strict"
-import { isFullyReturned, planSaleReturn, remainingReturnable, type ReturnableSale } from "../src/lib/pos-returns.ts"
+import { isFullyReturned, memberReturnEffect, planSaleReturn, remainingReturnable, type ReturnableSale } from "../src/lib/pos-returns.ts"
 
 let n = 0
 const ok = (name: string, fn: () => void) => { fn(); n++; console.log("  ✓", name) }
@@ -66,4 +66,20 @@ ok("pembulatan rupiah: 3 × Rp 3.333 dengan diskon → tidak pernah melebihi tot
 ok("nota void/refund tidak bisa diretur", () => {
   assert.equal(planSaleReturn({ ...sale, status: "voided" }, { 0: 1 }).ok, false)
 })
+ok("retur sebagian member: poin diperoleh dibalik proporsional, kumulatif tanpa selisih", () => {
+  const base = { total: 21600, pointsEarned: 21, pointsRedeemed: 5 }
+  const a = memberReturnEffect({ ...base, returnedBefore: 0, amount: 3150, fully: false })
+  assert.deepEqual(a, { total: 3150, pointsEarned: 3, pointsRedeemed: 0, countVisit: false })
+  const b = memberReturnEffect({ ...base, returnedBefore: 3150, amount: 3150, fully: false })
+  assert.equal(b.pointsEarned, 3) // floor(21×6300/21600)=6 → 6−3
+  const c = memberReturnEffect({ ...base, returnedBefore: 6300, amount: 15300, fully: true })
+  assert.deepEqual(c, { total: 15300, pointsEarned: 15, pointsRedeemed: 5, countVisit: true })
+  assert.equal(a.pointsEarned + b.pointsEarned + c.pointsEarned, 21)
+})
+
+ok("retur kecil: poin tidak dibalik melebihi yang wajar (dibulatkan ke bawah)", () => {
+  const r = memberReturnEffect({ total: 100000, pointsEarned: 10, amount: 5000, fully: false })
+  assert.equal(r.pointsEarned, 0)
+})
+
 console.log(`pos-returns self-check: ${n} lulus`)

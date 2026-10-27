@@ -360,7 +360,7 @@ export function applySaleToMember(
 export function reverseSaleFromMember(
   members: Member[],
   memberId: string,
-  input: { total: number; pointsEarned: number; pointsRedeemed: number },
+  input: { total: number; pointsEarned: number; pointsRedeemed: number; countVisit?: boolean },
 ): Member[] {
   return members.map((entry) =>
     entry.id === memberId
@@ -369,7 +369,7 @@ export function reverseSaleFromMember(
           points: Math.max(0, entry.points - input.pointsEarned + input.pointsRedeemed),
           lifetimePointsEarned: Math.max(0, entry.lifetimePointsEarned - input.pointsEarned),
           lifetimeSpend: Math.max(0, Math.round((entry.lifetimeSpend - input.total) * 100) / 100),
-          visits: Math.max(0, entry.visits - 1),
+          visits: Math.max(0, entry.visits - (input.countVisit === false ? 0 : 1)),
           updatedAt: new Date().toISOString(),
         }
       : entry,

@@ -165,7 +165,7 @@ import {
   fetchPosSalesPage,
   pushSaleReturnToMaster,
 } from "@/lib/pos-master-sync"
-import { isFullyReturned, planSaleReturn, remainingReturnable } from "@/lib/pos-returns"
+import { isFullyReturned, memberReturnEffect, planSaleReturn, remainingReturnable } from "@/lib/pos-returns"
 import { buildCatalogIndex, findByCode, searchCatalog } from "@/lib/pos-catalog-index"
 import { flushCriticalStorage } from "@/lib/big-storage"
 
@@ -1827,14 +1827,34 @@ export function PosPage() {
           ...(shift?.id ? { refundShiftId: shift.id } : {}),
           cashierUsername: shift?.cashierUsername ?? actor.username,
         })
-        if (plan.fully && sale.memberId) {
-          const reversed = reverseSaleFromMember(loadMembers(), sale.memberId, {
+        if (sale.memberId) {
+          // Retur sebagian: poin diperoleh dibalik proporsional; penuh: semua + poin ditukar.
+          const effect = memberReturnEffect({
             total: sale.total,
-            pointsEarned: sale.pointsEarned ?? 0,
-            pointsRedeemed: sale.pointsRedeemed ?? 0,
+            pointsEarned: sale.pointsEarned,
+            pointsRedeemed: sale.pointsRedeemed,
+            returnedBefore: sale.returnedAmount,
+            amount: plan.amount,
+            fully: plan.fully,
           })
-          setMembers(reversed)
-          persistMembers(reversed)
+          if (effect.pointsEarned || effect.pointsRedeemed || effect.total) {
+            const reversed = reverseSaleFromMember(loadMembers(), sale.memberId, effect)
+            setMembers(reversed)
+            persistMembers(reversed)
+          }
+        }
+        // Kuota promo dihitung per transaksi: dilepas saat nota diretur penuh (sama seperti refund).
+        if (plan.fully && sale.promoId) {
+          const nextPromos = adjustPromoUsage(loadPromos(), sale.promoId, -1)
+          setPromos(nextPromos)
+          persistPromos(nextPromos)
+        }
+        if (plan.fully && sale.issuedVoucherCode) {
+          const voided = loadPromos().map((promo) =>
+            promo.code === sale.issuedVoucherCode && promo.usedCount === 0 ? { ...promo, active: false } : promo,
+          )
+          setPromos(voided)
+          persistPromos(voided)
         }
         const restored = adjustStockForLines(
           plan.lines.map((l) => ({ productId: l.productId, sku: l.sku, name: l.name, quantity: l.quantity, unit: l.unit, baseQuantity: l.baseQuantity })),
