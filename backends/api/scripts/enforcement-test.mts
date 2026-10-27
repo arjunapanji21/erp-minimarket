@@ -1,0 +1,466 @@
+/**
+ * Uji penegakan server-side LAN master–slave (B10–B17, B19, B20, B06, B14, B24).
+ * Menjalankan dist/main.js dengan DB SQLite sementara lalu memanggil API lewat HTTP.
+ * Jalankan: pnpm --filter @starter/api test  (build dulu otomatis).
+ */
+import { spawn, type ChildProcess } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { networkInterfaces, tmpdir } from "node:os";
+import { join } from "node:path";
+import { pbkdf2Sync, randomBytes } from "node:crypto";
+
+const PORT = 18000 + Math.floor(Math.random() * 2000);
+const MASTER_CODE = "M" + randomBytes(6).toString("hex");
+const BASE = `http://127.0.0.1:${PORT}`;
+const lanIp = Object.values(networkInterfaces())
+  .flat()
+  .find((n) => n && n.family === "IPv4" && !n.internal)?.address;
+const LAN_BASE = lanIp ? `http://${lanIp}:${PORT}` : null;
+
+let passed = 0;
+const failures: string[] = [];
+function check(name: string, cond: boolean, detail?: unknown) {
+  if (cond) {
+    passed += 1;
+    console.log(`  ok  ${name}`);
+  } else {
+    failures.push(name);
+    console.log(`  FAIL ${name}`, detail === undefined ? "" : JSON.stringify(detail).slice(0, 300));
+  }
+}
+
+type Res = { status: number; body: any };
+async function call(method: string, path: string, token?: string | null, body?: unknown, base = BASE): Promise<Res> {
+  const res = await fetch(`${base}${path}`, {
+    method,
+    headers: {
+      "content-type": "application/json",
+      ...(token ? { "x-device-token": token } : {}),
+    },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const text = await res.text();
+  let parsed: any = text;
+  try {
+    parsed = text ? JSON.parse(text) : null;
+  } catch {
+    /* text */
+  }
+  return { status: res.status, body: parsed };
+}
+
+async function waitForServer(child: ChildProcess) {
+  const until = Date.now() + 15000;
+  while (Date.now() < until) {
+    if (child.exitCode !== null) throw new Error("server exited early");
+    try {
+      const r = await fetch(`${BASE}/health`);
+      if (r.ok) return;
+    } catch {
+      /* not yet */
+    }
+    await new Promise((r) => setTimeout(r, 150));
+  }
+  throw new Error("server did not start");
+}
+
+function sale(input: {
+  register: string;
+  shiftId: string | null;
+  no: string;
+  lines: any[];
+  discount?: number;
+  tax?: number;
+  total?: number;
+  tendered?: number;
+  completedAt?: string;
+  extra?: Record<string, unknown>;
+}) {
+  const subtotal = input.lines.reduce((s, l) => s + Number(l.lineTotal ?? l.quantity * l.unitPrice), 0);
+  const discount = input.discount ?? 0;
+  const tax = input.tax ?? 0;
+  const total = input.total ?? subtotal - discount + tax;
+  return {
+    id: `sale-${input.no}`,
+    saleNo: `TRX-${input.register}-20261027-${input.no}`,
+    registerCode: input.register,
+    shiftId: input.shiftId,
+    cashierUsername: "kasir1",
+    cashierName: "Kasir 1",
+    completedAt: input.completedAt ?? new Date().toISOString(),
+    lines: input.lines,
+    itemCount: input.lines.length,
+    subtotal,
+    discount,
+    tax,
+    total,
+    paymentMethod: "cash",
+    tendered: input.tendered ?? total,
+    change: 0,
+    status: "completed",
+    ...(input.extra ?? {}),
+  };
+}
+
+const line = (id: string, qty: number, unitPrice: number, unit = "pcs", extra: Record<string, unknown> = {}) => ({
+  productId: id,
+  name: id,
+  sku: id.toUpperCase(),
+  quantity: qty,
+  unit,
+  unitPrice,
+  lineTotal: qty * unitPrice,
+  ...extra,
+});
+
+async function main() {
+  const dir = mkdtempSync(join(tmpdir(), "kit-api-test-"));
+  const child = spawn(process.execPath, ["dist/main.js"], {
+    env: {
+      ...process.env,
+      PORT: String(PORT),
+      REQUIRE_DEVICE_TOKEN: "true",
+      PAIRING_CODE: MASTER_CODE,
+      DATABASE_FILE: join(dir, "test.db"),
+      DATABASE_KIND: "sqlite",
+      ALLOW_NEGATIVE_STOCK: "",
+    },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  let log = "";
+  child.stdout?.on("data", (d) => (log += d));
+  child.stderr?.on("data", (d) => (log += d));
+  try {
+    await waitForServer(child);
+
+    console.log("Pairing & perangkat (B12/B17)");
+    const m = await call("POST", "/devices/pair", null, { code: MASTER_CODE, name: "Master" });
+    check("master pair via loopback dengan kode master", m.status === 201 && m.body.role === "master", m);
+    const master = m.body.token as string;
+    check("master mendapat register K1", m.body.registerCode === "K1", m.body);
+    if (LAN_BASE) {
+      const viaLan = await call("POST", "/devices/pair", null, { code: MASTER_CODE, name: "X" }, LAN_BASE);
+      check("kode master dari alamat LAN ditolak", viaLan.status === 401, viaLan);
+    } else {
+      console.log("  (skip: tidak ada IPv4 LAN untuk uji non-loopback)");
+    }
+    const code1 = await call("POST", "/devices/pairing-codes", master);
+    check("master membuat kode sekali pakai", code1.status === 201 && /^\d{8}$/.test(code1.body.code), code1);
+    const s1 = await call("POST", "/devices/pair", null, { code: code1.body.code, name: "Kasir 1" });
+    check("slave-1 pair dengan kode sekali pakai", s1.status === 201 && s1.body.role === "slave", s1);
+    const reuse = await call("POST", "/devices/pair", null, { code: code1.body.code, name: "Kasir X" });
+    check("kode sekali pakai tidak bisa dipakai ulang", reuse.status === 401, reuse);
+    const code2 = await call("POST", "/devices/pairing-codes", master);
+    const s2 = await call("POST", "/devices/pair", null, { code: code2.body.code, name: "Kasir 2" });
+    const slave1 = s1.body.token as string;
+    const slave2 = s2.body.token as string;
+    const reg1 = s1.body.registerCode as string;
+    const reg2 = s2.body.registerCode as string;
+    check("register slave unik dari master", reg1 && reg2 && reg1 !== reg2 && reg1 !== "K1", { reg1, reg2 });
+    const slaveCode = await call("POST", "/devices/pairing-codes", slave1);
+    check("slave tidak bisa membuat kode pairing", slaveCode.status === 403, slaveCode);
+    const slaveList = await call("GET", "/devices", slave2);
+    check("slave tidak bisa melihat daftar perangkat", slaveList.status === 403, slaveList);
+    const slaveRevokeMaster = await call("DELETE", `/devices/${m.body.deviceId}`, slave2, {
+      confirmCode: MASTER_CODE,
+    });
+    check("slave tidak bisa mencabut token master", slaveRevokeMaster.status === 403, slaveRevokeMaster);
+    const masterRevokeMaster = await call("DELETE", `/devices/${m.body.deviceId}`, master);
+    check("token master tidak bisa dicabut lewat API", masterRevokeMaster.status === 403, masterRevokeMaster);
+    const masterStill = await call("GET", "/devices/me", master);
+    check("master tetap aktif", masterStill.status === 200 && masterStill.body.role === "master", masterStill);
+    if (LAN_BASE) {
+      for (let i = 0; i < 8; i++) await call("POST", "/devices/pair", null, { code: "00000000" }, LAN_BASE);
+      const locked = await call("POST", "/devices/pair", null, { code: "00000000" }, LAN_BASE);
+      check("throttle per-IP setelah 8 salah", locked.status === 429, locked);
+      const code3 = await call("POST", "/devices/pairing-codes", master);
+      const other = await call("POST", "/devices/pair", null, { code: code3.body.code, name: "Kasir 3" });
+      check("pairing sah dari IP lain tetap jalan saat satu IP diblok", other.status === 201, other);
+      if (other.status === 201) await call("DELETE", `/devices/${other.body.deviceId}`, master);
+    }
+
+    console.log("Rahasia & ACL koleksi (B11/B06/B20)");
+    const salt = randomBytes(16).toString("hex");
+    const hash = pbkdf2Sync("rahasia123", Buffer.from(salt, "utf8"), 100_000, 32, "sha256").toString("hex");
+    const acc = await call("POST", "/collections/auth_accounts", master, {
+      id: "acc-owner",
+      email: "owner@toko.id",
+      username: "owner",
+      name: "Owner",
+      role: "superadmin",
+      salt,
+      hash,
+    });
+    check("master menulis auth_accounts", acc.status === 201, acc);
+    const slaveSecrets = await call("GET", "/collections/auth_accounts?includeSecrets=true", slave1);
+    check(
+      "slave tidak menerima hash/salt walau includeSecrets=true",
+      slaveSecrets.status === 200 && slaveSecrets.body.every((r: any) => !("hash" in r) && !("salt" in r)),
+      slaveSecrets.body,
+    );
+    const masterSecrets = await call("GET", "/collections/auth_accounts?includeSecrets=true", master);
+    check("master tetap bisa membaca hash akunnya", masterSecrets.body?.[0]?.hash === hash);
+    const slaveWriteAcc = await call("PUT", "/collections/auth_accounts/acc-owner", slave1, { role: "cashier" });
+    check("slave tidak bisa menulis auth_accounts", slaveWriteAcc.status === 403, slaveWriteAcc);
+    const slaveDelAcc = await call("DELETE", "/collections/auth_accounts/acc-owner", slave1);
+    check("slave tidak bisa menghapus auth_accounts", slaveDelAcc.status === 403, slaveDelAcc);
+    const meta = await call("GET", "/collections/_device_meta", slave1);
+    check("koleksi internal _device_meta tertutup", meta.status === 403, meta);
+    const posWrite = await call("POST", "/collections/pos_sales", slave1, { id: "x" });
+    check("pos_sales tidak bisa ditulis lewat REST generik", posWrite.status === 403, posWrite);
+    const verifyOk = await call("POST", "/auth/verify", slave1, { login: "owner", password: "rahasia123" });
+    check("login slave diverifikasi master", verifyOk.status === 201 && verifyOk.body.role === "superadmin" && !("hash" in verifyOk.body), verifyOk);
+    const verifyBad = await call("POST", "/auth/verify", slave1, { login: "owner@toko.id", password: "salah" });
+    check("kata sandi salah ditolak master", verifyBad.status === 401, verifyBad);
+
+    // Item master
+    await call("POST", "/collections/inventory", master, {
+      id: "mie",
+      name: "Mie",
+      sku: "MIE",
+      unit: "pcs",
+      sellPrice: 3500,
+      quantity: 100,
+      conversions: [{ unit: "dus", factorToBase: 40, sellPrice: 130000 }],
+    });
+    await call("POST", "/collections/inventory", master, {
+      id: "teh",
+      name: "Teh",
+      sku: "TEH",
+      unit: "pcs",
+      sellPrice: 5000,
+      quantity: 30,
+      conversions: [],
+    });
+    const stale = await call("PUT", "/collections/inventory/mie", master, { name: "Mie Goreng", version: 0 });
+    check("PUT dengan versi basi ditolak 409", stale.status === 409, stale);
+    const qtyPut = await call("PUT", "/collections/inventory/mie", master, { quantity: 999, sellPrice: 3500 });
+    check("PUT tidak bisa mengubah qty stok", qtyPut.status === 200 && qtyPut.body.quantity === 100, qtyPut.body);
+    const cur = await call("GET", "/collections/inventory/mie", master);
+    const push = await call("POST", "/sync/push", slave1, {
+      changes: [
+        {
+          changeId: "c-partial-1",
+          entity: "inventory",
+          entityId: "mie",
+          operation: "update",
+          payload: { name: "Mie Rebus" },
+          version: cur.body.version + 1,
+          originDeviceId: "x",
+          changedAt: new Date().toISOString(),
+        },
+      ],
+    });
+    const after = await call("GET", "/collections/inventory/mie", master);
+    check(
+      "sync push parsial di-merge (harga/qty/konversi tetap)",
+      push.status === 201 && after.body.name === "Mie Rebus" && after.body.sellPrice === 3500 && after.body.quantity === 100 && after.body.conversions?.length === 1,
+      after.body,
+    );
+    const pushAcc = await call("POST", "/sync/push", slave1, {
+      changes: [
+        {
+          changeId: "c-acc-1",
+          entity: "auth_accounts",
+          entityId: "acc-owner",
+          operation: "update",
+          payload: { role: "cashier" },
+          version: 99,
+          originDeviceId: "x",
+          changedAt: new Date().toISOString(),
+        },
+      ],
+    });
+    check("sync push slave ke auth_accounts ditolak", pushAcc.body?.rejected?.length === 1, pushAcc.body);
+
+    console.log("User, PIN & approval (B10)");
+    const mgr = await call("POST", "/pos/users", slave1, { username: "kasir1", name: "Kasir 1", role: "manager", pin: "1111" });
+    check("slave tidak bisa mendaftar sebagai manager", mgr.status === 403, mgr);
+    const k1 = await call("POST", "/pos/users", slave1, { username: "kasir1", name: "Kasir 1", role: "cashier", pin: "1111" });
+    check("slave bisa mendaftar kasir baru", k1.status === 201, k1);
+    const sup = await call("POST", "/pos/users", master, { username: "spv", name: "Supervisor", role: "supervisor", pin: "9999" });
+    check("master mendaftarkan supervisor", sup.status === 201, sup);
+    const own = await call("POST", "/pos/users", master, { username: "owner", name: "Owner", role: "owner", pin: "4321" });
+    check("master mendaftarkan owner", own.status === 201, own);
+    const overwrite = await call("POST", "/pos/users", slave2, { username: "owner", name: "Owner", role: "owner", pin: "0000" });
+    check("slave tidak bisa mengganti PIN owner", overwrite.status === 403, overwrite);
+    const ownPin = await call("POST", "/pos/users", slave1, { username: "kasir1", name: "Kasir 1", role: "manager", pin: "2222", currentPin: "1111" });
+    check("kasir ganti PIN sendiri dengan PIN lama; role tetap cashier", ownPin.status === 201 && ownPin.body.role === "cashier", ownPin);
+    const selfApprove = await call("POST", "/pos/approvals/verify", slave1, {
+      action: "refundSale",
+      targetId: "x",
+      approverUsername: "spv",
+      pin: "9999",
+      requestedByUsername: "spv",
+    });
+    check("self-approval ditolak", selfApprove.status === 403, selfApprove);
+    const cashierApprove = await call("POST", "/pos/approvals/verify", slave1, {
+      action: "refundSale",
+      targetId: "x",
+      approverUsername: "kasir1",
+      pin: "2222",
+      requestedByUsername: "kasir2",
+    });
+    check("kasir tidak bisa menyetujui", cashierApprove.status === 401, cashierApprove);
+
+    console.log("Shift & register (B14/B16/B26)");
+    const sh1 = await call("POST", "/pos/shifts/open", slave1, {
+      id: "shift-1",
+      registerCode: reg1,
+      cashierUsername: "kasir1",
+      cashierName: "Kasir 1",
+      openingCash: 100000,
+    });
+    check("slave-1 buka shift di registernya", sh1.status === 201, sh1);
+    const sh1Retry = await call("POST", "/pos/shifts/open", slave1, {
+      id: "shift-1",
+      registerCode: reg1,
+      cashierUsername: "kasir1",
+      cashierName: "Kasir 1",
+      openingCash: 100000,
+    });
+    check("buka shift idempoten untuk retry outbox", sh1Retry.status === 201 && sh1Retry.body.id === "shift-1", sh1Retry);
+    const steal = await call("POST", "/pos/shifts/open", slave2, {
+      id: "shift-x",
+      registerCode: reg1,
+      cashierUsername: "kasir2",
+      cashierName: "Kasir 2",
+      openingCash: 0,
+    });
+    check("slave-2 tidak bisa memakai register slave-1", steal.status === 403, steal);
+    const sh2 = await call("POST", "/pos/shifts/open", slave2, {
+      id: "shift-2",
+      registerCode: reg2,
+      cashierUsername: "kasir2",
+      cashierName: "Kasir 2",
+      openingCash: 50000,
+    });
+    check("slave-2 buka shift di registernya", sh2.status === 201, sh2);
+
+    const noShift = await call("POST", "/pos/sales", slave1, sale({ register: reg1, shiftId: null, no: "0001", lines: [line("mie", 1, 3500)] }));
+    check("penjualan tanpa shift ditolak", noShift.status === 400, noShift);
+    const otherReg = await call("POST", "/pos/sales", slave1, sale({ register: reg2, shiftId: "shift-2", no: "0002", lines: [line("mie", 1, 3500)] }));
+    check("penjualan ke register/shift perangkat lain ditolak", otherReg.status === 403, otherReg);
+
+    console.log("Validasi penjualan (B15/B19/B21)");
+    const karton = await call("POST", "/pos/sales", slave1, sale({ register: reg1, shiftId: "shift-1", no: "0003", lines: [line("mie", 1, 3500, "karton")] }));
+    check("satuan tak dikenal ditolak", karton.status === 400, karton);
+    const cheap = await call("POST", "/pos/sales", slave1, sale({ register: reg1, shiftId: "shift-1", no: "0004", lines: [line("mie", 1, 1, "dus")] }));
+    check("harga di bawah master tanpa override ditolak", cheap.status === 422, cheap);
+    const totalTamper = await call("POST", "/pos/sales", slave1, sale({ register: reg1, shiftId: "shift-1", no: "0005", lines: [line("mie", 1, 3500)], total: 1 }));
+    check("total klien yang dimanipulasi ditolak", totalTamper.status === 422, totalTamper);
+    const lineTamper = await call("POST", "/pos/sales", slave1, sale({ register: reg1, shiftId: "shift-1", no: "0006", lines: [{ ...line("mie", 2, 3500), lineTotal: 1 }], total: 1 }));
+    check("lineTotal ≠ qty × harga ditolak", lineTamper.status === 422, lineTamper);
+    const zeroQty = await call("POST", "/pos/sales", slave1, sale({ register: reg1, shiftId: "shift-1", no: "0007", lines: [line("mie", 0, 3500)] }));
+    check("qty 0 ditolak", zeroQty.status === 400, zeroQty);
+    const dus = await call(
+      "POST",
+      "/pos/sales",
+      slave1,
+      sale({ register: reg1, shiftId: "shift-1", no: "0008", lines: [line("mie", 1, 130000, "dus", { baseQuantity: 500 })], tax: 14300, total: 144300 }),
+    );
+    const mieAfterDus = await call("GET", "/collections/inventory/mie", master);
+    check("1 dus memotong 40 pcs (baseQuantity klien diabaikan)", dus.status === 201 && mieAfterDus.body.quantity === 60, { s: dus.status, q: mieAfterDus.body.quantity, b: dus.body });
+    const frac = await call(
+      "POST",
+      "/pos/sales",
+      slave1,
+      sale({ register: reg1, shiftId: "shift-1", no: "0009", lines: [line("mie", 1, 3500)], tax: 385, total: 3885.4 }),
+    );
+    check("total disimpan bulat Rupiah", frac.status === 201 && frac.body.total === 3885, frac.body?.total ?? frac);
+
+    console.log("Stok tidak negatif & konsistensi multi-slave");
+    const burst: Promise<Res>[] = [];
+    for (let i = 0; i < 20; i++) {
+      const s = i % 2 === 0 ? slave1 : slave2;
+      const reg = i % 2 === 0 ? reg1 : reg2;
+      const shift = i % 2 === 0 ? "shift-1" : "shift-2";
+      burst.push(call("POST", "/pos/sales", s, sale({ register: reg, shiftId: shift, no: `1${String(i).padStart(3, "0")}`, lines: [line("teh", 1, 5000)] })));
+    }
+    const burstRes = await Promise.all(burst);
+    const tehAfter = await call("GET", "/collections/inventory/teh", master);
+    check("20 penjualan paralel dari 2 slave: stok 30 → 10 tepat", burstRes.every((r) => r.status === 201) && tehAfter.body.quantity === 10, { q: tehAfter.body.quantity, st: burstRes.map((r) => r.status) });
+    const over = await call("POST", "/pos/sales", slave2, sale({ register: reg2, shiftId: "shift-2", no: "2001", lines: [line("teh", 15, 5000)] }));
+    const tehOver = await call("GET", "/collections/inventory/teh", master);
+    check("jual melebihi stok: stok berhenti di 0 dan ditandai review", over.status === 201 && tehOver.body.quantity === 0 && over.body.reviewRequired === true, { q: tehOver.body.quantity, r: over.body?.reviewReasons });
+    const exc = await call("GET", "/pos/exceptions", master);
+    check("selisih stok tercatat di pos_exceptions", Array.isArray(exc.body) && exc.body.some((e: any) => e.type === "stock-shortage" && e.shortBy === 5), exc.body);
+    const settings = await call("PUT", "/pos/settings", slave1, { allowNegativeStock: true });
+    check("slave tidak bisa mengubah pengaturan stok negatif", settings.status === 403, settings);
+    await call("PUT", "/pos/settings", master, { allowNegativeStock: true });
+    await call("POST", "/pos/sales", slave2, sale({ register: reg2, shiftId: "shift-2", no: "2002", lines: [line("teh", 2, 5000)] }));
+    const tehNeg = await call("GET", "/collections/inventory/teh", master);
+    check("dengan izin stok negatif, stok boleh minus", tehNeg.body.quantity === -2, tehNeg.body.quantity);
+    await call("PUT", "/pos/settings", master, { allowNegativeStock: false });
+
+    console.log("Void/refund (B13/B24)");
+    const voidNoApproval = await call("POST", "/pos/sales/sale-0008/status", slave2, { status: "voided" });
+    check("void tanpa approval dari slave ditolak", voidNoApproval.status === 403, voidNoApproval);
+    const appr = await call("POST", "/pos/approvals/verify", slave1, {
+      action: "refundSale",
+      targetId: "sale-0008",
+      approverUsername: "spv",
+      pin: "9999",
+      requestedByUsername: "kasir1",
+    });
+    check("approval supervisor dari master", appr.status === 201, appr);
+    const wrongTarget = await call("POST", "/pos/sales/sale-0009/status", slave1, { status: "voided", approvalId: appr.body.approvalId });
+    check("approval untuk penjualan lain ditolak", wrongTarget.status === 400, wrongTarget);
+    const voided = await call("POST", "/pos/sales/sale-0008/status", slave1, { status: "voided", approvalId: appr.body.approvalId });
+    const mieAfterVoid = await call("GET", "/collections/inventory/mie", master);
+    check("void dengan approval berhasil & stok kembali +40 (59 → 99)", voided.status === 201 && mieAfterVoid.body.quantity === 99, { s: voided.status, q: mieAfterVoid.body.quantity });
+    const back = await call("POST", "/pos/sales/sale-0008/status", master, { status: "completed" });
+    check("status void tidak bisa kembali ke completed", back.status === 400, back);
+    const flip = await call("POST", "/pos/sales/sale-0008/status", master, { status: "refunded" });
+    check("status void final (tidak bisa jadi refunded)", flip.status === 409, flip);
+    const reuseAppr = await call("POST", "/pos/sales/sale-0009/status", slave1, { status: "voided", approvalId: appr.body.approvalId });
+    check("approval sekali pakai", reuseAppr.status === 409 || reuseAppr.status === 400, reuseAppr);
+
+    console.log("Tutup shift (B14)");
+    const noCloser = await call("POST", "/pos/shifts/shift-1/close", slave1, { countedCash: 0, expectedCash: 1, variance: 0 });
+    check("tutup shift tanpa closedByUsername ditolak", noCloser.status === 400, noCloser);
+    const otherCashier = await call("POST", "/pos/shifts/shift-1/close", slave1, { countedCash: 0, closedByUsername: "kasir2" });
+    check("kasir lain tidak bisa menutup shift", otherCashier.status === 409, otherCashier);
+    const otherDevice = await call("POST", "/pos/shifts/shift-1/close", slave2, { countedCash: 0, closedByUsername: "kasir1" });
+    check("perangkat lain tidak bisa menutup shift", otherDevice.status === 409, otherDevice);
+    const forceNoAppr = await call("POST", "/pos/shifts/shift-1/close", slave2, { countedCash: 0, closedByUsername: "spv", forceClose: true, forceClosePin: "9999" });
+    check("force-close dari perangkat lain wajib approval master", forceNoAppr.status === 403, forceNoAppr);
+    const closed = await call("POST", "/pos/shifts/shift-1/close", slave1, { countedCash: 103885, expectedCash: 1, variance: 0, closedByUsername: "kasir1" });
+    // kas: 100000 + 3885 (0009) + 10×5000 (teh) ; 0008 di-void
+    const expected = 100000 + 3885 + 50000;
+    check("expectedCash dihitung server", closed.status === 201 && closed.body.expectedCash === expected && closed.body.variance === 103885 - expected && closed.body.clientExpectedCash === 1, closed.body);
+    const afterClose = await call("POST", "/pos/sales", slave1, sale({ register: reg1, shiftId: "shift-1", no: "3001", lines: [line("mie", 1, 3500)] }));
+    check("penjualan ke shift tertutup ditolak", afterClose.status === 409, afterClose);
+
+    console.log("Sync pull tanpa rahasia");
+    const pull = await call("GET", "/sync/pull?sinceCursor=0", slave2);
+    const leaks = (pull.body?.changes ?? []).filter((c: any) => c.payload && ("pinHash" in c.payload || "hash" in c.payload));
+    check("pull slave tidak memuat pinHash/hash", pull.status === 200 && leaks.length === 0, leaks.slice(0, 2));
+    check("perubahan pos_* tercatat di sync_log", (pull.body?.changes ?? []).some((c: any) => c.entity === "pos_sales"));
+
+    console.log("Pencabutan perangkat oleh master");
+    const rev = await call("DELETE", `/devices/${s2.body.deviceId}`, master);
+    const s2After = await call("GET", "/devices/me", slave2);
+    check("master mencabut slave-2 → 401", rev.status === 200 && s2After.status === 401, { rev, s2After });
+    const code4 = await call("POST", "/devices/pairing-codes", master);
+    const repair = await call("POST", "/devices/pair", null, { code: code4.body.code, name: "Kasir 2", registerCode: reg2 });
+    check("pairing ulang mengambil kembali register perangkat yang dicabut", repair.status === 201 && repair.body.registerCode === reg2, repair.body);
+    const code5 = await call("POST", "/devices/pairing-codes", master);
+    const hijack = await call("POST", "/devices/pair", null, { code: code5.body.code, name: "Penyusup", registerCode: reg1 });
+    check("register perangkat aktif tidak bisa direbut saat pairing", hijack.status === 201 && hijack.body.registerCode !== reg1, hijack.body);
+  } finally {
+    child.kill();
+    rmSync(dir, { recursive: true, force: true });
+  }
+  console.log(`\n${passed} lulus, ${failures.length} gagal`);
+  if (failures.length) {
+    console.log("Gagal:", failures);
+    if (process.env.DEBUG_API_TEST) console.log(log);
+    process.exit(1);
+  }
+}
+
+main().catch((error) => {
+  console.error(error);
+  process.exit(1);
+});

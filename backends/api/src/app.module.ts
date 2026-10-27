@@ -10,6 +10,7 @@ import { SyncService } from "./sync/sync.service";
 import { PublicController } from "./public/public.controller";
 import { PosController } from "./pos/pos.controller";
 import { PosService } from "./pos/pos.service";
+import { AuthController } from "./auth/auth.controller";
 
 @Controller()
 class SystemController {
@@ -32,7 +33,7 @@ class SystemController {
 }
 
 @Module({
-  controllers: [SystemController, EntitiesController, DevicesController, SyncController, PublicController, PosController],
+  controllers: [SystemController, EntitiesController, DevicesController, SyncController, PublicController, PosController, AuthController],
   providers: [
     { provide: DATA_STORE, useFactory: createDataStore },
     EntitiesService,

@@ -1,4 +1,11 @@
 import { Inject, Injectable } from "@nestjs/common";
+import {
+  assertCollectionWritable,
+  collectionHasSecrets,
+  isReservedCollection,
+  stripSecretFields,
+} from "../access/collection-policy";
+import type { AuthedDevice } from "../devices/device-auth.guard";
 import { DATA_STORE, type DataStore } from "../database";
 
 type SyncChange = {
@@ -16,7 +23,8 @@ type SyncChange = {
 export class SyncService {
   constructor(@Inject(DATA_STORE) private readonly db: DataStore) {}
 
-  async push(deviceId: string, changes: SyncChange[]) {
+  async push(device: AuthedDevice, changes: SyncChange[]) {
+    const deviceId = device.id;
     const accepted: string[] = [];
     const rejected: { changeId: string; reason: string }[] = [];
 
@@ -26,6 +34,15 @@ export class SyncService {
         accepted.push(change.changeId);
         continue;
       }
+      try {
+        assertCollectionWritable(String(change.entity ?? ""), device);
+      } catch (error) {
+        rejected.push({
+          changeId: change.changeId,
+          reason: error instanceof Error ? error.message : "forbidden",
+        });
+        continue;
+      }
       const existing = (await this.db.get(change.entity, change.entityId)) as
         | (Record<string, unknown> & { version: number })
         | null;
@@ -33,7 +50,24 @@ export class SyncService {
         rejected.push({ changeId: change.changeId, reason: "stale-version" });
         continue;
       }
-      const payload = { ...change.payload, id: change.entityId };
+      // Merge (B20): payload parsial tidak menghapus field lain; inventory.quantity
+      // hanya diubah lewat POS/penyesuaian stok di master.
+      const incoming: Record<string, unknown> = { ...(change.payload ?? {}) };
+      if (change.entity === "inventory" && existing) delete incoming.quantity;
+      const now = new Date().toISOString();
+      const payload: Record<string, unknown> =
+        change.operation === "delete"
+          ? { ...(existing ?? {}), id: change.entityId, deletedAt: change.changedAt || now }
+          : {
+              createdAt: now,
+              deletedAt: null,
+              ...(existing ?? {}),
+              ...incoming,
+              id: change.entityId,
+            };
+      payload.version = Number(change.version);
+      payload.updatedAt = change.changedAt || now;
+      payload.originDeviceId = deviceId;
       await this.db.put(change.entity, payload);
       await this.db.appendChange({
         changeId: change.changeId,
@@ -42,7 +76,7 @@ export class SyncService {
         operation: change.operation,
         payload,
         version: Number(change.version),
-        originDeviceId: change.originDeviceId || deviceId,
+        originDeviceId: deviceId,
         changedAt: change.changedAt || new Date().toISOString(),
       });
       accepted.push(change.changeId);
@@ -56,12 +90,16 @@ export class SyncService {
     const cursor = Number(sinceCursor ?? 0) || 0;
     const { rows, nextCursor } = await this.db.changesSince(cursor, deviceId);
     return {
-      changes: rows.map((row) => ({
+      changes: rows
+        .filter((row) => !isReservedCollection(row.collection))
+        .map((row) => ({
         changeId: row.change_id,
         entity: row.collection,
         entityId: row.entity_id,
         operation: row.operation,
-        payload: JSON.parse(row.payload),
+        payload: collectionHasSecrets(row.collection)
+          ? stripSecretFields(JSON.parse(row.payload) as Record<string, unknown>)
+          : JSON.parse(row.payload),
         version: row.version,
         originDeviceId: row.origin_device_id,
         changedAt: row.changed_at,

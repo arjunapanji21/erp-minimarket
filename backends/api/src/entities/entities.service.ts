@@ -1,4 +1,5 @@
-import { Inject, Injectable } from "@nestjs/common";
+import { ConflictException, Inject, Injectable } from "@nestjs/common";
+import { collectionHasSecrets, stripSecretFields } from "../access/collection-policy";
 import { randomUUID } from "node:crypto";
 import { DATA_STORE, type DataStore } from "../database";
 
@@ -31,17 +32,6 @@ type Entity = Record<string, unknown> & {
 
 const BASE_KEYS = ["id", "createdAt", "updatedAt", "version", "deletedAt", "originDeviceId"];
 
-/** Jangan expose hash/salt ke GET generik kecuali includeSecrets (B11). */
-const SECRET_KEYS = new Set([
-  "salt",
-  "hash",
-  "pinSalt",
-  "pinHash",
-  "password",
-  "passwordHash",
-  "pin",
-]);
-
 function stripBase(input: Record<string, unknown>): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(input)) {
@@ -50,33 +40,23 @@ function stripBase(input: Record<string, unknown>): Record<string, unknown> {
   return out;
 }
 
-function stripSecrets(row: Entity): Entity {
-  const out: Record<string, unknown> = { ...row };
-  for (const key of SECRET_KEYS) {
-    if (key in out) delete out[key];
-  }
-  return out as Entity;
-}
-
-function collectionNeedsSecretStrip(collection: string): boolean {
-  return (
-    collection === "auth_accounts" ||
-    collection === "pos_users" ||
-    collection === "users"
-  );
-}
-
 @Injectable()
 export class EntitiesService {
   constructor(@Inject(DATA_STORE) private readonly db: DataStore) {}
 
-  private deviceOf(input: Record<string, unknown>): string {
+  /** originDeviceId = perangkat terautentikasi (bukan klaim klien). */
+  private deviceOf(input: Record<string, unknown>, deviceId?: string): string {
+    if (deviceId && deviceId !== "anonymous") return deviceId;
     return typeof input.originDeviceId === "string" && input.originDeviceId
       ? input.originDeviceId
       : "server";
   }
 
-  async create(collection: string, input: Record<string, unknown>): Promise<Entity> {
+  async create(
+    collection: string,
+    input: Record<string, unknown>,
+    deviceId?: string,
+  ): Promise<Entity> {
     const now = new Date().toISOString();
     // Terima id klien (LAN offline-first / sync) bila valid; else UUID server.
     const clientId =
@@ -91,7 +71,7 @@ export class EntitiesService {
       updatedAt: now,
       version: 1,
       deletedAt: null,
-      originDeviceId: this.deviceOf(input),
+      originDeviceId: this.deviceOf(input, deviceId),
     } as Entity;
     await this.db.put(collection, entity);
     await logChange(this.db, collection, entity, "insert");
@@ -120,8 +100,8 @@ export class EntitiesService {
     }
     if (query.offset) rows = rows.slice(query.offset);
     if (typeof query.limit === "number") rows = rows.slice(0, query.limit);
-    if (collectionNeedsSecretStrip(collection) && !query.includeSecrets) {
-      rows = rows.map(stripSecrets);
+    if (collectionHasSecrets(collection) && !query.includeSecrets) {
+      rows = rows.map((row) => stripSecretFields(row));
     }
     return rows;
   }
@@ -133,15 +113,28 @@ export class EntitiesService {
   ): Promise<Entity | null> {
     const row = (await this.db.get(collection, id)) as Entity | null;
     if (!row) return null;
-    if (collectionNeedsSecretStrip(collection) && !opts?.includeSecrets) {
-      return stripSecrets(row);
+    if (collectionHasSecrets(collection) && !opts?.includeSecrets) {
+      return stripSecretFields(row);
     }
     return row;
   }
 
-  async update(collection: string, id: string, input: Record<string, unknown>): Promise<Entity | null> {
+  async update(
+    collection: string,
+    id: string,
+    input: Record<string, unknown>,
+    deviceId?: string,
+  ): Promise<Entity | null> {
     const existing = await this.getById(collection, id, { includeSecrets: true });
-    if (!existing || existing.deletedAt !== null) return null;
+    if (!existing) return null;
+    const undelete = existing.deletedAt !== null && input.deletedAt === null;
+    if (existing.deletedAt !== null && !undelete) return null;
+    // Optimistic concurrency (B06): klien yang menyertakan versi basi ditolak.
+    if (typeof input.version === "number" && input.version < existing.version) {
+      throw new ConflictException(
+        `Versi basi untuk ${collection}/${id} (klien v${input.version}, server v${existing.version}) — muat ulang data`,
+      );
+    }
     const stripped = stripBase(input);
     // Stok Item Master hanya diubah lewat POS adjust — tolak overwrite dari sync UI.
     if (collection === "inventory" && "quantity" in stripped) {
@@ -154,15 +147,15 @@ export class EntitiesService {
       createdAt: existing.createdAt,
       updatedAt: new Date().toISOString(),
       version: existing.version + 1,
-      deletedAt: existing.deletedAt,
-      originDeviceId: this.deviceOf(input),
+      deletedAt: undelete ? null : existing.deletedAt,
+      originDeviceId: this.deviceOf(input, deviceId),
     };
     await this.db.put(collection, next);
     await logChange(this.db, collection, next, "update");
     return next;
   }
 
-  async remove(collection: string, id: string): Promise<Entity | null> {
+  async remove(collection: string, id: string, deviceId?: string): Promise<Entity | null> {
     const existing = await this.getById(collection, id, { includeSecrets: true });
     if (!existing || existing.deletedAt !== null) return null;
     const next: Entity = {
@@ -170,6 +163,7 @@ export class EntitiesService {
       updatedAt: new Date().toISOString(),
       version: existing.version + 1,
       deletedAt: new Date().toISOString(),
+      originDeviceId: this.deviceOf({}, deviceId),
     };
     await this.db.put(collection, next);
     await logChange(this.db, collection, next, "delete");

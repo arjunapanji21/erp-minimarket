@@ -1,39 +1,67 @@
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   Inject,
   Injectable,
   NotFoundException,
   UnauthorizedException,
+  UnprocessableEntityException,
 } from "@nestjs/common";
 import { randomBytes, randomUUID, scryptSync, timingSafeEqual } from "node:crypto";
 import { DATA_STORE, type DataStore, type EntityRow } from "../database";
+import type { AuthedDevice } from "../devices/device-auth.guard";
+import { DEVICE_META, DevicesService } from "../devices/devices.service";
+import {
+  ALL_POS_ROLES,
+  isApproverRole,
+  nearlyEqual,
+  resolveUnit,
+  roundTo,
+} from "./pos-rules";
 
 /**
  * POS master service: penegakan server-side untuk topologi LAN master–slave.
  * - PIN user disimpan sebagai hash scrypt + salt (tidak pernah plaintext).
- * - Approval supervisor: sekali pakai, terikat aksi+target, kedaluwarsa 60 dtk.
- * - Shift: maksimal satu shift terbuka per registerCode.
- * - Penjualan: unik pada (registerCode, saleNo) — nomor struk TRX-<register>-…
- *   dari slave tidak pernah bentrok di master.
+ * - Role ditegakkan di server: slave hanya boleh mendaftarkan kasir baru dan
+ *   mengganti PIN dengan PIN lama; tidak ada self-approval (B10).
+ * - Approval supervisor: sekali pakai, terikat aksi+target.
+ * - Shift: satu shift terbuka per register; register terikat perangkat (B16/B26);
+ *   tutup shift hanya oleh pemilik di perangkatnya atau force-close ber-approval,
+ *   kas diharapkan dihitung server (B14).
+ * - Penjualan: wajib shift terbuka; qty/satuan/harga/total divalidasi terhadap
+ *   Item Master; stok tidak negatif kecuali diizinkan (B15/B16/B19).
+ * - Void/refund: slave wajib approval master; status final (B13).
+ * Semua tulis pos_* tercatat di sync_log (B20).
  */
 
 const USERS = "pos_users";
 const SHIFTS = "pos_shifts";
 const SALES = "pos_sales";
 const APPROVALS = "pos_approvals";
+const EXCEPTIONS = "pos_exceptions";
+const SETTINGS = "pos_server_settings";
 /** Koleksi Item Master yang di-dual-write dari web (`starter.inventory`). */
 const INVENTORY = "inventory";
 
-const PRIVILEGED = ["superadmin", "admin", "manager", "owner"];
-/** Role yang boleh dibuat lewat POST /pos/users (larang elevasi superadmin dari slave). */
-const REGISTERABLE_ROLES = new Set(["cashier", "supervisor", "manager"]);
 const APPROVAL_TTL_MS = 60_000;
 const MAX_PIN_ATTEMPTS = 5;
 const PIN_LOCK_MS = 60_000;
+/** Penjualan dianggap "tertunda/offline" bila tiba > 2 menit setelah selesai. */
+const OFFLINE_GRACE_MS = 2 * 60_000;
+/** Approval dipakai belakangan (harga/diskon di keranjang) maksimal 12 jam. */
+const LATE_APPROVAL_MAX_AGE_MS = 12 * 60 * 60_000;
+/** Approval void/refund/force-close yang dikirim lewat outbox. */
+const ACTION_APPROVAL_MAX_AGE_MS = 15 * 60_000;
+
+type ServerSettings = { allowNegativeStock: boolean; currencyFractionDigits: number };
 
 function hashPin(pin: string, salt: string): string {
   return scryptSync(pin, salt, 32).toString("hex");
+}
+
+function norm(value: unknown): string {
+  return String(value ?? "").trim().toLowerCase();
 }
 
 function baseFields(originDeviceId = "pos-master"): EntityRow {
@@ -48,80 +76,125 @@ function baseFields(originDeviceId = "pos-master"): EntityRow {
   };
 }
 
-type SaleLine = {
+type SaleLine = Record<string, unknown> & {
   productId?: string;
   sku?: string;
   name?: string;
   quantity?: number;
   unit?: string;
   baseQuantity?: number;
+  unitPrice?: number;
+  lineTotal?: number;
+  stockDeducted?: number;
+  inventoryId?: string;
 };
-
-function factorToBase(item: EntityRow, unit: string): number {
-  const baseUnit = String(item.unit ?? "").trim().toLowerCase();
-  const needle = unit.trim().toLowerCase();
-  if (!needle || needle === baseUnit) return 1;
-  const conversions = Array.isArray(item.conversions) ? item.conversions : [];
-  for (const raw of conversions) {
-    if (!raw || typeof raw !== "object") continue;
-    const row = raw as { unit?: string; factorToBase?: number };
-    if (String(row.unit ?? "").trim().toLowerCase() !== needle) continue;
-    const factor = Number(row.factorToBase);
-    if (Number.isFinite(factor) && factor > 0) return factor;
-  }
-  return 1;
-}
-
-function lineBaseQty(item: EntityRow, line: SaleLine): number {
-  if (typeof line.baseQuantity === "number" && line.baseQuantity > 0) {
-    return line.baseQuantity;
-  }
-  const qty = Number(line.quantity ?? 0);
-  if (!(qty > 0)) return 0;
-  const unit = String(line.unit ?? item.unit ?? "").trim() || String(item.unit ?? "");
-  return qty * factorToBase(item, unit);
-}
 
 @Injectable()
 export class PosService {
   private readonly attempts = new Map<string, { count: number; lockedUntil: number }>();
+  /** Serialisasi mutasi stok/penjualan agar dua slave tidak saling menimpa qty. */
+  private queue: Promise<unknown> = Promise.resolve();
 
-  constructor(@Inject(DATA_STORE) private readonly db: DataStore) {}
+  constructor(
+    @Inject(DATA_STORE) private readonly db: DataStore,
+    private readonly devices: DevicesService,
+  ) {}
 
-  async registerUser(input: { username: string; name: string; role: string; pin: string }): Promise<{ username: string; name: string; role: string }> {
-    if (!input.username?.trim() || !/^\d{4,6}$/.test(input.pin ?? "")) {
+  private exclusive<T>(fn: () => Promise<T>): Promise<T> {
+    const run = this.queue.then(fn, fn);
+    this.queue = run.catch(() => undefined);
+    return run;
+  }
+
+  /** put + sync_log agar perubahan pos_* ikut tersebar (B20). */
+  private async save(
+    collection: string,
+    row: EntityRow,
+    operation: "insert" | "update" | "delete",
+    deviceId = "pos-master",
+  ): Promise<void> {
+    await this.db.put(collection, row);
+    await this.db.appendChange({
+      changeId: `pos-${randomUUID()}`,
+      collection,
+      entityId: String(row.id),
+      operation,
+      payload: row,
+      version: Number(row.version ?? 1),
+      originDeviceId: deviceId,
+      changedAt: String(row.updatedAt ?? new Date().toISOString()),
+    });
+  }
+
+  async settings(): Promise<ServerSettings> {
+    const row = (await this.db.get(SETTINGS, "default")) ?? {};
+    const envNeg = process.env.ALLOW_NEGATIVE_STOCK === "true";
+    const digits = Number(row.currencyFractionDigits);
+    return {
+      allowNegativeStock: row.allowNegativeStock === true || envNeg,
+      currencyFractionDigits: Number.isFinite(digits) ? Math.max(0, Math.min(4, digits)) : 0,
+    };
+  }
+
+  /* ── Users / PIN / approvals ─────────────────────────────────────── */
+
+  async registerUser(
+    device: AuthedDevice,
+    input: { username: string; name: string; role: string; pin: string; currentPin?: string },
+  ): Promise<{ username: string; name: string; role: string }> {
+    const username = norm(input.username);
+    if (!username || !/^\d{4,6}$/.test(input.pin ?? "")) {
       throw new BadRequestException("username wajib dan PIN harus 4–6 digit");
     }
-    const role = (input.role?.trim().toLowerCase() || "cashier");
-    if (!REGISTERABLE_ROLES.has(role)) {
-      throw new BadRequestException(
-        `Role "${role}" tidak diizinkan lewat API — gunakan cashier, supervisor, atau manager`,
-      );
+    let role = norm(input.role) || "cashier";
+    if (!ALL_POS_ROLES.has(role)) {
+      throw new BadRequestException(`Role "${role}" tidak dikenal`);
+    }
+    const existing = await this.db.get(USERS, username);
+    const live = existing && !existing.deletedAt ? existing : null;
+    if (device.role !== "master") {
+      if (live) {
+        // Ganti PIN dari kasir: wajib PIN lama user itu sendiri; role tidak bisa diubah.
+        if (!input.currentPin || !(await this.verifyPin(username, input.currentPin))) {
+          throw new ForbiddenException(
+            "Mengubah PIN pengguna yang sudah terdaftar dari perangkat kasir memerlukan PIN lama pengguna tersebut (atau lakukan di PC master)",
+          );
+        }
+        role = norm(live.role) || "cashier";
+      } else if (role !== "cashier") {
+        throw new ForbiddenException(
+          `Perangkat kasir hanya bisa mendaftarkan pengguna baru ber-role cashier. Role "${role}" didaftarkan di PC master.`,
+        );
+      }
     }
     const salt = randomBytes(16).toString("hex");
+    const now = new Date().toISOString();
     const user: EntityRow = {
-      ...baseFields(),
-      id: input.username.trim().toLowerCase(),
-      username: input.username.trim().toLowerCase(),
-      name: input.name?.trim() || input.username,
+      ...baseFields(device.id),
+      ...(live ? { createdAt: live.createdAt, version: Number(live.version ?? 1) + 1 } : {}),
+      id: username,
+      username,
+      name: input.name?.trim() || (live?.name as string | undefined) || username,
       role,
       pinSalt: salt,
       pinHash: hashPin(input.pin, salt),
+      updatedAt: now,
     };
-    await this.db.put(USERS, user);
-    return { username: user.username as string, name: user.name as string, role: user.role as string };
+    await this.save(USERS, user, live ? "update" : "insert", device.id);
+    this.attempts.delete(username);
+    return { username, name: user.name as string, role };
   }
 
   async verifyPin(username: string, pin: string): Promise<boolean> {
-    const key = username?.trim().toLowerCase() ?? "";
+    const key = norm(username);
     const state = this.attempts.get(key);
     if (state && state.lockedUntil > Date.now()) {
       throw new UnauthorizedException("PIN terkunci sementara akibat terlalu banyak percobaan");
     }
     const user = await this.db.get(USERS, key);
-    if (!user || !/^\d{4,6}$/.test(pin ?? "")) return false;
-    const candidate = Buffer.from(hashPin(pin, user.pinSalt as string), "hex");
-    const stored = Buffer.from(user.pinHash as string, "hex");
+    if (!user || user.deletedAt || !/^\d{4,6}$/.test(pin ?? "")) return false;
+    const candidate = Buffer.from(hashPin(pin, String(user.pinSalt ?? "")), "hex");
+    const stored = Buffer.from(String(user.pinHash ?? ""), "hex");
     const ok = candidate.length === stored.length && timingSafeEqual(candidate, stored);
     if (!ok) {
       const count = (state?.count ?? 0) + 1;
@@ -135,33 +208,47 @@ export class PosService {
     return true;
   }
 
-  async verifyApproval(input: {
-    action: string;
-    targetId: string;
-    approverUsername: string;
-    pin: string;
-    requestedByUsername: string;
-    reason?: string;
-  }): Promise<{ approvalId: string; approverUsername: string; expiresAt: string }> {
-    const approver = await this.db.get(USERS, input.approverUsername?.trim().toLowerCase() ?? "");
-    if (!approver) throw new NotFoundException("Penyetuju tidak terdaftar di master");
-    const role = String(approver.role ?? "");
-    if (!PRIVILEGED.includes(role) && !role.includes("supervisor")) {
+  async verifyApproval(
+    device: AuthedDevice,
+    input: {
+      action: string;
+      targetId: string;
+      approverUsername: string;
+      pin: string;
+      requestedByUsername: string;
+      reason?: string;
+    },
+  ): Promise<{ approvalId: string; approverUsername: string; expiresAt: string }> {
+    const approverName = norm(input.approverUsername);
+    const requester = norm(input.requestedByUsername);
+    if (!input.action || !input.targetId) {
+      throw new BadRequestException("action dan targetId wajib");
+    }
+    if (!requester) throw new BadRequestException("requestedByUsername wajib");
+    if (approverName === requester) {
+      throw new ForbiddenException("Tidak boleh menyetujui aksi sendiri — minta supervisor lain");
+    }
+    const approver = await this.db.get(USERS, approverName);
+    if (!approver || approver.deletedAt) {
+      throw new NotFoundException("Penyetuju tidak terdaftar di master");
+    }
+    if (!isApproverRole(approver.role)) {
       throw new UnauthorizedException("Pengguna ini tidak berhak menyetujui aksi POS");
     }
-    const ok = await this.verifyPin(input.approverUsername, input.pin);
+    const ok = await this.verifyPin(approverName, input.pin);
     if (!ok) throw new UnauthorizedException("PIN penyetuju tidak valid");
     const approval: EntityRow = {
-      ...baseFields(),
+      ...baseFields(device.id),
       action: input.action,
       targetId: input.targetId,
       approverUsername: approver.username,
-      requestedByUsername: input.requestedByUsername,
+      requestedByUsername: requester,
+      requestedByDeviceId: device.id,
       reason: input.reason ?? "",
       expiresAt: new Date(Date.now() + APPROVAL_TTL_MS).toISOString(),
       consumedAt: null,
     };
-    await this.db.put(APPROVALS, approval);
+    await this.save(APPROVALS, approval, "insert", device.id);
     return {
       approvalId: approval.id as string,
       approverUsername: approver.username as string,
@@ -170,111 +257,234 @@ export class PosService {
   }
 
   /** Konsumsi approval tepat sekali; gagal bila kedaluwarsa/sudah dipakai/tidak cocok. */
-  async consumeApproval(approvalId: string, action: string, targetId: string): Promise<EntityRow> {
+  async consumeApproval(
+    approvalId: string,
+    actions: string | string[],
+    targetId: string,
+    maxAgeMs?: number,
+  ): Promise<EntityRow> {
+    const allowed = Array.isArray(actions) ? actions : [actions];
     const approval = await this.db.get(APPROVALS, approvalId);
     if (!approval) throw new NotFoundException("Approval tidak ditemukan di master");
     if (approval.consumedAt) throw new ConflictException("Approval sudah pernah digunakan");
-    if (String(approval.expiresAt) < new Date().toISOString()) {
+    const deadline = maxAgeMs
+      ? Date.parse(String(approval.createdAt)) + maxAgeMs
+      : Date.parse(String(approval.expiresAt));
+    if (!Number.isFinite(deadline) || deadline < Date.now()) {
       throw new UnauthorizedException("Approval sudah kedaluwarsa");
     }
-    if (approval.action !== action || approval.targetId !== targetId) {
+    if (!allowed.includes(String(approval.action)) || approval.targetId !== targetId) {
       throw new BadRequestException("Approval tidak cocok dengan aksi/target ini");
     }
-    const consumed = { ...approval, consumedAt: new Date().toISOString(), version: Number(approval.version ?? 1) + 1, updatedAt: new Date().toISOString() };
-    await this.db.put(APPROVALS, consumed);
+    const now = new Date().toISOString();
+    const consumed = {
+      ...approval,
+      consumedAt: now,
+      version: Number(approval.version ?? 1) + 1,
+      updatedAt: now,
+    };
+    await this.save(APPROVALS, consumed, "update");
     return consumed;
   }
 
-  async openShift(input: {
-    id?: string;
-    registerCode: string;
-    cashierUsername: string;
-    cashierName: string;
-    openingCash: number;
-  }): Promise<EntityRow> {
-    if (!input.registerCode?.trim()) throw new BadRequestException("registerCode wajib");
-    const shifts = await this.db.all(SHIFTS);
-    const active = shifts.find(
-      (s) => s.registerCode === input.registerCode && s.status === "open" && !s.deletedAt,
-    );
-    if (active) {
-      throw new ConflictException(`Register ${input.registerCode} masih mempunyai shift terbuka (${String(active.id)})`);
+  /* ── Register binding ───────────────────────────────────────────── */
+
+  /**
+   * Register milik perangkat: kode dari master saat pairing; perangkat lama
+   * tanpa kode mengklaim register pada pemakaian pertama. Master bebas.
+   */
+  private async assertRegisterForDevice(device: AuthedDevice, registerCode: string): Promise<void> {
+    if (device.role === "master") return;
+    if (device.registerCode) {
+      if (device.registerCode !== registerCode) {
+        throw new ForbiddenException(
+          `Register ${registerCode} bukan milik perangkat ini (register perangkat: ${device.registerCode})`,
+        );
+      }
+      return;
     }
-    const shift: EntityRow = {
-      ...baseFields(),
-      ...(input.id ? { id: input.id } : {}),
-      registerCode: input.registerCode,
-      cashierUsername: input.cashierUsername,
-      cashierName: input.cashierName,
-      openingCash: Number(input.openingCash) || 0,
-      status: "open",
-      openedAt: new Date().toISOString(),
-    };
-    await this.db.put(SHIFTS, shift);
-    return shift;
+    const metas = await this.db.all(DEVICE_META);
+    const owner = metas.find((m) => m.registerCode === registerCode && m.id !== device.id);
+    if (owner) {
+      throw new ForbiddenException(`Register ${registerCode} sudah dipakai perangkat lain`);
+    }
+    await this.devices.setMeta(device.id, { registerCode, role: "slave" });
+    device.registerCode = registerCode;
+  }
+
+  /* ── Shifts ─────────────────────────────────────────────────────── */
+
+  async openShift(
+    device: AuthedDevice,
+    input: {
+      id?: string;
+      registerCode: string;
+      cashierUsername: string;
+      cashierName: string;
+      openingCash: number;
+    },
+  ): Promise<EntityRow> {
+    const registerCode = String(input.registerCode ?? "").trim();
+    if (!registerCode) throw new BadRequestException("registerCode wajib");
+    if (!norm(input.cashierUsername)) throw new BadRequestException("cashierUsername wajib");
+    const openingCash = Number(input.openingCash ?? 0);
+    if (!Number.isFinite(openingCash) || openingCash < 0) {
+      throw new BadRequestException("Modal awal tidak valid");
+    }
+    return this.exclusive(async () => {
+      if (input.id) {
+        const same = await this.db.get(SHIFTS, input.id);
+        // Idempoten untuk retry outbox.
+        if (same && same.deviceId === device.id && same.registerCode === registerCode) return same;
+        if (same) throw new ConflictException(`Shift ${input.id} sudah ada di master`);
+      }
+      await this.assertRegisterForDevice(device, registerCode);
+      const shifts = await this.db.all(SHIFTS);
+      const active = shifts.find(
+        (s) => s.registerCode === registerCode && s.status === "open" && !s.deletedAt,
+      );
+      if (active) {
+        throw new ConflictException(
+          `Register ${registerCode} masih mempunyai shift terbuka (${String(active.id)})`,
+        );
+      }
+      const shift: EntityRow = {
+        ...baseFields(device.id),
+        ...(input.id ? { id: input.id } : {}),
+        registerCode,
+        deviceId: device.id,
+        cashierUsername: norm(input.cashierUsername),
+        cashierName: input.cashierName,
+        openingCash,
+        status: "open",
+        openedAt: new Date().toISOString(),
+      };
+      await this.save(SHIFTS, shift, "insert", device.id);
+      return shift;
+    });
+  }
+
+  /** Kas yang diharapkan menurut data master (B14/B24). */
+  private async serverExpectedCash(shift: EntityRow): Promise<{
+    expectedCash: number;
+    cashSales: number;
+    cashRefunds: number;
+  }> {
+    const id = String(shift.id);
+    const sales = await this.db.all(SALES);
+    let cashSales = 0;
+    let cashRefunds = 0;
+    for (const sale of sales) {
+      if (sale.deletedAt || String(sale.paymentMethod ?? "cash") !== "cash") continue;
+      const total = Number(sale.total ?? 0) || 0;
+      if (sale.shiftId === id && sale.status === "completed") cashSales += total;
+      // Refund penjualan shift lain yang dibayar dari laci shift ini.
+      if (
+        sale.shiftId !== id &&
+        sale.refundedInShiftId === id &&
+        (sale.status === "refunded" || sale.status === "voided")
+      ) {
+        cashRefunds += total;
+      }
+    }
+    const opening = Number(shift.openingCash ?? 0) || 0;
+    return { expectedCash: opening + cashSales - cashRefunds, cashSales, cashRefunds };
   }
 
   async closeShift(
+    device: AuthedDevice,
     id: string,
     input: {
-      countedCash?: number;
+      countedCash?: number | null;
       expectedCash?: number;
-      variance?: number;
+      variance?: number | null;
       approvalId?: string;
       closedByUsername?: string;
       forceClose?: boolean;
       forceClosePin?: string;
     },
   ): Promise<EntityRow> {
-    const shift = await this.db.get(SHIFTS, id);
-    if (!shift) throw new NotFoundException("Shift tidak ditemukan");
-    if (shift.status !== "open") throw new ConflictException("Shift sudah tertutup");
-    const owner = String(shift.cashierUsername ?? "")
-      .trim()
-      .toLowerCase();
-    const closer = String(input.closedByUsername ?? "")
-      .trim()
-      .toLowerCase();
-    // Fail-closed: closer must be the shift owner unless explicit forceClose (supervisor takeover).
-    if (closer && owner && closer !== owner && !input.forceClose) {
-      throw new ConflictException(
-        `Shift milik ${String(shift.cashierUsername)} hanya bisa ditutup oleh pemiliknya (atau forceClose supervisor)`,
-      );
-    }
-    if (input.forceClose && closer && owner && closer !== owner) {
-      if (input.approvalId) {
-        await this.consumeApproval(input.approvalId, "close-shift", id);
-      } else if (input.forceClosePin) {
-        const actor = await this.db.get(USERS, closer);
-        if (!actor) throw new UnauthorizedException("Akun force-close tidak terdaftar di master");
-        const role = String(actor.role ?? "");
-        if (!PRIVILEGED.includes(role) && !role.includes("supervisor")) {
-          throw new UnauthorizedException("Hanya supervisor yang dapat force-close shift");
+    return this.exclusive(async () => {
+      const shift = await this.db.get(SHIFTS, id);
+      if (!shift) throw new NotFoundException("Shift tidak ditemukan");
+      if (shift.status !== "open") {
+        // Idempoten untuk retry outbox dari perangkat yang sama.
+        if (shift.closedByDeviceId === device.id) return shift;
+        throw new ConflictException("Shift sudah tertutup");
+      }
+      const owner = norm(shift.cashierUsername);
+      const closer = norm(input.closedByUsername);
+      if (!closer) throw new BadRequestException("closedByUsername wajib");
+      const sameDevice =
+        device.role === "master" || !shift.deviceId || shift.deviceId === device.id;
+      const takeover = closer !== owner || !sameDevice;
+      if (takeover) {
+        if (!input.forceClose) {
+          throw new ConflictException(
+            `Shift milik ${String(shift.cashierUsername)} hanya bisa ditutup oleh pemiliknya di perangkatnya (atau force-close dengan approval supervisor)`,
+          );
         }
-        const ok = await this.verifyPin(closer, input.forceClosePin);
-        if (!ok) throw new UnauthorizedException("PIN force-close tidak valid");
-      } else {
-        throw new BadRequestException(
-          "forceClose shift kasir lain memerlukan approvalId atau forceClosePin supervisor",
+        if (input.approvalId) {
+          await this.consumeApproval(
+            input.approvalId,
+            ["close-shift", "closeShift", "forceCloseShift"],
+            id,
+            ACTION_APPROVAL_MAX_AGE_MS,
+          );
+        } else if (input.forceClosePin && sameDevice) {
+          const actor = await this.db.get(USERS, closer);
+          if (!actor) throw new UnauthorizedException("Akun force-close tidak terdaftar di master");
+          if (!isApproverRole(actor.role)) {
+            throw new UnauthorizedException("Hanya supervisor yang dapat force-close shift");
+          }
+          const ok = await this.verifyPin(closer, input.forceClosePin);
+          if (!ok) throw new UnauthorizedException("PIN force-close tidak valid");
+        } else {
+          throw new ForbiddenException(
+            "Force-close shift kasir/perangkat lain memerlukan approvalId supervisor dari master",
+          );
+        }
+      } else if (input.approvalId) {
+        await this.consumeApproval(
+          input.approvalId,
+          ["close-shift", "closeShift", "forceCloseShift"],
+          id,
+          ACTION_APPROVAL_MAX_AGE_MS,
         );
       }
-    } else if (input.approvalId) {
-      await this.consumeApproval(input.approvalId, "close-shift", id);
-    }
-    const closed: EntityRow = {
-      ...shift,
-      status: "closed",
-      closedAt: new Date().toISOString(),
-      countedCash: input.countedCash ?? null,
-      expectedCash: input.expectedCash ?? null,
-      variance: input.variance ?? null,
-      closedByUsername: closer || null,
-      forceClose: Boolean(input.forceClose),
-      version: Number(shift.version ?? 1) + 1,
-      updatedAt: new Date().toISOString(),
-    };
-    await this.db.put(SHIFTS, closed);
-    return closed;
+      const counted =
+        input.countedCash === null || input.countedCash === undefined
+          ? null
+          : Number(input.countedCash);
+      if (counted !== null && (!Number.isFinite(counted) || counted < 0)) {
+        throw new BadRequestException("Kas terhitung tidak valid");
+      }
+      const server = await this.serverExpectedCash(shift);
+      const now = new Date().toISOString();
+      const closed: EntityRow = {
+        ...shift,
+        status: "closed",
+        closedAt: now,
+        countedCash: counted,
+        // Angka kas resmi dihitung server; versi klien disimpan terpisah untuk audit.
+        expectedCash: server.expectedCash,
+        variance: counted === null ? null : counted - server.expectedCash,
+        serverCashSales: server.cashSales,
+        serverCashRefunds: server.cashRefunds,
+        clientExpectedCash: Number.isFinite(Number(input.expectedCash))
+          ? Number(input.expectedCash)
+          : null,
+        clientVariance:
+          input.variance === null || input.variance === undefined ? null : Number(input.variance),
+        closedByUsername: closer,
+        closedByDeviceId: device.id,
+        forceClose: takeover,
+        version: Number(shift.version ?? 1) + 1,
+        updatedAt: now,
+      };
+      await this.save(SHIFTS, closed, "update", device.id);
+      return closed;
+    });
   }
 
   async listShifts(filter: { status?: string; registerCode?: string }): Promise<EntityRow[]> {
@@ -286,212 +496,445 @@ export class PosService {
     );
   }
 
+  /* ── Sales ──────────────────────────────────────────────────────── */
+
   private async findInventoryItem(line: SaleLine): Promise<EntityRow | null> {
-    const items = await this.db.all(INVENTORY);
-    const live = items.filter((row) => !row.deletedAt);
     const productId = typeof line.productId === "string" ? line.productId.trim() : "";
     if (productId) {
-      const byId = live.find((row) => row.id === productId);
-      if (byId) return byId;
+      const byId = await this.db.get(INVENTORY, productId);
+      if (byId && !byId.deletedAt) return byId;
     }
+    const items = await this.db.all(INVENTORY);
+    const live = items.filter((row) => !row.deletedAt);
     const sku = typeof line.sku === "string" ? line.sku.trim().toUpperCase() : "";
     if (sku) {
-      const bySku = live.find(
-        (row) => String(row.sku ?? "").trim().toUpperCase() === sku,
-      );
+      const bySku = live.find((row) => String(row.sku ?? "").trim().toUpperCase() === sku);
       if (bySku) return bySku;
+      if (productId) {
+        const byIdAsSku = live.find((row) => String(row.sku ?? "").trim().toUpperCase() === productId.toUpperCase());
+        if (byIdAsSku) return byIdAsSku;
+      }
     }
     const name = typeof line.name === "string" ? line.name.trim().toLowerCase() : "";
     if (name) {
-      return (
-        live.find((row) => String(row.name ?? "").trim().toLowerCase() === name) ?? null
-      );
+      return live.find((row) => String(row.name ?? "").trim().toLowerCase() === name) ?? null;
     }
     return null;
   }
 
-  /**
-   * SoT stok di master: potong/kembalikan qty Item Master saat penjualan
-   * tersimpan / di-void-refund. Arah -1 = jual, +1 = kembalikan.
-   */
-  private async adjustInventoryForSale(
-    sale: EntityRow,
-    direction: 1 | -1,
-  ): Promise<number> {
-    const lines = Array.isArray(sale.lines) ? (sale.lines as SaleLine[]) : [];
-    let matched = 0;
-    for (const line of lines) {
-      const item = await this.findInventoryItem(line);
-      if (!item) continue;
-      const delta = lineBaseQty(item, line);
-      if (!(delta > 0)) continue;
-      const current = Number(item.quantity ?? 0);
-      // Izinkan qty negatif (jual dulu, GR belakangan: −2 + 20 = 18).
-      const nextQty = current + direction * delta;
-      const updated: EntityRow = {
-        ...item,
-        quantity: nextQty,
-        status:
-          nextQty <= 0
-            ? "out_of_stock"
-            : nextQty <= Number(item.lowStockThreshold ?? 0)
-              ? "low_stock"
-              : "in_stock",
-        version: Number(item.version ?? 1) + 1,
-        updatedAt: new Date().toISOString(),
-      };
-      await this.db.put(INVENTORY, updated);
-      matched += 1;
+  private async assertOpenShiftForSale(device: AuthedDevice, sale: EntityRow): Promise<EntityRow> {
+    const shiftId = typeof sale.shiftId === "string" ? sale.shiftId.trim() : "";
+    const registerCode = String(sale.registerCode ?? "").trim();
+    if (!shiftId) throw new BadRequestException("Penjualan wajib terikat shift (shiftId)");
+    const shift = await this.db.get(SHIFTS, shiftId);
+    if (!shift || shift.deletedAt) {
+      throw new ConflictException("Shift penjualan tidak ditemukan di master — buka shift dulu");
     }
-    return matched;
+    if (shift.status !== "open") {
+      throw new ConflictException("Shift sudah tertutup — penjualan ditolak");
+    }
+    if (String(shift.registerCode ?? "") !== registerCode) {
+      throw new BadRequestException("registerCode tidak cocok dengan shift");
+    }
+    await this.assertRegisterForDevice(device, registerCode);
+    if (device.role !== "master" && shift.deviceId && shift.deviceId !== device.id) {
+      throw new ForbiddenException("Shift ini milik perangkat lain");
+    }
+    return shift;
   }
 
-  /** Hitung ulang subtotal/total dari baris — jangan percaya angka klien. */
-  private recomputeSaleTotals(sale: EntityRow): {
-    subtotal: number;
-    discount: number;
-    tax: number;
-    total: number;
-    itemCount: number;
-  } {
-    const lines = Array.isArray(sale.lines) ? (sale.lines as Array<Record<string, unknown>>) : [];
-    let subtotal = 0;
-    let itemCount = 0;
-    for (const line of lines) {
-      const qty = Number(line.quantity ?? 0);
-      const price = Number(line.unitPrice ?? line.price ?? 0);
-      const lineTotal = Number(line.lineTotal);
-      const row =
-        Number.isFinite(lineTotal) && lineTotal >= 0
-          ? lineTotal
-          : (Number.isFinite(qty) ? qty : 0) * (Number.isFinite(price) ? price : 0);
-      if (Number.isFinite(row) && row >= 0) subtotal += row;
-      if (Number.isFinite(qty) && qty > 0) itemCount += qty;
-    }
-    const discount = Math.max(0, Number(sale.discount ?? 0) || 0);
-    const tax = Math.max(0, Number(sale.tax ?? 0) || 0);
-    const total = Math.max(0, subtotal - discount + tax);
+  private exception(
+    device: AuthedDevice,
+    type: string,
+    detail: EntityRow,
+  ): EntityRow {
     return {
-      subtotal: Math.round(subtotal * 100) / 100,
-      discount: Math.round(discount * 100) / 100,
-      tax: Math.round(tax * 100) / 100,
-      total: Math.round(total * 100) / 100,
-      itemCount,
+      ...baseFields(device.id),
+      type,
+      deviceId: device.id,
+      status: "open",
+      ...detail,
     };
   }
 
-  private async assertOpenShiftForSale(sale: EntityRow): Promise<void> {
-    const shiftId = typeof sale.shiftId === "string" ? sale.shiftId.trim() : "";
-    const registerCode = String(sale.registerCode ?? "").trim();
-    if (shiftId) {
-      const shift = await this.db.get(SHIFTS, shiftId);
-      if (!shift || shift.deletedAt) {
-        throw new BadRequestException("Shift penjualan tidak ditemukan di master");
-      }
-      if (shift.status !== "open") {
-        throw new ConflictException("Shift sudah tertutup — penjualan ditolak");
-      }
-      if (registerCode && String(shift.registerCode ?? "") !== registerCode) {
-        throw new BadRequestException("registerCode tidak cocok dengan shift");
-      }
-      return;
-    }
-    if (!registerCode) return;
-    const shifts = await this.db.all(SHIFTS);
-    const open = shifts.find(
-      (s) => s.registerCode === registerCode && s.status === "open" && !s.deletedAt,
-    );
-    if (!open) {
-      throw new ConflictException(`Tidak ada shift terbuka untuk register ${registerCode}`);
-    }
+  async submitSale(device: AuthedDevice, sale: EntityRow & { approvalId?: string }): Promise<EntityRow> {
+    return this.exclusive(() => this.submitSaleLocked(device, sale));
   }
 
-  async submitSale(sale: EntityRow & { approvalId?: string }): Promise<EntityRow> {
-    if (!sale.registerCode || !sale.saleNo) {
+  private async submitSaleLocked(device: AuthedDevice, sale: EntityRow): Promise<EntityRow> {
+    if (!sale || !sale.registerCode || !sale.saleNo) {
       throw new BadRequestException("registerCode dan saleNo wajib");
     }
+    const id = typeof sale.id === "string" && sale.id.trim() ? sale.id.trim() : randomUUID();
+    const existingById = await this.db.get(SALES, id);
+    if (existingById) {
+      // Idempoten untuk retry outbox dengan id yang sama.
+      if (existingById.saleNo === sale.saleNo && existingById.registerCode === sale.registerCode) {
+        return existingById;
+      }
+      throw new ConflictException(`Id penjualan ${id} sudah dipakai`);
+    }
     const status = (sale.status as string) || "completed";
-    if (!["completed", "refunded", "voided"].includes(status)) {
-      throw new BadRequestException("Status penjualan tidak dikenal");
-    }
-    if (status === "completed") {
-      await this.assertOpenShiftForSale(sale);
-    }
-    // Void/refund pada create jarang; bila ada approvalId, konsumsi (aksi UI = refundSale).
-    if ((status === "voided" || status === "refunded") && sale.approvalId) {
-      await this.consumeApproval(
-        String(sale.approvalId),
-        "refundSale",
-        String(sale.id ?? sale.saleNo),
+    if (status !== "completed") {
+      throw new BadRequestException(
+        "Penjualan baru harus berstatus completed; void/refund lewat /pos/sales/:id/status",
       );
     }
-    const existing = await this.db.all(SALES);
-    const duplicate = existing.find(
+    const all = await this.db.all(SALES);
+    const duplicate = all.find(
       (s) => s.registerCode === sale.registerCode && s.saleNo === sale.saleNo,
     );
     if (duplicate) {
-      // Idempoten untuk retry sync dengan id yang sama; konflik bila id berbeda.
-      if (duplicate.id === sale.id) return duplicate;
       throw new ConflictException(`Nomor struk ${String(sale.saleNo)} sudah tercatat di master`);
     }
-    const totals = this.recomputeSaleTotals(sale);
+    const shift = await this.assertOpenShiftForSale(device, sale);
+    const settings = await this.settings();
+    const digits = settings.currencyFractionDigits;
+    const rawLines = Array.isArray(sale.lines) ? (sale.lines as SaleLine[]) : [];
+    if (rawLines.length === 0) throw new BadRequestException("Penjualan tanpa baris item");
+
+    const now = Date.now();
+    const completedAt = Date.parse(String(sale.completedAt ?? ""));
+    const delayed = Number.isFinite(completedAt) && now - completedAt > OFFLINE_GRACE_MS;
+    const reviewReasons: string[] = [];
+    const exceptions: EntityRow[] = [];
+
+    type Checked = { line: SaleLine; item: EntityRow; baseQty: number };
+    const checked: Checked[] = [];
+    let subtotal = 0;
+    let itemCount = 0;
+    for (const raw of rawLines) {
+      if (!raw || typeof raw !== "object") throw new BadRequestException("Baris penjualan tidak valid");
+      const qty = Number(raw.quantity);
+      if (!Number.isFinite(qty) || qty <= 0) {
+        throw new BadRequestException(`Qty tidak valid untuk ${String(raw.name ?? raw.sku ?? "item")}`);
+      }
+      const item = await this.findInventoryItem(raw);
+      if (!item) {
+        throw new UnprocessableEntityException(
+          `Item ${String(raw.name ?? raw.sku ?? raw.productId ?? "?")} tidak dikenal di Item Master`,
+        );
+      }
+      const unit = resolveUnit(item, raw.unit);
+      if (!unit) {
+        throw new BadRequestException(
+          `Satuan "${String(raw.unit)}" tidak terdaftar untuk ${String(item.name ?? item.id)}`,
+        );
+      }
+      const unitPrice = Number(raw.unitPrice ?? raw.price);
+      if (!Number.isFinite(unitPrice) || unitPrice < 0) {
+        throw new BadRequestException(`Harga tidak valid untuk ${String(item.name)}`);
+      }
+      const expectedLineTotal = qty * unitPrice;
+      const clientLineTotal = raw.lineTotal === undefined ? expectedLineTotal : Number(raw.lineTotal);
+      if (!Number.isFinite(clientLineTotal) || !nearlyEqual(clientLineTotal, expectedLineTotal)) {
+        throw new UnprocessableEntityException(
+          `Total baris ${String(item.name)} tidak sama dengan qty × harga`,
+        );
+      }
+      const masterPrice = unit.unitPrice;
+      if (unitPrice < masterPrice - 0.5) {
+        const override =
+          raw.priceOverride && typeof raw.priceOverride === "object"
+            ? (raw.priceOverride as Record<string, unknown>)
+            : null;
+        const approvalId = typeof override?.approvalId === "string" ? override.approvalId : "";
+        if (approvalId) {
+          try {
+            await this.consumeApproval(
+              approvalId,
+              ["manualDiscount", "priceOverride"],
+              `${String(raw.productId ?? "")}::${String(raw.unit ?? "")}`,
+              LATE_APPROVAL_MAX_AGE_MS,
+            );
+          } catch (error) {
+            throw new UnprocessableEntityException(
+              `Approval override harga ${String(item.name)} tidak valid: ${error instanceof Error ? error.message : "?"}`,
+            );
+          }
+        } else if (override) {
+          reviewReasons.push(`override-harga-tanpa-approval-master:${String(item.id)}`);
+          exceptions.push(
+            this.exception(device, "price-override-unverified", {
+              saleId: id,
+              productId: item.id,
+              unit: unit.unit,
+              unitPrice,
+              masterPrice,
+              approvalSource: override.source ?? null,
+              approverUsername: override.approverUsername ?? null,
+            }),
+          );
+        } else if (delayed) {
+          reviewReasons.push(`harga-di-bawah-master-offline:${String(item.id)}`);
+          exceptions.push(
+            this.exception(device, "price-below-master-offline", {
+              saleId: id,
+              productId: item.id,
+              unit: unit.unit,
+              unitPrice,
+              masterPrice,
+            }),
+          );
+        } else {
+          throw new UnprocessableEntityException(
+            `Harga ${String(item.name)} (${unitPrice}) di bawah harga master (${masterPrice}) tanpa override yang disetujui`,
+          );
+        }
+      }
+      const baseQty = qty * unit.factor;
+      subtotal += expectedLineTotal;
+      itemCount += qty;
+      checked.push({
+        item,
+        baseQty,
+        line: {
+          ...raw,
+          inventoryId: String(item.id),
+          unit: unit.unit,
+          quantity: qty,
+          // Qty dasar dihitung server dari konversi master (abaikan klaim klien).
+          baseQuantity: baseQty,
+          unitPrice,
+          lineTotal: roundTo(expectedLineTotal, Math.max(digits, 2)),
+          masterUnitPrice: masterPrice,
+        },
+      });
+    }
+
+    subtotal = roundTo(subtotal, Math.max(digits, 2));
+    const discount = Number(sale.discount ?? 0) || 0;
+    if (discount < 0 || discount > subtotal + 0.5) {
+      throw new UnprocessableEntityException("Diskon tidak valid (negatif atau melebihi subtotal)");
+    }
+    const promoDiscount = Math.max(0, Number(sale.promoDiscount ?? 0) || 0);
+    const pointsValue = Math.max(0, Number(sale.pointsRedeemValue ?? 0) || 0);
+    const manualDiscount = discount - promoDiscount - pointsValue;
+    if (manualDiscount > 0.5) {
+      const marker =
+        sale.discountApproval && typeof sale.discountApproval === "object"
+          ? (sale.discountApproval as Record<string, unknown>)
+          : null;
+      const approvalId = typeof marker?.approvalId === "string" ? marker.approvalId : "";
+      if (approvalId) {
+        try {
+          await this.consumeApproval(
+            approvalId,
+            ["manualDiscount"],
+            String(marker?.targetId ?? sale.shiftId ?? ""),
+            LATE_APPROVAL_MAX_AGE_MS,
+          );
+        } catch (error) {
+          throw new UnprocessableEntityException(
+            `Approval diskon manual tidak valid: ${error instanceof Error ? error.message : "?"}`,
+          );
+        }
+      } else {
+        reviewReasons.push("diskon-manual-tanpa-approval-master");
+        exceptions.push(
+          this.exception(device, "manual-discount-unverified", {
+            saleId: id,
+            amount: manualDiscount,
+            approvalSource: marker?.source ?? null,
+            approverUsername: marker?.approverUsername ?? null,
+          }),
+        );
+      }
+    }
+    const taxable = Math.max(0, subtotal - discount);
+    const tax = Number(sale.tax ?? 0) || 0;
+    if (tax < 0 || tax > taxable + 0.5) {
+      throw new UnprocessableEntityException("Pajak tidak valid");
+    }
+    const computedTotal = taxable + tax;
+    const clientTotal = Number(sale.total);
+    if (!Number.isFinite(clientTotal) || !nearlyEqual(clientTotal, computedTotal)) {
+      throw new UnprocessableEntityException(
+        `Total (${String(sale.total)}) tidak sesuai perhitungan server (${roundTo(computedTotal, digits)})`,
+      );
+    }
+    const total = roundTo(computedTotal, digits);
+    const paymentMethod = String(sale.paymentMethod ?? "cash");
+    let tendered = Number(sale.tendered ?? total);
+    if (!Number.isFinite(tendered)) tendered = total;
+    if (paymentMethod === "cash" && tendered + 0.5 < total) {
+      throw new UnprocessableEntityException("Uang diterima kurang dari total");
+    }
+    const change = paymentMethod === "cash" ? roundTo(Math.max(0, tendered - total), digits) : 0;
+
+    // Potong stok (SoT master). Tanpa izin stok negatif: berhenti di 0 dan catat selisih.
+    const finalLines: SaleLine[] = [];
+    for (const { line, item, baseQty } of checked) {
+      const fresh = (await this.db.get(INVENTORY, String(item.id))) ?? item;
+      const current = Number(fresh.quantity ?? 0) || 0;
+      let deducted = baseQty;
+      let nextQty = current - baseQty;
+      if (nextQty < 0 && !settings.allowNegativeStock) {
+        deducted = Math.max(0, current);
+        nextQty = current - deducted;
+        reviewReasons.push(`stok-kurang:${String(item.id)}`);
+        exceptions.push(
+          this.exception(device, "stock-shortage", {
+            saleId: id,
+            productId: item.id,
+            name: item.name ?? null,
+            requestedBaseQty: baseQty,
+            availableBaseQty: Math.max(0, current),
+            shortBy: baseQty - deducted,
+          }),
+        );
+      }
+      if (deducted > 0 || nextQty !== current) {
+        await this.writeStock(fresh, nextQty, device.id);
+      }
+      finalLines.push({ ...line, stockDeducted: deducted });
+    }
+
     const stored: EntityRow = {
-      ...baseFields(typeof sale.originDeviceId === "string" ? sale.originDeviceId : "pos-slave"),
+      ...baseFields(device.id),
       ...sale,
-      ...totals,
-      id: (sale.id as string) || randomUUID(),
+      id,
+      lines: finalLines,
+      subtotal,
+      discount: roundTo(discount, Math.max(digits, 2)),
+      tax: roundTo(tax, Math.max(digits, 2)),
+      total,
+      tendered,
+      change,
+      itemCount,
+      shiftId: shift.id,
+      deviceId: device.id,
+      originDeviceId: device.id,
+      status: "completed",
       serverReceivedAt: new Date().toISOString(),
-      status,
+      reviewRequired: reviewReasons.length > 0,
+      reviewReasons,
     };
     delete (stored as Record<string, unknown>).approvalId;
-    await this.db.put(SALES, stored);
-    // Potong stok hanya untuk penjualan selesai (bukan void di payload awal).
-    if (stored.status === "completed") {
-      await this.adjustInventoryForSale(stored, -1);
-    }
+    await this.save(SALES, stored, "insert", device.id);
+    for (const ex of exceptions) await this.save(EXCEPTIONS, ex, "insert", device.id);
     return stored;
   }
 
+  private async writeStock(item: EntityRow, nextQty: number, deviceId: string): Promise<void> {
+    const updated: EntityRow = {
+      ...item,
+      quantity: nextQty,
+      status:
+        nextQty <= 0
+          ? "out_of_stock"
+          : nextQty <= Number(item.lowStockThreshold ?? 0)
+            ? "low_stock"
+            : "in_stock",
+      version: Number(item.version ?? 1) + 1,
+      updatedAt: new Date().toISOString(),
+    };
+    await this.save(INVENTORY, updated, "update", deviceId);
+  }
+
   async updateSaleStatus(
+    device: AuthedDevice,
     id: string,
     status: string,
     approvalId?: string,
+    refundShiftId?: string,
   ): Promise<EntityRow> {
-    if (!["completed", "refunded", "voided"].includes(status)) {
-      throw new BadRequestException("Status penjualan tidak dikenal");
-    }
-    const sale = await this.db.get(SALES, id);
-    if (!sale) throw new NotFoundException("Penjualan tidak ditemukan di master");
-    const prevStatus = String(sale.status ?? "completed");
-    if (prevStatus === status) return sale;
-    // Slave mengirim approvalId dari /pos/approvals/verify (action refundSale).
-    // Master lokal / offline boleh tanpa approvalId (verifikasi PIN di perangkat).
-    if ((status === "voided" || status === "refunded") && approvalId) {
-      await this.consumeApproval(approvalId, "refundSale", id);
-    }
-    const updated: EntityRow = {
-      ...sale,
-      status,
-      statusUpdatedAt: new Date().toISOString(),
-      version: Number(sale.version ?? 1) + 1,
-      updatedAt: new Date().toISOString(),
-    };
-    await this.db.put(SALES, updated);
-    // Kembalikan stok saat void/refund dari completed; potong lagi bila completed dari void (jarang).
-    if (prevStatus === "completed" && (status === "refunded" || status === "voided")) {
-      await this.adjustInventoryForSale(sale, 1);
-    } else if (
-      (prevStatus === "refunded" || prevStatus === "voided") &&
-      status === "completed"
-    ) {
-      await this.assertOpenShiftForSale(sale);
-      await this.adjustInventoryForSale(sale, -1);
-    }
-    return updated;
+    return this.exclusive(async () => {
+      if (status !== "refunded" && status !== "voided") {
+        throw new BadRequestException("Status hanya bisa diubah menjadi voided atau refunded");
+      }
+      const sale = await this.db.get(SALES, id);
+      if (!sale) throw new NotFoundException("Penjualan tidak ditemukan di master");
+      const prevStatus = String(sale.status ?? "completed");
+      if (prevStatus !== "completed") {
+        if (prevStatus === status) return sale;
+        throw new ConflictException(`Penjualan sudah ${prevStatus} — status final`);
+      }
+      if (approvalId) {
+        await this.consumeApproval(
+          approvalId,
+          ["refundSale", "voidSale"],
+          id,
+          ACTION_APPROVAL_MAX_AGE_MS,
+        );
+      } else if (device.role !== "master") {
+        throw new ForbiddenException(
+          "Void/refund dari perangkat kasir wajib approval supervisor yang diverifikasi master",
+        );
+      }
+      // Refund dari shift lain dicatat ke laci shift aktif (B24).
+      let refundedInShiftId: string | null = null;
+      if (refundShiftId) {
+        const target = await this.db.get(SHIFTS, refundShiftId);
+        if (!target || target.status !== "open") {
+          throw new ConflictException("Shift tujuan refund tidak terbuka");
+        }
+        if (device.role !== "master" && target.deviceId && target.deviceId !== device.id) {
+          throw new ForbiddenException("Shift tujuan refund milik perangkat lain");
+        }
+        refundedInShiftId = refundShiftId;
+      } else if (typeof sale.shiftId === "string") {
+        const own = await this.db.get(SHIFTS, sale.shiftId);
+        if (own?.status === "open") refundedInShiftId = sale.shiftId;
+      }
+      const now = new Date().toISOString();
+      const updated: EntityRow = {
+        ...sale,
+        status,
+        statusUpdatedAt: now,
+        statusUpdatedByDeviceId: device.id,
+        refundedInShiftId,
+        version: Number(sale.version ?? 1) + 1,
+        updatedAt: now,
+      };
+      await this.save(SALES, updated, "update", device.id);
+      // Kembalikan stok sebesar yang benar-benar dipotong.
+      const lines = Array.isArray(sale.lines) ? (sale.lines as SaleLine[]) : [];
+      for (const line of lines) {
+        const back = Number(line.stockDeducted ?? line.baseQuantity ?? 0);
+        if (!(back > 0)) continue;
+        const item = line.inventoryId
+          ? await this.db.get(INVENTORY, String(line.inventoryId))
+          : await this.findInventoryItem(line);
+        if (!item) continue;
+        await this.writeStock(item, (Number(item.quantity ?? 0) || 0) + back, device.id);
+      }
+      return updated;
+    });
   }
 
   async listSales(filter: { registerCode?: string }): Promise<EntityRow[]> {
     const sales = await this.db.all(SALES);
     return sales.filter((s) => !filter.registerCode || s.registerCode === filter.registerCode);
+  }
+
+  async listExceptions(): Promise<EntityRow[]> {
+    return this.db.all(EXCEPTIONS);
+  }
+
+  async updateSettings(
+    device: AuthedDevice,
+    patch: { allowNegativeStock?: boolean; currencyFractionDigits?: number },
+  ): Promise<ServerSettings> {
+    if (device.role !== "master") {
+      throw new ForbiddenException("Pengaturan server POS hanya bisa diubah dari PC master");
+    }
+    const existing = (await this.db.get(SETTINGS, "default")) ?? {
+      ...baseFields(device.id),
+      id: "default",
+    };
+    const next: EntityRow = {
+      ...existing,
+      ...(typeof patch.allowNegativeStock === "boolean"
+        ? { allowNegativeStock: patch.allowNegativeStock }
+        : {}),
+      ...(Number.isFinite(Number(patch.currencyFractionDigits))
+        ? { currencyFractionDigits: Math.max(0, Math.min(4, Number(patch.currencyFractionDigits))) }
+        : {}),
+      version: Number(existing.version ?? 1) + 1,
+      updatedAt: new Date().toISOString(),
+    };
+    await this.save(SETTINGS, next, "update", device.id);
+    return this.settings();
   }
 }
