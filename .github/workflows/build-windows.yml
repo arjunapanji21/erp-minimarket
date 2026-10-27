@@ -11,27 +11,40 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  assert:
+  verify:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
       - name: Go-live assert
         run: node scripts/assert-go-live.mjs
+      - name: Tests (packages, web self-checks, API enforcement)
+        run: pnpm test
+      - name: Lint
+        run: pnpm lint
+      - name: Build web (tsc + vite)
+        run: pnpm build:web
+      - name: Build API
+        run: pnpm --filter @starter/api build
 
   build-windows:
-    needs: assert
+    needs: verify
     runs-on: windows-latest
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
 
+      # Versi pnpm diambil dari field packageManager di package.json.
       - uses: pnpm/action-setup@v4
-        with:
-          version: 11.9.0
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: 24
           cache: pnpm
 
       - name: Install Rust stable

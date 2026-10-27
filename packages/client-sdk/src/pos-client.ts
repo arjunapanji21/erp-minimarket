@@ -32,7 +32,8 @@ export class PosApiClient {
   constructor(options: PosApiOptions) {
     this.baseUrl = options.baseUrl.replace(/\/$/, "")
     this.deviceToken = options.deviceToken
-    this.fetchFn = options.fetchFn ?? fetch
+    // Bind ke globalThis: `fetch` lepas dari Window melempar "Illegal invocation" (N06/B02).
+    this.fetchFn = options.fetchFn ?? globalThis.fetch.bind(globalThis)
   }
 
   private async request<T>(path: string, init?: RequestInit): Promise<T> {
