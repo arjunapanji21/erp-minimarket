@@ -9,6 +9,7 @@ import {
   Put,
   Query,
   Req,
+  Res,
   UseGuards,
 } from "@nestjs/common";
 import {
@@ -47,23 +48,33 @@ export class EntitiesController {
   }
 
   @Get(":name")
-  list(
+  async list(
     @Req() request: AuthedRequest,
+    @Res({ passthrough: true }) response: { setHeader(name: string, value: string): void },
     @Param("name") name: string,
     @Query("search") search?: string,
     @Query("includeDeleted") includeDeleted?: string,
     @Query("limit") limit?: string,
     @Query("offset") offset?: string,
+    @Query("order") order?: string,
     @Query("includeSecrets") includeSecrets?: string,
   ) {
     assertCollectionReadable(name);
-    return this.entities.list(name, {
+    const paged = Boolean(limit);
+    const rows = await this.entities.list(name, {
       search,
       includeDeleted: includeDeleted === "true",
       limit: limit ? Number(limit) : undefined,
       offset: offset ? Number(offset) : undefined,
+      order: order === "desc" ? "desc" : "asc",
       includeSecrets: mayReadSecrets(requestDevice(request), includeSecrets === "true"),
     });
+    // Total untuk paging UI (B31) — hanya dihitung bila diminta berhalaman.
+    if (paged) {
+      const total = await this.entities.count(name, { search, includeDeleted: includeDeleted === "true" });
+      response.setHeader("X-Total-Count", String(total));
+    }
+    return rows;
   }
 
   @Get(":name/:id")

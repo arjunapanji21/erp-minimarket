@@ -16,7 +16,11 @@ export class SyncController {
   }
 
   @Get("pull")
-  pull(@Req() request: AuthedRequest, @Query("sinceCursor") sinceCursor?: string) {
-    return this.sync.pull(request.device?.id ?? "anonymous", sinceCursor);
+  pull(
+    @Req() request: AuthedRequest,
+    @Query("sinceCursor") sinceCursor?: string,
+    @Query("limit") limit?: string,
+  ) {
+    return this.sync.pull(request.device?.id ?? "anonymous", sinceCursor, limit);
   }
 }

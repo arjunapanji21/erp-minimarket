@@ -87,13 +87,13 @@ export class SyncService {
       accepted.push(change.changeId);
     }
 
-    const { nextCursor } = await this.db.changesSince(0);
+    const nextCursor = await this.db.latestCursor();
     return { acceptedChangeIds: accepted, rejected, cursor: String(nextCursor) };
   }
 
-  async pull(deviceId: string, sinceCursor?: string) {
+  async pull(deviceId: string, sinceCursor?: string, limit?: string) {
     const cursor = Number(sinceCursor ?? 0) || 0;
-    const { rows, nextCursor } = await this.db.changesSince(cursor, deviceId);
+    const { rows, nextCursor, hasMore } = await this.db.changesSince(cursor, deviceId, Number(limit) || 1000);
     return {
       changes: rows
         .filter((row) => !isReservedCollection(row.collection))
@@ -110,7 +110,7 @@ export class SyncService {
         changedAt: row.changed_at,
       })),
       nextCursor: String(nextCursor),
-      hasMore: false,
+      hasMore,
     };
   }
 }

@@ -50,6 +50,7 @@ async function bootstrap() {
       "x-device-token",
       "x-publish-secret",
     ],
+    exposedHeaders: ["X-Total-Count"],
   });
   const port = Number(process.env.PORT ?? 8787);
   await app.listen(port);

@@ -78,6 +78,10 @@ export class EntitiesService {
     return entity;
   }
 
+  /**
+   * Daftar berhalaman + filter di SQL (B31). Tanpa `limit` tetap mengembalikan
+   * semua baris (kompatibel dengan hydrate katalog), tetapi tanpa scan JS.
+   */
   async list(
     collection: string,
     query: {
@@ -85,25 +89,28 @@ export class EntitiesService {
       includeDeleted?: boolean;
       limit?: number;
       offset?: number;
+      order?: "asc" | "desc";
       includeSecrets?: boolean;
     },
   ): Promise<Entity[]> {
-    let rows = (await this.db.all(collection)) as Entity[];
-    if (!query.includeDeleted) rows = rows.filter((row) => row.deletedAt === null);
-    if (query.search) {
-      const q = query.search.toLowerCase();
-      rows = rows.filter((row) =>
-        Object.values(row).some(
-          (value) => typeof value === "string" && value.toLowerCase().includes(q),
-        ),
-      );
-    }
-    if (query.offset) rows = rows.slice(query.offset);
-    if (typeof query.limit === "number") rows = rows.slice(0, query.limit);
+    let rows = (await this.db.find(collection, {}, {
+      includeDeleted: query.includeDeleted,
+      search: query.search?.trim() || undefined,
+      limit: typeof query.limit === "number" && Number.isFinite(query.limit) ? Math.min(query.limit, 5000) : undefined,
+      offset: query.offset,
+      order: query.order,
+    })) as Entity[];
     if (collectionHasSecrets(collection) && !query.includeSecrets) {
       rows = rows.map((row) => stripSecretFields(row));
     }
     return rows;
+  }
+
+  async count(collection: string, query: { search?: string; includeDeleted?: boolean }): Promise<number> {
+    return this.db.count(collection, {}, {
+      includeDeleted: query.includeDeleted,
+      search: query.search?.trim() || undefined,
+    });
   }
 
   async getById(

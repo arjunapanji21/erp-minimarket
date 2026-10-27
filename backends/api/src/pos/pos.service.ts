@@ -9,7 +9,7 @@ import {
   UnprocessableEntityException,
 } from "@nestjs/common";
 import { randomBytes, randomUUID, scryptSync, timingSafeEqual } from "node:crypto";
-import { DATA_STORE, type DataStore, type EntityRow } from "../database";
+import { DATA_STORE, type DataStore, type EntityRow, type WhereClause } from "../database";
 import type { AuthedDevice } from "../devices/device-auth.guard";
 import { DEVICE_META, DevicesService } from "../devices/devices.service";
 import {
@@ -59,6 +59,13 @@ type ServerSettings = { allowNegativeStock: boolean; currencyFractionDigits: num
 
 function hashPin(pin: string, salt: string): string {
   return scryptSync(pin, salt, 32).toString("hex");
+}
+
+/** Batas halaman API (B31): default per endpoint, maksimum 5000. */
+export function pageLimit(raw: unknown, fallback: number): number {
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n <= 0) return fallback;
+  return Math.min(5000, Math.floor(n));
 }
 
 function norm(value: unknown): string {
@@ -340,10 +347,7 @@ export class PosService {
         if (same) throw new ConflictException(`Shift ${input.id} sudah ada di master`);
       }
       await this.assertRegisterForDevice(device, registerCode);
-      const shifts = await this.db.all(SHIFTS);
-      const active = shifts.find(
-        (s) => s.registerCode === registerCode && s.status === "open" && !s.deletedAt,
-      );
+      const [active] = await this.db.find(SHIFTS, { registerCode, status: "open" }, { limit: 1 });
       if (active) {
         throw new ConflictException(
           `Register ${registerCode} masih mempunyai shift terbuka (${String(active.id)})`,
@@ -374,7 +378,16 @@ export class PosService {
     cashOut: number;
   }> {
     const id = String(shift.id);
-    const sales = await this.db.all(SALES);
+    // Hanya penjualan shift ini + refund yang dibayar dari laci ini (terindeks, B31).
+    const own = await this.db.find(SALES, { shiftId: id }, { includeDeleted: false });
+    const refundedHere = await this.db.find(SALES, { refundedInShiftId: id }, { includeDeleted: false });
+    const seen = new Set<string>();
+    const sales = [...own, ...refundedHere].filter((row) => {
+      const key = String(row.id);
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
     let cashSales = 0;
     let cashRefunds = 0;
     for (const sale of sales) {
@@ -392,8 +405,7 @@ export class PosService {
     }
     let cashIn = 0;
     let cashOut = 0;
-    for (const m of await this.db.all(CASH_MOVEMENTS)) {
-      if (m.deletedAt || m.shiftId !== id) continue;
+    for (const m of await this.db.find(CASH_MOVEMENTS, { shiftId: id })) {
       const amount = Number(m.amount ?? 0) || 0;
       if (m.kind === "cash-in") cashIn += amount;
       else if (m.kind === "cash-out") cashOut += amount;
@@ -558,13 +570,21 @@ export class PosService {
     });
   }
 
-  async listShifts(filter: { status?: string; registerCode?: string }): Promise<EntityRow[]> {
-    const shifts = await this.db.all(SHIFTS);
-    return shifts.filter(
-      (s) =>
-        (!filter.status || s.status === filter.status) &&
-        (!filter.registerCode || s.registerCode === filter.registerCode),
-    );
+  async listShifts(filter: {
+    status?: string;
+    registerCode?: string;
+    limit?: number;
+    offset?: number;
+  }): Promise<EntityRow[]> {
+    const where: WhereClause = {};
+    if (filter.status) where.status = filter.status;
+    if (filter.registerCode) where.registerCode = filter.registerCode;
+    return this.db.find(SHIFTS, where, {
+      includeDeleted: true,
+      order: "desc",
+      limit: pageLimit(filter.limit, 200),
+      offset: filter.offset,
+    });
   }
 
   /* ── Sales ──────────────────────────────────────────────────────── */
@@ -575,11 +595,20 @@ export class PosService {
       const byId = await this.db.get(INVENTORY, productId);
       if (byId && !byId.deletedAt) return byId;
     }
+    // Jalur cepat terindeks (B31): sku / barcode persis. Item lama dengan sku
+    // berbeda kapitalisasi jatuh ke pemindaian penuh (jarang).
+    const sku = typeof line.sku === "string" ? line.sku.trim() : "";
+    for (const candidate of [sku, productId].filter(Boolean)) {
+      const [bySku] = await this.db.find(INVENTORY, { sku: candidate }, { limit: 1 });
+      if (bySku) return bySku;
+      const [byBarcode] = await this.db.find(INVENTORY, { barcode: candidate }, { limit: 1 });
+      if (byBarcode) return byBarcode;
+    }
     const items = await this.db.all(INVENTORY);
     const live = items.filter((row) => !row.deletedAt);
-    const sku = typeof line.sku === "string" ? line.sku.trim().toUpperCase() : "";
     if (sku) {
-      const bySku = live.find((row) => String(row.sku ?? "").trim().toUpperCase() === sku);
+      const upper = sku.toUpperCase();
+      const bySku = live.find((row) => String(row.sku ?? "").trim().toUpperCase() === upper);
       if (bySku) return bySku;
       if (productId) {
         const byIdAsSku = live.find((row) => String(row.sku ?? "").trim().toUpperCase() === productId.toUpperCase());
@@ -656,16 +685,15 @@ export class PosService {
     // Nomor struk ganda (mis. urutan lokal ter-reset setelah reinstall) TIDAK boleh
     // membuat transaksi yang sudah dibayar hilang ke dead-letter (B18): terima dengan
     // nomor bersufiks, simpan nomor asli, dan tandai untuk ditinjau.
-    const all = await this.db.all(SALES);
-    const taken = new Set(
-      all.filter((s) => s.registerCode === sale.registerCode).map((s) => String(s.saleNo)),
-    );
+    const registerOf = String(sale.registerCode);
+    const isTaken = async (saleNo: string) =>
+      (await this.db.count(SALES, { registerCode: registerOf, saleNo }, { includeDeleted: true })) > 0;
     let duplicateOf: string | null = null;
-    if (taken.has(String(sale.saleNo))) {
+    if (await isTaken(String(sale.saleNo))) {
       duplicateOf = String(sale.saleNo);
       const tag = id.replace(/[^A-Za-z0-9]/g, "").slice(-4).toUpperCase() || "X";
       let candidate = `${duplicateOf}-D${tag}`;
-      for (let n = 2; taken.has(candidate); n += 1) candidate = `${duplicateOf}-D${tag}${n}`;
+      for (let n = 2; await isTaken(candidate); n += 1) candidate = `${duplicateOf}-D${tag}${n}`;
       sale = { ...sale, saleNo: candidate, originalSaleNo: duplicateOf };
     }
     const shift = await this.assertOpenShiftForSale(device, sale);
@@ -994,13 +1022,30 @@ export class PosService {
     });
   }
 
-  async listSales(filter: { registerCode?: string }): Promise<EntityRow[]> {
-    const sales = await this.db.all(SALES);
-    return sales.filter((s) => !filter.registerCode || s.registerCode === filter.registerCode);
+  /** Terbaru dulu, berhalaman (B31). Default 500 = batas cache lokal kasir. */
+  async listSales(filter: {
+    registerCode?: string;
+    shiftId?: string;
+    limit?: number;
+    offset?: number;
+  }): Promise<{ rows: EntityRow[]; total: number }> {
+    const where: WhereClause = {};
+    if (filter.registerCode) where.registerCode = filter.registerCode;
+    if (filter.shiftId) where.shiftId = filter.shiftId;
+    const [rows, total] = await Promise.all([
+      this.db.find(SALES, where, {
+        includeDeleted: true,
+        order: "desc",
+        limit: pageLimit(filter.limit, 500),
+        offset: filter.offset,
+      }),
+      this.db.count(SALES, where, { includeDeleted: true }),
+    ]);
+    return { rows, total };
   }
 
-  async listExceptions(): Promise<EntityRow[]> {
-    return this.db.all(EXCEPTIONS);
+  async listExceptions(filter: { limit?: number; offset?: number } = {}): Promise<EntityRow[]> {
+    return this.db.find(EXCEPTIONS, {}, { order: "desc", limit: pageLimit(filter.limit, 500), offset: filter.offset });
   }
 
   async updateSettings(

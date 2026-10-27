@@ -471,6 +471,32 @@ async function main() {
     check("pull slave tidak memuat pinHash/hash", pull.status === 200 && leaks.length === 0, leaks.slice(0, 2));
     check("perubahan pos_* tercatat di sync_log", (pull.body?.changes ?? []).some((c: any) => c.entity === "pos_sales"));
 
+    console.log("Paginasi API (B31)");
+    const page1 = await fetch(`${BASE}/pos/sales?limit=2&offset=0`, { headers: { "x-device-token": master } });
+    const page1Rows = (await page1.json()) as any[];
+    const totalSales = Number(page1.headers.get("x-total-count"));
+    const page2 = (await call("GET", "/pos/sales?limit=2&offset=2", master)).body as any[];
+    check(
+      "GET /pos/sales berhalaman, terbaru dulu, X-Total-Count",
+      page1.status === 200 && page1Rows.length === 2 && totalSales > 4 && page2.length === 2 && page1Rows[0].id !== page2[0].id &&
+        String(page1Rows[0].updatedAt) >= String(page1Rows[1].updatedAt),
+      { total: totalSales, p1: page1Rows.map((r) => r.id), p2: page2.map((r: any) => r.id) },
+    );
+    const invPage = await fetch(`${BASE}/collections/inventory?search=TEH&limit=1`, { headers: { "x-device-token": master } });
+    const invRows = (await invPage.json()) as any[];
+    check(
+      "GET /collections berhalaman + search di SQL + X-Total-Count",
+      invPage.status === 200 && invRows.length === 1 && invRows[0].id === "teh" && invPage.headers.get("x-total-count") === "1",
+      { n: invRows.length, total: invPage.headers.get("x-total-count") },
+    );
+    const pull1 = await call("GET", "/sync/pull?sinceCursor=0&limit=1", slave1);
+    const pull2 = await call("GET", `/sync/pull?sinceCursor=${pull1.body?.nextCursor}&limit=1`, slave1);
+    check(
+      "sync/pull berhalaman (limit + hasMore + cursor maju)",
+      pull1.body?.changes?.length === 1 && pull1.body?.hasMore === true && Number(pull2.body?.nextCursor) > Number(pull1.body?.nextCursor),
+      { a: pull1.body?.nextCursor, b: pull2.body?.nextCursor, more: pull1.body?.hasMore },
+    );
+
     console.log("Pencabutan perangkat oleh master");
     const rev = await call("DELETE", `/devices/${s2.body.deviceId}`, master);
     const s2After = await call("GET", "/devices/me", slave2);

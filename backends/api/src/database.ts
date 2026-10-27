@@ -36,9 +36,25 @@ export interface ChangeRow {
   changed_at: string;
 }
 
+/** Filter kesetaraan pada field JSON tingkat atas (nama field divalidasi). */
+export type WhereClause = Record<string, string | number | boolean | null>;
+
+export interface FindOptions {
+  limit?: number;
+  offset?: number;
+  includeDeleted?: boolean;
+  /** Urutan updated_at (default asc, sama dengan `all`). */
+  order?: "asc" | "desc";
+  /** Substring (case-insensitive) pada nilai string tingkat atas. */
+  search?: string;
+}
+
 export interface DataStore {
   init(): Promise<void>;
   all(collection: string): Promise<EntityRow[]>;
+  /** Query terindeks (B31): hindari `all()` + filter JS pada koleksi besar. */
+  find(collection: string, where?: WhereClause, opts?: FindOptions): Promise<EntityRow[]>;
+  count(collection: string, where?: WhereClause, opts?: Pick<FindOptions, "includeDeleted" | "search">): Promise<number>;
   get(collection: string, id: string): Promise<EntityRow | null>;
   put(collection: string, entity: EntityRow): Promise<void>;
   addDevice(id: string, name: string, tokenHash: string): Promise<void>;
@@ -47,7 +63,13 @@ export interface DataStore {
   revokeDevice(id: string): Promise<boolean>;
   appendChange(change: ChangeInput): Promise<boolean>;
   changeExists(changeId: string): Promise<boolean>;
-  changesSince(cursor: number, excludeDeviceId?: string): Promise<{ rows: ChangeRow[]; nextCursor: number }>;
+  changesSince(
+    cursor: number,
+    excludeDeviceId?: string,
+    limit?: number,
+  ): Promise<{ rows: ChangeRow[]; nextCursor: number; hasMore: boolean }>;
+  /** seq terakhir sync_log (tanpa memuat seluruh log). */
+  latestCursor(): Promise<number>;
   /** Snapshot konsisten (SQLite `VACUUM INTO`) — aman saat server berjalan (B32). */
   snapshotTo?(file: string): Promise<void>;
 }
@@ -63,6 +85,7 @@ const SQL_CREATE = `
     PRIMARY KEY (collection, id)
   );
   CREATE INDEX IF NOT EXISTS idx_entities_collection ON entities(collection);
+  CREATE INDEX IF NOT EXISTS idx_entities_updated ON entities(collection, updated_at);
   CREATE TABLE IF NOT EXISTS devices (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
@@ -82,6 +105,48 @@ const SQL_CREATE = `
   );
 `;
 
+
+const FIELD_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+function assertField(field: string): string {
+  if (!FIELD_RE.test(field)) throw new Error(`Nama field tidak valid: ${field}`);
+  return field;
+}
+
+/** Indeks ekspresi untuk query POS/laporan yang sering (B31). Hanya SQLite. */
+const SQLITE_JSON_INDEXES: Array<[string, string[]]> = [
+  ["idx_e_sale_no", ["registerCode", "saleNo"]],
+  ["idx_e_shift", ["shiftId"]],
+  ["idx_e_refund_shift", ["refundedInShiftId"]],
+  ["idx_e_status", ["status"]],
+  ["idx_e_sku", ["sku"]],
+  ["idx_e_barcode", ["barcode"]],
+  ["idx_e_register", ["registerCode"]],
+];
+
+function clampLimit(limit: number | undefined): number | undefined {
+  if (limit === undefined || limit === null || !Number.isFinite(Number(limit))) return undefined;
+  return Math.max(0, Math.floor(Number(limit)));
+}
+
+/** Filter generik (dipakai Postgres / fallback) — semantik sama dengan SQL SQLite. */
+export function filterRowsInMemory(rows: EntityRow[], where: WhereClause = {}, opts: FindOptions = {}): EntityRow[] {
+  let out = rows;
+  if (!opts.includeDeleted) out = out.filter((r) => !r.deletedAt);
+  for (const [field, value] of Object.entries(where)) {
+    assertField(field);
+    out = out.filter((r) => (value === null ? r[field] === null || r[field] === undefined : r[field] === value));
+  }
+  if (opts.search) {
+    const q = opts.search.toLowerCase();
+    out = out.filter((r) => Object.values(r).some((v) => typeof v === "string" && v.toLowerCase().includes(q)));
+  }
+  if (opts.order === "desc") out = [...out].reverse();
+  const offset = clampLimit(opts.offset) ?? 0;
+  const limit = clampLimit(opts.limit);
+  return out.slice(offset, limit === undefined ? undefined : offset + limit);
+}
+
 // ---------------------------------------------------------------- SQLite
 
 class SqliteStore implements DataStore {
@@ -98,8 +163,70 @@ class SqliteStore implements DataStore {
   }
 
   async init(): Promise<void> {
+    // WAL: pembaca tidak memblok penulis (2+ kasir bersamaan); FULL = tahan mati listrik.
+    this.db.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA busy_timeout = 5000;");
     // sync_log SQLite memakai seq AUTOINCREMENT lokal.
     this.db.exec(SQL_CREATE.replace("CREATE TABLE IF NOT EXISTS sync_log (", "CREATE TABLE IF NOT EXISTS sync_log (\n    seq INTEGER PRIMARY KEY AUTOINCREMENT,"));
+    for (const [name, fields] of SQLITE_JSON_INDEXES) {
+      const cols = fields.map((f) => `json_extract(data, '$.${assertField(f)}')`).join(", ");
+      this.db.exec(`CREATE INDEX IF NOT EXISTS ${name} ON entities(collection, ${cols})`);
+    }
+    this.db.exec("CREATE INDEX IF NOT EXISTS idx_sync_origin ON sync_log(origin_device_id, seq)");
+  }
+
+  private whereSql(
+    collection: string,
+    where: WhereClause = {},
+    opts: Pick<FindOptions, "includeDeleted" | "search"> = {},
+  ): { sql: string; params: Array<string | number | null> } {
+    const parts = ["collection = ?"];
+    const params: Array<string | number | null> = [collection];
+    if (!opts.includeDeleted) parts.push("deleted_at IS NULL");
+    for (const [field, value] of Object.entries(where)) {
+      const expr = `json_extract(data, '$.${assertField(field)}')`;
+      if (value === null) {
+        parts.push(`${expr} IS NULL`);
+      } else {
+        parts.push(`${expr} = ?`);
+        params.push(typeof value === "boolean" ? (value ? 1 : 0) : value);
+      }
+    }
+    if (opts.search) {
+      const term = opts.search.toLowerCase();
+      // Prafilter cepat di teks JSON mentah (LIKE ASCII case-insensitive), lalu cek
+      // tepat per nilai string. Lewati prafilter bila term berisi karakter yang di-escape JSON.
+      if (!/["\\\u0000-\u001f]/.test(term)) {
+        parts.push("data LIKE ? ESCAPE '\\'");
+        params.push(`%${term.replace(/[\\%_]/g, (c) => `\\${c}`)}%`);
+      }
+      parts.push(
+        "EXISTS (SELECT 1 FROM json_each(entities.data) je WHERE je.type = 'text' AND lower(je.value) LIKE ? ESCAPE '\\')",
+      );
+      params.push(`%${opts.search.toLowerCase().replace(/[\\%_]/g, (c) => `\\${c}`)}%`);
+    }
+    return { sql: parts.join(" AND "), params };
+  }
+
+  async find(collection: string, where: WhereClause = {}, opts: FindOptions = {}): Promise<EntityRow[]> {
+    const { sql, params } = this.whereSql(collection, where, opts);
+    const dir = opts.order === "desc" ? "DESC" : "ASC";
+    const limit = clampLimit(opts.limit);
+    const offset = clampLimit(opts.offset) ?? 0;
+    const paging = limit !== undefined ? ` LIMIT ${limit} OFFSET ${offset}` : offset ? ` LIMIT -1 OFFSET ${offset}` : "";
+    const rows = this.db
+      // `+updated_at` bila ada filter field: paksa planner memakai indeks filter (B31),
+      // bukan indeks urutan (yang memindai seluruh koleksi).
+      .prepare(
+        `SELECT data FROM entities WHERE ${sql} ORDER BY ${Object.keys(where).length ? "+" : ""}updated_at ${dir}, id ${dir}${paging}`,
+      )
+      .all(...params) as { data: string }[];
+    return rows.map((row) => JSON.parse(row.data) as EntityRow);
+  }
+
+  async count(collection: string, where: WhereClause = {}, opts: Pick<FindOptions, "includeDeleted" | "search"> = {}): Promise<number> {
+    const { sql, params } = this.whereSql(collection, where, opts);
+    const row = this.db.prepare(`SELECT COUNT(*) AS n FROM entities WHERE ${sql}`).get(...params) as { n: number };
+    return Number(row.n);
   }
 
   async all(collection: string): Promise<EntityRow[]> {
@@ -185,16 +312,28 @@ class SqliteStore implements DataStore {
     return Boolean(this.db.prepare("SELECT change_id FROM sync_log WHERE change_id = ?").get(changeId));
   }
 
-  async changesSince(cursor: number, excludeDeviceId?: string) {
+  async changesSince(cursor: number, excludeDeviceId?: string, limit = 1000) {
+    // Halaman terbatas (B31): limit+1 untuk mendeteksi hasMore. Tanpa origin
+    // filter, perangkat sendiri juga menerima (dipakai master).
+    const take = Math.max(1, Math.min(5000, Math.floor(limit))) + 1;
     const rows = (
       excludeDeviceId
         ? this.db
-            .prepare("SELECT * FROM sync_log WHERE seq > ? AND origin_device_id != ? ORDER BY seq ASC")
-            .all(cursor, excludeDeviceId)
-        : this.db.prepare("SELECT * FROM sync_log WHERE seq > ? ORDER BY seq ASC").all(cursor)
+            .prepare("SELECT * FROM sync_log WHERE seq > ? AND origin_device_id != ? ORDER BY seq ASC LIMIT ?")
+            .all(cursor, excludeDeviceId, take)
+        : this.db.prepare("SELECT * FROM sync_log WHERE seq > ? ORDER BY seq ASC LIMIT ?").all(cursor, take)
     ) as unknown as ChangeRow[];
-    return { rows, nextCursor: rows.length ? rows[rows.length - 1].seq : cursor };
+    const hasMore = rows.length === take;
+    const page = hasMore ? rows.slice(0, take - 1) : rows;
+    // Lewati baris milik perangkat sendiri di antara halaman: cursor = seq terakhir yang dipindai.
+    return { rows: page, nextCursor: page.length ? page[page.length - 1].seq : cursor, hasMore };
   }
+
+  async latestCursor(): Promise<number> {
+    const row = this.db.prepare("SELECT COALESCE(MAX(seq), 0) AS seq FROM sync_log").get() as { seq: number };
+    return Number(row.seq);
+  }
+
 }
 
 // ---------------------------------------------------------------- Postgres
@@ -218,6 +357,14 @@ class PostgresStore implements DataStore {
   async all(collection: string): Promise<EntityRow[]> {
     const { rows } = await this.pool.query("SELECT data FROM entities WHERE collection = $1 ORDER BY updated_at ASC", [collection]);
     return rows.map((row) => JSON.parse(row.data as string) as EntityRow);
+  }
+
+  async find(collection: string, where: WhereClause = {}, opts: FindOptions = {}): Promise<EntityRow[]> {
+    return filterRowsInMemory(await this.all(collection), where, opts);
+  }
+
+  async count(collection: string, where: WhereClause = {}, opts: Pick<FindOptions, "includeDeleted" | "search"> = {}): Promise<number> {
+    return filterRowsInMemory(await this.all(collection), where, opts).length;
   }
 
   async get(collection: string, id: string): Promise<EntityRow | null> {
@@ -299,16 +446,25 @@ class PostgresStore implements DataStore {
     return rows.length > 0;
   }
 
-  async changesSince(cursor: number, excludeDeviceId?: string) {
+  async changesSince(cursor: number, excludeDeviceId?: string, limit = 1000) {
+    const take = Math.max(1, Math.min(5000, Math.floor(limit))) + 1;
     const { rows } = excludeDeviceId
       ? await this.pool.query(
-          "SELECT * FROM sync_log WHERE seq > $1 AND origin_device_id != $2 ORDER BY seq ASC",
-          [cursor, excludeDeviceId],
+          "SELECT * FROM sync_log WHERE seq > $1 AND origin_device_id != $2 ORDER BY seq ASC LIMIT $3",
+          [cursor, excludeDeviceId, take],
         )
-      : await this.pool.query("SELECT * FROM sync_log WHERE seq > $1 ORDER BY seq ASC", [cursor]);
+      : await this.pool.query("SELECT * FROM sync_log WHERE seq > $1 ORDER BY seq ASC LIMIT $2", [cursor, take]);
     const mapped = (rows as ChangeRow[]).map((row) => ({ ...row, seq: Number(row.seq) }));
-    return { rows: mapped, nextCursor: mapped.length ? mapped[mapped.length - 1].seq : cursor };
+    const hasMore = mapped.length === take;
+    const page = hasMore ? mapped.slice(0, take - 1) : mapped;
+    return { rows: page, nextCursor: page.length ? page[page.length - 1].seq : cursor, hasMore };
   }
+
+  async latestCursor(): Promise<number> {
+    const { rows } = await this.pool.query("SELECT COALESCE(MAX(seq), 0) AS seq FROM sync_log");
+    return Number(rows[0]?.seq ?? 0);
+  }
+
 }
 
 // ---------------------------------------------------------------- Factory

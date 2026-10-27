@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Param, Post, Put, Query, Req, UseGuards } from "@nestjs/common";
+import { Body, Controller, Get, Param, Post, Put, Query, Req, Res, UseGuards } from "@nestjs/common";
 import { DeviceAuthGuard, requestDevice, type AuthedRequest } from "../devices/device-auth.guard";
 import type { EntityRow } from "../database";
 import { PosService } from "./pos.service";
@@ -74,8 +74,18 @@ export class PosController {
   }
 
   @Get("shifts")
-  listShifts(@Query("status") status?: string, @Query("registerCode") registerCode?: string) {
-    return this.pos.listShifts({ status, registerCode });
+  listShifts(
+    @Query("status") status?: string,
+    @Query("registerCode") registerCode?: string,
+    @Query("limit") limit?: string,
+    @Query("offset") offset?: string,
+  ) {
+    return this.pos.listShifts({
+      status,
+      registerCode,
+      limit: limit ? Number(limit) : undefined,
+      offset: offset ? Number(offset) : undefined,
+    });
   }
 
   @Post("sales")
@@ -98,14 +108,31 @@ export class PosController {
     );
   }
 
+  /** Terbaru dulu, berhalaman (`limit` default 500, `offset`), total di `X-Total-Count`. */
   @Get("sales")
-  listSales(@Query("registerCode") registerCode?: string) {
-    return this.pos.listSales({ registerCode });
+  async listSales(
+    @Res({ passthrough: true }) response: { setHeader(name: string, value: string): void },
+    @Query("registerCode") registerCode?: string,
+    @Query("shiftId") shiftId?: string,
+    @Query("limit") limit?: string,
+    @Query("offset") offset?: string,
+  ) {
+    const { rows, total } = await this.pos.listSales({
+      registerCode,
+      shiftId,
+      limit: limit ? Number(limit) : undefined,
+      offset: offset ? Number(offset) : undefined,
+    });
+    response.setHeader("X-Total-Count", String(total));
+    return rows;
   }
 
   @Get("exceptions")
-  listExceptions() {
-    return this.pos.listExceptions();
+  listExceptions(@Query("limit") limit?: string, @Query("offset") offset?: string) {
+    return this.pos.listExceptions({
+      limit: limit ? Number(limit) : undefined,
+      offset: offset ? Number(offset) : undefined,
+    });
   }
 
   @Get("settings")
