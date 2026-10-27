@@ -81,6 +81,29 @@ export async function activateMasterRole(timeoutMs = 15_000): Promise<boolean> {
   return false
 }
 
+/**
+ * B09 (upgrade): versi lama menjalankan sidecar di SEMUA PC sehingga slave lama
+ * punya `kit-master.db` dan tanpa file peran Rust menganggapnya master. Saat boot,
+ * samakan peran di disk dengan peran yang diketahui UI: slave (IP master terisi)
+ * → tulis "slave" (Rust menghentikan sidecar); master yang setup-nya selesai →
+ * tulis "master". Belum setup → biarkan (wizard yang memilih).
+ */
+export async function reconcileLanRoleOnBoot(setupCompleted: boolean): Promise<string | null> {
+  if (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window)) return null
+  try {
+    const { invoke } = await import("@tauri-apps/api/core")
+    const disk = String(await invoke<string>("get_lan_device_role")).trim()
+    const ui: LanDeviceRole | null = loadLanMasterHost() ? "slave" : setupCompleted ? "master" : null
+    if (ui && disk !== ui) {
+      await invoke("set_lan_device_role", { role: ui })
+      return ui
+    }
+    return disk
+  } catch {
+    return null
+  }
+}
+
 export function persistLanMasterHost(host: string): boolean {
   const next = trimHost(host)
   try {

@@ -6,11 +6,13 @@ import { purgeDemoStorageIfNeeded } from '@/lib/purge-demo-storage'
 import { CORE_MODULE, hydrateModules, setBusinessHydrationEnabled } from '@/lib/business-collections'
 import { ERP_MODULES_CHANGED_EVENT, loadEnabledModules } from '@/lib/erp-modules'
 import { ensureTrialStarted } from '@/lib/licensing/entitlements'
-import { isLanSlaveDevice, loadLanDeviceToken } from '@/lib/lan-role-store'
+import { isLanSlaveDevice, loadLanDeviceToken, reconcileLanRoleOnBoot } from '@/lib/lan-role-store'
+import { isSetupCompleted } from '@/lib/setup-store'
 import { probeMaster, setLanStatus } from '@/lib/lan-status'
 
 purgeDemoStorageIfNeeded()
 ensureTrialStarted()
+void reconcileLanRoleOnBoot(isSetupCompleted())
 
 function sleep(ms: number) {
   return new Promise<void>((resolve) => setTimeout(resolve, ms))

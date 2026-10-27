@@ -48,9 +48,10 @@ fn sidecar_log_stdio() -> (Stdio, Stdio) {
 
 /// Mode LAN (Fase D): jalankan backend kanonis (@starter/api) sebagai
 /// sidecar Node bila perangkat ini master.
-/// Satu build master+slave — peran di UI: IP master kosong = master.
-/// Override eksplisit: KIT_MODE=slave menonaktifkan sidecar; KIT_MODE=master
-/// memaksa sidecar. Default (KIT_MODE kosong) = master (sidecar aktif).
+/// Satu build master+slave. Peran dari file `lan-role.txt` (ditulis wizard / saat
+/// boot oleh UI): master → sidecar jalan; slave → tidak; belum dipilih → TIDAK
+/// jalan (kecuali instalasi lama yang sudah punya DB master; UI lalu menyamakan
+/// perannya saat boot, slave lama otomatis berhenti). Override: KIT_MODE=master|slave.
 ///
 /// Produksi: set `KIT_API_ENTRY` ke `backends/api/dist/main.js`, atau bundel
 /// file itu ke resource Tauri sebagai `api/main.js` (lihat DEPLOYMENT.md).
