@@ -60,22 +60,8 @@ export const ACTIVE_COLLECTION_BINDINGS: CollectionBinding[] = [
     },
   },
   arrayBinding("roles", "starter.roles"),
-  {
-    collection: "print_settings",
-    storageKey: "starter.print.settings",
-    shape: "raw",
-    toRows: (c) => {
-      const row = (c && typeof c === "object" ? c : {}) as Record<string, unknown>
-      return [{ id: "print", ...row }]
-    },
-    fromRows: (rows) => {
-      const row = rows[0]
-      if (!row) return null
-      const rest = stripBase(row)
-      delete rest.id
-      return rest
-    },
-  },
+  // print_settings sengaja TIDAK disinkronkan: printer, mode cetak & lebar kertas
+  // berbeda per PC kasir (B29) — disimpan lokal di perangkat masing-masing.
   /** Status lisensi master (kunci + HWID master) — slave mengikuti (ADR-008, B08). */
   {
     collection: "license_status",
