@@ -1,5 +1,5 @@
 /**
- * Penyimpanan data besar di IndexedDB (B31 — kuota localStorage WebView2 ±5 jt karakter).
+ * Penyimpanan data besar di IndexedDB via antarmuka PersistentKvBackend (B31 — kuota localStorage WebView2 ±5 jt karakter).
  *
  * Katalog 20k item (±8,6 MB) + basis sync + riwayat tidak muat di localStorage;
  * dulu `setItem` gagal diam-diam sehingga perubahan hilang saat restart.
@@ -44,9 +44,22 @@ const NEVER_MOVE = new Set([
   "starter.auth.session",
 ])
 
+/**
+ * Backend penyimpanan persisten untuk kunci besar. Sekarang IndexedDB; rencana
+ * berikutnya: SQLite lokal via perintah Tauri (desktop) / expo-sqlite (mobile).
+ * Cukup implementasikan antarmuka ini lalu oper ke `initBigStorage(backend)`.
+ */
+export interface PersistentKvBackend {
+  readonly name: string
+  /** Buka + baca semua pasangan kunci→nilai. */
+  loadAll(): Promise<Map<string, string>>
+  /** Tulis atomik (satu transaksi); `null` = hapus. */
+  writeBatch(entries: Array<[string, string | null]>): Promise<void>
+}
+
 const mem = new Map<string, string>()
 const dirty = new Map<string, string | null>()
-let db: IDBDatabase | null = null
+let backend: PersistentKvBackend | null = null
 let active = false
 let flushTimer: ReturnType<typeof setTimeout> | null = null
 let flushing: Promise<void> | null = null
@@ -101,15 +114,29 @@ function readAll(database: IDBDatabase): Promise<Map<string, string>> {
   })
 }
 
-async function writeEntries(entries: Array<[string, string | null]>): Promise<void> {
-  if (!db || entries.length === 0) return
-  const tx = db.transaction(STORE, "readwrite")
-  const store = tx.objectStore(STORE)
-  for (const [key, value] of entries) {
-    if (value === null) store.delete(key)
-    else store.put(value, key)
+/** Implementasi IndexedDB (default). */
+export class IndexedDbKvBackend implements PersistentKvBackend {
+  readonly name = "indexeddb"
+  private db: IDBDatabase | null = null
+  async loadAll(): Promise<Map<string, string>> {
+    this.db = await openDb()
+    return readAll(this.db)
   }
-  await txDone(tx)
+  async writeBatch(entries: Array<[string, string | null]>): Promise<void> {
+    if (!this.db || entries.length === 0) return
+    const tx = this.db.transaction(STORE, "readwrite")
+    const store = tx.objectStore(STORE)
+    for (const [key, value] of entries) {
+      if (value === null) store.delete(key)
+      else store.put(value, key)
+    }
+    await txDone(tx)
+  }
+}
+
+async function writeEntries(entries: Array<[string, string | null]>): Promise<void> {
+  if (!backend || entries.length === 0) return
+  await backend.writeBatch(entries)
 }
 
 /** Tulis semua perubahan tertunda ke IndexedDB sekarang. */
@@ -154,18 +181,17 @@ let initPromise: Promise<boolean> | null = null
  * Panggil sekali sebelum modul aplikasi dimuat (lihat main.tsx).
  * Mengembalikan true bila IndexedDB aktif.
  */
-export function initBigStorage(): Promise<boolean> {
-  if (!initPromise) initPromise = doInit()
+export function initBigStorage(custom?: PersistentKvBackend): Promise<boolean> {
+  if (!initPromise) initPromise = doInit(custom)
   return initPromise
 }
 
-async function doInit(): Promise<boolean> {
-  if (typeof indexedDB === "undefined" || typeof localStorage === "undefined" || typeof Storage === "undefined") {
-    return false
-  }
+async function doInit(custom?: PersistentKvBackend): Promise<boolean> {
+  if (typeof localStorage === "undefined" || typeof Storage === "undefined") return false
+  if (!custom && typeof indexedDB === "undefined") return false
   try {
-    db = await openDb()
-    const stored = await readAll(db)
+    backend = custom ?? new IndexedDbKvBackend()
+    const stored = await backend.loadAll()
     for (const [k, v] of stored) mem.set(k, v)
 
     // Migrasi sekali: kunci besar yang masih di localStorage → IDB.
@@ -190,7 +216,7 @@ async function doInit(): Promise<boolean> {
     }
   } catch (error) {
     console.warn("[big-storage] IndexedDB tidak tersedia — tetap memakai localStorage:", error)
-    db = null
+    backend = null
     mem.clear()
     return false
   }
@@ -239,6 +265,7 @@ async function doInit(): Promise<boolean> {
   })
   active = true
   ;(window as unknown as { __bigStorage?: unknown }).__bigStorage = {
+    backend: backend.name,
     keys: bigStorageKeys,
     flush: flushBigStorage,
   }
