@@ -166,6 +166,10 @@ import {
   pushSaleReturnToMaster,
 } from "@/lib/pos-master-sync"
 import { isFullyReturned, planSaleReturn, remainingReturnable } from "@/lib/pos-returns"
+import { buildCatalogIndex, findByCode, searchCatalog } from "@/lib/pos-catalog-index"
+
+/** Kartu produk per langkah (2f): 20k kartu sekaligus membuat POS beku ±10 dtk. */
+const POS_GRID_STEP = 60
 import { mergeById } from "@/lib/master-history"
 import { LoadMoreFromMaster } from "@/components/load-more-from-master"
 import { isLanSlaveDevice } from "@/lib/lan-role-store"
@@ -220,6 +224,8 @@ type Product = {
   /** Alias Item Master — dipakai `priceForUnit` / helper inventori. */
   sellPrice: number
   sku: string
+  /** Barcode Item Master (scanner keyboard-wedge). */
+  barcode?: string
   /** Stok on-hand dalam satuan dasar (alias UI). */
   stock: number
   /** Alias Item Master `quantity` — helper stok/UoM. */
@@ -938,6 +944,7 @@ export function PosPage() {
             price,
             sellPrice: price,
             sku: item.sku,
+            barcode: optionalBarcode(item),
             stock,
             quantity: stock,
             unit: item.unit,
@@ -977,23 +984,21 @@ export function PosPage() {
   const showFloatingCartBanner =
     !cartButtonInView && !cartOpen && !checkoutOpen
 
-  const products = React.useMemo(() => {
-    const q = query.trim().toLowerCase()
-    return catalog.filter((product) => {
-      const matchesCategory =
-        category === "all" || product.category === category
-      const matchesQuery =
-        !q ||
-        product.name.toLowerCase().includes(q) ||
-        product.sku.toLowerCase().includes(q)
-      return matchesCategory && matchesQuery
-    })
-  }, [catalog, category, query])
+  // Indeks sekali per perubahan katalog; ketikan memakai nilai tertunda (2f).
+  const catalogIndex = React.useMemo(() => buildCatalogIndex(catalog), [catalog])
+  const deferredQuery = React.useDeferredValue(query)
+  const [gridLimit, setGridLimit] = React.useState(POS_GRID_STEP)
+  React.useEffect(() => setGridLimit(POS_GRID_STEP), [deferredQuery, category])
+  const searchResult = React.useMemo(
+    () => searchCatalog(catalogIndex, deferredQuery, category, { limit: gridLimit, countAll: true }),
+    [catalogIndex, deferredQuery, category, gridLimit],
+  )
+  const products = searchResult.items
 
   const cartDetails = React.useMemo(() => {
     return cart
       .map((line) => {
-        const product = catalog.find((item) => item.id === line.productId)
+        const product = catalogIndex.byId.get(line.productId)
         if (!product) return null
         const unit = line.unit || product.unit
         const catalogPrice = priceForUnit(product, unit)
@@ -2134,7 +2139,7 @@ export function PosPage() {
       toast.error("Shift terkunci. Buka kunci untuk bertransaksi.")
       return false
     }
-    const product = catalog.find((item) => item.id === productId)
+    const product = catalogIndex.byId.get(productId)
     if (!product) return false
 
     const units = sellableUnits(product)
@@ -2187,7 +2192,7 @@ export function PosPage() {
    * open with the code prefilled for a retry.
    */
   function handleScan(code: string): boolean {
-    const product = findProductByScannedCode(code, catalog, inventoryItems)
+    const product = findByCode(catalogIndex, code) ?? findProductByScannedCode(code, catalog, inventoryItems)
     if (!product) {
       toast.error(`No product found for code "${code.trim()}".`)
       return false
@@ -2210,6 +2215,27 @@ export function PosPage() {
     if (event.key !== "Enter") return
     event.preventDefault()
 
+    // Scanner keyboard-wedge: barcode/SKU persis langsung masuk keranjang (satuan dasar).
+    const exact = findByCode(catalogIndex, query)
+    if (exact) {
+      const added = addToCart(exact.id, exact.unit)
+      if (added) {
+        playScanBeep()
+        setQuery("")
+      }
+      return
+    }
+    // Pakai query terbaru (bukan nilai tertunda) agar Enter cepat tetap akurat.
+    const fresh = searchCatalog(catalogIndex, query, category, { limit: 2 }).items
+    if (fresh.length === 1) {
+      const added = addToCart(fresh[0].id)
+      if (added) setQuery("")
+      return
+    }
+    if (fresh.length > 1) {
+      toast.message("Select which product to add to the cart.")
+      return
+    }
     if (products.length === 1) {
       const added = addToCart(products[0].id)
       if (added) setQuery("")
@@ -2225,7 +2251,7 @@ export function PosPage() {
   }
 
   function updateQuantity(productId: string, unit: string, nextQuantity: number) {
-    const product = catalog.find((item) => item.id === productId)
+    const product = catalogIndex.byId.get(productId)
     if (!product) return
     const sellUnit = unit || product.unit
 
@@ -2282,7 +2308,7 @@ export function PosPage() {
 
   function changeCartLineUnit(productId: string, fromUnit: string, toUnit: string) {
     if (fromUnit === toUnit) return
-    const product = catalog.find((item) => item.id === productId)
+    const product = catalogIndex.byId.get(productId)
     if (!product) return
     const source = cart.find(
       (l) => l.productId === productId && l.unit === fromUnit,
@@ -3007,6 +3033,7 @@ export function PosPage() {
               {products.map((product) => (
                 <Card
                   key={product.id}
+                  data-testid="pos-product-card"
                   size="sm"
                   className="cursor-pointer gap-0 overflow-hidden bg-card pt-0 transition-colors hover:bg-muted/40"
                   onClick={() => addToCart(product.id)}
@@ -3038,6 +3065,16 @@ export function PosPage() {
               ))}
             </div>
           )}
+          {searchResult.total > products.length ? (
+            <div className="flex items-center justify-center gap-3 py-2 text-xs text-muted-foreground" data-testid="pos-grid-more">
+              <span>
+                Menampilkan {products.length.toLocaleString("id-ID")} dari {searchResult.total.toLocaleString("id-ID")} produk — ketik nama/SKU atau scan barcode untuk mempersempit
+              </span>
+              <Button type="button" size="sm" variant="outline" onClick={() => setGridLimit((n) => n + POS_GRID_STEP * 2)}>
+                Tampilkan lebih banyak
+              </Button>
+            </div>
+          ) : null}
         </div>
 
         <aside
