@@ -3,7 +3,8 @@ import { createRoot } from 'react-dom/client'
 import './index.css'
 import App from './App.tsx'
 import { purgeDemoStorageIfNeeded } from '@/lib/purge-demo-storage'
-import { hydrateAllBusinessCollections } from '@/lib/business-collections'
+import { CORE_MODULE, hydrateModules, setBusinessHydrationEnabled } from '@/lib/business-collections'
+import { ERP_MODULES_CHANGED_EVENT, loadEnabledModules } from '@/lib/erp-modules'
 import { ensureTrialStarted } from '@/lib/licensing/entitlements'
 import { isLanSlaveDevice, loadLanDeviceToken } from '@/lib/lan-role-store'
 import { probeMaster, setLanStatus } from '@/lib/lan-status'
@@ -26,9 +27,22 @@ function hasLocalCache(): boolean {
   }
 }
 
+function enabledModuleIds(): string[] {
+  const enabled = loadEnabledModules()
+  return Object.entries(enabled)
+    .filter(([, on]) => on)
+    .map(([id]) => id)
+}
+
+/** Boot hanya menunggu data inti (B30); modul aktif lain menyusul di latar belakang. */
+let backgroundHydrate: Promise<void> = Promise.resolve()
+
 async function hydrateFromMaster() {
   try {
-    await hydrateAllBusinessCollections()
+    await hydrateModules([CORE_MODULE])
+    backgroundHydrate = hydrateModules(enabledModuleIds()).catch((error) => {
+      console.warn('[boot] hydrate modul gagal — pakai cache lokal:', error)
+    })
   } catch (error) {
     console.warn('[boot] hydrate Nest gagal — pakai cache lokal:', error)
   }
@@ -50,6 +64,9 @@ async function boot() {
   // Slave yang belum dipasangkan tidak punya token: jangan hydrate (hindari 40+ respons 401).
   const canHydrate = !slave || Boolean(loadLanDeviceToken())
   let hydrate: Promise<void> = Promise.resolve()
+  setBusinessHydrationEnabled(canHydrate)
+  // Modul yang baru diaktifkan di Pengaturan → muat datanya saat itu juga.
+  window.addEventListener(ERP_MODULES_CHANGED_EVENT, () => void hydrateModules(enabledModuleIds()))
   if (canHydrate) {
     if (slave) setLanStatus('connecting')
     const reachable = await probeMaster(1500)
@@ -65,7 +82,7 @@ async function boot() {
     </StrictMode>,
   )
 
-  void hydrate.finally(async () => {
+  void hydrate.then(() => backgroundHydrate).finally(async () => {
     try {
       window.dispatchEvent(new Event('starter:hydrated'))
       const { startPosAutoFlush } = await import('@/lib/pos-master-sync')

@@ -164,8 +164,10 @@ export function LanRoleSettingsPanel() {
       await pairWithMaster({ code: slaveCode, name: slaveName })
       resetKitDataClient()
       try {
-        const { hydrateAllBusinessCollections } = await import("@/lib/business-collections")
-        await hydrateAllBusinessCollections()
+        const { hydrateAllBusinessCollections, bindingsForModules, CORE_MODULE } = await import("@/lib/business-collections")
+        const { loadEnabledModules } = await import("@/lib/erp-modules")
+        const enabled = Object.entries(loadEnabledModules()).filter(([, on]) => on).map(([id]) => id)
+        await hydrateAllBusinessCollections(bindingsForModules([CORE_MODULE, ...enabled]))
       } catch {
         /* hydrate best-effort — login bisa refresh auth lagi */
       }

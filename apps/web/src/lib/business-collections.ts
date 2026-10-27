@@ -588,12 +588,18 @@ function mergeLocalVerifiers(
   })
 }
 
+type HydrateOutcome = "written" | "skipped" | "failed"
+
 export async function hydrateBusinessCollection(collection: string): Promise<boolean> {
+  return (await hydrateBusinessCollectionDetailed(collection)) === "written"
+}
+
+async function hydrateBusinessCollectionDetailed(collection: string): Promise<HydrateOutcome> {
   const binding = ALL_COLLECTION_BINDINGS.find((b) => b.collection === collection)
-  if (!binding) return false
+  if (!binding) return "skipped"
   const previousBase = loadBase(binding.collection)
   const fetched = await hydrateCollection(binding.collection, { limit: binding.hydrateLimit })
-  if (fetched === null) return false
+  if (fetched === null) return "failed"
   // Pertahankan baris lokal yang belum sempat tersinkron (master sempat offline).
   const rows =
     binding.collection === "auth_accounts"
@@ -616,11 +622,11 @@ export async function hydrateBusinessCollection(collection: string): Promise<boo
     console.warn(
       `[hydrate] Nest ${collection} kosong — mempertahankan cache lokal ${binding.storageKey}`,
     )
-    return false
+    return "skipped"
   }
   const next = defaultFromRows(binding, mergeLocalVerifiers(binding, rows))
   // Jangan timpa cache lokal dengan null/undefined dari koleksi Nest kosong.
-  if (next === null || next === undefined) return false
+  if (next === null || next === undefined) return "skipped"
   writeLocalCache(binding.storageKey, next)
   const eventName = HYDRATE_EVENTS[binding.storageKey]
   if (eventName && typeof window !== "undefined") {
@@ -630,20 +636,132 @@ export async function hydrateBusinessCollection(collection: string): Promise<boo
       /* ignore */
     }
   }
-  return true
+  return "written"
 }
 
+/* ── Hydrate per modul aktif (B30) ───────────────────────────────────
+ * Koleksi dikelompokkan per modul ERP. Boot hanya memuat "core" (POS, login,
+ * lisensi, katalog) + modul yang aktif; modul lain dimuat saat diaktifkan
+ * atau saat rutenya dibuka (ModuleDataGate). Modul = id ErpModuleId (string
+ * agar file ini tidak mengimpor registry navigasi).
+ */
+export const CORE_MODULE = "core"
+const COLLECTION_MODULE: Record<string, string> = {
+  customers: "sales",
+  leads: "sales",
+  quotations: "sales",
+  sales_orders: "sales",
+  delivery_orders: "sales",
+  vendors: "procurement",
+  purchase_orders: "procurement",
+  purchase_requisitions: "procurement",
+  rfqs: "procurement",
+  goods_receipts: "procurement",
+  stock_movements: "inventory",
+  stock_taking: "inventory",
+  valuations: "inventory",
+  bom: "manufacturing",
+  work_orders: "manufacturing",
+  quality_checks: "manufacturing",
+  material_issuance: "manufacturing",
+  ap: "finance",
+  ar: "finance",
+  gl: "finance",
+  cash_bank: "finance",
+  fixed_assets: "finance",
+  projects: "projects",
+  budgeting: "projects",
+  timesheets: "projects",
+  reminders: "projects",
+  files: "projects",
+  employees: "hr",
+  payroll: "hr",
+  performance: "hr",
+  attendance: "hr",
+  messages: "messaging",
+}
+
+export function moduleOfCollection(collection: string): string {
+  return COLLECTION_MODULE[collection] ?? CORE_MODULE
+}
+
+export function bindingsForModules(moduleIds: Iterable<string>): CollectionBinding[] {
+  const wanted = new Set(moduleIds)
+  return ALL_COLLECTION_BINDINGS.filter((b) => wanted.has(moduleOfCollection(b.collection)))
+}
+
+/** Hydrate yang sudah berjalan/selesai di sesi ini, per koleksi. */
+const sessionHydrate = new Map<string, Promise<boolean>>()
+/** Gagal (master offline) → jangan menahan navigasi lagi selama 60 dtk. */
+const failedAt = new Map<string, number>()
+const RETRY_AFTER_FAIL_MS = 60_000
+let hydrationEnabled = false
+
+/** Dipanggil boot: false untuk slave yang belum dipasangkan (jangan banjiri 401). */
+export function setBusinessHydrationEnabled(enabled: boolean): void {
+  hydrationEnabled = enabled
+}
+
+function hydrateOnce(collection: string): Promise<boolean> {
+  const existing = sessionHydrate.get(collection)
+  if (existing) return existing
+  const run = hydrateBusinessCollectionDetailed(collection)
+    .then((outcome) => outcome !== "failed")
+    .catch(() => false)
+  sessionHydrate.set(collection, run)
+  // Gagal (offline) → boleh dicoba lagi pada kunjungan berikutnya.
+  void run.then((ok) => {
+    if (ok) failedAt.delete(collection)
+    else failedAt.set(collection, Date.now())
+    if (!ok && sessionHydrate.get(collection) === run) sessionHydrate.delete(collection)
+  })
+  return run
+}
+
+async function runLimited(bindings: CollectionBinding[], fn: (b: CollectionBinding) => Promise<unknown>): Promise<void> {
+  const queue = [...bindings]
+  const workers = Array.from({ length: Math.min(6, queue.length) }, async () => {
+    for (let next = queue.shift(); next; next = queue.shift()) await fn(next)
+  })
+  await Promise.all(workers)
+}
+
+/** Hydrate koleksi milik modul tertentu (sekali per sesi). */
+export async function hydrateModules(moduleIds: Iterable<string>): Promise<void> {
+  if (!hydrationEnabled) return
+  await runLimited(bindingsForModules(moduleIds), (b) => hydrateOnce(b.collection))
+}
+
+/** Promise hydrate yang masih berjalan / belum dimulai untuk modul ini; null bila sudah siap. */
+export function pendingModuleHydration(moduleIds: string[]): Promise<void> | null {
+  if (!hydrationEnabled) return null
+  const now = Date.now()
+  const bindings = bindingsForModules(moduleIds).filter((b) => now - (failedAt.get(b.collection) ?? 0) > RETRY_AFTER_FAIL_MS)
+  if (bindings.length === 0) return null
+  let pending = false
+  for (const b of bindings) {
+    const p = sessionHydrate.get(b.collection)
+    if (!p) pending = true
+  }
+  if (!pending) {
+    // Semua sudah dimulai; tunggu yang belum selesai (cepat bila sudah selesai).
+    return Promise.all(bindings.map((b) => sessionHydrate.get(b.collection))).then(() => undefined)
+  }
+  return runLimited(bindings, (b) => hydrateOnce(b.collection))
+}
+
+/** Paksa hydrate ulang (mis. setelah pairing / ganti master): reset cache sesi. */
 export async function hydrateAllBusinessCollections(
   bindings: CollectionBinding[] = ALL_COLLECTION_BINDINGS,
 ): Promise<void> {
-  // Paralel terbatas (B30): ±45 koleksi tidak lagi di-hydrate berurutan.
-  const queue = [...bindings]
-  const workers = Array.from({ length: Math.min(6, queue.length) }, async () => {
-    for (let next = queue.shift(); next; next = queue.shift()) {
-      await hydrateBusinessCollection(next.collection)
-    }
-  })
-  await Promise.all(workers)
+  for (const b of bindings) sessionHydrate.delete(b.collection)
+  const prev = hydrationEnabled
+  hydrationEnabled = true
+  try {
+    await runLimited(bindings, (b) => hydrateOnce(b.collection))
+  } finally {
+    hydrationEnabled = prev || hydrationEnabled
+  }
 }
 
 export function scheduleBindingSync(binding: CollectionBinding, cached: unknown): void {
