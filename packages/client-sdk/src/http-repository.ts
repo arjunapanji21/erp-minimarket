@@ -56,6 +56,7 @@ export class HttpRepository<T extends BaseEntity>
     if (query?.includeSecrets) params.set("includeSecrets", "true")
     if (typeof query?.limit === "number") params.set("limit", String(query.limit))
     if (typeof query?.offset === "number") params.set("offset", String(query.offset))
+    if (query?.order === "desc") params.set("order", "desc")
     const qs = params.toString()
     const res = await this.request(qs ? `?${qs}` : "")
     if (!res.ok) throw new Error(`List gagal: HTTP ${res.status}`)

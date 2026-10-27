@@ -63,6 +63,7 @@ export class MemoryRepository<T extends BaseEntity>
         ),
       )
     }
+    if (query?.order === "desc") rows.reverse()
     const offset = query?.offset ?? 0
     if (offset > 0) rows = rows.slice(offset)
     if (typeof query?.limit === "number") rows = rows.slice(0, query.limit)

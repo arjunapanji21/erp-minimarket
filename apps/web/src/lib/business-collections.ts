@@ -5,9 +5,11 @@
 import {
   scheduleCollectionSync,
   hydrateCollection,
+  loadBase,
   readLocalCache,
   writeLocalCache,
 } from "@/lib/collection-bridge"
+import { mergePendingLocalRows, type AppendOnlyPolicy } from "@/lib/collection-sync-plan"
 
 export type CollectionBinding = {
   collection: string
@@ -16,7 +18,15 @@ export type CollectionBinding = {
   wrapKey?: string
   toRows?: (cached: unknown) => Array<Record<string, unknown> & { id: string }>
   fromRows?: (rows: Array<Record<string, unknown>>) => unknown
+  /** Log/riwayat: baris yang dipangkas lokal tidak pernah dihapus di master. */
+  appendOnly?: AppendOnlyPolicy
+  /** Hydrate hanya N baris terbaru (sisanya dimuat per halaman dari master). */
+  hydrateLimit?: number
 }
+
+/** Batas baris yang di-cache lokal untuk koleksi riwayat besar (B31). */
+export const AUDIT_HYDRATE_LIMIT = 500
+export const STOCK_MOVEMENTS_HYDRATE_LIMIT = 5000
 
 function wrapBinding(collection: string, storageKey: string, wrapKey: string): CollectionBinding {
   return { collection, storageKey, shape: "wrap", wrapKey }
@@ -132,6 +142,9 @@ export const ACTIVE_COLLECTION_BINDINGS: CollectionBinding[] = [
     collection: "stock_movements",
     storageKey: "starter.inventory.movements",
     shape: "raw",
+    // Mutasi stok = riwayat (tidak pernah dihapus); transfer draft boleh dihapus.
+    appendOnly: { removableKinds: ["transfer"] },
+    hydrateLimit: STOCK_MOVEMENTS_HYDRATE_LIMIT,
     toRows: (cached) => {
       const store = (cached ?? {}) as { transfers?: unknown[]; movements?: unknown[] }
       const transfers = Array.isArray(store.transfers) ? store.transfers : []
@@ -370,7 +383,8 @@ export const REST_COLLECTION_BINDINGS: CollectionBinding[] = [
   arrayBinding("projects", "starter.projects"),
   wrapBinding("notifications", "starter.notifications-inbox", "items"),
   arrayBinding("messages", "starter.messages"),
-  arrayBinding("audit_logs", "starter.settings.audit-logs"),
+  // Audit log lokal dipangkas 500 entri; master menyimpan semuanya (append-only).
+  { ...arrayBinding("audit_logs", "starter.settings.audit-logs"), appendOnly: true, hydrateLimit: AUDIT_HYDRATE_LIMIT },
   {
     collection: "approvals",
     storageKey: "starter.settings.approvals",
@@ -577,8 +591,26 @@ function mergeLocalVerifiers(
 export async function hydrateBusinessCollection(collection: string): Promise<boolean> {
   const binding = ALL_COLLECTION_BINDINGS.find((b) => b.collection === collection)
   if (!binding) return false
-  const rows = await hydrateCollection(binding.collection)
-  if (rows === null) return false
+  const previousBase = loadBase(binding.collection)
+  const fetched = await hydrateCollection(binding.collection, { limit: binding.hydrateLimit })
+  if (fetched === null) return false
+  // Pertahankan baris lokal yang belum sempat tersinkron (master sempat offline).
+  const rows =
+    binding.collection === "auth_accounts"
+      ? fetched
+      : mergePendingLocalRows({
+          serverRows: fetched,
+          localRows: defaultToRows(binding, readLocalCache<unknown>(binding.storageKey, null)),
+          base: previousBase,
+        })
+  if (rows.length !== fetched.length) {
+    // Basis (dicatat hydrateCollection) = server saja → baris pending terdeteksi sebagai create.
+    scheduleCollectionSync(
+      binding.collection,
+      rows as Array<Record<string, unknown> & { id: string }>,
+      { appendOnly: binding.appendOnly },
+    )
+  }
   // DB Nest baru/kosong: jangan hapus katalog lokal yang sudah ada (belum di-push).
   if (rows.length === 0 && localCacheNonEmpty(binding.storageKey)) {
     console.warn(
@@ -615,7 +647,9 @@ export async function hydrateAllBusinessCollections(
 }
 
 export function scheduleBindingSync(binding: CollectionBinding, cached: unknown): void {
-  scheduleCollectionSync(binding.collection, defaultToRows(binding, cached))
+  void scheduleCollectionSync(binding.collection, defaultToRows(binding, cached), {
+    appendOnly: binding.appendOnly,
+  })
 }
 
 export function bindingByStorageKey(key: string): CollectionBinding | undefined {
