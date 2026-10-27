@@ -1,6 +1,8 @@
 import { Inject, Injectable } from "@nestjs/common";
 import {
+  assertCollectionDeletable,
   assertCollectionWritable,
+  isSoftDeletePayload,
   collectionHasSecrets,
   isReservedCollection,
   stripSecretFields,
@@ -36,6 +38,9 @@ export class SyncService {
       }
       try {
         assertCollectionWritable(String(change.entity ?? ""), device);
+        if (change.operation === "delete" || isSoftDeletePayload(change.payload)) {
+          assertCollectionDeletable(String(change.entity ?? ""), device);
+        }
       } catch (error) {
         rejected.push({
           changeId: change.changeId,

@@ -13,7 +13,9 @@ import {
 } from "@nestjs/common";
 import {
   assertCollectionReadable,
+  assertCollectionDeletable,
   assertCollectionWritable,
+  isSoftDeletePayload,
   mayReadSecrets,
 } from "../access/collection-policy";
 import { DeviceAuthGuard, requestDevice, type AuthedRequest } from "../devices/device-auth.guard";
@@ -88,6 +90,7 @@ export class EntitiesController {
   ) {
     const device = requestDevice(request);
     assertCollectionWritable(name, device);
+    if (isSoftDeletePayload(body)) assertCollectionDeletable(name, device);
     const result = await this.entities.update(name, id, body, device.id);
     if (!result) throw new NotFoundException("Entity not found");
     return result;
@@ -100,7 +103,7 @@ export class EntitiesController {
     @Param("id") id: string,
   ) {
     const device = requestDevice(request);
-    assertCollectionWritable(name, device);
+    assertCollectionDeletable(name, device);
     const result = await this.entities.remove(name, id, device.id);
     if (!result) throw new NotFoundException("Entity not found");
     return result;

@@ -443,6 +443,17 @@ async function main() {
     const afterClose = await call("POST", "/pos/sales", slave1, sale({ register: reg1, shiftId: "shift-1", no: "3001", lines: [line("mie", 1, 3500)] }));
     check("penjualan ke shift tertutup ditolak", afterClose.status === 409, afterClose);
 
+    console.log("Hapus Item Master hanya dari master (B06)");
+    const slaveDel = await call("DELETE", "/collections/inventory/teh", slave1);
+    const slaveSoftDel = await call("PUT", "/collections/inventory/teh", slave1, { deletedAt: new Date().toISOString() });
+    const slaveSyncDel = await call("POST", "/sync/push", slave1, { changes: [{ changeId: "del-teh", entity: "inventory", entityId: "teh", operation: "delete", payload: {}, version: 9999, originDeviceId: "x", changedAt: new Date().toISOString() }] });
+    const tehStill = await call("GET", "/collections/inventory/teh", master);
+    check(
+      "slave tidak bisa menghapus item (DELETE / soft-delete / sync)",
+      slaveDel.status === 403 && slaveSoftDel.status === 403 && (slaveSyncDel.body?.rejected ?? []).length === 1 && !tehStill.body?.deletedAt,
+      { del: slaveDel.status, soft: slaveSoftDel.status, sync: slaveSyncDel.body, teh: tehStill.body?.deletedAt },
+    );
+
     console.log("Nomor struk ganda (B18)");
     const dupA = await call("POST", "/pos/sales", slave2, sale({ register: reg2, shiftId: "shift-2", no: "7001", lines: [line("teh", 1, 5000)] }));
     const dupB = await call("POST", "/pos/sales", slave2, sale({ register: reg2, shiftId: "shift-2", no: "7001", lines: [line("teh", 1, 5000)], extra: { id: "sale-7001-reinstall" } }));

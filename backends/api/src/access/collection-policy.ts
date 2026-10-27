@@ -66,6 +66,26 @@ export function assertCollectionWritable(name: string, device: AuthedDevice): vo
   }
 }
 
+/**
+ * Data induk yang hanya boleh DIHAPUS dari PC master (B06): slave tetap bisa
+ * menambah/mengubah, tetapi menghapus item katalog berdampak ke semua kasir.
+ */
+const MASTER_DELETE_ONLY = new Set(["inventory"]);
+
+export function assertCollectionDeletable(name: string, device: AuthedDevice): void {
+  assertCollectionWritable(name, device);
+  if (MASTER_DELETE_ONLY.has(name) && device.role !== "master") {
+    throw new ForbiddenException(`Data ${name} hanya bisa dihapus dari PC master`);
+  }
+}
+
+/** true bila payload mencoba soft-delete (deletedAt terisi). */
+export function isSoftDeletePayload(body: unknown): boolean {
+  if (!body || typeof body !== "object") return false;
+  const value = (body as Record<string, unknown>).deletedAt;
+  return value !== undefined && value !== null && value !== "";
+}
+
 /** Secrets hanya untuk PC master (pemilik data akun); slave tidak pernah menerima hash. */
 export function mayReadSecrets(device: AuthedDevice, requested: boolean): boolean {
   return requested && device.role === "master";

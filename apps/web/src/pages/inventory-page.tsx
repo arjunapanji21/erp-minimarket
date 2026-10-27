@@ -18,6 +18,7 @@ import {
   Trash2Icon,
 } from "lucide-react"
 import { toast } from "sonner"
+import { isLanSlaveDevice } from "@/lib/lan-role-store"
 import {
   CreateSheet,
   CreateSheetSubmit,
@@ -562,6 +563,10 @@ export function InventoryPage() {
   }
 
   function onDelete(id: string) {
+    if (isLanSlaveDevice()) {
+      toast.error(tx("Items can only be deleted from the master PC.", "Item hanya bisa dihapus dari PC master."))
+      return
+    }
     const removed = items.find((item) => item.id === id)
     updateItems(items.filter((item) => item.id !== id))
     toast.success(tx("Item removed", "Item dihapus"))
@@ -576,6 +581,10 @@ export function InventoryPage() {
   }
 
   function onBulkDelete(ids: string[]) {
+    if (isLanSlaveDevice()) {
+      toast.error(tx("Items can only be deleted from the master PC.", "Item hanya bisa dihapus dari PC master."))
+      return
+    }
     const idSet = new Set(ids)
     const removed = ids.length
     updateItems(items.filter((item) => !idSet.has(item.id)))

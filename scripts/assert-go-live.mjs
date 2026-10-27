@@ -160,8 +160,18 @@ if (!/label:\s*"PPN"/.test(tax) || !/ratePercent:\s*11/.test(tax)) {
 }
 
 // 16) Auth secrets stripped by default (B11)
-if (!entitiesSvc.includes("SECRET_KEYS") || !entitiesSvc.includes("includeSecrets")) {
-  errors.push("entities.service.ts wajib strip secrets + includeSecrets opt-in")
+// SECRET_KEYS kini terpusat di access/collection-policy.ts (dipakai /collections dan /sync);
+// includeSecrets hanya dihormati untuk PC master (mayReadSecrets).
+const policySrc = read("backends/api/src/access/collection-policy.ts")
+const entitiesCtl = read("backends/api/src/entities/entities.controller.ts")
+if (
+  !policySrc.includes("SECRET_KEYS") ||
+  !policySrc.includes("mayReadSecrets") ||
+  !entitiesSvc.includes("stripSecretFields") ||
+  !entitiesSvc.includes("includeSecrets") ||
+  !entitiesCtl.includes("mayReadSecrets(")
+) {
+  errors.push("secrets wajib di-strip (SECRET_KEYS di collection-policy) + includeSecrets hanya untuk master")
 }
 
 if (errors.length) {
