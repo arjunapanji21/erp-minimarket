@@ -52,6 +52,7 @@ import {
   auditActionLabel,
   clearLogs,
   deleteEntries,
+  withoutHiddenAuditEntries,
   filterAuditEntries,
   formatAuditTimestamp,
   formatRelativeTime,
@@ -131,7 +132,10 @@ export function AuditLogsPanel() {
     startOffset: AUDIT_HYDRATE_LIMIT,
     normalize: normalizeEntry,
   })
-  const entries = useMemo(() => mergeById(localEntries, history.rows), [localEntries, history.rows])
+  const entries = useMemo(
+    () => withoutHiddenAuditEntries(mergeById(localEntries, history.rows)),
+    [localEntries, history.rows],
+  )
   const [query, setQuery] = useState("")
   const [actionFilters, setActionFilters] = useState<string[]>([])
   const [moduleFilters, setModuleFilters] = useState<string[]>([])
@@ -248,8 +252,8 @@ export function AuditLogsPanel() {
     setEntries(next)
     setSelected(null)
     setClearOpen(false)
-    toast.success("Audit logs cleared", {
-      description: "A single “Audit logs cleared” entry was kept for traceability.",
+    toast.success("Tampilan log dikosongkan di perangkat ini", {
+      description: "Log lengkap tetap tersimpan di master (tidak bisa dihapus). Satu entri pencatatan ditambahkan.",
     })
   }
 
@@ -268,7 +272,7 @@ export function AuditLogsPanel() {
     )
     setPendingDeleteIds(null)
     toast.success(
-      count === 1 ? "1 event deleted" : `${count} events deleted`,
+      count === 1 ? "1 entri disembunyikan di perangkat ini" : `${count} entri disembunyikan di perangkat ini`,
     )
   }
 
@@ -369,7 +373,7 @@ export function AuditLogsPanel() {
           onClick={() => setClearOpen(true)}
         >
           <Trash2Icon data-icon="inline-start" />
-          Clear Logs
+          Kosongkan tampilan
         </Button>
       </div>
 
@@ -494,11 +498,11 @@ export function AuditLogsPanel() {
       <Dialog open={clearOpen} onOpenChange={setClearOpen}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>Clear audit logs?</DialogTitle>
+            <DialogTitle>Kosongkan tampilan audit log di perangkat ini?</DialogTitle>
             <DialogDescription>
-              This removes all {entries.length} stored events from this browser. A single
-              “Audit logs cleared” entry will be recorded so the clear itself stays traceable.
-              This cannot be undone.
+              {entries.length} entri disembunyikan dari tampilan perangkat ini saja. Audit log
+              lengkap tetap tersimpan di master dan tidak bisa dihapus (append-only), tetap bisa
+              diekspor dari master. Satu entri “tampilan dikosongkan” dicatat untuk jejak audit.
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
@@ -506,7 +510,7 @@ export function AuditLogsPanel() {
               Cancel
             </Button>
             <Button type="button" variant="destructive" onClick={onClearLogs}>
-              Clear Logs
+              Kosongkan tampilan
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -522,12 +526,12 @@ export function AuditLogsPanel() {
           <DialogHeader>
             <DialogTitle>
               {pendingDeleteIds?.length === 1
-                ? "Delete this event?"
-                : `Delete ${pendingDeleteIds?.length ?? 0} events?`}
+                ? "Sembunyikan entri ini dari perangkat ini?"
+                : `Sembunyikan ${pendingDeleteIds?.length ?? 0} entri dari perangkat ini?`}
             </DialogTitle>
             <DialogDescription>
-              Selected audit events will be removed from this workspace. A short
-              delete entry is kept for traceability. This cannot be undone.
+              Entri hanya disembunyikan dari tampilan perangkat ini. Master tetap menyimpan
+              audit log lengkap (append-only). Satu entri pencatatan ditambahkan.
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
@@ -545,8 +549,8 @@ export function AuditLogsPanel() {
             >
               <Trash2Icon data-icon="inline-start" />
               {pendingDeleteIds?.length === 1
-                ? "Delete event"
-                : `Delete ${pendingDeleteIds?.length ?? 0} events`}
+                ? "Sembunyikan"
+                : `Sembunyikan ${pendingDeleteIds?.length ?? 0} entri`}
             </Button>
           </DialogFooter>
         </DialogContent>

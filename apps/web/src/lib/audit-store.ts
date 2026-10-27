@@ -222,6 +222,42 @@ function emitAuditUpdated() {
   }
 }
 
+/**
+ * Audit log di master bersifat append-only (tidak bisa dihapus dari perangkat).
+ * "Hapus"/"Kosongkan" di perangkat = sembunyikan dari tampilan perangkat ini;
+ * tetap tersembunyi setelah hydrate ulang dari master. Tidak disinkron.
+ */
+const AUDIT_HIDDEN_KEY = "starter.settings.audit-logs.hidden"
+const AUDIT_HIDDEN_ID_LIMIT = 5000
+type AuditHidden = { before?: string; ids?: string[] }
+
+function loadHidden(): AuditHidden {
+  try {
+    const raw = localStorage.getItem(AUDIT_HIDDEN_KEY)
+    const parsed = raw ? (JSON.parse(raw) as AuditHidden) : {}
+    return parsed && typeof parsed === "object" ? parsed : {}
+  } catch {
+    return {}
+  }
+}
+
+function saveHidden(next: AuditHidden): void {
+  try {
+    localStorage.setItem(AUDIT_HIDDEN_KEY, JSON.stringify(next))
+  } catch {
+    /* ignore */
+  }
+}
+
+/** Buang entri yang disembunyikan di perangkat ini (juga untuk halaman dari master). */
+export function withoutHiddenAuditEntries<T extends { id: string; at: string }>(entries: T[]): T[] {
+  const hidden = loadHidden()
+  const ids = new Set(hidden.ids ?? [])
+  const before = hidden.before ?? ""
+  if (!before && ids.size === 0) return entries
+  return entries.filter((e) => !ids.has(e.id) && !(before && e.at < before))
+}
+
 /** Semua entri, newest first. Tanpa seed demo. */
 export function loadEntries(): AuditEntry[] {
   try {
@@ -238,7 +274,7 @@ export function loadEntries(): AuditEntry[] {
     if (cleaned.length !== entries.length) {
       return persistEntries(cleaned)
     }
-    return [...cleaned].sort((a, b) => b.at.localeCompare(a.at))
+    return withoutHiddenAuditEntries([...cleaned]).sort((a, b) => b.at.localeCompare(a.at))
   } catch {
     return []
   }
@@ -295,6 +331,8 @@ function readRawEntries(): AuditEntry[] {
 export function deleteEntries(ids: string[]): AuditEntry[] {
   const idSet = new Set(ids.filter(Boolean))
   if (idSet.size === 0) return loadEntries()
+  const hidden = loadHidden()
+  saveHidden({ ...hidden, ids: [...idSet, ...(hidden.ids ?? [])].slice(0, AUDIT_HIDDEN_ID_LIMIT) })
   const remaining = readRawEntries().filter((e) => !idSet.has(e.id))
   const next = persistEntries(remaining)
   emitAuditUpdated()
@@ -309,8 +347,8 @@ export function deleteEntries(ids: string[]): AuditEntry[] {
       entity: "Audit Log",
       details:
         idSet.size === 1
-          ? "Deleted 1 audit event."
-          : `Deleted ${idSet.size} audit events.`,
+          ? "Hid 1 audit event on this device (master keeps the full log)."
+          : `Hid ${idSet.size} audit events on this device (master keeps the full log).`,
       metadata: { deletedIds: [...idSet].slice(0, 50), count: idSet.size },
     }
     const withMeta = persistEntries([metaEntry, ...next])
@@ -321,9 +359,12 @@ export function deleteEntries(ids: string[]): AuditEntry[] {
 }
 
 /**
- * Kosongkan log, lalu catat satu entri “Audit logs cleared”.
+ * Kosongkan tampilan log di perangkat ini, lalu catat satu entri.
+ * Master tetap menyimpan semua (append-only); tidak muncul lagi setelah hydrate.
  */
 export function clearLogs(): AuditEntry[] {
+  const clearedAt = new Date().toISOString()
+  saveHidden({ ...loadHidden(), before: clearedAt })
   try {
     localStorage.removeItem(AUDIT_LOG_KEY)
   } catch {
@@ -331,12 +372,12 @@ export function clearLogs(): AuditEntry[] {
   }
   const cleared: AuditEntry = {
     id: newEntryId(),
-    at: new Date().toISOString(),
+    at: clearedAt,
     actor: getCurrentActor(),
     action: "settings-change",
     module: "Settings",
     entity: "Audit Log",
-    details: "Audit logs cleared.",
+    details: "Audit log view cleared on this device (master keeps the full log).",
   }
   const next = persistEntries([cleared])
   emitAuditUpdated()
