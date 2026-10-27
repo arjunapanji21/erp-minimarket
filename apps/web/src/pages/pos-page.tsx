@@ -1,5 +1,11 @@
 "use client"
 
+import {
+  formatAmountInput as formatMoneyInput,
+  parseAmountInput as parseMoneyInput,
+  sanitizeAmountInput as sanitizeMoneyInput,
+  type MoneyInputFormat,
+} from "@/lib/money-input"
 import * as React from "react"
 import { AnimatePresence, motion } from "framer-motion"
 import {
@@ -264,8 +270,8 @@ const CATEGORIES: { value: ProductCategory; label: string }[] = [
 
 
 const PAYMENT_METHODS = [
-  { value: "card", label: "Card" },
   { value: "cash", label: "Cash" },
+  { value: "card", label: "Card" },
   { value: "qr", label: "QR / Wallet" },
 ] as const
 
@@ -279,47 +285,27 @@ function roundMoney(value: number, settings: CurrencySettings) {
   return roundCurrency(value, settings)
 }
 
-/** Format a numeric amount for the tendered input (locale-aware grouping). */
-function formatAmountInput(value: number, settings: CurrencySettings) {
-  if (!Number.isFinite(value)) return ""
+function moneyInputFormat(settings: CurrencySettings): MoneyInputFormat {
   const option = getCurrencyOption(settings.code)
-  const rounded = roundMoney(value, settings)
-  return new Intl.NumberFormat(settings.locale || option.defaultLocale, {
-    maximumFractionDigits: option.fractionDigits,
-    minimumFractionDigits:
-      option.fractionDigits === 0
-        ? 0
-        : Number.isInteger(rounded)
-          ? 0
-          : option.fractionDigits,
-  }).format(rounded)
-}
-
-/** Keep grouping separators while typing; respect currency fraction digits. */
-function sanitizeAmountInput(raw: string, settings: CurrencySettings) {
-  const option = getCurrencyOption(settings.code)
-  const cleaned = raw.replace(/[^\d.]/g, "")
-  if (!cleaned) return ""
-
-  if (option.fractionDigits === 0) {
-    const digits = cleaned.replace(/\./g, "")
-    return digits.replace(/\B(?=(\d{3})+(?!\d))/g, ",")
+  return {
+    locale: settings.locale || option.defaultLocale,
+    fractionDigits: option.fractionDigits,
   }
-
-  const firstDot = cleaned.indexOf(".")
-  const intRaw =
-    firstDot === -1 ? cleaned : cleaned.slice(0, firstDot)
-  const decRaw =
-    firstDot === -1 ? undefined : cleaned.slice(firstDot + 1).replace(/\./g, "")
-
-  const intFormatted = intRaw.replace(/\B(?=(\d{3})+(?!\d))/g, ",")
-  if (decRaw === undefined) return intFormatted
-  return `${intFormatted}.${decRaw.slice(0, option.fractionDigits)}`
 }
 
-function parseAmountInput(display: string) {
-  if (!display.trim()) return Number.NaN
-  return Number.parseFloat(display.replace(/,/g, ""))
+/** Format nominal untuk kolom uang diterima (id-ID: 10000 → "10.000"). */
+function formatAmountInput(value: number, settings: CurrencySettings) {
+  return formatMoneyInput(value, moneyInputFormat(settings))
+}
+
+/** Rapikan ketikan kasir dengan pemisah ribuan locale (N02). */
+function sanitizeAmountInput(raw: string, settings: CurrencySettings) {
+  return sanitizeMoneyInput(raw, moneyInputFormat(settings))
+}
+
+/** Parse kolom uang diterima sesuai locale — "10.000" (IDR) = 10000 (N02). */
+function parseAmountInput(display: string, settings: CurrencySettings) {
+  return parseMoneyInput(display, moneyInputFormat(settings))
 }
 
 /** Exact total plus nearest useful tender denominations at or above amount due. */
@@ -660,7 +646,7 @@ export function PosPage() {
   const [shortcutsHelpOpen, setShortcutsHelpOpen] = React.useState(false)
   const [checkoutOpen, setCheckoutOpen] = React.useState(false)
   const [paymentMethod, setPaymentMethod] =
-    React.useState<PaymentMethod>("card")
+    React.useState<PaymentMethod>("cash")
   const [tendered, setTendered] = React.useState("")
   const [paymentReference, setPaymentReference] = React.useState("")
   const [cartButtonInView, setCartButtonInView] = React.useState(true)
@@ -1074,7 +1060,7 @@ export function PosPage() {
   const pointsEarnedPreview = selectedMember
     ? pointsEarnedFor(total, memberTier(selectedMember))
     : 0
-  const tenderedValue = parseAmountInput(tendered)
+  const tenderedValue = parseAmountInput(tendered, currencySettings)
   const tenderedFilled =
     tendered.trim() !== "" && Number.isFinite(tenderedValue)
   const change = tenderedFilled ? tenderedValue - total : 0
@@ -2179,7 +2165,7 @@ export function PosPage() {
 
   function openCheckout() {
     setCartOpen(false)
-    setPaymentMethod("card")
+    setPaymentMethod("cash")
     setTendered("")
     setPaymentReference("")
     setCheckoutOpen(true)
@@ -2315,7 +2301,7 @@ export function PosPage() {
     setCheckoutOpen(false)
     setTendered("")
     setPaymentReference("")
-    setPaymentMethod("card")
+    setPaymentMethod("cash")
     if (printReceipt) await printSaleReceipt(sale)
   }
 
