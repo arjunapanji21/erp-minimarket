@@ -664,8 +664,25 @@ export function PosPage() {
   const [tendered, setTendered] = React.useState("")
   const [paymentReference, setPaymentReference] = React.useState("")
   const [cartButtonInView, setCartButtonInView] = React.useState(true)
-  const [cartButtonEl, setCartButtonEl] =
-    React.useState<HTMLButtonElement | null>(null)
+  // B04: jangan pakai setState sebagai callback ref — Radix Slot (SheetTrigger asChild)
+  // membuat composed ref baru tiap render → ref(null)/ref(el) → setState → render → loop
+  // ("Maximum update depth exceeded" saat Buka Shift). Simpan node di ref biasa.
+  const cartButtonNodeRef = React.useRef<HTMLButtonElement | null>(null)
+  const cartButtonObserverRef = React.useRef<IntersectionObserver | null>(null)
+  const cartButtonRef = React.useCallback((node: HTMLButtonElement | null) => {
+    if (!node || node === cartButtonNodeRef.current) return
+    cartButtonNodeRef.current = node
+    cartButtonObserverRef.current?.disconnect()
+    if (typeof IntersectionObserver === "undefined") return
+    const observer = new IntersectionObserver(
+      ([entry]) => {
+        setCartButtonInView(entry.isIntersecting)
+      },
+      { threshold: 0 },
+    )
+    observer.observe(node)
+    cartButtonObserverRef.current = observer
+  }, [])
   // Item Masters is the source of truth for product pictures.
   const [inventoryItems, setInventoryItems] = React.useState<InventoryItem[]>(
     () => {
@@ -697,9 +714,13 @@ export function PosPage() {
     setOpenCashier(actor.username)
   })
 
+  // B04: fungsi dari useEffectEvent tidak stabil — jangan jadikan dependency effect,
+  // kalau tidak effect ini jalan tiap render dan membaca storage sebelum shift baru
+  // dipersist (shift ↔ null bolak-balik → "Maximum update depth exceeded").
   React.useEffect(() => {
     refreshShiftAccess()
-  }, [actor.username, refreshShiftAccess])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [actor.username])
 
   React.useEffect(() => {
     persistOwnedShift(shift, actor.username)
@@ -739,7 +760,8 @@ export function PosPage() {
       document.removeEventListener("visibilitychange", onVisible)
       window.removeEventListener("focus", onShiftChanged)
     }
-  }, [refreshShiftAccess])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
 
   React.useEffect(() => {
     void flushPosOutbox()
@@ -918,17 +940,12 @@ export function PosPage() {
   }, [])
 
   React.useEffect(() => {
-    if (!cartButtonEl) return
-
-    const observer = new IntersectionObserver(
-      ([entry]) => {
-        setCartButtonInView(entry.isIntersecting)
-      },
-      { threshold: 0 },
-    )
-    observer.observe(cartButtonEl)
-    return () => observer.disconnect()
-  }, [cartButtonEl])
+    return () => {
+      cartButtonObserverRef.current?.disconnect()
+      cartButtonObserverRef.current = null
+      cartButtonNodeRef.current = null
+    }
+  }, [])
 
   const showFloatingCartBanner =
     !cartButtonInView && !cartOpen && !checkoutOpen
@@ -1131,6 +1148,8 @@ export function PosPage() {
       return null
     }
     const opened = createShiftRecord(actor.username, actor.name, policy.defaultOpeningCash, policy.shiftMode === "virtual-daily")
+    // Persist dulu agar pembaca storage (refreshShiftAccess) langsung melihat shift baru (B04).
+    persistOwnedShift(opened, actor.username)
     setShift(opened)
     setForeignShift(null)
     pushShiftOpenToMaster({
@@ -1183,6 +1202,8 @@ export function PosPage() {
       return
     }
     const opened = createShiftRecord(operator.username, operator.name, Number.isFinite(openingCash) ? openingCash : policy.defaultOpeningCash, false)
+    // Persist dulu agar pembaca storage (refreshShiftAccess) langsung melihat shift baru (B04).
+    persistOwnedShift(opened, actor.username)
     setShift(opened)
     setForeignShift(null)
     pushShiftOpenToMaster({
@@ -2597,7 +2618,7 @@ export function PosPage() {
             <Sheet open={cartOpen} onOpenChange={setCartOpen}>
               <SheetTrigger asChild>
                 <Button
-                  ref={setCartButtonEl}
+                  ref={cartButtonRef}
                   type="button"
                   variant="outline"
                   className="relative shrink-0 lg:hidden"
