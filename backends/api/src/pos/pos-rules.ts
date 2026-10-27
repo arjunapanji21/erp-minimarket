@@ -67,3 +67,63 @@ export function isApproverRole(role: unknown): boolean {
   const r = String(role ?? "").trim().toLowerCase();
   return APPROVER_ROLES.has(r) || r.includes("supervisor");
 }
+
+/**
+ * Riwayat harga singkat Item Master (Retest 5): saat master mengubah harga,
+ * slave yang cache-nya belum segar (atau offline) masih menjual dengan harga
+ * lama. Penjualan itu sudah dibayar pelanggan — jangan ditolak (422 → dead
+ * letter = nota hilang di master); terima dengan pengecualian bila harganya
+ * sama dengan harga yang berlaku sesaat sebelum perubahan.
+ */
+export const PRICE_HISTORY_MAX = 5;
+export const STALE_PRICE_WINDOW_MS = 30 * 60_000;
+
+type PriceSnapshot = { sellPrice: number; conversions: unknown[]; until: string };
+
+function pricingKey(item: EntityLike): string {
+  const conv = Array.isArray(item.conversions) ? item.conversions : [];
+  return JSON.stringify([
+    basePriceOf(item),
+    conv.map((c) => {
+      const r = (c ?? {}) as Record<string, unknown>;
+      return [String(r.unit ?? ""), finite(r.factorToBase), finite(r.sellPrice)];
+    }),
+  ]);
+}
+
+/** Bila harga berubah, sisipkan harga lama ke `priceHistory` (maks 5). */
+export function withPriceHistory(
+  existing: EntityLike,
+  next: EntityLike,
+  nowIso: string,
+): EntityLike {
+  if (pricingKey(existing) === pricingKey(next)) return next;
+  const prev = Array.isArray(existing.priceHistory) ? (existing.priceHistory as PriceSnapshot[]) : [];
+  const snap: PriceSnapshot = {
+    sellPrice: basePriceOf(existing),
+    conversions: Array.isArray(existing.conversions) ? existing.conversions : [],
+    until: nowIso,
+  };
+  return { ...next, priceHistory: [snap, ...prev].slice(0, PRICE_HISTORY_MAX) };
+}
+
+/**
+ * Harga klien cocok dengan harga lama yang masih berlaku dalam jendela
+ * STALE_PRICE_WINDOW_MS sebelum penjualan (cache slave basi), atau tidak.
+ */
+export function matchesRecentPrice(
+  item: EntityLike,
+  rawUnit: unknown,
+  unitPrice: number,
+  completedAtMs: number,
+): number | null {
+  const history = Array.isArray(item.priceHistory) ? (item.priceHistory as PriceSnapshot[]) : [];
+  const saleAt = Number.isFinite(completedAtMs) ? completedAtMs : Date.now();
+  for (const h of history) {
+    const until = Date.parse(String(h?.until ?? ""));
+    if (!Number.isFinite(until) || until < saleAt - STALE_PRICE_WINDOW_MS) continue;
+    const unit = resolveUnit({ ...item, sellPrice: h.sellPrice, conversions: h.conversions }, rawUnit);
+    if (unit && unitPrice >= unit.unitPrice - 0.5) return unit.unitPrice;
+  }
+  return null;
+}

@@ -17,6 +17,7 @@ import {
   isApproverRole,
   nearlyEqual,
   resolveUnit,
+  matchesRecentPrice,
   roundTo,
 } from "./pos-rules";
 
@@ -791,6 +792,20 @@ export class PosService {
               masterPrice,
               approvalSource: override.source ?? null,
               approverUsername: override.approverUsername ?? null,
+            }),
+          );
+        } else if (matchesRecentPrice(item, raw.unit, unitPrice, completedAt) !== null) {
+          // Cache harga slave basi (harga baru saja diubah di master): nota sudah dibayar,
+          // terima + tandai untuk ditinjau, jangan 422 (dead letter = nota hilang).
+          reviewReasons.push(`harga-lama-cache-slave:${String(item.id)}`);
+          exceptions.push(
+            this.exception(device, "price-stale-cache", {
+              saleId: id,
+              productId: item.id,
+              unit: unit.unit,
+              unitPrice,
+              masterPrice,
+              previousPrice: matchesRecentPrice(item, raw.unit, unitPrice, completedAt),
             }),
           );
         } else if (delayed) {

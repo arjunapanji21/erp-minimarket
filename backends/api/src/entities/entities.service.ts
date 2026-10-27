@@ -2,6 +2,7 @@ import { ConflictException, Inject, Injectable } from "@nestjs/common";
 import { collectionHasSecrets, stripSecretFields } from "../access/collection-policy";
 import { randomUUID } from "node:crypto";
 import { DATA_STORE, type DataStore } from "../database";
+import { withPriceHistory } from "../pos/pos-rules";
 
 async function logChange(
   db: DataStore,
@@ -147,7 +148,8 @@ export class EntitiesService {
     if (collection === "inventory" && "quantity" in stripped) {
       delete stripped.quantity;
     }
-    const next: Entity = {
+    delete stripped.priceHistory;
+    let next: Entity = {
       ...existing,
       ...stripped,
       id: existing.id,
@@ -157,6 +159,7 @@ export class EntitiesService {
       deletedAt: undelete ? null : existing.deletedAt,
       originDeviceId: this.deviceOf(input, deviceId),
     };
+    if (collection === "inventory") next = withPriceHistory(existing, next, next.updatedAt) as Entity;
     await this.db.put(collection, next);
     await logChange(this.db, collection, next, "update");
     return next;

@@ -9,6 +9,7 @@ import {
 } from "../access/collection-policy";
 import type { AuthedDevice } from "../devices/device-auth.guard";
 import { DATA_STORE, type DataStore } from "../database";
+import { withPriceHistory } from "../pos/pos-rules";
 
 type SyncChange = {
   changeId: string;
@@ -59,6 +60,7 @@ export class SyncService {
       // hanya diubah lewat POS/penyesuaian stok di master.
       const incoming: Record<string, unknown> = { ...(change.payload ?? {}) };
       if (change.entity === "inventory" && existing) delete incoming.quantity;
+      delete incoming.priceHistory;
       const now = new Date().toISOString();
       const payload: Record<string, unknown> =
         change.operation === "delete"
@@ -73,7 +75,11 @@ export class SyncService {
       payload.version = Number(change.version);
       payload.updatedAt = change.changedAt || now;
       payload.originDeviceId = deviceId;
-      await this.db.put(change.entity, payload);
+      const stored =
+        change.entity === "inventory" && existing && change.operation !== "delete"
+          ? withPriceHistory(existing, payload, now)
+          : payload;
+      await this.db.put(change.entity, stored);
       await this.db.appendChange({
         changeId: change.changeId,
         collection: change.entity,

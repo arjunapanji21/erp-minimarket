@@ -353,6 +353,7 @@ async function main() {
     check("lineTotal ≠ qty × harga ditolak", lineTamper.status === 422, lineTamper);
     const zeroQty = await call("POST", "/pos/sales", slave1, sale({ register: reg1, shiftId: "shift-1", no: "0007", lines: [line("mie", 0, 3500)] }));
     check("qty 0 ditolak", zeroQty.status === 400, zeroQty);
+
     const dus = await call(
       "POST",
       "/pos/sales",
@@ -546,6 +547,19 @@ async function main() {
       c2.body?.expectedCash === 57000 && rx.status === 201 && rx.body.return.shiftId === "shift-ret3" && c3.body?.expectedCash === 46500 && c3.body?.variance === 0,
       { c2: c2.body?.expectedCash, rx: rx.body?.return?.amount, c3: c3.body?.expectedCash },
     );
+
+    console.log("Harga berubah di master saat cache slave basi (Retest 5)");
+    await call("POST", "/pos/shifts/open", slave1, { id: "shift-teh", registerCode: reg1, cashierUsername: "kasir1", cashierName: "Kasir 1", openingCash: 0 });
+    await call("POST", "/collections/inventory", master, { id: "teh", name: "Teh", sku: "TEH", unit: "pcs", quantity: 100, sellPrice: 5000, conversions: [{ unit: "dus", factorToBase: 24, sellPrice: 110000 }], status: "in_stock" });
+    const reprice = await call("PUT", "/collections/inventory/teh", master, { sellPrice: 5500, conversions: [{ unit: "dus", factorToBase: 24, sellPrice: 120000 }] });
+    check("perubahan harga menyimpan priceHistory (harga lama)", reprice.status === 200 && reprice.body.priceHistory?.[0]?.sellPrice === 5000, reprice.body.priceHistory);
+    const stalePrice = await call("POST", "/pos/sales", slave1, sale({ register: reg1, shiftId: "shift-teh", no: "0090", lines: [line("teh", 1, 5000), line("teh", 1, 110000, "dus")] }));
+    check("nota dengan harga lama (cache slave basi) diterima + ditandai review, bukan 422", stalePrice.status === 201 && stalePrice.body.reviewRequired === true, stalePrice.body?.message ?? stalePrice.body?.reviewReasons);
+    const staleCheap = await call("POST", "/pos/sales", slave1, sale({ register: reg1, shiftId: "shift-teh", no: "0091", lines: [line("teh", 1, 4000)] }));
+    check("harga di bawah harga lama pun tetap ditolak 422", staleCheap.status === 422, staleCheap.status);
+    const forged = await call("PUT", "/collections/inventory/teh", master, { priceHistory: [{ sellPrice: 1, conversions: [], until: new Date().toISOString() }] });
+    const afterForge = await call("GET", "/collections/inventory/teh", master);
+    check("priceHistory tidak bisa ditulis klien", forged.status === 200 && afterForge.body.priceHistory?.[0]?.sellPrice === 5000, afterForge.body.priceHistory);
 
     console.log("Pencabutan perangkat oleh master");
     const rev = await call("DELETE", `/devices/${s2.body.deviceId}`, master);
