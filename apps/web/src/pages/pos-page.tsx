@@ -163,7 +163,9 @@ import {
   pushShiftOpenToMaster,
   verifyApprovalOnMaster,
   fetchPosSalesPage,
+  pushSaleReturnToMaster,
 } from "@/lib/pos-master-sync"
+import { isFullyReturned, planSaleReturn, remainingReturnable } from "@/lib/pos-returns"
 import { mergeById } from "@/lib/master-history"
 import { LoadMoreFromMaster } from "@/components/load-more-from-master"
 import { isLanSlaveDevice } from "@/lib/lan-role-store"
@@ -624,6 +626,10 @@ export function PosPage() {
   const [salesTotal, setSalesTotal] = React.useState<number | null>(null)
   const [historyLoading, setHistoryLoading] = React.useState(false)
   const [historyError, setHistoryError] = React.useState<string | null>(null)
+  // Retur per baris (B24)
+  const [returnTarget, setReturnTarget] = React.useState<PosSaleRecord | null>(null)
+  const [returnQty, setReturnQty] = React.useState<Record<number, string>>({})
+  const [returnReason, setReturnReason] = React.useState("")
   const historySales = React.useMemo(() => mergeById(sales, olderSales), [sales, olderSales])
   const loadMoreHistory = React.useCallback(async () => {
     if (historyShown < historySales.length) {
@@ -1748,6 +1754,95 @@ export function PosPage() {
           metadata: { saleNo: sale.saleNo, status, approver: ctx.approverUsername, approvalSource: ctx.approvalSource },
         })
         toast.success(`${sale.saleNo} ${status === "refunded" ? "di-refund" : "di-void"}`)
+      },
+    })
+  }
+
+  function returnPlanFor(sale: PosSaleRecord) {
+    const requested: Record<number, number> = {}
+    for (const [k, v] of Object.entries(returnQty)) {
+      const n = Number(String(v).replace(",", "."))
+      if (Number.isFinite(n) && n > 0) requested[Number(k)] = n
+    }
+    return planSaleReturn(sale, requested, getCurrencyOption(currencySettings.code).fractionDigits)
+  }
+
+  function openReturnDialog(sale: PosSaleRecord) {
+    setReturnTarget(sale)
+    setReturnQty({})
+    setReturnReason("")
+  }
+
+  function submitSaleReturn() {
+    const sale = returnTarget
+    if (!sale) return
+    const plan = returnPlanFor(sale)
+    if (!plan.ok) {
+      toast.error(plan.error)
+      return
+    }
+    if (!returnReason.trim()) {
+      toast.error("Alasan retur wajib diisi")
+      return
+    }
+    const returnId = `RET-${Date.now().toString(36).toUpperCase()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`
+    guardAction({
+      kind: "refundSale",
+      targetId: sale.id,
+      title: `Retur ${plan.lines.reduce((s, l) => s + l.quantity, 0)} item dari ${sale.saleNo}`,
+      amount: plan.amount,
+      execute: (ctx) => {
+        const updatedSale: PosSaleRecord = {
+          ...sale,
+          returnMode: "lines",
+          returnedQuantities: plan.returnedQuantities,
+          returnedAmount: plan.returnedAmount,
+          status: plan.fully ? "refunded" : sale.status,
+        }
+        setSales((prev) => {
+          const updated = prev.map((s) => (s.id === sale.id ? updatedSale : s))
+          try {
+            localStorage.setItem("starter.pos.sales", JSON.stringify(updated))
+          } catch {
+            // storage unavailable
+          }
+          return updated
+        })
+        setOlderSales((prev) => prev.map((s) => (s.id === sale.id ? updatedSale : s)))
+        // Uang retur keluar dari laci shift aktif (B24).
+        if (sale.paymentMethod === "cash" && shift) {
+          setShift((prev) => (prev ? { ...prev, cashSalesTotal: prev.cashSalesTotal - plan.amount } : prev))
+        }
+        pushSaleReturnToMaster(sale.id, {
+          id: returnId,
+          lines: plan.lines.map((l) => ({ lineIndex: l.lineIndex, quantity: l.quantity })),
+          reason: `${returnReason.trim()}${ctx.reason ? ` · ${ctx.reason}` : ""}`,
+          ...(ctx.approvalId ? { approvalId: ctx.approvalId } : {}),
+          ...(shift?.id ? { refundShiftId: shift.id } : {}),
+          cashierUsername: shift?.cashierUsername ?? actor.username,
+        })
+        if (plan.fully && sale.memberId) {
+          const reversed = reverseSaleFromMember(loadMembers(), sale.memberId, {
+            total: sale.total,
+            pointsEarned: sale.pointsEarned ?? 0,
+            pointsRedeemed: sale.pointsRedeemed ?? 0,
+          })
+          setMembers(reversed)
+          persistMembers(reversed)
+        }
+        const restored = adjustStockForLines(
+          plan.lines.map((l) => ({ productId: l.productId, sku: l.sku, name: l.name, quantity: l.quantity, unit: l.unit, baseQuantity: l.baseQuantity })),
+          1,
+        )
+        recordAudit({
+          action: "status-change",
+          module: "Point of Sale",
+          entity: `Penjualan ${sale.saleNo}`,
+          details: `Retur ${plan.lines.map((l) => `${l.quantity} ${l.unit ?? ""} ${l.name}`).join(", ")} = ${plan.amount}${plan.fully ? " (nota diretur penuh)" : ""}. Stok dipulihkan ${restored} baris. Alasan: ${returnReason.trim()}${ctx.approverUsername ? ` · Disetujui ${ctx.approverUsername}` : ""}.`,
+          metadata: { saleNo: sale.saleNo, returnId, amount: plan.amount, lines: plan.lines, approver: ctx.approverUsername, approvalSource: ctx.approvalSource },
+        })
+        toast.success(`Retur ${sale.saleNo}: ${formatMoney(plan.amount, currencySettings)}`)
+        setReturnTarget(null)
       },
     })
   }
@@ -3500,6 +3595,12 @@ export function PosPage() {
                   <p className="text-xs text-muted-foreground">
                     {sale.itemCount} item · {formatMoney(sale.total, currencySettings)} · {sale.paymentMethod} · {new Date(sale.completedAt).toLocaleString()}
                   </p>
+                  {sale.returnedAmount ? (
+                    <p className="text-xs text-amber-700 dark:text-amber-300">
+                      Diretur {formatMoney(sale.returnedAmount, currencySettings)}
+                      {isFullyReturned(sale) ? " (penuh)" : " (sebagian)"}
+                    </p>
+                  ) : null}
                   {sale.promoName || sale.memberName ? (
                     <p className="text-xs text-muted-foreground">
                       {sale.promoName ? `Promo ${sale.promoName}` : ""}
@@ -3513,6 +3614,11 @@ export function PosPage() {
                     Cetak Ulang
                   </Button>
                   {sale.status === "completed" ? (
+                    <Button type="button" size="sm" variant="ghost" onClick={() => openReturnDialog(sale)}>
+                      Retur
+                    </Button>
+                  ) : null}
+                  {sale.status === "completed" && sale.returnMode !== "lines" ? (
                     <>
                       <Button type="button" size="sm" variant="ghost" onClick={() => changeSaleStatus(sale, "refunded")}>
                         Refund
@@ -3533,6 +3639,69 @@ export function PosPage() {
             error={historyError}
             onLoadMore={() => void loadMoreHistory()}
           />
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={returnTarget !== null} onOpenChange={(open) => { if (!open) setReturnTarget(null) }}>
+        <DialogContent className="sm:max-w-lg" data-testid="pos-return-dialog">
+          <DialogHeader>
+            <DialogTitle>Retur Barang {returnTarget?.saleNo}</DialogTitle>
+            <DialogDescription>
+              Isi qty yang dikembalikan per baris (maks. sisa yang belum diretur). Uang retur dihitung proporsional
+              termasuk diskon & pajak nota, dibayar dari laci shift aktif.
+            </DialogDescription>
+          </DialogHeader>
+          {returnTarget ? (
+            <div className="grid max-h-[50vh] gap-2 overflow-y-auto">
+              {returnTarget.lines.map((line, idx) => {
+                const remaining = remainingReturnable(returnTarget, idx)
+                return (
+                  <div key={`${line.productId}-${idx}`} className="flex items-center justify-between gap-3 rounded-lg border p-2">
+                    <div className="min-w-0">
+                      <p className="truncate text-sm font-medium">{line.name}</p>
+                      <p className="text-xs text-muted-foreground">
+                        Terjual {line.quantity} {line.unit ?? ""} · sisa bisa diretur {remaining}
+                      </p>
+                    </div>
+                    <Input
+                      aria-label={`Qty retur ${line.name}`}
+                      data-testid={`return-qty-${idx}`}
+                      className="w-20"
+                      type="number"
+                      min={0}
+                      max={remaining}
+                      step="any"
+                      disabled={remaining <= 0}
+                      value={returnQty[idx] ?? ""}
+                      onChange={(e) => setReturnQty((prev) => ({ ...prev, [idx]: e.target.value }))}
+                    />
+                  </div>
+                )
+              })}
+              <div className="grid gap-2">
+                <Label htmlFor="pos-return-reason">Alasan (wajib)</Label>
+                <Input id="pos-return-reason" value={returnReason} onChange={(e) => setReturnReason(e.target.value)} placeholder="Mis. barang rusak / salah beli" />
+              </div>
+              {(() => {
+                const plan = returnPlanFor(returnTarget)
+                return (
+                  <p className="text-sm" data-testid="pos-return-amount">
+                    {plan.ok ? (
+                      <>Uang retur: <span className="font-semibold">{formatMoney(plan.amount, currencySettings)}</span>{plan.fully ? " · nota diretur penuh" : ""}</>
+                    ) : (
+                      <span className="text-muted-foreground">{plan.error}</span>
+                    )}
+                  </p>
+                )
+              })()}
+            </div>
+          ) : null}
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={() => setReturnTarget(null)}>Batal</Button>
+            <Button type="button" onClick={submitSaleReturn} disabled={!returnTarget || !returnPlanFor(returnTarget).ok}>
+              Proses Retur
+            </Button>
+          </DialogFooter>
         </DialogContent>
       </Dialog>
 

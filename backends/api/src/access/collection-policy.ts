@@ -32,7 +32,7 @@ const MASTER_WRITE_ONLY = new Set([
   "license_status",
 ]);
 
-const POS_MANAGED = new Set(["pos_sales", "pos_shifts", "pos_approvals", "pos_exceptions", "pos_cash_movements"]);
+const POS_MANAGED = new Set(["pos_sales", "pos_shifts", "pos_approvals", "pos_exceptions", "pos_cash_movements", "pos_returns"]);
 
 export function isReservedCollection(name: string): boolean {
   return name.startsWith("_");

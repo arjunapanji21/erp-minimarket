@@ -35,6 +35,18 @@ type OutboxItem =
       refundShiftId?: string
     }
   | {
+      kind: "sale-return"
+      saleId: string
+      payload: {
+        id: string
+        lines: Array<{ lineIndex: number; quantity: number }>
+        reason: string
+        approvalId?: string
+        refundShiftId?: string
+        cashierUsername?: string
+      }
+    }
+  | {
       kind: "cash-movement"
       movement: { id: string; shiftId: string; kind: "cash-in" | "cash-out"; amount: number; reason: string; actorUsername: string; at: string }
     }
@@ -177,6 +189,9 @@ export async function flushPosOutbox(): Promise<number> {
             ...(item.refundShiftId ? { refundShiftId: item.refundShiftId } : {}),
           })
           inventoryTouched = true
+        } else if (item.kind === "sale-return") {
+          await post(`/pos/sales/${encodeURIComponent(item.saleId)}/returns`, item.payload)
+          inventoryTouched = true
         } else if (item.kind === "cash-movement") {
           await post(`/pos/shifts/${encodeURIComponent(item.movement.shiftId)}/cash-movements`, item.movement)
         } else if (item.kind === "shift-open") {
@@ -298,6 +313,13 @@ export function coercePosSale(raw: Record<string, unknown>): PosSaleRecord | nul
     total: Number(raw.total ?? 0),
     paymentMethod: String(raw.paymentMethod ?? "cash"),
     tendered: Number(raw.tendered ?? 0),
+    ...(raw.returnMode === "lines"
+      ? {
+          returnMode: "lines" as const,
+          returnedQuantities: Array.isArray(raw.returnedQuantities) ? (raw.returnedQuantities as number[]).map(Number) : [],
+          returnedAmount: Number(raw.returnedAmount ?? 0),
+        }
+      : {}),
     change: Number(raw.change ?? 0),
     paymentReference: (raw.paymentReference as string | null) ?? null,
     status: (raw.status as PosSaleRecord["status"]) || "completed",
@@ -461,6 +483,14 @@ export function pushSaleStatusToMaster(
   refundShiftId?: string,
 ): void {
   enqueue({ kind: "sale-status", saleId, status, approvalId, refundShiftId })
+}
+
+/** Retur per baris ke master (idempoten per payload.id). */
+export function pushSaleReturnToMaster(
+  saleId: string,
+  payload: Extract<OutboxItem, { kind: "sale-return" }>["payload"],
+): void {
+  enqueue({ kind: "sale-return", saleId, payload })
 }
 
 export function pushShiftOpenToMaster(shift: Extract<OutboxItem, { kind: "shift-open" }>["shift"]): void {

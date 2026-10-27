@@ -24,6 +24,8 @@ export type PosSaleLine = {
   lineTotal: number
   /** Penanda override harga (approval master bila ada) — divalidasi server (B15). */
   priceOverride?: PosApprovalMarker
+  /** Qty dasar yang benar-benar dipotong master (stok kurang → bisa < baseQuantity). */
+  stockDeducted?: number
 }
 
 export type PosApprovalMarker = {
@@ -73,6 +75,10 @@ export type PosSaleRecord = {
   issuedVoucherExpiresAt?: string | null
   /** Approval diskon manual (bila ada) — divalidasi server. */
   discountApproval?: PosApprovalMarker | null
+  /** Retur per baris (B24): qty yang sudah diretur per indeks baris + total uang retur. */
+  returnMode?: "lines"
+  returnedQuantities?: number[]
+  returnedAmount?: number
 }
 
 export type PosCashMovement = {

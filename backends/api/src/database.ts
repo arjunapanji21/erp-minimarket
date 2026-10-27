@@ -122,6 +122,7 @@ const SQLITE_JSON_INDEXES: Array<[string, string[]]> = [
   ["idx_e_sku", ["sku"]],
   ["idx_e_barcode", ["barcode"]],
   ["idx_e_register", ["registerCode"]],
+  ["idx_e_sale_id", ["saleId"]],
 ];
 
 function clampLimit(limit: number | undefined): number | undefined {

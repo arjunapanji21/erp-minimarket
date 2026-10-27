@@ -41,6 +41,8 @@ const SALES = "pos_sales";
 const APPROVALS = "pos_approvals";
 const EXCEPTIONS = "pos_exceptions";
 const CASH_MOVEMENTS = "pos_cash_movements";
+/** Retur per baris (B24): satu dokumen per transaksi retur, `shiftId` = laci yang membayar. */
+const RETURNS = "pos_returns";
 const SETTINGS = "pos_server_settings";
 /** Koleksi Item Master yang di-dual-write dari web (`starter.inventory`). */
 const INVENTORY = "inventory";
@@ -393,15 +395,22 @@ export class PosService {
     for (const sale of sales) {
       if (sale.deletedAt || String(sale.paymentMethod ?? "cash") !== "cash") continue;
       const total = Number(sale.total ?? 0) || 0;
-      if (sale.shiftId === id && sale.status === "completed") cashSales += total;
+      // Nota yang diretur per baris tetap dihitung penuh sebagai penjualan;
+      // uang retur dikurangkan lewat dokumen pos_returns di bawah (B24).
+      const viaReturns = sale.returnMode === "lines";
+      if (sale.shiftId === id && (sale.status === "completed" || viaReturns)) cashSales += total;
       // Refund penjualan shift lain yang dibayar dari laci shift ini.
       if (
+        !viaReturns &&
         sale.shiftId !== id &&
         sale.refundedInShiftId === id &&
         (sale.status === "refunded" || sale.status === "voided")
       ) {
         cashRefunds += total;
       }
+    }
+    for (const ret of await this.db.find(RETURNS, { shiftId: id })) {
+      if (String(ret.paymentMethod ?? "cash") === "cash") cashRefunds += Number(ret.amount ?? 0) || 0;
     }
     let cashIn = 0;
     let cashOut = 0;
@@ -969,6 +978,11 @@ export class PosService {
         if (prevStatus === status) return sale;
         throw new ConflictException(`Penjualan sudah ${prevStatus} — status final`);
       }
+      if (sale.returnMode === "lines") {
+        throw new ConflictException(
+          "Nota ini sudah diretur sebagian — retur sisa baris lewat menu Retur (bukan refund/void penuh)",
+        );
+      }
       if (approvalId) {
         await this.consumeApproval(
           approvalId,
@@ -1020,6 +1034,153 @@ export class PosService {
       }
       return updated;
     });
+  }
+
+  /**
+   * Retur per baris (B24). Qty per baris dibatasi (terjual − sudah diretur);
+   * stok dikembalikan proporsional terhadap stok yang benar-benar dipotong;
+   * uang retur = harga baris × (total/subtotal) agar diskon & pajak ikut
+   * proporsional; retur terakhir menutup sisa total (tanpa selisih pembulatan).
+   * Idempoten per `id` retur (retry outbox).
+   */
+  async returnSaleLines(
+    device: AuthedDevice,
+    saleId: string,
+    input: {
+      id?: string;
+      lines?: Array<{ lineIndex?: number; quantity?: number }>;
+      reason?: string;
+      approvalId?: string;
+      refundShiftId?: string;
+      cashierUsername?: string;
+    },
+  ): Promise<{ sale: EntityRow; return: EntityRow }> {
+    return this.exclusive(async () => {
+      const returnId = typeof input?.id === "string" && input.id.trim() ? input.id.trim() : randomUUID();
+      const existing = await this.db.get(RETURNS, returnId);
+      if (existing) {
+        if (existing.saleId !== saleId) throw new ConflictException(`Id retur ${returnId} sudah dipakai`);
+        const current = await this.db.get(SALES, saleId);
+        return { sale: current ?? {}, return: existing };
+      }
+      const sale = await this.db.get(SALES, saleId);
+      if (!sale || sale.deletedAt) throw new NotFoundException("Penjualan tidak ditemukan di master");
+      const status = String(sale.status ?? "completed");
+      if (status !== "completed") {
+        throw new ConflictException(`Penjualan sudah ${status} — tidak bisa diretur`);
+      }
+      const saleLines = Array.isArray(sale.lines) ? (sale.lines as SaleLine[]) : [];
+      const requested = Array.isArray(input?.lines) ? input.lines : [];
+      if (requested.length === 0) throw new BadRequestException("Pilih minimal satu baris untuk diretur");
+      const returned: number[] = saleLines.map((_, i) =>
+        Number((Array.isArray(sale.returnedQuantities) ? sale.returnedQuantities : [])[i] ?? 0) || 0,
+      );
+      const qtyByLine = new Map<number, number>();
+      for (const req of requested) {
+        const idx = Number(req?.lineIndex);
+        const qty = Number(req?.quantity);
+        if (!Number.isInteger(idx) || idx < 0 || idx >= saleLines.length) {
+          throw new BadRequestException(`Baris ${String(req?.lineIndex)} tidak ada di nota ini`);
+        }
+        if (!Number.isFinite(qty) || qty <= 0) throw new BadRequestException("Qty retur harus > 0");
+        qtyByLine.set(idx, (qtyByLine.get(idx) ?? 0) + qty);
+      }
+      for (const [idx, qty] of qtyByLine) {
+        const sold = Number(saleLines[idx].quantity ?? 0) || 0;
+        const remaining = sold - returned[idx];
+        if (qty > remaining + 1e-9) {
+          throw new UnprocessableEntityException(
+            `Qty retur ${String(saleLines[idx].name ?? saleLines[idx].sku ?? idx)} (${qty}) melebihi sisa yang bisa diretur (${remaining})`,
+          );
+        }
+      }
+      if (input.approvalId) {
+        await this.consumeApproval(input.approvalId, ["refundSale", "returnSale"], saleId, ACTION_APPROVAL_MAX_AGE_MS);
+      } else if (device.role !== "master") {
+        throw new ForbiddenException("Retur dari perangkat kasir wajib approval supervisor yang diverifikasi master");
+      }
+      // Laci yang membayar: shift tujuan (aktif) atau shift asal bila masih terbuka.
+      let refundShiftId: string | null = null;
+      if (input.refundShiftId) {
+        const target = await this.db.get(SHIFTS, input.refundShiftId);
+        if (!target || target.status !== "open") throw new ConflictException("Shift tujuan retur tidak terbuka");
+        if (device.role !== "master" && target.deviceId && target.deviceId !== device.id) {
+          throw new ForbiddenException("Shift tujuan retur milik perangkat lain");
+        }
+        refundShiftId = input.refundShiftId;
+      } else if (typeof sale.shiftId === "string") {
+        const own = await this.db.get(SHIFTS, sale.shiftId);
+        if (own?.status === "open") refundShiftId = sale.shiftId;
+      }
+      const digits = (await this.settings()).currencyFractionDigits;
+      const subtotal = Number(sale.subtotal ?? 0) || 0;
+      const total = Number(sale.total ?? 0) || 0;
+      const ratio = subtotal > 0 ? total / subtotal : 0;
+      const nextReturned = [...returned];
+      const docLines: EntityRow[] = [];
+      let amount = 0;
+      for (const [idx, qty] of qtyByLine) {
+        const line = saleLines[idx];
+        const sold = Number(line.quantity ?? 0) || 0;
+        const deducted = Number(line.stockDeducted ?? line.baseQuantity ?? sold) || 0;
+        const before = returned[idx];
+        const after = before + qty;
+        nextReturned[idx] = after;
+        // Stok kumulatif yang kembali = deducted × (diretur/terjual) → tidak pernah > deducted.
+        const restore = sold > 0 ? (deducted * after) / sold - (deducted * before) / sold : 0;
+        const unitPrice = Number(line.unitPrice ?? 0) || 0;
+        const lineAmount = unitPrice * qty * ratio;
+        amount += lineAmount;
+        docLines.push({ lineIndex: idx, productId: line.productId ?? null, sku: line.sku ?? null, name: line.name ?? null, unit: line.unit ?? null, quantity: qty, baseQuantity: restore, amount: roundTo(lineAmount, digits) });
+        if (restore > 0) {
+          const item = line.inventoryId
+            ? await this.db.get(INVENTORY, String(line.inventoryId))
+            : await this.findInventoryItem(line);
+          if (item) await this.writeStock(item, (Number(item.quantity ?? 0) || 0) + restore, device.id);
+        }
+      }
+      const fully = saleLines.every((l, i) => nextReturned[i] + 1e-9 >= (Number(l.quantity ?? 0) || 0));
+      const prevAmount = Number(sale.returnedAmount ?? 0) || 0;
+      amount = fully ? roundTo(total - prevAmount, digits) : roundTo(Math.min(amount, total - prevAmount), digits);
+      const now = new Date().toISOString();
+      const doc: EntityRow = {
+        ...baseFields(device.id),
+        id: returnId,
+        saleId,
+        saleNo: sale.saleNo ?? null,
+        registerCode: sale.registerCode ?? null,
+        saleShiftId: sale.shiftId ?? null,
+        shiftId: refundShiftId,
+        paymentMethod: String(sale.paymentMethod ?? "cash"),
+        lines: docLines,
+        amount,
+        reason: String(input.reason ?? ""),
+        cashierUsername: norm(input.cashierUsername),
+        approvalId: input.approvalId ?? null,
+        deviceId: device.id,
+      };
+      await this.save(RETURNS, doc, "insert", device.id);
+      const updated: EntityRow = {
+        ...sale,
+        returnMode: "lines",
+        returnedQuantities: nextReturned,
+        returnedAmount: roundTo(prevAmount + amount, digits),
+        returnIds: [...(Array.isArray(sale.returnIds) ? (sale.returnIds as string[]) : []), returnId],
+        status: fully ? "refunded" : "completed",
+        ...(fully ? { statusUpdatedAt: now, statusUpdatedByDeviceId: device.id, refundedInShiftId: refundShiftId } : {}),
+        version: Number(sale.version ?? 1) + 1,
+        updatedAt: now,
+      };
+      await this.save(SALES, updated, "update", device.id);
+      return { sale: updated, return: doc };
+    });
+  }
+
+  async listReturns(filter: { saleId?: string; shiftId?: string; limit?: number; offset?: number }): Promise<EntityRow[]> {
+    const where: WhereClause = {};
+    if (filter.saleId) where.saleId = filter.saleId;
+    if (filter.shiftId) where.shiftId = filter.shiftId;
+    return this.db.find(RETURNS, where, { order: "desc", limit: pageLimit(filter.limit, 500), offset: filter.offset });
   }
 
   /** Terbaru dulu, berhalaman (B31). Default 500 = batas cache lokal kasir. */

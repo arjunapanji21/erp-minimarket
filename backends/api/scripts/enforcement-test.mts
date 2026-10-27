@@ -497,6 +497,56 @@ async function main() {
       { a: pull1.body?.nextCursor, b: pull2.body?.nextCursor, more: pull1.body?.hasMore },
     );
 
+    console.log("Retur per baris (B24)");
+    for (const [id, price] of [["ret-a", 3500], ["ret-b", 5000]] as const) {
+      await call("POST", "/collections/inventory", master, { id, sku: id.toUpperCase(), name: id, quantity: 100, sellPrice: price, unit: "pcs" });
+    }
+    await call("POST", "/pos/shifts/open", master, { id: "shift-ret", registerCode: "RT", cashierUsername: "kasir1", cashierName: "Kasir 1", openingCash: 0 });
+    const retSale = await call("POST", "/pos/sales", master, sale({ register: "RT", shiftId: "shift-ret", no: "9001", lines: [line("ret-a", 4, 3500), line("ret-b", 2, 5000)], discount: 2400, extra: { promoDiscount: 2400 } }));
+    const qty = async (id: string) => (await call("GET", `/collections/inventory/${id}`, master)).body?.quantity;
+    check("nota retur dibuat (total 21.600, stok 96/98)", retSale.status === 201 && retSale.body.total === 21600 && (await qty("ret-a")) === 96 && (await qty("ret-b")) === 98, retSale.body?.total ?? retSale);
+    const retNoAppr = await call("POST", "/pos/sales/sale-9001/returns", slave1, { id: "ret-x", lines: [{ lineIndex: 0, quantity: 1 }] });
+    check("retur dari slave tanpa approval ditolak", retNoAppr.status === 403, retNoAppr.status);
+    const r1 = await call("POST", "/pos/sales/sale-9001/returns", master, { id: "ret-1", lines: [{ lineIndex: 0, quantity: 1 }], reason: "rusak", refundShiftId: "shift-ret" });
+    check(
+      "retur sebagian: 1 dari 4, uang = 3.500 × 0,9 (diskon proporsional), stok 97, nota tetap completed",
+      r1.status === 201 && r1.body.return.amount === 3150 && (await qty("ret-a")) === 97 && r1.body.sale.status === "completed" && r1.body.sale.returnedQuantities[0] === 1,
+      r1.body,
+    );
+    const rOver = await call("POST", "/pos/sales/sale-9001/returns", master, { id: "ret-2", lines: [{ lineIndex: 0, quantity: 4 }] });
+    check("retur melebihi sisa (4 > 3) ditolak", rOver.status === 422, rOver);
+    const rBadLine = await call("POST", "/pos/sales/sale-9001/returns", master, { id: "ret-3", lines: [{ lineIndex: 7, quantity: 1 }] });
+    check("baris yang tidak ada ditolak", rBadLine.status === 400, rBadLine.status);
+    const rRetry = await call("POST", "/pos/sales/sale-9001/returns", master, { id: "ret-1", lines: [{ lineIndex: 0, quantity: 1 }], refundShiftId: "shift-ret" });
+    check("retry retur (outbox) idempoten: stok tidak naik dua kali", rRetry.status === 201 && (await qty("ret-a")) === 97, { s: rRetry.status, q: await qty("ret-a") });
+    const legacy = await call("POST", "/pos/sales/sale-9001/status", master, { status: "refunded" });
+    check("refund/void penuh setelah retur sebagian ditolak (cegah stok/kas ganda)", legacy.status === 409, legacy.status);
+    const r2 = await call("POST", "/pos/sales/sale-9001/returns", master, { id: "ret-4", lines: [{ lineIndex: 0, quantity: 3 }, { lineIndex: 1, quantity: 2 }], refundShiftId: "shift-ret" });
+    check(
+      "retur sisa → nota refunded, uang = sisa total 18.450, stok kembali 100/100",
+      r2.status === 201 && r2.body.sale.status === "refunded" && r2.body.return.amount === 18450 && r2.body.sale.returnedAmount === 21600 && (await qty("ret-a")) === 100 && (await qty("ret-b")) === 100,
+      r2.body,
+    );
+    const rAfter = await call("POST", "/pos/sales/sale-9001/returns", master, { id: "ret-5", lines: [{ lineIndex: 1, quantity: 1 }] });
+    check("nota yang sudah diretur penuh tidak bisa diretur lagi", rAfter.status === 409, rAfter.status);
+    const retList = await call("GET", "/pos/returns?saleId=sale-9001", master);
+    check("daftar retur per nota", Array.isArray(retList.body) && retList.body.length === 2, retList.body?.length);
+    const retClose = await call("POST", "/pos/shifts/shift-ret/close", master, { countedCash: 0, closedByUsername: "kasir1" });
+    check("expectedCash shift = 21.600 − 3.150 − 18.450 = 0", retClose.status === 201 && retClose.body.expectedCash === 0, retClose.body);
+
+    // Retur keesokan hari: nota dari shift yang sudah ditutup, uang keluar dari laci shift aktif.
+    await call("POST", "/pos/shifts/open", master, { id: "shift-ret2", registerCode: "RT", cashierUsername: "kasir1", cashierName: "Kasir 1", openingCash: 50000 });
+    await call("POST", "/pos/sales", master, sale({ register: "RT", shiftId: "shift-ret2", no: "9002", lines: [line("ret-a", 2, 3500)] }));
+    const c2 = await call("POST", "/pos/shifts/shift-ret2/close", master, { countedCash: 57000, closedByUsername: "kasir1" });
+    await call("POST", "/pos/shifts/open", master, { id: "shift-ret3", registerCode: "RT", cashierUsername: "kasir1", cashierName: "Kasir 1", openingCash: 50000 });
+    const rx = await call("POST", "/pos/sales/sale-9002/returns", master, { id: "ret-6", lines: [{ lineIndex: 0, quantity: 1 }], refundShiftId: "shift-ret3" });
+    const c3 = await call("POST", "/pos/shifts/shift-ret3/close", master, { countedCash: 46500, closedByUsername: "kasir1" });
+    check(
+      "retur nota shift lama dibayar dari laci shift aktif (50.000 − 3.500), shift lama tidak berubah",
+      c2.body?.expectedCash === 57000 && rx.status === 201 && rx.body.return.shiftId === "shift-ret3" && c3.body?.expectedCash === 46500 && c3.body?.variance === 0,
+      { c2: c2.body?.expectedCash, rx: rx.body?.return?.amount, c3: c3.body?.expectedCash },
+    );
+
     console.log("Pencabutan perangkat oleh master");
     const rev = await call("DELETE", `/devices/${s2.body.deviceId}`, master);
     const s2After = await call("GET", "/devices/me", slave2);

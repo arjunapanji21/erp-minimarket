@@ -108,6 +108,34 @@ export class PosController {
     );
   }
 
+  /** Retur per baris (B24): body { id, lines: [{ lineIndex, quantity }], reason, approvalId?, refundShiftId? }. */
+  @Post("sales/:id/returns")
+  returnSaleLines(
+    @Req() request: AuthedRequest,
+    @Param("id") id: string,
+    @Body()
+    body: {
+      id?: string;
+      lines?: Array<{ lineIndex?: number; quantity?: number }>;
+      reason?: string;
+      approvalId?: string;
+      refundShiftId?: string;
+      cashierUsername?: string;
+    },
+  ) {
+    return this.pos.returnSaleLines(requestDevice(request), id, body ?? {});
+  }
+
+  @Get("returns")
+  listReturns(
+    @Query("saleId") saleId?: string,
+    @Query("shiftId") shiftId?: string,
+    @Query("limit") limit?: string,
+    @Query("offset") offset?: string,
+  ) {
+    return this.pos.listReturns({ saleId, shiftId, limit: limit ? Number(limit) : undefined, offset: offset ? Number(offset) : undefined });
+  }
+
   /** Terbaru dulu, berhalaman (`limit` default 500, `offset`), total di `X-Total-Count`. */
   @Get("sales")
   async listSales(
