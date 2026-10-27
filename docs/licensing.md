@@ -65,6 +65,18 @@ master/instansi (HWID Tauri; Installation ID server pada mode full-online), buka
 perangkat slave. Pencabutan offline tidak bisa instan — mitigasi resminya adalah masa
 berlaku terbatas. Lihat `docs/architecture.md` §10 dan `docs/decisions.md` ADR-008.
 
+### Slave mengikuti lisensi master (implementasi ADR-008)
+
+- Kunci hanya diaktifkan di PC master. Saat boot/aktivasi, master menerbitkan
+  `{ hwid master, kunci LIC1, awal masa diam }` ke koleksi `license_status`
+  (hanya perangkat ber-peran master yang boleh menulis; lihat `backends/api/src/access`).
+- Slave menarik status itu saat hydrate dan memverifikasi kunci dengan public key
+  terhadap **HWID master**. Slave tidak memiliki trial 30 hari sendiri: mode baca-saja
+  slave mengikuti masa diam / masa berlaku master. Sebelum pernah tersambung ke master
+  (instal baru), slave memakai jendela lokal.
+- Status tersimpan di cache lokal slave sehingga slave tetap beroperasi saat master
+  sementara tidak terjangkau.
+
 ## Cara vendor membuat lisensi
 
 ```bash

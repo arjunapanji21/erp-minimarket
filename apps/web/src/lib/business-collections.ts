@@ -76,6 +76,23 @@ export const ACTIVE_COLLECTION_BINDINGS: CollectionBinding[] = [
       return rest
     },
   },
+  /** Status lisensi master (kunci + HWID master) — slave mengikuti (ADR-008, B08). */
+  {
+    collection: "license_status",
+    storageKey: "starter.license.master-status",
+    shape: "raw",
+    toRows: (c) => {
+      const row = (c && typeof c === "object" ? c : {}) as Record<string, unknown>
+      return [{ id: "master", ...row }]
+    },
+    fromRows: (rows) => {
+      const row = rows[0]
+      if (!row) return null
+      const rest = stripBase(row)
+      delete rest.id
+      return rest
+    },
+  },
   {
     collection: "pos_security_policy",
     storageKey: "starter.pos.security-policy",
@@ -535,6 +552,7 @@ const HYDRATE_EVENTS: Record<string, string> = {
   "starter.messages": "starter:messages-updated",
   "starter.settings.approvals": "approvals-updated",
   "starter.settings.audit-logs": "audit-log-updated",
+  "starter.license.master-status": "starter:license",
 }
 
 function localCacheNonEmpty(storageKey: string): boolean {

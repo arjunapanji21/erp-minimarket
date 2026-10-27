@@ -15,6 +15,8 @@ import {
   LICENSE_PUBLIC_KEY_B64URL,
 } from './config'
 import { getDeviceHwid, type DeviceHwid } from './device'
+import { publishMasterLicenseStatus, readMasterLicenseStatus } from './master-license'
+import { isLanSlaveDevice } from '@/lib/lan-role-store'
 import { webLicenseStorage } from './storage'
 
 export type LicenseState =
@@ -66,6 +68,16 @@ export function useLicense(): UseLicense {
       )
     }
 
+    // Slave: pakai kunci + HWID master yang diterbitkan lewat LAN (B08).
+    let verifyHwid = device.hwid
+    if (isLanSlaveDevice()) {
+      const master = readMasterLicenseStatus()
+      if (master?.licenseKey) {
+        storedKey = master.licenseKey
+        verifyHwid = master.hwid
+      }
+    }
+
     if (!storedKey) return { phase: 'unlicensed', device, reason: 'not-found' }
 
     const now = Math.floor(Date.now() / 1000)
@@ -75,7 +87,7 @@ export function useLicense(): UseLicense {
 
     const result = verifyLicense(storedKey, {
       publicKey: LICENSE_PUBLIC_KEY_B64URL,
-      hwid: device.hwid,
+      hwid: verifyHwid,
       product: LICENSE_PRODUCT_ID,
       now,
     })
@@ -123,6 +135,7 @@ export function useLicense(): UseLicense {
         if (!result.valid) return { ok: false as const, reason: result.reason }
         await webLicenseStorage.setLicenseKey(key.trim())
         await webLicenseStorage.setLastSeenAt(nextLastSeenAt(null))
+        void publishMasterLicenseStatus()
         setState(await evaluate(key.trim()))
         try {
           window.dispatchEvent(new Event("starter:license"))

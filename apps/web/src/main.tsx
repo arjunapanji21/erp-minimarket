@@ -70,6 +70,10 @@ async function boot() {
       window.dispatchEvent(new Event('starter:hydrated'))
       const { startPosAutoFlush } = await import('@/lib/pos-master-sync')
       startPosAutoFlush()
+      if (!slave) {
+        const { publishMasterLicenseStatus } = await import('@/lib/licensing/master-license')
+        void publishMasterLicenseStatus()
+      }
     } catch {
       /* ignore */
     }
