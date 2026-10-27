@@ -14,6 +14,7 @@ import {
   loadLanMasterHost,
   pairWithMaster,
   persistLanMasterHost,
+  activateMasterRole,
 } from "@/lib/lan-role-store"
 import {
   completeSetup,
@@ -91,6 +92,16 @@ export function SetupWizardPage() {
     setBusy(true)
     try {
       persistLanMasterHost("")
+      // B09: sidecar baru dinyalakan setelah peran Master dipilih.
+      const ready = await activateMasterRole()
+      if (!ready) {
+        toast.warning(
+          tx(
+            "Local server is still starting; data will sync once it is ready.",
+            "Server lokal masih menyala; data akan tersinkron setelah siap.",
+          ),
+        )
+      }
       await completeSetup({
         companyName,
         companyPhone,

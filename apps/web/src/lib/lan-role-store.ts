@@ -53,6 +53,34 @@ async function persistLanRoleToDisk(role: LanDeviceRole): Promise<void> {
   }
 }
 
+/**
+ * B09: PC baru tidak menjalankan sidecar sebelum peran dipilih. Saat wizard memilih
+ * Master, simpan peran (Rust menyalakan sidecar) lalu tunggu /health sampai siap.
+ * Di browser (non-Tauri) langsung selesai.
+ */
+export async function activateMasterRole(timeoutMs = 15_000): Promise<boolean> {
+  if (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window)) return true
+  try {
+    localStorage.removeItem(LAN_MASTER_HOST_KEY)
+  } catch {
+    /* ignore */
+  }
+  await persistLanRoleToDisk("master")
+  const { invoke } = await import("@tauri-apps/api/core")
+  const started = Date.now()
+  while (Date.now() - started < timeoutMs) {
+    try {
+      await invoke("get_sidecar_health")
+      window.dispatchEvent(new Event(LAN_ROLE_EVENT))
+      return true
+    } catch {
+      await new Promise((resolve) => setTimeout(resolve, 400))
+    }
+  }
+  window.dispatchEvent(new Event(LAN_ROLE_EVENT))
+  return false
+}
+
 export function persistLanMasterHost(host: string): boolean {
   const next = trimHost(host)
   try {

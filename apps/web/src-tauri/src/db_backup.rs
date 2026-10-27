@@ -105,23 +105,6 @@ fn snapshot_via_sidecar(dest: &Path) -> Result<bool, String> {
     Err(format!("Sidecar menolak snapshot: {detail}"))
 }
 
-fn stop_sidecar(app: &tauri::AppHandle) -> bool {
-    let Some(state) = app.try_state::<crate::SidecarProcess>() else {
-        return false;
-    };
-    let Ok(mut guard) = state.child.lock() else {
-        return false;
-    };
-    match guard.take() {
-        Some(mut child) => {
-            let _ = child.kill();
-            let _ = child.wait();
-            true
-        }
-        None => false,
-    }
-}
-
 fn start_sidecar(app: &tauri::AppHandle) {
     if let Some(state) = app.try_state::<crate::SidecarProcess>() {
         let child = crate::spawn_api_sidecar(state.resource_dir.clone());
@@ -175,7 +158,7 @@ pub fn restore_master_db(app: tauri::AppHandle, filename: String) -> Result<Stri
             fs::copy(&dest, &safety).map_err(|e| format!("Gagal membuat cadangan pra-restore: {e}"))?;
         }
     }
-    let was_running = stop_sidecar(&app);
+    let was_running = crate::stop_sidecar(&app);
     let copy_result = fs::copy(&src, &dest).map_err(|e| format!("Gagal restore: {e}"));
     if copy_result.is_ok() {
         for suffix in ["-wal", "-shm", "-journal"] {

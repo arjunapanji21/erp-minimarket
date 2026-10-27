@@ -145,8 +145,14 @@ if (!bridge.includes('name === "inventory"') || !bridge.includes("quantity")) {
 // 14) Sidecar hanya master (B09)
 const lanRoleRs = read("apps/web/src-tauri/src/lan_role.rs")
 const libRs = read("apps/web/src-tauri/src/lib.rs")
-if (!lanRoleRs.includes("is_slave_device") || !libRs.includes("is_slave_device")) {
-  errors.push("Tauri harus skip sidecar saat is_slave_device")
+// Sidecar hanya untuk master; PC baru menunggu wizard (peran "unset" → tidak listen di LAN).
+if (
+  !lanRoleRs.includes("should_start_sidecar") ||
+  !/Some\("slave"\) => return false/.test(lanRoleRs) ||
+  !/None => existing_master_db/.test(lanRoleRs) ||
+  !libRs.includes("should_start_sidecar")
+) {
+  errors.push("Tauri harus skip sidecar untuk slave dan sebelum peran dipilih (should_start_sidecar)")
 }
 
 // 15) Default IDR + PPN (B21/B22)

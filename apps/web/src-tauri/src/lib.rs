@@ -54,9 +54,14 @@ fn sidecar_log_stdio() -> (Stdio, Stdio) {
 /// Produksi: set `KIT_API_ENTRY` ke `backends/api/dist/main.js`, atau bundel
 /// file itu ke resource Tauri sebagai `api/main.js` (lihat DEPLOYMENT.md).
 pub(crate) fn spawn_api_sidecar(resource_dir: Option<PathBuf>) -> Option<Child> {
-    // Slave (KIT_MODE atau lan-role.txt dari UI) tidak menjalankan Nest lokal.
-    if lan_role::is_slave_device() {
-        log::info!("LAN role=slave — sidecar Nest tidak dijalankan");
+    // B09: slave tidak menjalankan Nest; PC baru menunggu wizard memilih peran
+    // (tidak listen di LAN sebelum itu). Instalasi lama dengan DB master tetap jalan.
+    let existing_db = db_backup::db_path().map(|p| p.is_file()).unwrap_or(false);
+    if !lan_role::should_start_sidecar(existing_db) {
+        log::info!(
+            "Sidecar Nest tidak dijalankan (peran: {})",
+            lan_role::read_lan_role()
+        );
         return None;
     }
     let entry = match sidecar::resolve_api_entry(resource_dir.clone()) {
@@ -106,6 +111,39 @@ pub(crate) fn spawn_api_sidecar(resource_dir: Option<PathBuf>) -> Option<Child> 
             log::error!("Failed to start API sidecar ({node_bin}): {error}");
             None
         }
+    }
+}
+
+/// Jalankan sidecar bila belum berjalan (dipanggil saat wizard memilih Master).
+pub(crate) fn ensure_sidecar_running(app: &tauri::AppHandle) {
+    if let Some(state) = app.try_state::<SidecarProcess>() {
+        if let Ok(mut guard) = state.child.lock() {
+            let alive = match guard.as_mut() {
+                Some(child) => matches!(child.try_wait(), Ok(None)),
+                None => false,
+            };
+            if !alive {
+                *guard = spawn_api_sidecar(state.resource_dir.clone());
+            }
+        }
+    }
+}
+
+/// Hentikan sidecar milik aplikasi ini (dipakai saat peran menjadi slave / restore DB).
+pub(crate) fn stop_sidecar(app: &tauri::AppHandle) -> bool {
+    let Some(state) = app.try_state::<SidecarProcess>() else {
+        return false;
+    };
+    let Ok(mut guard) = state.child.lock() else {
+        return false;
+    };
+    match guard.take() {
+        Some(mut child) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            true
+        }
+        None => false,
     }
 }
 
