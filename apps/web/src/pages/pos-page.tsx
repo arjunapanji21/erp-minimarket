@@ -167,6 +167,7 @@ import {
 } from "@/lib/pos-master-sync"
 import { isFullyReturned, planSaleReturn, remainingReturnable } from "@/lib/pos-returns"
 import { buildCatalogIndex, findByCode, searchCatalog } from "@/lib/pos-catalog-index"
+import { flushCriticalStorage } from "@/lib/big-storage"
 
 /** Kartu produk per langkah (2f): 20k kartu sekaligus membuat POS beku ±10 dtk. */
 const POS_GRID_STEP = 60
@@ -2487,6 +2488,12 @@ export function PosPage() {
     setSales(appendPosSale(sale))
     pushSaleToMaster(sale)
     const deducted = adjustStockForLines(sale.lines, -1)
+    // Nota + outbox wajib sudah di disk (SQLite lokal, fsync) sebelum dinyatakan selesai.
+    try {
+      await flushCriticalStorage()
+    } catch (error) {
+      toast.error(`Nota ${sale.saleNo} belum tersimpan permanen: ${error instanceof Error ? error.message : String(error)}`)
+    }
     toast.success(
       `${tx("Sale completed", "Penjualan selesai")} · ${sale.saleNo} · ${formatMoney(total, currencySettings)}${refSuffix}`,
     )
