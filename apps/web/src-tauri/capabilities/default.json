@@ -1,12 +1,11 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Izin minimum: core + sql:default (load/select/close). Plugin SQL tidak dipakai UI; sql:allow-execute dicabut (B33).",
+  "description": "Izin minimum: core saja. Plugin SQL dihapus; penyimpanan lokal lewat perintah bertipe local_store_* (tanpa SQL mentah dari UI).",
   "windows": [
     "main"
   ],
   "permissions": [
-    "core:default",
-    "sql:default"
+    "core:default"
   ]
 }

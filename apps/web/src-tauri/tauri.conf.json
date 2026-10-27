@@ -35,13 +35,6 @@
       }
     }
   },
-  "plugins": {
-    "sql": {
-      "preload": [
-        "sqlite:starter.db"
-      ]
-    }
-  },
   "bundle": {
     "active": true,
     "targets": "all",

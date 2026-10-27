@@ -1,5 +1,6 @@
 mod db_backup;
 mod lan_role;
+mod local_store;
 mod machine_id;
 mod pairing;
 mod print;
@@ -150,7 +151,7 @@ pub(crate) fn stop_sidecar(app: &tauri::AppHandle) -> bool {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app = tauri::Builder::default()
-        .plugin(tauri_plugin_sql::Builder::default().build())
+        .manage(local_store::LocalStore::new())
         .invoke_handler(tauri::generate_handler![
             machine_id::get_machine_id,
             machine_id::get_hwid,
@@ -162,7 +163,11 @@ pub fn run() {
             db_backup::restore_master_db,
             db_backup::list_master_backups,
             print::list_printers,
-            print::print_raw
+            print::print_raw,
+            local_store::local_store_load_all,
+            local_store::local_store_write_batch,
+            local_store::local_store_status,
+            local_store::local_store_mark_migrated
         ])
         .setup(|app| {
             // Log juga di build rilis (file di folder log aplikasi) — B33.
