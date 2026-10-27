@@ -432,6 +432,17 @@ async function main() {
     const afterClose = await call("POST", "/pos/sales", slave1, sale({ register: reg1, shiftId: "shift-1", no: "3001", lines: [line("mie", 1, 3500)] }));
     check("penjualan ke shift tertutup ditolak", afterClose.status === 409, afterClose);
 
+    console.log("Nomor struk ganda (B18)");
+    const dupA = await call("POST", "/pos/sales", slave2, sale({ register: reg2, shiftId: "shift-2", no: "7001", lines: [line("teh", 1, 5000)] }));
+    const dupB = await call("POST", "/pos/sales", slave2, sale({ register: reg2, shiftId: "shift-2", no: "7001", lines: [line("teh", 1, 5000)], extra: { id: "sale-7001-reinstall" } }));
+    check(
+      "nomor struk ganda tetap diterima (tidak hilang ke dead-letter) dengan sufiks + review",
+      dupA.status === 201 && dupB.status === 201 && dupB.body.saleNo !== dupA.body.saleNo && dupB.body.originalSaleNo === dupA.body.saleNo && dupB.body.reviewRequired === true,
+      { a: dupA.body?.saleNo ?? dupA, b: dupB.body?.saleNo ?? dupB },
+    );
+    const dupRetry = await call("POST", "/pos/sales", slave2, sale({ register: reg2, shiftId: "shift-2", no: "7001", lines: [line("teh", 1, 5000)], extra: { id: "sale-7001-reinstall" } }));
+    check("retry penjualan bernomor ganda tetap idempoten", dupRetry.status === 201 && dupRetry.body.saleNo === dupB.body.saleNo, dupRetry.body?.saleNo ?? dupRetry);
+
     console.log("Sync pull tanpa rahasia");
     const pull = await call("GET", "/sync/pull?sinceCursor=0", slave2);
     const leaks = (pull.body?.changes ?? []).filter((c: any) => c.payload && ("pinHash" in c.payload || "hash" in c.payload));

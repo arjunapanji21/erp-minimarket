@@ -569,7 +569,9 @@ export class PosService {
     const existingById = await this.db.get(SALES, id);
     if (existingById) {
       // Idempoten untuk retry outbox dengan id yang sama.
-      if (existingById.saleNo === sale.saleNo && existingById.registerCode === sale.registerCode) {
+      const sameNo =
+        existingById.saleNo === sale.saleNo || existingById.originalSaleNo === sale.saleNo;
+      if (sameNo && existingById.registerCode === sale.registerCode) {
         return existingById;
       }
       throw new ConflictException(`Id penjualan ${id} sudah dipakai`);
@@ -580,12 +582,20 @@ export class PosService {
         "Penjualan baru harus berstatus completed; void/refund lewat /pos/sales/:id/status",
       );
     }
+    // Nomor struk ganda (mis. urutan lokal ter-reset setelah reinstall) TIDAK boleh
+    // membuat transaksi yang sudah dibayar hilang ke dead-letter (B18): terima dengan
+    // nomor bersufiks, simpan nomor asli, dan tandai untuk ditinjau.
     const all = await this.db.all(SALES);
-    const duplicate = all.find(
-      (s) => s.registerCode === sale.registerCode && s.saleNo === sale.saleNo,
+    const taken = new Set(
+      all.filter((s) => s.registerCode === sale.registerCode).map((s) => String(s.saleNo)),
     );
-    if (duplicate) {
-      throw new ConflictException(`Nomor struk ${String(sale.saleNo)} sudah tercatat di master`);
+    let duplicateOf: string | null = null;
+    if (taken.has(String(sale.saleNo))) {
+      duplicateOf = String(sale.saleNo);
+      const tag = id.replace(/[^A-Za-z0-9]/g, "").slice(-4).toUpperCase() || "X";
+      let candidate = `${duplicateOf}-D${tag}`;
+      for (let n = 2; taken.has(candidate); n += 1) candidate = `${duplicateOf}-D${tag}${n}`;
+      sale = { ...sale, saleNo: candidate, originalSaleNo: duplicateOf };
     }
     const shift = await this.assertOpenShiftForSale(device, sale);
     const settings = await this.settings();
@@ -598,6 +608,16 @@ export class PosService {
     const delayed = Number.isFinite(completedAt) && now - completedAt > OFFLINE_GRACE_MS;
     const reviewReasons: string[] = [];
     const exceptions: EntityRow[] = [];
+    if (duplicateOf) {
+      reviewReasons.push(`nomor-struk-ganda:${duplicateOf}`);
+      exceptions.push(
+        this.exception(device, "duplicate-sale-no", {
+          saleId: id,
+          originalSaleNo: duplicateOf,
+          assignedSaleNo: sale.saleNo,
+        }),
+      );
+    }
 
     type Checked = { line: SaleLine; item: EntityRow; baseQty: number };
     const checked: Checked[] = [];
