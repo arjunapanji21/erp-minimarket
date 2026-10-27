@@ -7,6 +7,7 @@ import {
   isWithinPeriod,
   monthToDateRange,
   normalizePeriodRange,
+  toDateKey,
   type PeriodRange,
 } from "@/lib/period-range"
 import { loadPosSales, type PosSaleRecord } from "@/lib/pos-sales-store"
@@ -117,7 +118,9 @@ export function buildDailySeries(
     byDay.set(key, { revenue: 0, tx: 0 })
   }
   for (const sale of sales) {
-    const key = sale.completedAt.slice(0, 10)
+    // Hari lokal (sama dengan eachDayKeys), bukan tanggal UTC: jual 00.00–06.59 WIB
+    // sebelumnya masuk ke hari kemarin di grafik.
+    const key = toDateKey(new Date(sale.completedAt))
     const bucket = byDay.get(key)
     if (!bucket) continue
     bucket.revenue += Number(sale.total) || 0

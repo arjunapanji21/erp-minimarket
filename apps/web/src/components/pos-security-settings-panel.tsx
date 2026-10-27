@@ -53,7 +53,7 @@ const MODE_OPTIONS: { value: ApprovalMode; label: string }[] = [
 function PosExceptionSummary() {
   const entries = loadEntries().filter((e) => e.module === "Point of Sale")
   const today = businessDate(new Date())
-  const todayEntries = entries.filter((e) => e.at.slice(0, 10) === today)
+  const todayEntries = entries.filter((e) => businessDate(e.at) === today)
   const count = (action: string) => todayEntries.filter((e) => e.action === action).length
   return (
     <div className="space-y-3">

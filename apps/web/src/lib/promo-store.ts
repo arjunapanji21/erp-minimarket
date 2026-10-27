@@ -802,7 +802,8 @@ export function countMemberPromoUsageToday(
       sale.promoId === promoId &&
       sale.memberId === memberId &&
       sale.status === "completed" &&
-      sale.completedAt.slice(0, 10) === day,
+      // Hari bisnis WIB, bukan tanggal UTC (batas harian member tembus 00.00–06.59).
+      businessDate(sale.completedAt) === day,
   ).length
 }
 
