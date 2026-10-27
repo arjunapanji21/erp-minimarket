@@ -110,6 +110,7 @@ import {
 } from "@/lib/sales-order-store"
 import { downloadCsv } from "@/lib/valuation-store"
 import { cn } from "@/lib/utils"
+import { businessDate } from "@/lib/business-day"
 
 const columnHelper = createResourceColumnHelper<SalesQuotation>()
 const NONE_LEAD = "__none__"
@@ -143,13 +144,13 @@ type QuotationFormState = {
 }
 
 function todayStr(): string {
-  return new Date().toISOString().slice(0, 10)
+  return businessDate(new Date())
 }
 function plusDays(dateStr: string, days: number): string {
   const d = new Date(`${dateStr.slice(0, 10)}T12:00:00`)
   if (Number.isNaN(d.getTime())) return dateStr
   d.setDate(d.getDate() + days)
-  return d.toISOString().slice(0, 10)
+  return businessDate(d)
 }
 function emptyLine(): LineFormState {
   return { key: `line_${Math.random().toString(36).slice(2, 9)}`, description: "", quantity: "1", unit: "pcs", unitPrice: "", discountPercent: "0" }
@@ -568,7 +569,7 @@ export function SalesQuotationsPage() {
   }
 
   function onExportCsv() {
-    const stamp = new Date().toISOString().slice(0, 10)
+    const stamp = businessDate(new Date())
     downloadCsv(
       `sales-quotations-${stamp}.csv`,
       ["Number", "Date", "Valid Until", "Customer", "Company", "Lead", "Status", "Owner", "Currency", "Subtotal", "Discount", "Tax", "Total"],

@@ -7,6 +7,7 @@ import {
   loadCurrencySettings,
   roundMoney,
 } from "@/lib/currency-settings"
+import { businessDate } from "@/lib/business-day"
 
 export const PR_STORAGE_KEY = "starter.procurement.pr"
 
@@ -102,7 +103,7 @@ export function prTotal(requisition: PurchaseRequisition): number {
 }
 
 function today(): string {
-  return new Date().toISOString().slice(0, 10)
+  return businessDate(new Date())
 }
 
 function nowIso(): string {

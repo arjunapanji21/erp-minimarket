@@ -1,3 +1,4 @@
+import { businessDate } from "@/lib/business-day"
 /**
  * Ledger penjualan POS (starter lokal): setiap penjualan selesai menjadi
  * record persisten dengan nomor nota, shift, kasir, baris, dan pembayaran —
@@ -180,7 +181,7 @@ type SaleSequenceState = Record<string, { day: string; seq: number }>
  *   memakai `id` UUID record sebagai kunci kanonis.
  */
 export function allocateSaleNo(registerCode: string, now = new Date()): string {
-  const day = now.toISOString().slice(0, 10).replace(/-/g, "")
+  const day = businessDate(now).replace(/-/g, "")
   let state: SaleSequenceState = {}
   try {
     state = JSON.parse(localStorage.getItem(POS_SALE_SEQUENCE_KEY) ?? "{}") as SaleSequenceState

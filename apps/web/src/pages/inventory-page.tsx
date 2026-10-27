@@ -93,6 +93,7 @@ import { normalizeUnitCode, unitLabel } from "@/lib/unit-master-store"
 import { cn } from "@/lib/utils"
 import { useTx } from "@/lib/i18n"
 import { downloadCsv } from "@/lib/valuation-store"
+import { businessDate } from "@/lib/business-day"
 
 const columnHelper = createResourceColumnHelper<InventoryItem>()
 
@@ -520,7 +521,7 @@ export function InventoryPage() {
                   lowStockThreshold,
                   form.status === "archived" ? "archived" : undefined,
                 ),
-                updatedAt: new Date().toISOString().slice(0, 10),
+                updatedAt: businessDate(new Date()),
               }
             : item,
         ),
@@ -592,7 +593,7 @@ export function InventoryPage() {
   }
 
   function onExportCsv() {
-    const stamp = new Date().toISOString().slice(0, 10)
+    const stamp = businessDate(new Date())
     downloadCsv(
       `inventory-master-${stamp}.csv`,
       [...INVENTORY_CSV_HEADERS],

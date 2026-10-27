@@ -99,6 +99,7 @@ import {
   type PurchaseOrder,
 } from "@/lib/po-store"
 import { unitLabel } from "@/lib/unit-master-store"
+import { businessDate } from "@/lib/business-day"
 
 const columnHelper = createResourceColumnHelper<GoodsReceipt>()
 
@@ -134,7 +135,7 @@ function emptyGrForm(number = ""): GrFormState {
     number,
     poKey: NONE_PO,
     vendor: "",
-    date: new Date().toISOString().slice(0, 10),
+    date: businessDate(new Date()),
     status: "draft",
     notes: "",
     lines: [],

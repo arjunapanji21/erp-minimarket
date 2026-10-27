@@ -15,6 +15,7 @@ import {
   loadRfqStore,
   type RequestForQuotation,
 } from "@/lib/rfq-store"
+import { businessDate } from "@/lib/business-day"
 
 export const PO_STORAGE_KEY = "starter.procurement.po"
 
@@ -102,7 +103,7 @@ export function poTotal(order: PurchaseOrder): number {
 }
 
 function today(): string {
-  return new Date().toISOString().slice(0, 10)
+  return businessDate(new Date())
 }
 
 function nowIso(): string {

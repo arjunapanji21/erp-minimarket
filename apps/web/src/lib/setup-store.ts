@@ -10,6 +10,7 @@ import { syncStorageKeyToNest } from "@/lib/business-collections"
 import { recordAudit } from "@/lib/audit-store"
 import { ensureTrialStarted } from "@/lib/licensing/entitlements"
 import { isLanSlaveDevice, loadLanDeviceToken } from "@/lib/lan-role-store"
+import { businessDate } from "@/lib/business-day"
 
 export const SETUP_COMPLETED_KEY = "starter.setup.completed"
 export const TEAM_STORAGE_KEY = "starter.team"
@@ -65,7 +66,7 @@ function writeOwnerTeamMember(input: {
     phone: "—",
     role: "superadmin",
     status: "active",
-    joinedAt: new Date().toISOString().slice(0, 10),
+    joinedAt: businessDate(new Date()),
   }
   let existing: unknown[] = []
   try {

@@ -64,6 +64,7 @@ import {
 } from "@/lib/delivery-order-store"
 import { SALES_ORDER_STORAGE_KEY } from "@/lib/sales-order-store"
 import { downloadCsv } from "@/lib/valuation-store"
+import { businessDate } from "@/lib/business-day"
 
 const columnHelper = createResourceColumnHelper<DeliveryOrder>()
 const NONE_SO = "__none__"
@@ -102,7 +103,7 @@ type FormState = {
 function emptyForm(number = ""): FormState {
   return {
     number, soKey: NONE_SO, soNumber: "", customerName: "", company: "",
-    date: new Date().toISOString().slice(0, 10), status: "draft",
+    date: businessDate(new Date()), status: "draft",
     deliveryAddress: "", courier: "", driver: "", vehiclePlate: "", trackingNo: "",
     notes: "", lines: [],
   }
@@ -432,7 +433,7 @@ export function DeliveryOrdersPage() {
   }
 
   function onExportCsv() {
-    const stamp = new Date().toISOString().slice(0, 10)
+    const stamp = businessDate(new Date())
     downloadCsv(
       `delivery-orders-${stamp}.csv`,
       ["Number", "Date", "SO Ref", "Customer", "Company", "Status", "Items", "Shipped / Ordered", "Delivery Address", "Courier", "Driver", "Vehicle", "Tracking No"],

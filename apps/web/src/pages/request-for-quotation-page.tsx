@@ -105,6 +105,7 @@ import {
 } from "@/lib/pr-store"
 import { cn } from "@/lib/utils"
 import { useTx } from "@/lib/i18n"
+import { businessDate } from "@/lib/business-day"
 
 const columnHelper = createResourceColumnHelper<RequestForQuotation>()
 
@@ -143,13 +144,13 @@ function emptyRfqForm(
   currency: CurrencyCode,
   number = "",
 ): RfqFormState {
-  const date = new Date().toISOString().slice(0, 10)
+  const date = businessDate(new Date())
   const due = new Date()
   due.setDate(due.getDate() + 7)
   return {
     number,
     date,
-    dueDate: due.toISOString().slice(0, 10),
+    dueDate: businessDate(due),
     status: "draft",
     currency,
     prKey: NONE_PR,

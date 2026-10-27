@@ -110,6 +110,7 @@ import {
   type CurrencySettings,
 } from "@/lib/currency-settings"
 import { cn } from "@/lib/utils"
+import { businessDate } from "@/lib/business-day"
 
 const vendorColumnHelper = createResourceColumnHelper<ApVendorRow>()
 const billColumnHelper = createResourceColumnHelper<ApBill>()
@@ -143,7 +144,7 @@ function emptyBillForm(
   currency: CurrencyCode,
   number = "",
 ): BillFormState {
-  const today = new Date().toISOString().slice(0, 10)
+  const today = businessDate(new Date())
   const due = new Date()
   due.setDate(due.getDate() + 30)
   return {
@@ -153,7 +154,7 @@ function emptyBillForm(
     amount: "",
     currency,
     issueDate: today,
-    dueDate: due.toISOString().slice(0, 10),
+    dueDate: businessDate(due),
     memo: "",
   }
 }
@@ -169,7 +170,7 @@ function emptyApPaymentForm(billId = ""): ApPaymentFormState {
   return {
     billId,
     amount: "",
-    date: new Date().toISOString().slice(0, 10),
+    date: businessDate(new Date()),
     memo: "",
   }
 }

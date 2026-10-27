@@ -1,5 +1,6 @@
 import { isSeedBlank } from "@/lib/seed-profile"
 import { syncStorageKeyToNest } from "@/lib/business-collections"
+import { businessDate } from "@/lib/business-day"
 /**
  * Member loyalty POS (lokal): member berbasis nomor telepon dengan tier
  * otomatis dari total belanja seumur member, saldo poin, dan riwayat
@@ -186,7 +187,7 @@ function normalizeMember(raw: Partial<Member> & { id: string }): Member | null {
     lifetimePointsEarned: Math.max(0, Math.floor(Number(raw.lifetimePointsEarned) || 0)),
     lifetimeSpend: Math.max(0, Number(raw.lifetimeSpend) || 0),
     visits: Math.max(0, Math.floor(Number(raw.visits) || 0)),
-    joinedAt: String(raw.joinedAt || new Date().toISOString().slice(0, 10)).slice(0, 10),
+    joinedAt: String(raw.joinedAt || businessDate(new Date())).slice(0, 10),
     status: raw.status === "inactive" ? "inactive" : "active",
     notes: raw.notes ? String(raw.notes).trim() || undefined : undefined,
     updatedAt: String(raw.updatedAt || new Date().toISOString()),
@@ -280,7 +281,7 @@ export function createMember(members: Member[], input: MemberInput): Member | { 
     lifetimePointsEarned: 0,
     lifetimeSpend: 0,
     visits: 0,
-    joinedAt: now.toISOString().slice(0, 10),
+    joinedAt: businessDate(now),
     status: input.status,
     notes: (input.notes || "").trim() || undefined,
     updatedAt: now.toISOString(),

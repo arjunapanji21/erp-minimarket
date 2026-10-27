@@ -1,6 +1,7 @@
 import { ensureUnitsExist, normalizeUnitCode } from "@/lib/unit-master-store"
 import { isSeedBlank } from "@/lib/seed-profile"
 import { syncStorageKeyToNest } from "@/lib/business-collections"
+import { businessDate } from "@/lib/business-day"
 
 
 export const INVENTORY_STORAGE_KEY = "starter.inventory"
@@ -381,7 +382,7 @@ function createId(): string {
 }
 
 function today(): string {
-  return new Date().toISOString().slice(0, 10)
+  return businessDate(new Date())
 }
 
 export function createSeedInventory(): InventoryItem[]  {

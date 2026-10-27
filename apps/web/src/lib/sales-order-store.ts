@@ -27,6 +27,7 @@ import {
   type QuotationLine,
   type SalesQuotation,
 } from "@/lib/quotation-store"
+import { businessDate } from "@/lib/business-day"
 
 export const SALES_ORDER_STORAGE_KEY = "starter.sales.orders"
 
@@ -122,13 +123,13 @@ export function formatSalesOrderMoney(amount: number, currency: CurrencyCode): s
   return formatMoney(amount, { code: currency, locale: option.defaultLocale })
 }
 
-function today(): string { return new Date().toISOString().slice(0, 10) }
+function today(): string { return businessDate(new Date()) }
 function nowIso(): string { return new Date().toISOString() }
 function addDays(dateStr: string, days: number): string {
   const d = new Date(`${dateStr.slice(0, 10)}T12:00:00`)
   if (Number.isNaN(d.getTime())) return dateStr
   d.setDate(d.getDate() + days)
-  return d.toISOString().slice(0, 10)
+  return businessDate(d)
 }
 function createId(prefix = "so"): string {
   return `${prefix}_${Math.random().toString(36).slice(2, 10)}${Date.now().toString(36).slice(-4)}`

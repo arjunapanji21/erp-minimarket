@@ -97,6 +97,7 @@ import {
   type CurrencySettings,
 } from "@/lib/currency-settings"
 import { cn } from "@/lib/utils"
+import { businessDate } from "@/lib/business-day"
 
 const accountColumnHelper = createResourceColumnHelper<GlAccountRow>()
 const journalColumnHelper = createResourceColumnHelper<GlJournalEntry>()
@@ -142,7 +143,7 @@ function emptyLine(accountId = ""): JournalLineForm {
 function emptyJournalForm(number = ""): JournalFormState {
   return {
     number,
-    date: new Date().toISOString().slice(0, 10),
+    date: businessDate(new Date()),
     memo: "",
     status: "draft",
     lines: [emptyLine(), emptyLine()],

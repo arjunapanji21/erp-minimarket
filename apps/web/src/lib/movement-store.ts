@@ -1,6 +1,7 @@
 import { createSeedInventory } from "@/lib/inventory-store"
 import { isSeedBlank } from "@/lib/seed-profile"
 import { syncStorageKeyToNest } from "@/lib/business-collections"
+import { businessDate } from "@/lib/business-day"
 
 
 /**
@@ -121,7 +122,7 @@ export function movementTypeLabel(type: MovementType): string {
 }
 
 function today(): string {
-  return new Date().toISOString().slice(0, 10)
+  return businessDate(new Date())
 }
 
 function nowIso(): string {

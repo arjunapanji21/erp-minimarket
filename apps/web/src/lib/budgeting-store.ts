@@ -1,6 +1,7 @@
 import { formatMoney, roundMoney } from "@/lib/currency-settings"
 import { isSeedBlank } from "@/lib/seed-profile"
 import { syncStorageKeyToNest } from "@/lib/business-collections"
+import { businessDate } from "@/lib/business-day"
 
 
 /**
@@ -95,7 +96,7 @@ export function formatBudgetMoney(amount: number): string {
 }
 
 function today(): string {
-  return new Date().toISOString().slice(0, 10)
+  return businessDate(new Date())
 }
 function nowIso(): string {
   return new Date().toISOString()

@@ -1,6 +1,7 @@
 import { roundMoney } from "@/lib/currency-settings"
 import { isSeedBlank } from "@/lib/seed-profile"
 import { syncStorageKeyToNest } from "@/lib/business-collections"
+import { businessDate } from "@/lib/business-day"
 
 
 export const LEAD_STORAGE_KEY = "starter.sales.leads"
@@ -139,7 +140,7 @@ export function nextLeadStage(stage: LeadStage): LeadStage | null {
 }
 
 function today(): string {
-  return new Date().toISOString().slice(0, 10)
+  return businessDate(new Date())
 }
 
 function nowIso(): string {

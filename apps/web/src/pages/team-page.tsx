@@ -53,6 +53,7 @@ import {
   upsertAuthAccount,
 } from "@/lib/auth-accounts"
 import { syncStorageKeyToNest } from "@/lib/business-collections"
+import { businessDate } from "@/lib/business-day"
 
 const TEAM_KEY = "starter.team"
 
@@ -143,7 +144,7 @@ function normalizeMember(raw: StoredMember): TeamMember {
     phone: raw.phone?.trim() || "—",
     role: normalizeRole(raw.role),
     status: normalizeStatus(raw.status),
-    joinedAt: raw.joinedAt ?? new Date().toISOString().slice(0, 10),
+    joinedAt: raw.joinedAt ?? businessDate(new Date()),
   }
 }
 
@@ -441,7 +442,7 @@ export function TeamPage({ embedded = false }: { embedded?: boolean } = {}) {
         phone: phone.trim() || "—",
         role,
         status: "active",
-        joinedAt: new Date().toISOString().slice(0, 10),
+        joinedAt: businessDate(new Date()),
       }
 
       updateMembers([member, ...members])

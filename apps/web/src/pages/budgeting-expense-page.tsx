@@ -42,6 +42,7 @@ import {
 } from "@/lib/budgeting-store"
 import { downloadCsv } from "@/lib/valuation-store"
 import { cn } from "@/lib/utils"
+import { businessDate } from "@/lib/business-day"
 
 const budgetColumnHelper = createResourceColumnHelper<BudgetRow>()
 const expenseColumnHelper = createResourceColumnHelper<Expense>()
@@ -50,7 +51,7 @@ const reportColumnHelper = createResourceColumnHelper<ReportRow>()
 type BudgetRow = Budget & { actual: number }
 type ReportRow = BudgetVsActualRow & { isTotal?: boolean }
 
-function todayStr(): string { return new Date().toISOString().slice(0, 10) }
+function todayStr(): string { return businessDate(new Date()) }
 function fmtPct(v: number): string { return `${Number.isInteger(v) ? String(v) : v.toFixed(1)}%` }
 
 function usageTone(usage: number, budget: number, actual: number): "normal" | "amber" | "red" {

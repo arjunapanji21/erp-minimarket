@@ -8,6 +8,7 @@ import {
 } from "@/lib/currency-settings"
 import { loadLeadStore, type Lead } from "@/lib/lead-store"
 import { syncStorageKeyToNest } from "@/lib/business-collections"
+import { businessDate } from "@/lib/business-day"
 
 export const QUOTATION_STORAGE_KEY = "starter.sales.quotations"
 
@@ -103,7 +104,7 @@ export function formatQuotationMoney(amount: number, currency: CurrencyCode): st
 }
 
 function today(): string {
-  return new Date().toISOString().slice(0, 10)
+  return businessDate(new Date())
 }
 function nowIso(): string {
   return new Date().toISOString()
@@ -112,7 +113,7 @@ function addDays(dateStr: string, days: number): string {
   const d = new Date(`${dateStr.slice(0, 10)}T12:00:00`)
   if (Number.isNaN(d.getTime())) return dateStr
   d.setDate(d.getDate() + days)
-  return d.toISOString().slice(0, 10)
+  return businessDate(d)
 }
 function createId(prefix = "qt"): string {
   return `${prefix}_${Math.random().toString(36).slice(2, 10)}${Date.now().toString(36).slice(-4)}`
@@ -448,7 +449,7 @@ export function sortQuotationsNewestFirst(quotations: SalesQuotation[]): SalesQu
 }
 
 export function summarizeQuotations(quotations: SalesQuotation[], ref = new Date()): QuotationSummary {
-  const refDate = ref.toISOString().slice(0, 10)
+  const refDate = businessDate(ref)
   const thisMonth = quotations.filter((q) => isSameMonth(q.date, ref))
   const pending = quotations.filter((q) => effectiveQuotationStatus(q, refDate) === "sent")
   const accepted = quotations.filter((q) => q.status === "accepted" || q.status === "converted")

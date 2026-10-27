@@ -105,6 +105,7 @@ import {
   type LeadTemperature,
 } from "@/lib/lead-store"
 import { cn } from "@/lib/utils"
+import { businessDate } from "@/lib/business-day"
 
 const columnHelper = createResourceColumnHelper<Lead>()
 
@@ -125,7 +126,7 @@ type LeadFormState = {
 }
 
 function todayStr(): string {
-  return new Date().toISOString().slice(0, 10)
+  return businessDate(new Date())
 }
 
 function emptyLeadForm(): LeadFormState {

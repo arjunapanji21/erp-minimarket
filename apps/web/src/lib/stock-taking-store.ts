@@ -11,6 +11,7 @@ import {
   STOCK_LOCATIONS,
   type MovementStore,
 } from "@/lib/movement-store"
+import { businessDate } from "@/lib/business-day"
 
 /**
  * Stock Taking (Stock Opname) — frontend/localStorage only.
@@ -98,7 +99,7 @@ export function stockTakingStatusLabel(status: StockTakingStatus): string {
 }
 
 function today(): string {
-  return new Date().toISOString().slice(0, 10)
+  return businessDate(new Date())
 }
 
 function nowIso(): string {

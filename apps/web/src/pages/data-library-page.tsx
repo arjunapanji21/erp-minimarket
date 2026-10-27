@@ -41,6 +41,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@starter/ui/select"
+import { businessDate } from "@/lib/business-day"
 
 const LIBRARY_KEY = "starter.data-library"
 
@@ -267,7 +268,7 @@ export function DataLibraryPage() {
       kind,
       status,
       rows: Number.isFinite(parsedRows) && parsedRows >= 0 ? parsedRows : 0,
-      updatedAt: new Date().toISOString().slice(0, 10),
+      updatedAt: businessDate(new Date()),
     }
 
     updateDatasets([dataset, ...datasets])

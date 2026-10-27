@@ -96,6 +96,7 @@ import {
   type ProjectTaskStatus,
 } from "@/lib/projects"
 import { cn } from "@/lib/utils"
+import { businessDate } from "@/lib/business-day"
 
 const AVATAR_GROUP_MAX = 5
 const TASK_AVATAR_GROUP_MAX = 3
@@ -526,7 +527,7 @@ function TasksSection({
     const updated: Project = {
       ...project,
       tasks: next,
-      updatedAt: new Date().toISOString().slice(0, 10),
+      updatedAt: businessDate(new Date()),
     }
     onProjectChange(updated)
   }
@@ -895,7 +896,7 @@ function PeopleSection({
     onProjectChange({
       ...project,
       members: nextMembers,
-      updatedAt: new Date().toISOString().slice(0, 10),
+      updatedAt: businessDate(new Date()),
     })
     setAssignOpen(false)
     toast.success("Team updated")

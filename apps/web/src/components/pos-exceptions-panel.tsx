@@ -15,6 +15,7 @@ import { loadEntries, type AuditEntry } from "@/lib/audit-store"
 import { formatMoney, loadCurrencySettings } from "@/lib/currency-settings"
 import { loadPosSales } from "@/lib/pos-sales-store"
 import { loadPosPolicy, loadShiftHistory } from "@/lib/pos-security-store"
+import { businessDate } from "@/lib/business-day"
 
 const REVIEW_KEY = "starter.pos.exception-reviews"
 type ReviewStatus = "wajar" | "tindak-lanjut"
@@ -28,7 +29,7 @@ function loadReviews(): Record<string, ReviewStatus> {
 }
 
 function isToday(iso: string): boolean {
-  return iso.slice(0, 10) === new Date().toISOString().slice(0, 10)
+  return businessDate(iso) === businessDate(new Date())
 }
 
 function amountOf(entry: AuditEntry): number {

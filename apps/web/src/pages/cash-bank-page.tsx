@@ -101,6 +101,7 @@ import {
   type CurrencySettings,
 } from "@/lib/currency-settings"
 import { cn } from "@/lib/utils"
+import { businessDate } from "@/lib/business-day"
 
 const accountColumnHelper = createResourceColumnHelper<CashBankAccount>()
 const movementColumnHelper = createResourceColumnHelper<CashBankMovement>()
@@ -141,7 +142,7 @@ function emptyMovementForm(accountId = ""): MovementFormState {
     toAccountId: "",
     amount: "",
     memo: "",
-    date: new Date().toISOString().slice(0, 10),
+    date: businessDate(new Date()),
   }
 }
 

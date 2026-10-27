@@ -41,6 +41,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@starter/ui/select"
+import { businessDate } from "@/lib/business-day"
 
 const REPORTS_KEY = "starter.reports"
 
@@ -251,7 +252,7 @@ export function ReportsPage() {
       owner: owner.trim() || "Unassigned",
       cadence,
       status,
-      updatedAt: new Date().toISOString().slice(0, 10),
+      updatedAt: businessDate(new Date()),
     }
 
     updateReports([report, ...reports])

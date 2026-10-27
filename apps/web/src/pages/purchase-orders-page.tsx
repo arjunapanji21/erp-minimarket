@@ -112,6 +112,7 @@ import {
 } from "@/lib/vendor-store"
 import { cn } from "@/lib/utils"
 import { useTx } from "@/lib/i18n"
+import { businessDate } from "@/lib/business-day"
 
 const columnHelper = createResourceColumnHelper<PurchaseOrder>()
 
@@ -155,7 +156,7 @@ function emptyPoForm(
   return {
     number,
     vendor: "",
-    date: new Date().toISOString().slice(0, 10),
+    date: businessDate(new Date()),
     status: "draft",
     currency,
     prKey: NONE_LINK,

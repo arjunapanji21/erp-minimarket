@@ -29,6 +29,7 @@ import {
 import { getRegisterCode, setRegisterCode } from "@/lib/pos-sales-store"
 import { posMasterEnabled, registerUserOnMaster } from "@/lib/pos-master-sync"
 import { isLanSlaveDevice } from "@/lib/lan-role-store"
+import { businessDate } from "@/lib/business-day"
 
 const RULE_FIELDS: { key: keyof PosSecurityPolicy["rules"]; label: string; thresholdLabel: string }[] = [
   { key: "voidLine", label: "Hapus item dari cart", thresholdLabel: "Cukup alasan sampai nilai item" },
@@ -50,7 +51,7 @@ const MODE_OPTIONS: { value: ApprovalMode; label: string }[] = [
 /** Ringkasan pengecualian POS dari audit (selalu aktif walau mode Autopilot). */
 function PosExceptionSummary() {
   const entries = loadEntries().filter((e) => e.module === "Point of Sale")
-  const today = new Date().toISOString().slice(0, 10)
+  const today = businessDate(new Date())
   const todayEntries = entries.filter((e) => e.at.slice(0, 10) === today)
   const count = (action: string) => todayEntries.filter((e) => e.action === action).length
   return (

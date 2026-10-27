@@ -9,6 +9,7 @@ import {
   adjustmentMovementsFor,
   type MovementStore,
 } from "@/lib/movement-store"
+import { businessDate } from "@/lib/business-day"
 
 /**
  * Quality Checks (Output QC) — frontend/localStorage only.
@@ -112,7 +113,7 @@ export function defaultChecklist(): ChecklistItem[] {
   return CHECKLIST_LABELS.map((label, i) => ({ id: `chk_${i + 1}`, label, result: "pass" as const }))
 }
 
-function today(): string { return new Date().toISOString().slice(0, 10) }
+function today(): string { return businessDate(new Date()) }
 function nowIso(): string { return new Date().toISOString() }
 function createId(prefix: string): string {
   return `${prefix}_${Math.random().toString(36).slice(2, 10)}${Date.now().toString(36).slice(-4)}`

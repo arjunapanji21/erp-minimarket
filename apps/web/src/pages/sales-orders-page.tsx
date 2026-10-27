@@ -37,6 +37,7 @@ import {
 } from "@/lib/sales-order-store"
 import { downloadCsv } from "@/lib/valuation-store"
 import { cn } from "@/lib/utils"
+import { businessDate } from "@/lib/business-day"
 
 const columnHelper = createResourceColumnHelper<SalesOrder>()
 const NONE_QT = "__none__"
@@ -48,8 +49,8 @@ type FormState = {
   shippingAddress: string; notes: string; lines: LineForm[]
 }
 
-function todayStr() { return new Date().toISOString().slice(0, 10) }
-function plusDays(s: string, d: number) { const dt = new Date(`${s.slice(0, 10)}T12:00:00`); if (Number.isNaN(dt.getTime())) return s; dt.setDate(dt.getDate() + d); return dt.toISOString().slice(0, 10) }
+function todayStr() { return businessDate(new Date()) }
+function plusDays(s: string, d: number) { const dt = new Date(`${s.slice(0, 10)}T12:00:00`); if (Number.isNaN(dt.getTime())) return s; dt.setDate(dt.getDate() + d); return businessDate(dt) }
 function emptyLine(): LineForm { return { key: `line_${Math.random().toString(36).slice(2, 9)}`, description: "", quantity: "1", unit: "pcs", unitPrice: "", discountPercent: "0", deliveredQty: "0" } }
 function emptyForm(currency: CurrencyCode, number = ""): FormState {
   const date = todayStr()
@@ -275,7 +276,7 @@ export function SalesOrdersPage() {
   }
   function onPrint(o: SalesOrder) { if (sheetOpen) onSheetOpenChange(false); setPrinting(o); toast.message("Opening print preview…", { description: `${o.number} — use the browser print dialog.` }); window.setTimeout(() => window.print(), 150) }
   function onExportCsv() {
-    const stamp = new Date().toISOString().slice(0, 10)
+    const stamp = businessDate(new Date())
     downloadCsv(`sales-orders-${stamp}.csv`, ["Number", "Date", "Delivery Date", "Customer", "Company", "Quotation", "Status", "Payment", "Owner", "Currency", "Subtotal", "Discount", "Tax", "Total"],
       sorted.map((o) => { const t = salesOrderTotals(o); return [o.number, o.date, o.deliveryDate, o.customerName, o.company, o.quotationNumber ?? "", salesOrderStatusLabel(o.status), paymentStatusLabel(o.paymentStatus), o.owner, o.currency, t.subtotal, t.discountAmount, t.taxAmount, t.total] }), { title: "Sales Orders" })
     toast.success(`Exported all ${sorted.length} sales orders`)

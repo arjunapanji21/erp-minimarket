@@ -95,6 +95,7 @@ import {
 } from "@/lib/currency-settings"
 import { cn } from "@/lib/utils"
 import { useTx } from "@/lib/i18n"
+import { businessDate } from "@/lib/business-day"
 
 const columnHelper = createResourceColumnHelper<PurchaseRequisition>()
 
@@ -136,7 +137,7 @@ function emptyPrForm(
     number,
     requester: "",
     department: PR_DEPARTMENTS[0],
-    date: new Date().toISOString().slice(0, 10),
+    date: businessDate(new Date()),
     status: "draft",
     currency,
     notes: "",

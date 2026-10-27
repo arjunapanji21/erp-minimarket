@@ -8,6 +8,7 @@ import {
 } from "@/lib/currency-settings"
 import { loadPrStore, type PurchaseRequisition } from "@/lib/pr-store"
 import { syncStorageKeyToNest } from "@/lib/business-collections"
+import { businessDate } from "@/lib/business-day"
 
 export const RFQ_STORAGE_KEY = "starter.procurement.rfq"
 
@@ -89,7 +90,7 @@ export function formatRfqMoney(
 }
 
 function today(): string {
-  return new Date().toISOString().slice(0, 10)
+  return businessDate(new Date())
 }
 
 function nowIso(): string {
@@ -134,7 +135,7 @@ function isSameMonth(dateStr: string, reference = new Date()): boolean {
 function addDays(dateStr: string, days: number): string {
   const date = new Date(`${dateStr.slice(0, 10)}T12:00:00`)
   date.setDate(date.getDate() + days)
-  return date.toISOString().slice(0, 10)
+  return businessDate(date)
 }
 
 export function nextRfqNumber(rfqs: RequestForQuotation[]): string {

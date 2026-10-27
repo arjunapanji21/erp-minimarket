@@ -7,6 +7,7 @@ import {
   loadCurrencySettings,
   roundMoney,
 } from "@/lib/currency-settings"
+import { businessDate } from "@/lib/business-day"
 
 export const CASH_BANK_STORAGE_KEY = "starter.finance.cash-banks"
 
@@ -126,7 +127,7 @@ function createMovementId(): string {
 }
 
 function today(): string {
-  return new Date().toISOString().slice(0, 10)
+  return businessDate(new Date())
 }
 
 function nowIso(): string {

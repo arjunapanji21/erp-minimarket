@@ -53,6 +53,7 @@ import {
   summarizeMovements, TRANSFER_STATUSES, transferQtySummary, transferStatusLabel, updateTransfer,
   type MovementStore, type MovementType, type StockMovement, type StockTransfer, type TransferStatus,
 } from "@/lib/movement-store"
+import { businessDate } from "@/lib/business-day"
 
 const transferColumnHelper = createResourceColumnHelper<StockTransfer>()
 const movementColumnHelper = createResourceColumnHelper<StockMovement>()
@@ -69,7 +70,7 @@ function newLineKey() { lineKeySeq += 1; return `line_${lineKeySeq}_${Date.now()
 function emptyForm(number = ""): FormState {
   return {
     number,
-    date: new Date().toISOString().slice(0, 10),
+    date: businessDate(new Date()),
     fromLocationId: "warehouse", toLocationId: "main",
     createdBy: "Warehouse Admin", notes: "", status: "draft",
     lines: [{ key: newLineKey(), itemId: "", quantity: "1" }],

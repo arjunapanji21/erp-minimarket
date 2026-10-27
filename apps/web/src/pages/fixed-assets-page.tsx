@@ -101,6 +101,7 @@ import {
   loadCurrencySettings,
   type CurrencySettings,
 } from "@/lib/currency-settings"
+import { businessDate } from "@/lib/business-day"
 
 const assetColumnHelper = createResourceColumnHelper<FaAssetRow>()
 const runColumnHelper = createResourceColumnHelper<FaDepreciationRun>()
@@ -121,7 +122,7 @@ function emptyAssetForm(code = "", categoryId = ""): AssetFormState {
     code,
     name: "",
     categoryId,
-    acquisitionDate: new Date().toISOString().slice(0, 10),
+    acquisitionDate: businessDate(new Date()),
     acquisitionCost: "",
     usefulLifeMonths: "60",
     salvageValue: "0",
@@ -149,7 +150,7 @@ type DisposeFormState = {
 function emptyDisposeForm(assetId = ""): DisposeFormState {
   return {
     assetId,
-    disposedAt: new Date().toISOString().slice(0, 10),
+    disposedAt: businessDate(new Date()),
     disposalProceeds: "",
     notes: "",
   }

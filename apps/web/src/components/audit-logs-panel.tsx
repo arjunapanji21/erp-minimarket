@@ -63,6 +63,7 @@ import {
   type AuditAction,
   type AuditEntry,
 } from "@/lib/audit-store"
+import { businessDate } from "@/lib/business-day"
 
 const ACTION_BADGE_STYLES: Record<string, string> = {
   create: "border-green-200 bg-green-100/40 text-green-900 dark:text-green-200",
@@ -190,7 +191,7 @@ export function AuditLogsPanel() {
 
   function onExportCsv() {
     // Exports the full filtered set (not just the visible page), company preamble via downloadCsv.
-    const stamp = new Date().toISOString().slice(0, 10)
+    const stamp = businessDate(new Date())
     downloadCsv(
       `audit-logs-${stamp}.csv`,
       ["Time (ISO)", "Time", "Actor", "Username", "Role", "Action", "Module", "Entity", "Details"],

@@ -43,6 +43,7 @@ import {
   type TimesheetEntry,
 } from "@/lib/timesheet-store"
 import { downloadCsv } from "@/lib/valuation-store"
+import { businessDate } from "@/lib/business-day"
 
 const runHelper = createResourceColumnHelper<PayrollRun>()
 const lineHelper = createResourceColumnHelper<PayrollLine>()
@@ -418,7 +419,7 @@ export function PayrollPage() {
   }
 
   function onExportCsv() {
-    const stamp = new Date().toISOString().slice(0, 10)
+    const stamp = businessDate(new Date())
     if (activeTab === "detail") {
       if (!selectedRun) { toast.error("Select a payroll run first"); return }
       downloadCsv(`payroll-${selectedRun.number}-${stamp}.csv`,

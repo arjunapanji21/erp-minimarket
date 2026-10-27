@@ -1,6 +1,7 @@
 import { DEMO_USERS } from "@/lib/projects"
 import { isSeedBlank } from "@/lib/seed-profile"
 import { syncStorageKeyToNest } from "@/lib/business-collections"
+import { businessDate } from "@/lib/business-day"
 
 
 export const EMPLOYEES_STORAGE_KEY = "starter.employees"
@@ -63,7 +64,7 @@ function createId(): string {
 }
 
 function today(): string {
-  return new Date().toISOString().slice(0, 10)
+  return businessDate(new Date())
 }
 
 export function createSeedEmployees(): Employee[]  {

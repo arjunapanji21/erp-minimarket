@@ -22,6 +22,7 @@ import {
 } from "@/lib/po-store"
 import { normalizeUnitCode } from "@/lib/unit-master-store"
 import { syncStorageKeyToNest } from "@/lib/business-collections"
+import { businessDate } from "@/lib/business-day"
 
 export const GR_STORAGE_KEY = "starter.procurement.gr"
 
@@ -76,7 +77,7 @@ export function grStatusLabel(status: GrStatus): string {
 }
 
 function today(): string {
-  return new Date().toISOString().slice(0, 10)
+  return businessDate(new Date())
 }
 
 function nowIso(): string {

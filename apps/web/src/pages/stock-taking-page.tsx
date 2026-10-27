@@ -61,6 +61,7 @@ import {
   type StockTakingSession, type StockTakingStatus, type StockTakingStore,
 } from "@/lib/stock-taking-store"
 import { cn } from "@/lib/utils"
+import { businessDate } from "@/lib/business-day"
 
 const columnHelper = createResourceColumnHelper<StockTakingSession>()
 
@@ -95,7 +96,7 @@ function newLineKey() { lineKeySeq += 1; return `line_${lineKeySeq}_${Date.now()
 function emptyForm(number = ""): FormState {
   return {
     number,
-    date: new Date().toISOString().slice(0, 10),
+    date: businessDate(new Date()),
     locationId: "warehouse",
     countedBy: "Warehouse Admin",
     notes: "",

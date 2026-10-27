@@ -199,6 +199,7 @@ import {
   type PosSecurityPolicy,
   type PosShiftRecord,
 } from "@/lib/pos-security-store"
+import { businessDate } from "@/lib/business-day"
 
 const CART_KEY = "starter.pos-cart"
 
@@ -1090,7 +1091,7 @@ export function PosPage() {
 
   function createShiftRecord(cashierUsername: string, cashierNameValue: string, openingCash: number, virtual: boolean): PosShiftRecord {
     return {
-      id: `SHF-${new Date().toISOString().slice(0, 10).replace(/-/g, "")}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`,
+      id: `SHF-${businessDate(new Date()).replace(/-/g, "")}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`,
       cashierUsername,
       cashierName: cashierNameValue,
       openedAt: new Date().toISOString(),

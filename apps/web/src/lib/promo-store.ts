@@ -1,5 +1,7 @@
+import { roundMoney } from "@/lib/currency-settings"
 import { isSeedBlank } from "@/lib/seed-profile"
 import { syncStorageKeyToNest } from "@/lib/business-collections"
+import { businessDate } from "@/lib/business-day"
 /**
  * Promosi POS (lokal): definisi promo yang dapat diterapkan otomatis
  * (tanpa kode) atau lewat kode voucher saat checkout. Satu promo terbaik
@@ -113,7 +115,7 @@ export type PromoEvaluation = {
 function dayString(offsetDays: number): string {
   const date = new Date()
   date.setDate(date.getDate() + offsetDays)
-  return date.toISOString().slice(0, 10)
+  return businessDate(date)
 }
 
 function createPromoId(): string {
@@ -541,7 +543,7 @@ export function evaluatePromo(
         ...base,
         eligibleSubtotal: qualifyingSubtotal,
         eligible: true,
-        discount: Math.round(rewardDiscount * 100) / 100,
+        discount: roundMoney(rewardDiscount),
       }
     }
     const giftUnits = Math.min(rewardLine.quantity, Math.max(1, promo.getQty || 1))
@@ -549,7 +551,7 @@ export function evaluatePromo(
       ...base,
       eligibleSubtotal: qualifyingSubtotal,
       eligible: true,
-      discount: Math.round(giftUnits * rewardLine.unitPrice * 100) / 100,
+      discount: roundMoney(giftUnits * rewardLine.unitPrice),
     }
   }
 
@@ -575,9 +577,9 @@ export function evaluatePromo(
     discount = sets * perSetDiscount
     return {
       ...base,
-      eligibleSubtotal: Math.round(sets * setPrice * 100) / 100,
+      eligibleSubtotal: roundMoney(sets * setPrice),
       eligible: true,
-      discount: Math.round(discount * 100) / 100,
+      discount: roundMoney(discount),
     }
   }
 
@@ -660,7 +662,7 @@ export function evaluatePromo(
   if (discount <= 0) {
     return { ...base, reason: "Nilai promo tidak menghasilkan diskon untuk cart ini." }
   }
-  return { ...base, eligible: true, discount: Math.round(discount * 100) / 100 }
+  return { ...base, eligible: true, discount: roundMoney(discount) }
 }
 
 /** Promo otomatis terbaik (tanpa kode) untuk cart saat ini. */
@@ -794,7 +796,7 @@ export function countMemberPromoUsageToday(
   memberId: string,
   now = new Date(),
 ): number {
-  const day = now.toISOString().slice(0, 10)
+  const day = businessDate(now)
   return sales.filter(
     (sale) =>
       sale.promoId === promoId &&

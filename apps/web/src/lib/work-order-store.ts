@@ -20,6 +20,7 @@ import {
   productionInMovementsFor,
   productionOutMovementsFor,
 } from "@/lib/movement-store"
+import { businessDate } from "@/lib/business-day"
 
 /**
  * Productions / Work Orders — frontend/localStorage only.
@@ -96,7 +97,7 @@ export function workOrderStatusLabel(status: WorkOrderStatus): string {
 }
 
 function today(): string {
-  return new Date().toISOString().slice(0, 10)
+  return businessDate(new Date())
 }
 function nowIso(): string {
   return new Date().toISOString()

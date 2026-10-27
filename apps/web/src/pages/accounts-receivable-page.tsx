@@ -110,6 +110,7 @@ import {
   type CurrencySettings,
 } from "@/lib/currency-settings"
 import { cn } from "@/lib/utils"
+import { businessDate } from "@/lib/business-day"
 
 const customerColumnHelper = createResourceColumnHelper<ArCustomerRow>()
 const invoiceColumnHelper = createResourceColumnHelper<ArInvoice>()
@@ -143,7 +144,7 @@ function emptyInvoiceForm(
   currency: CurrencyCode,
   number = "",
 ): InvoiceFormState {
-  const today = new Date().toISOString().slice(0, 10)
+  const today = businessDate(new Date())
   const due = new Date()
   due.setDate(due.getDate() + 30)
   return {
@@ -153,7 +154,7 @@ function emptyInvoiceForm(
     amount: "",
     currency,
     issueDate: today,
-    dueDate: due.toISOString().slice(0, 10),
+    dueDate: businessDate(due),
     memo: "",
   }
 }
@@ -169,7 +170,7 @@ function emptyPaymentForm(invoiceId = ""): PaymentFormState {
   return {
     invoiceId,
     amount: "",
-    date: new Date().toISOString().slice(0, 10),
+    date: businessDate(new Date()),
     memo: "",
   }
 }

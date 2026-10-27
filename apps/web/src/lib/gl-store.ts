@@ -7,6 +7,7 @@ import {
   loadCurrencySettings,
   roundMoney,
 } from "@/lib/currency-settings"
+import { businessDate } from "@/lib/business-day"
 
 export const GL_STORAGE_KEY = "starter.finance.gl"
 
@@ -156,7 +157,7 @@ function createLineId(): string {
 }
 
 function today(): string {
-  return new Date().toISOString().slice(0, 10)
+  return businessDate(new Date())
 }
 
 function nowIso(): string {
