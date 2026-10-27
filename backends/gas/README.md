@@ -13,8 +13,11 @@ satu-satunya penulis data operasional.
    nilai yang sama dipasang di master sebagai rahasia publish).
 4. **Deploy → New deployment → Web app**: *Execute as: Me*, *Who has access: Anyone*.
    Salin URL Web App — itu alamat relay klien ini.
-5. Website (Next.js) membaca dari `GET <url>?action=site`; master menerbitkan dengan
-   `POST <url>?signature=<hex HMAC-SHA256(body, PUBLISH_SECRET)>`.
+5. Website (Next.js) membaca:
+   - `GET <url>?action=site` — proyeksi publik
+   - `GET <url>?action=owner-summary` — ringkasan owner (stok + omzet hari ini dari snapshot)
+6. Master menerbitkan dengan `POST <url>?signature=<hex HMAC-SHA256(body, PUBLISH_SECRET)>`
+   (`action: publish` / `backup`) dari Settings → Cloud Publish.
 
 Catatan platform: Apps Script tidak dapat membaca header HTTP pada Web App, sehingga
 tanda tangan HMAC dikirim sebagai query parameter `signature` (body tetap yang ditandatangani).

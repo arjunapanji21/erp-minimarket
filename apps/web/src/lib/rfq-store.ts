@@ -1,3 +1,4 @@
+import { isSeedBlank } from "@/lib/seed-profile"
 import {
   type CurrencyCode,
   CURRENCY_OPTIONS,
@@ -6,6 +7,7 @@ import {
   roundMoney,
 } from "@/lib/currency-settings"
 import { loadPrStore, type PurchaseRequisition } from "@/lib/pr-store"
+import { syncStorageKeyToNest } from "@/lib/business-collections"
 
 export const RFQ_STORAGE_KEY = "starter.procurement.rfq"
 
@@ -157,7 +159,8 @@ export function listApprovedPurchaseRequisitions(): PurchaseRequisition[] {
   }
 }
 
-export function createSeedRfqStore(): RfqStore {
+export function createSeedRfqStore(): RfqStore  {
+  if (isSeedBlank()) return { rfqs: [] }
   const currency = loadCurrencySettings().code
 
   const rfqs: RequestForQuotation[] = [
@@ -398,12 +401,14 @@ function normalizeRfq(
 
 export function persistRfqStore(store: RfqStore) {
   localStorage.setItem(RFQ_STORAGE_KEY, JSON.stringify(store))
+  syncStorageKeyToNest(RFQ_STORAGE_KEY, store)
 }
 
 export function loadRfqStore(): RfqStore {
   try {
     const raw = localStorage.getItem(RFQ_STORAGE_KEY)
     if (!raw) {
+      if (isSeedBlank()) return { rfqs: [] }
       const seed = createSeedRfqStore()
       persistRfqStore(seed)
       return seed
@@ -418,6 +423,7 @@ export function loadRfqStore(): RfqStore {
       : []
 
     if (rfqs.length === 0) {
+      if (isSeedBlank()) return { rfqs: [] }
       const seed = createSeedRfqStore()
       persistRfqStore(seed)
       return seed
@@ -425,6 +431,7 @@ export function loadRfqStore(): RfqStore {
 
     return { rfqs }
   } catch {
+    if (isSeedBlank()) return { rfqs: [] }
     const seed = createSeedRfqStore()
     persistRfqStore(seed)
     return seed

@@ -25,7 +25,7 @@ export function SiteCredit({ className, tone = "default" }: SiteCreditProps) {
         className,
       )}
     >
-      © {year} Tauri-Expo Kit. Developed by{" "}
+      © {year} LUNAKERAS ERP - POS & Back Office. Developed by{" "}
       <a
         href={LUNA_KERAS_URL}
         target="_blank"

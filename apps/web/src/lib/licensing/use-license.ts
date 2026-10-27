@@ -49,17 +49,23 @@ export function useLicense(): UseLicense {
     } catch {
       return { phase: 'unlicensed', device: null, reason: 'device-error' }
     }
-    if (!enforced) {
+    if (!isLicenseConfigured()) {
       if (!warnedRef.current) {
         warnedRef.current = true
         console.warn(
-          isLicenseConfigured()
-            ? '[licensing] Mode tidak diwajibkan (VITE_LICENSE_REQUIRED != true) — gate pass-through.'
-            : '[licensing] Public key lisensi BELUM dikonfigurasi — gate pass-through (dev). Lihat docs/licensing.md.',
+          '[licensing] Public key lisensi BELUM dikonfigurasi — soft trial/readonly tanpa verifikasi kunci. Lihat docs/licensing.md.',
         )
       }
       return { phase: 'not-configured', device }
     }
+
+    if (!enforced && !warnedRef.current) {
+      warnedRef.current = true
+      console.warn(
+        '[licensing] VITE_LICENSE_REQUIRED != true — soft gate (silent window + readonly), bukan hard lock.',
+      )
+    }
+
     if (!storedKey) return { phase: 'unlicensed', device, reason: 'not-found' }
 
     const now = Math.floor(Date.now() / 1000)
@@ -92,6 +98,18 @@ export function useLicense(): UseLicense {
     void refresh()
   }, [refresh])
 
+  useEffect(() => {
+    const onChanged = () => {
+      void refresh()
+    }
+    window.addEventListener("starter:license", onChanged)
+    window.addEventListener("storage", onChanged)
+    return () => {
+      window.removeEventListener("starter:license", onChanged)
+      window.removeEventListener("storage", onChanged)
+    }
+  }, [refresh])
+
   const activate = useCallback(
     async (key: string) => {
       setVerifying(true)
@@ -106,6 +124,11 @@ export function useLicense(): UseLicense {
         await webLicenseStorage.setLicenseKey(key.trim())
         await webLicenseStorage.setLastSeenAt(nextLastSeenAt(null))
         setState(await evaluate(key.trim()))
+        try {
+          window.dispatchEvent(new Event("starter:license"))
+        } catch {
+          /* ignore */
+        }
         return { ok: true as const }
       } finally {
         setVerifying(false)
@@ -116,6 +139,11 @@ export function useLicense(): UseLicense {
 
   const deactivate = useCallback(async () => {
     await webLicenseStorage.clearLicenseKey()
+    try {
+      window.dispatchEvent(new Event("starter:license"))
+    } catch {
+      /* ignore */
+    }
     await refresh()
   }, [refresh])
 

@@ -1,3 +1,5 @@
+import { isSeedBlank } from "@/lib/seed-profile"
+import { syncStorageKeyToNest } from "@/lib/business-collections"
 import {
   type CurrencyCode,
   CURRENCY_OPTIONS,
@@ -224,7 +226,8 @@ export function agingBucketForInvoice(
   return "61+"
 }
 
-export function createSeedArStore(): ArStore {
+export function createSeedArStore(): ArStore  {
+  if (isSeedBlank()) return { customers: [], invoices: [], payments: [] }
   const customers: ArCustomer[] = [
     {
       id: "arc_harbor",
@@ -465,12 +468,14 @@ function normalizePayment(
 
 export function persistArStore(store: ArStore) {
   localStorage.setItem(AR_STORAGE_KEY, JSON.stringify(store))
+  syncStorageKeyToNest(AR_STORAGE_KEY, store)
 }
 
 export function loadArStore(): ArStore {
   try {
     const raw = localStorage.getItem(AR_STORAGE_KEY)
     if (!raw) {
+      if (isSeedBlank()) return { customers: [], invoices: [], payments: [] }
       const seed = createSeedArStore()
       persistArStore(seed)
       return seed
@@ -499,6 +504,7 @@ export function loadArStore(): ArStore {
       : []
 
     if (customers.length === 0 && invoices.length === 0) {
+      if (isSeedBlank()) return { customers: [], invoices: [], payments: [] }
       const seed = createSeedArStore()
       persistArStore(seed)
       return seed
@@ -506,6 +512,7 @@ export function loadArStore(): ArStore {
 
     return { customers, invoices, payments }
   } catch {
+    if (isSeedBlank()) return { customers: [], invoices: [], payments: [] }
     const seed = createSeedArStore()
     persistArStore(seed)
     return seed

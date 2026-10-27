@@ -27,12 +27,24 @@ export interface PublicSiteConfig {
   website?: string
 }
 
+/** Ringkasan penjualan yang ikut dipublish ke cloud (bukan data operasional mentah). */
+export interface OwnerSalesMetrics {
+  revenueToday: number
+  transactionsToday: number
+  voidCountToday: number
+  refundCountToday: number
+  /** Kode mata uang tampilan, mis. IDR. */
+  currency: string
+}
+
 export interface PublicSiteData {
   version: number
   /** ISO 8601 waktu snapshot ini dipublikasikan master. */
   publishedAt: string
   config: PublicSiteConfig
   products: PublicProduct[]
+  /** Opsional: metrik owner yang dibaca dashboard `/owner`. */
+  ownerMetrics?: OwnerSalesMetrics
 }
 
 export interface OwnerSummary {
@@ -42,4 +54,9 @@ export interface OwnerSummary {
   lowCount: number
   outCount: number
   serverTime: string
+  revenueToday?: number
+  transactionsToday?: number
+  voidCountToday?: number
+  refundCountToday?: number
+  currency?: string
 }

@@ -44,7 +44,16 @@ export class PosController {
   @Post("shifts/:id/close")
   closeShift(
     @Param("id") id: string,
-    @Body() body: { countedCash?: number; expectedCash?: number; variance?: number; approvalId?: string },
+    @Body()
+    body: {
+      countedCash?: number;
+      expectedCash?: number;
+      variance?: number;
+      approvalId?: string;
+      closedByUsername?: string;
+      forceClose?: boolean;
+      forceClosePin?: string;
+    },
   ) {
     return this.pos.closeShift(id, body);
   }
@@ -60,8 +69,11 @@ export class PosController {
   }
 
   @Post("sales/:id/status")
-  updateSaleStatus(@Param("id") id: string, @Body() body: { status: string }) {
-    return this.pos.updateSaleStatus(id, body.status);
+  updateSaleStatus(
+    @Param("id") id: string,
+    @Body() body: { status: string; approvalId?: string },
+  ) {
+    return this.pos.updateSaleStatus(id, body.status, body.approvalId);
   }
 
   @Get("sales")

@@ -1,3 +1,5 @@
+import { isSeedBlank } from "@/lib/seed-profile"
+import { syncStorageKeyToNest } from "@/lib/business-collections"
 /**
  * Timesheets — frontend/localStorage only.
  *
@@ -233,7 +235,8 @@ function createId(prefix: string): string {
   return `${prefix}_${Math.random().toString(36).slice(2, 10)}${Date.now().toString(36).slice(-4)}`
 }
 
-export function createSeedTimesheetStore(): TimesheetStore {
+export function createSeedTimesheetStore(): TimesheetStore  {
+  if (isSeedBlank()) return { entries: [] }
   const monday = weekStartOf(todayStr())
   const lastMonday = addDays(monday, -7)
   const at = (base: string, offset: number) => addDays(base, offset)
@@ -299,6 +302,7 @@ function normalizeEntry(raw: Partial<TimesheetEntry> & { id: string }): Timeshee
 export function persistTimesheetStore(store: TimesheetStore): boolean {
   try {
     localStorage.setItem(TIMESHEET_STORAGE_KEY, JSON.stringify(store))
+    syncStorageKeyToNest(TIMESHEET_STORAGE_KEY, store)
   } catch { return false }
   if (typeof window !== "undefined") window.dispatchEvent(new Event(TIMESHEET_UPDATED_EVENT))
   return true
@@ -307,14 +311,21 @@ export function persistTimesheetStore(store: TimesheetStore): boolean {
 export function loadTimesheetStore(): TimesheetStore {
   try {
     const raw = localStorage.getItem(TIMESHEET_STORAGE_KEY)
-    if (!raw) { const seed = createSeedTimesheetStore(); persistTimesheetStore(seed); return seed }
+    if (!raw) {
+      if (isSeedBlank()) return { entries: [] }
+      const seed = createSeedTimesheetStore(); persistTimesheetStore(seed); return seed
+    }
     const parsed = JSON.parse(raw) as Partial<TimesheetStore>
     const entries = Array.isArray(parsed.entries)
       ? parsed.entries.map((r) => normalizeEntry(r as Partial<TimesheetEntry> & { id: string })).filter((e): e is TimesheetEntry => Boolean(e))
       : []
-    if (entries.length === 0) { const seed = createSeedTimesheetStore(); persistTimesheetStore(seed); return seed }
+    if (entries.length === 0) {
+      if (isSeedBlank()) return { entries: [] }
+      const seed = createSeedTimesheetStore(); persistTimesheetStore(seed); return seed
+    }
     return { entries }
   } catch {
+    if (isSeedBlank()) return { entries: [] }
     const seed = createSeedTimesheetStore(); persistTimesheetStore(seed); return seed
   }
 }

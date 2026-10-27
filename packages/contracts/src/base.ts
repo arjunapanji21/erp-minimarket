@@ -39,4 +39,6 @@ export interface ListQuery {
   search?: string
   limit?: number
   offset?: number
+  /** Sertakan salt/hash (hanya untuk hydrate auth_accounts ber-token). */
+  includeSecrets?: boolean
 }

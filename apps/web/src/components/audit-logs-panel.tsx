@@ -34,24 +34,24 @@ import {
   DialogTitle,
 } from "@starter/ui/dialog"
 import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@starter/ui/select"
-import {
   Sheet,
   SheetContent,
   SheetDescription,
   SheetHeader,
   SheetTitle,
 } from "@starter/ui/sheet"
+import { PeriodDateRangePicker } from "@/components/period-date-range-picker"
 import { cn } from "@/lib/utils"
+import {
+  isMonthToDate,
+  monthToDateRange,
+  type PeriodRange,
+} from "@/lib/period-range"
 import { downloadCsv } from "@/lib/valuation-store"
 import {
   auditActionLabel,
   clearLogs,
+  deleteEntries,
   filterAuditEntries,
   formatAuditTimestamp,
   formatRelativeTime,
@@ -61,7 +61,6 @@ import {
   AUDIT_LOG_UPDATED_EVENT,
   AUDIT_RETENTION_LIMIT,
   type AuditAction,
-  type AuditDateRange,
   type AuditEntry,
 } from "@/lib/audit-store"
 
@@ -79,13 +78,6 @@ const ACTION_BADGE_STYLES: Record<string, string> = {
   "status-change": "border-cyan-200 bg-cyan-100/40 text-cyan-900 dark:text-cyan-200",
   "settings-change": "border-violet-200 bg-violet-100/40 text-violet-900 dark:text-violet-200",
 }
-
-const RANGE_OPTIONS: { value: AuditDateRange; label: string }[] = [
-  { value: "today", label: "Today" },
-  { value: "7d", label: "Last 7 days" },
-  { value: "30d", label: "Last 30 days" },
-  { value: "all", label: "All time" },
-]
 
 function initials(name: string): string {
   return (
@@ -131,15 +123,23 @@ export function AuditLogsPanel() {
   const [query, setQuery] = useState("")
   const [actionFilters, setActionFilters] = useState<string[]>([])
   const [moduleFilters, setModuleFilters] = useState<string[]>([])
-  const [range, setRange] = useState<AuditDateRange>("all")
+  const [range, setRange] = useState<PeriodRange | null>(() => monthToDateRange())
   const [selected, setSelected] = useState<AuditEntry | null>(null)
   const [clearOpen, setClearOpen] = useState(false)
+  const [pendingDeleteIds, setPendingDeleteIds] = useState<string[] | null>(
+    null,
+  )
 
-  // Refresh when anything (this panel, login/logout, future instrumentation) records an event.
+  // Refresh when anything (this panel, login/logout, instrumentation) records an event.
   useEffect(() => {
     const sync = () => setEntries(loadEntries())
+    sync()
     window.addEventListener(AUDIT_LOG_UPDATED_EVENT, sync)
-    return () => window.removeEventListener(AUDIT_LOG_UPDATED_EVENT, sync)
+    window.addEventListener("storage", sync)
+    return () => {
+      window.removeEventListener(AUDIT_LOG_UPDATED_EVENT, sync)
+      window.removeEventListener("storage", sync)
+    }
   }, [])
 
   const summary = useMemo(() => summarizeAuditEntries(entries), [entries])
@@ -173,13 +173,19 @@ export function AuditLogsPanel() {
   const actionFacets = useMemo(() => computeFacetCounts(filtered, (e) => e.action), [filtered])
   const moduleFacets = useMemo(() => computeFacetCounts(filtered, (e) => e.module), [filtered])
 
-  const hasFilters = Boolean(query || actionFilters.length || moduleFilters.length || range !== "all")
+  const hasFilters = Boolean(
+    query ||
+      actionFilters.length ||
+      moduleFilters.length ||
+      range === null ||
+      (range && !isMonthToDate(range)),
+  )
 
   function resetFilters() {
     setQuery("")
     setActionFilters([])
     setModuleFilters([])
-    setRange("all")
+    setRange(monthToDateRange())
   }
 
   function onExportCsv() {
@@ -233,6 +239,25 @@ export function AuditLogsPanel() {
     toast.success("Audit logs cleared", {
       description: "A single “Audit logs cleared” entry was kept for traceability.",
     })
+  }
+
+  function onBatchDelete(ids: string[]) {
+    if (ids.length === 0) return
+    setPendingDeleteIds(ids)
+  }
+
+  function confirmDeleteSelected() {
+    if (!pendingDeleteIds?.length) return
+    const count = pendingDeleteIds.length
+    const next = deleteEntries(pendingDeleteIds)
+    setEntries(next)
+    setSelected((prev) =>
+      prev && pendingDeleteIds.includes(prev.id) ? null : prev,
+    )
+    setPendingDeleteIds(null)
+    toast.success(
+      count === 1 ? "1 event deleted" : `${count} events deleted`,
+    )
   }
 
   const columns = useMemo(
@@ -360,23 +385,20 @@ export function AuditLogsPanel() {
         onSearchChange={setQuery}
         searchPlaceholder="Search actor, entity, details…"
         batchEntityName="event"
+        onBatchDelete={onBatchDelete}
         showToolbarAddButton={false}
         filterSlot={
           <div className="flex flex-wrap items-center gap-2">
             <DataTableFacetedFilter title="Action" options={actionOptions} value={actionFilters} onValueChange={setActionFilters} facets={actionFacets} />
             <DataTableFacetedFilter title="Module" options={moduleOptions} value={moduleFilters} onValueChange={setModuleFilters} facets={moduleFacets} />
-            <Select value={range} onValueChange={(value) => setRange(value as AuditDateRange)}>
-              <SelectTrigger size="sm" className="h-8 w-[150px]">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {RANGE_OPTIONS.map((option) => (
-                  <SelectItem key={option.value} value={option.value}>
-                    {option.label}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
+            <PeriodDateRangePicker
+              value={range ?? monthToDateRange()}
+              onChange={setRange}
+              allowAllTime
+              isAllTime={range === null}
+              onClear={() => setRange(null)}
+              className="h-8 min-w-[11rem]"
+            />
             {hasFilters ? <DataTableToolbarReset onReset={resetFilters} /> : null}
           </div>
         }
@@ -466,6 +488,46 @@ export function AuditLogsPanel() {
             </Button>
             <Button type="button" variant="destructive" onClick={onClearLogs}>
               Clear Logs
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog
+        open={pendingDeleteIds !== null}
+        onOpenChange={(open) => {
+          if (!open) setPendingDeleteIds(null)
+        }}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>
+              {pendingDeleteIds?.length === 1
+                ? "Delete this event?"
+                : `Delete ${pendingDeleteIds?.length ?? 0} events?`}
+            </DialogTitle>
+            <DialogDescription>
+              Selected audit events will be removed from this workspace. A short
+              delete entry is kept for traceability. This cannot be undone.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setPendingDeleteIds(null)}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              onClick={confirmDeleteSelected}
+            >
+              <Trash2Icon data-icon="inline-start" />
+              {pendingDeleteIds?.length === 1
+                ? "Delete event"
+                : `Delete ${pendingDeleteIds?.length ?? 0} events`}
             </Button>
           </DialogFooter>
         </DialogContent>

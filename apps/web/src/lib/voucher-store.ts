@@ -4,6 +4,8 @@
  * terbit adalah record Promo biasa (kode unik, kuota 1) sehingga alur
  * penukarannya sama persis dengan kode promo lain di POS.
  */
+import { isSeedBlank } from "@/lib/seed-profile"
+import { syncStorageKeyToNest } from "@/lib/business-collections"
 import {
   createPromo,
   type Promo,
@@ -32,7 +34,8 @@ function createProgramId(): string {
   return `vprog_${Math.random().toString(36).slice(2, 10)}${Date.now().toString(36).slice(-4)}`
 }
 
-export function createSeedVoucherPrograms(): VoucherProgram[] {
+export function createSeedVoucherPrograms(): VoucherProgram[]  {
+  if (isSeedBlank()) return []
   const now = new Date().toISOString()
   return [
     {
@@ -82,6 +85,7 @@ function normalizeProgram(
 export function persistVoucherPrograms(programs: VoucherProgram[]): void {
   try {
     localStorage.setItem(VOUCHER_PROGRAM_STORAGE_KEY, JSON.stringify(programs))
+    syncStorageKeyToNest(VOUCHER_PROGRAM_STORAGE_KEY, programs)
     window.dispatchEvent(new Event(VOUCHER_PROGRAM_UPDATED_EVENT))
   } catch {
     // storage unavailable
@@ -92,6 +96,7 @@ export function loadVoucherPrograms(): VoucherProgram[] {
   try {
     const raw = localStorage.getItem(VOUCHER_PROGRAM_STORAGE_KEY)
     if (!raw) {
+      if (isSeedBlank()) return []
       const seed = createSeedVoucherPrograms()
       persistVoucherPrograms(seed)
       return seed

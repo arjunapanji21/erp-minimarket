@@ -7,6 +7,7 @@ import {
   type Result,
 } from "@starter/contracts"
 import type { EntityInput } from "./memory-repository.ts"
+import { getSafeFetch } from "./safe-fetch.ts"
 
 /**
  * HttpAdapter: Repository melawan REST generik backend kanonis
@@ -24,7 +25,7 @@ export class HttpRepository<T extends BaseEntity>
   constructor(
     baseUrl: string,
     collection: string,
-    fetchFn: typeof fetch = fetch,
+    fetchFn: typeof fetch = getSafeFetch(),
     deviceToken?: string,
   ) {
     this.baseUrl = baseUrl
@@ -52,6 +53,7 @@ export class HttpRepository<T extends BaseEntity>
     const params = new URLSearchParams()
     if (query?.search) params.set("search", query.search)
     if (query?.includeDeleted) params.set("includeDeleted", "true")
+    if (query?.includeSecrets) params.set("includeSecrets", "true")
     if (typeof query?.limit === "number") params.set("limit", String(query.limit))
     if (typeof query?.offset === "number") params.set("offset", String(query.offset))
     const qs = params.toString()

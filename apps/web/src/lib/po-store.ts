@@ -1,3 +1,4 @@
+import { isSeedBlank } from "@/lib/seed-profile"
 import {
   type CurrencyCode,
   CURRENCY_OPTIONS,
@@ -9,6 +10,7 @@ import {
   loadPrStore,
   type PurchaseRequisition,
 } from "@/lib/pr-store"
+import { syncStorageKeyToNest } from "@/lib/business-collections"
 import {
   loadRfqStore,
   type RequestForQuotation,
@@ -184,7 +186,8 @@ export function listReceivablePosForGr(): PurchaseOrder[] {
   }
 }
 
-export function createSeedPoStore(): PoStore {
+export function createSeedPoStore(): PoStore  {
+  if (isSeedBlank()) return { orders: [] }
   const currency = loadCurrencySettings().code
 
   const orders: PurchaseOrder[] = [
@@ -399,12 +402,14 @@ function normalizeOrder(
 
 export function persistPoStore(store: PoStore) {
   localStorage.setItem(PO_STORAGE_KEY, JSON.stringify(store))
+  syncStorageKeyToNest(PO_STORAGE_KEY, store)
 }
 
 export function loadPoStore(): PoStore {
   try {
     const raw = localStorage.getItem(PO_STORAGE_KEY)
     if (!raw) {
+      if (isSeedBlank()) return { orders: [] }
       const seed = createSeedPoStore()
       persistPoStore(seed)
       return seed
@@ -419,6 +424,7 @@ export function loadPoStore(): PoStore {
       : []
 
     if (orders.length === 0) {
+      if (isSeedBlank()) return { orders: [] }
       const seed = createSeedPoStore()
       persistPoStore(seed)
       return seed
@@ -426,6 +432,7 @@ export function loadPoStore(): PoStore {
 
     return { orders }
   } catch {
+    if (isSeedBlank()) return { orders: [] }
     const seed = createSeedPoStore()
     persistPoStore(seed)
     return seed

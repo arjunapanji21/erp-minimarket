@@ -2,6 +2,7 @@
 
 import * as React from "react"
 import { useNavigate } from "react-router-dom"
+import { appNavigate } from "@/lib/app-navigate"
 import { useTheme } from "@/providers/theme-provider"
 import { translateKnownLabel, useLanguage, useTx } from "@/lib/i18n"
 import {
@@ -124,11 +125,22 @@ function SmartSearchDialog() {
     return map
   }, [])
 
+  const [accessTick, setAccessTick] = React.useState(0)
+  React.useEffect(() => {
+    const bump = () => setAccessTick((n) => n + 1)
+    window.addEventListener("starter:session", bump)
+    window.addEventListener("starter:roles-changed", bump)
+    return () => {
+      window.removeEventListener("starter:session", bump)
+      window.removeEventListener("starter:roles-changed", bump)
+    }
+  }, [])
+
   const pages = React.useMemo(
     () => getSearchableNavItems(true),
-    // Recompute when module toggles change
+    // Recompute when module toggles or RBAC session/roles change
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [enabledModules],
+    [enabledModules, accessTick],
   )
 
   const recentPages = React.useMemo(
@@ -142,11 +154,11 @@ function SmartSearchDialog() {
   function goTo(path: string) {
     pushRecent(path)
     setOpen(false)
-    navigate(path)
+    appNavigate(navigate, path)
   }
 
   const isDark = resolvedTheme === "dark"
-  const showProjects = enabledModules.projects !== false
+  const showProjects = false
 
   return (
     <CommandDialog

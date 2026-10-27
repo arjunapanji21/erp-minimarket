@@ -38,18 +38,26 @@ export class EntitiesController {
     @Query("includeDeleted") includeDeleted?: string,
     @Query("limit") limit?: string,
     @Query("offset") offset?: string,
+    @Query("includeSecrets") includeSecrets?: string,
   ) {
     return this.entities.list(name, {
       search,
       includeDeleted: includeDeleted === "true",
       limit: limit ? Number(limit) : undefined,
       offset: offset ? Number(offset) : undefined,
+      includeSecrets: includeSecrets === "true",
     });
   }
 
   @Get(":name/:id")
-  async getById(@Param("name") name: string, @Param("id") id: string) {
-    const entity = await this.entities.getById(name, id);
+  async getById(
+    @Param("name") name: string,
+    @Param("id") id: string,
+    @Query("includeSecrets") includeSecrets?: string,
+  ) {
+    const entity = await this.entities.getById(name, id, {
+      includeSecrets: includeSecrets === "true",
+    });
     if (!entity) throw new NotFoundException("Entity not found");
     return entity;
   }

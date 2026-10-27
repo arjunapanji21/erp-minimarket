@@ -1,31 +1,159 @@
-# Deployment — Alfarizqi Mart
+# Deployment — LUNAKERAS ERP - POS & Back Office
 
-Dihasilkan oleh `scripts/duplicate-client.ts` dari Tauri-Expo Kit. Konfigurasi
-klien yang mengikat ada di `client.config.json` (satu-satunya sumber identitas).
+Dihasilkan dari Tauri-Expo Kit. Konfigurasi klien yang mengikat ada di
+`client.config.json` (satu-satunya sumber identitas).
 
 | Aspek | Nilai |
 |---|---|
 | Slug / identifier | `erp-minimarket` / `id.lunakeras.erpminimarket` |
 | Profil solusi | erp |
-| Mode deployment | lan |
-| Backend | nest-postgres (adapter: http, dialek: postgres) |
+| Mode deployment | **lan** (offline-first master–slave) |
+| Backend operasional | **nest-sqlite** (NestJS sidecar + file SQLite di PC master) |
+| Cloud relay | **GAS** (backup Drive + proyeksi publik + antrean) — bukan DB operasional |
+| Website / owner | Next.js (`apps/landing`) di **Vercel** |
 | Template publik | template-1 — terkunci vendor (ADR-007) |
 | Seed | blank |
 | Modul aktif | dashboard, settings, files, help, inventory, pos, sales-crm, procurement |
+| Printer struk | Epson TM-U220 / TM-U330 **80mm** (ESC/POS impact, auto-cut off) |
 
-## Mode LAN (bila `deploymentMode` = lan)
+## Mengapa SQLite (bukan PostgreSQL)
+
+Toko offline LAN: satu PC master Windows menulis data final. SQLite = satu file
+lokal, tanpa layanan DB terpisah, cocok single-writer, mudah di-backup ke Drive.
+PostgreSQL disimpan untuk skenario full-online / multi-cabang nanti.
+
+## Mode LAN
 
 Satu build untuk master dan slave. Peran diatur **di aplikasi** (Settings → Peran LAN):
 
-- **IP master kosong** → perangkat ini master (menjalankan data final / sidecar API).
+- **IP master kosong** → perangkat ini master (menjalankan sidecar Nest + SQLite).
 - **IP master diisi** (mis. `192.168.1.10`) → perangkat ini slave (sync ke alamat itu).
 
-Tidak ada installer/build terpisah khusus slave.
+Env sidecar (master):
+
+| Env | Default | Keterangan |
+|---|---|---|
+| `KIT_API_ENTRY` | (wajib diisi path ke entry Nest) | Entry point `backends/api` |
+| `KIT_API_PORT` | `8787` | Port LAN API |
+| `KIT_API_DB` | `%APPDATA%/LUNAKERAS ERP/kit-master.db` (Windows) | File SQLite — SoT data bisnis (inventory, pelanggan, vendor, PO, dll.). Tauri memetakan ke `DATABASE_FILE` untuk sidecar. Backup = salin file ini. |
+| `DATABASE_KIND` | `sqlite` | Jangan set `postgres` di toko offline |
+| `KIT_PAIRING_CODE` | (wajib di produksi) | Kode pairing slave. Bila kosong, Tauri desktop membuat & menyimpan di `%APPDATA%/LUNAKERAS ERP/pairing-code.txt`. Nest menolak pair bila `REQUIRE_DEVICE_TOKEN=true` dan kode kosong. |
+| `KIT_MODE` | kosong = master | `slave` menonaktifkan sidecar |
+
+## Cloud relay (GAS)
+
+1. Buat Spreadsheet → Extensions → Apps Script; salin `backends/gas/Code.gs` + `appsscript.json`.
+2. Script Properties: `PUBLISH_SECRET` (rahasia acak panjang).
+3. Deploy → Web app (*Execute as: Me*, *Anyone*). Salin URL Web App.
+4. Di master (Settings → Cloud / Publish): tempel URL + secret yang sama.
+5. Website Vercel membaca:
+   - `PUBLIC_SITE_URL` = `<webapp>?action=site`
+   - `PUBLIC_OWNER_URL` = `<webapp>?action=owner-summary`
+   - `PUBLIC_PUBLISH_SECRET` = secret yang sama (server-only, bukan `NEXT_PUBLIC_`)
+
+## Vercel (`apps/landing`)
+
+```bash
+cd apps/landing
+# Link project Vercel, lalu set env server di dashboard:
+# PUBLIC_SITE_URL, PUBLIC_OWNER_URL, PUBLIC_PUBLISH_SECRET
+# NEXT_PUBLIC_DASHBOARD_URL (opsional, URL ERP bila full-online)
+vercel --prod
+```
+
+Domain klien (`alfarizqimart.com`) diarahkan ke deployment Vercel. Template
+dipilih dari proyeksi (`templateId`), bukan dari query/cookie.
+
+## Onboarding hari-1 (blank seed)
+
+1. Nyalakan **PC master** (sidecar Nest + `/health` OK).
+2. Setup wizard: perusahaan, **1 outlet**, akun owner (PBKDF2).
+3. Tim: buat kasir + set **PIN POS** (otomatis sync ke Nest).
+4. Item Master: impor CSV / entri manual SKU + harga + qty (wajib sebelum POS).
+5. Settings → Printing: preset Epson TM-U 80mm + Test Print.
+6. Settings → Cloud Publish: URL GAS + secret (owner/admin saja).
+7. Settings → Cloud: **Backup SQLite sekarang** (`backup_{outlet}_{yyyymmdd}_{hhiiss}.db`).
+8. Pair setiap slave (kode 8 digit) → login akun yang sama → uji jual 1 SKU.
+
+## Uji lapangan LAN (2 mesin)
+
+- [ ] Master + 1 slave di Wi‑Fi/LAN privat yang sama; firewall port 8787
+- [ ] Pairing sekali → token tersimpan; restart slave tetap terpasang
+- [ ] Jual di slave → qty Item Master di master turun setelah sync
+- [ ] Cabut LAN slave → jual offline → sambung lagi → outbox flush
+- [ ] Ganti PIN di master → slave verifikasi PIN baru (Nest) setelah sync user
+
+## Go-live: 1 outlet, multi-kasir (1 Master → N Slave)
+
+| Perangkat | Peran | Sidecar Nest | Data |
+|---|---|---|---|
+| PC back-office / kasir utama | **Master** (IP master kosong) | Ya — SQLite SoT | Akun, Item Master, penjualan final |
+| PC/laptop kasir tambahan | **Slave** (isi IP master) | Tidak | Login + POS via API master; outbox offline |
+
+Alur singkat:
+
+1. Nyalakan **master** dulu; pastikan `/health` OK (`http://127.0.0.1:8787/health`).
+2. Setup wizard: buat owner + outlet tunggal; isi Item Master.
+3. Settings → Peran LAN → salin kode pairing 8 digit.
+4. Di setiap slave: isi IP master → Simpan → masukkan kode → Pasangkan → login akun master.
+5. Uji jual SKU yang sama di 2 kasir; qty Item Master harus konsisten setelah sync.
+
+## Backup & restore (SQLite master)
+
+- **File SoT:** `%APPDATA%/LUNAKERAS ERP/kit-master.db` (Windows) — salin saat aplikasi master ditutup atau setelah Cloud Backup.
+- **Cloud:** Settings → Cloud Publish → Publish & Backup (GAS + Drive) — proyeksi owner, bukan pengganti salinan file DB.
+- **Restore:** tutup app → ganti `kit-master.db` dengan salinan → buka master → slave pair ulang bila token device hilang.
+- **pairing-code.txt** di folder yang sama — jangan hilangkan; slave memakai kode yang sama.
+
+## Sidecar Nest di installer Tauri
+
+1. `pnpm package:sidecar` — build Nest **+ node_modules produksi** → `apps/web/src-tauri/resources/api/`.
+2. `pnpm package:node` — unduh Node LTS portable → `resources/node/` (Windows x64 default; `NODE_PLATFORM=darwin-arm64` dll.).
+3. Sidecar memakai `resources/node/node.exe` (atau `bin/node`) **sebelum** fallback PATH; override: `KIT_NODE_BIN`.
+4. `tauri.conf.json` memuat `resources/api/**/*` dan `resources/node/**/*`.
+5. **Dev desktop:** `pnpm prepare:desktop` lalu `pnpm dev:desktop` (prebuild Nest + `KIT_API_ENTRY`). Banner UI muncul jika `/health` gagal.
+6. Settings → Peran LAN → **Cek /health** + status outbox sync; Backup SQLite: `backups/backup_{outlet}_{yyyymmdd}_{hhiiss}.db`.
+7. CI Windows: `package:sidecar` + `package:node` **wajib sukses** (bukan best-effort); `pnpm assert:go-live`.
+
+## Lisensi produksi
+
+`apps/web/.env.production` sudah menanam public key + `VITE_LICENSE_REQUIRED=true`
+(trial 30 hari tanpa kunci → readonly; aktivasi `LIC1.…` menghapus trial).
+
+Private key generator: `.license-keys/production/private-key.txt` (gitignored) — simpan
+di secret manager internal. Product id: `offline-app-starter`.
+
+Build Windows: workflow **Build Windows (.exe)** (`workflow_dispatch` atau tag `v*`),
+atau lokal: `pnpm --filter @starter/web tauri:build` di mesin Windows.
+
+## Printer (Epson TM-U220 / U330)
+
+1. Pasang driver Windows; pastikan printer muncul di antrean sistem.
+2. Settings → Printing: pilih printer struk, **80 mm**, **Auto-cut OFF**,
+   atau pakai preset **Epson TM-U 80mm**.
+3. Test Print. Uji fisik: karakter jelas, lebar 80mm, tanpa error cut.
+
+## Checklist perangkat (go-live)
+
+- [ ] PC master: anti-sleep, firewall mengizinkan port LAN (8787) di jaringan privat saja
+- [ ] Master: sidecar Nest jalan (`pnpm prepare:desktop` / installer dengan `resources/api` + Node); IP kosong; `/health` OK
+- [ ] HWID master dikirim ke Lunakeras → tempel kunci `LIC1.…` di Settings → Lisensi
+- [ ] Cloud publish: set `PUBLISH_SECRET` di sidecar + UI/Vercel (wajib di produksi)
+- [ ] Vercel `/owner`: set `OWNER_DASHBOARD_PASSWORD` (wajib di production)
+- [ ] Master: Settings → Peran LAN → salin **kode pairing** (8 digit)
+- [ ] Slave kasir: isi IP master → Simpan → masukkan kode pairing → **Pasangkan ke master**
+- [ ] Slave: login dengan akun yang dibuat di master (auth sync `auth_accounts`)
+- [ ] Uji 2 kasir: jual SKU yang sama → qty Item Master di master konsisten (SoT Nest)
+- [ ] Settings → Printing: preset **Epson TM-U 80mm** + Test Struk OK
+- [ ] Uji offline: cabut internet → POS tetap jalan; slave outbox tersinkron saat master kembali
+- [ ] Settings → Cloud Publish: URL GAS + secret → Publish & Backup OK
+- [ ] Vercel `/owner` menampilkan omzet/transaksi + label waktu snapshot
+- [ ] Kata sandi demo diganti; hapus data dummy (`localStorage` / profil Windows baru) — `seedProfile: blank`
+- [ ] Backup awal terverifikasi (file Drive / salin `%APPDATA%/LUNAKERAS ERP/kit-master.db`)
 
 ## Langkah berikutnya (docs/client-duplication-checklist.md)
 
-1. `pnpm install` lalu verifikasi build tiap shell yang dipakai.
-2. Perangkat & jaringan (mode LAN): PC master (IP kosong), kasir slave (isi IP master), petakan printer + test print.
-3. Cloud/website (bila aktif): deploy relay + Next.js, arahkan domain, uji publish & lead.
-4. Lisensi: kirim HWID master ke Lunakeras, impor `license.key`.
-5. Serah terima: backup awal + uji restore, ganti kata sandi demo, catat di registry vendor.
+1. `pnpm install` lalu verifikasi `pnpm dev:desktop` / build Windows.
+2. Deploy GAS + Vercel seperti di atas.
+3. Lisensi master + pairing slave.
+4. Serah terima: panduan nyalakan master, test print, kirim HWID saat ganti PC.

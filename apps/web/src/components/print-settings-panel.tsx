@@ -15,6 +15,7 @@ import {
 } from "@starter/ui/select"
 import { Switch } from "@starter/ui/switch"
 import {
+  applyTmU80Preset,
   buildTestPrintJob,
   listPrinters,
   loadPrintSettings,
@@ -108,8 +109,9 @@ export function PrintSettingsPanel() {
             <PrinterIcon className="size-4" /> Printing
           </CardTitle>
           <CardDescription>
-            Cetak senyap thermal (ESC/POS) &amp; dot matrix (ESC/P) lewat printer sistem —
-            tanpa dialog. Pengaturan ini khusus perangkat ini.
+            Cetak senyap ESC/POS (thermal &amp; Epson TM-U220/U330) dan ESC/P (dot matrix
+            form) lewat printer sistem — tanpa dialog. Default klien: 80&nbsp;mm, auto-cut
+            off (cocok TM-U). Pengaturan ini khusus perangkat ini.
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
@@ -122,7 +124,7 @@ export function PrintSettingsPanel() {
 
           <div className="grid gap-4 sm:grid-cols-2">
             <div className="space-y-1.5">
-              <Label>Printer Struk (Thermal)</Label>
+              <Label>Printer Struk (ESC/POS / TM-U)</Label>
               {printerSelect(settings.receiptPrinter, (name) => update({ receiptPrinter: name }), "Otomatis (default sistem)")}
             </div>
             <div className="space-y-1.5">
@@ -160,8 +162,11 @@ export function PrintSettingsPanel() {
 
           <div className="flex items-center justify-between gap-4 rounded-lg border p-3">
             <div className="space-y-0.5">
-              <Label htmlFor="print-autocut">Potong Otomatis (Thermal)</Label>
-              <p className="text-muted-foreground text-xs">Perintah cut di akhir struk thermal.</p>
+              <Label htmlFor="print-autocut">Potong Otomatis</Label>
+              <p className="text-muted-foreground text-xs">
+                Matikan untuk Epson TM-U (sering tanpa cutter). Thermal dengan cutter boleh
+                diaktifkan.
+              </p>
             </div>
             <Switch
               id="print-autocut"
@@ -180,6 +185,16 @@ export function PrintSettingsPanel() {
           </div>
 
           <div className="flex flex-wrap gap-2">
+            <Button
+              type="button"
+              variant="secondary"
+              onClick={() => {
+                update(applyTmU80Preset(settings))
+                toast.success("Preset Epson TM-U 80mm diterapkan (auto-cut off)")
+              }}
+            >
+              Preset Epson TM-U 80mm
+            </Button>
             <Button type="button" variant="outline" onClick={() => void refreshPrinters()}>
               <RefreshCwIcon /> Muat Ulang Printer ({printers.length})
             </Button>

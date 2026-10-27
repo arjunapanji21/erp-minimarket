@@ -36,6 +36,7 @@ export const ERP_MODULES_CHANGED_EVENT = "erp-modules-changed"
 
 export type ErpModuleId =
   | "dashboard"
+  | "messaging"
   | "finance"
   | "procurement"
   | "inventory"
@@ -62,7 +63,23 @@ export type ErpModule = {
   defaultEnabled: boolean
   /** When true, module cannot be turned off in Settings */
   alwaysOn?: boolean
+  /**
+   * Kit minimarket: false = modul disembunyikan & selalu off
+   * (manufacture / project / HR tidak dipakai ritel).
+   */
+  availableInKit?: boolean
   items: ErpNavItem[]
+}
+
+/** Modul yang tidak termasuk profil minimarket/ritel. */
+export const KIT_EXCLUDED_MODULE_IDS: readonly ErpModuleId[] = [
+  "manufacturing",
+  "projects",
+  "hr",
+] as const
+
+export function isModuleAvailableInKit(id: ErpModuleId): boolean {
+  return !(KIT_EXCLUDED_MODULE_IDS as readonly string[]).includes(id)
 }
 
 export type EnabledErpModules = Record<ErpModuleId, boolean>
@@ -71,8 +88,7 @@ export const ERP_MODULES: ErpModule[] = [
   {
     id: "dashboard",
     label: "Dashboard",
-    description:
-      "Executive overview, analytics, notifications, and collaboration.",
+    description: "Executive overview, analytics, and notifications.",
     defaultEnabled: true,
     alwaysOn: true,
     items: [
@@ -100,9 +116,17 @@ export const ERP_MODULES: ErpModule[] = [
         page: "real",
         description: "Inbox and system alerts",
       },
+    ],
+  },
+  {
+    id: "messaging",
+    label: "Messaging",
+    description: "Team inbox and internal chat between staff.",
+    defaultEnabled: false,
+    items: [
       {
         id: "messages",
-        title: "Messages",
+        title: "Inbox",
         url: "/messages",
         icon: MessageCircleIcon,
         page: "real",
@@ -331,6 +355,7 @@ export const ERP_MODULES: ErpModule[] = [
     label: "Manufacturing & Production",
     description: "BOM, work orders, material issue, and QC.",
     defaultEnabled: false,
+    availableInKit: false,
     items: [
       {
         id: "bom",
@@ -370,8 +395,8 @@ export const ERP_MODULES: ErpModule[] = [
     id: "projects",
     label: "Project Management",
     description: "Projects, scheduling, timesheets, budgets, and files.",
-    /** Off by default — retail / minimarket kit profile does not need projects. */
     defaultEnabled: false,
+    availableInKit: false,
     items: [
       {
         id: "project-master",
@@ -419,8 +444,8 @@ export const ERP_MODULES: ErpModule[] = [
     id: "hr",
     label: "Human Resources & Payroll",
     description: "Employees, attendance, payroll, and performance.",
-    /** Off by default — enable per client when needed; not part of retail minimarket baseline. */
     defaultEnabled: false,
+    availableInKit: false,
     items: [
       {
         id: "employees",
@@ -496,7 +521,9 @@ export function loadEnabledModules(): EnabledErpModules {
   const defaults = getDefaultEnabledModules()
   try {
     const raw = localStorage.getItem(ERP_MODULES_STORAGE_KEY)
-    if (!raw) return defaults
+    if (!raw) {
+      return forceKitExclusions(defaults)
+    }
     const parsed = JSON.parse(raw) as Partial<EnabledErpModules>
     const next = { ...defaults }
     for (const mod of ERP_MODULES) {
@@ -508,14 +535,22 @@ export function loadEnabledModules(): EnabledErpModules {
         next[mod.id] = parsed[mod.id]!
       }
     }
-    return next
+    return forceKitExclusions(next)
   } catch {
-    return defaults
+    return forceKitExclusions(defaults)
   }
 }
 
-export function saveEnabledModules(enabled: EnabledErpModules): EnabledErpModules {
+function forceKitExclusions(enabled: EnabledErpModules): EnabledErpModules {
   const next = { ...enabled }
+  for (const mod of ERP_MODULES) {
+    if (mod.availableInKit === false) next[mod.id] = false
+  }
+  return next
+}
+
+export function saveEnabledModules(enabled: EnabledErpModules): EnabledErpModules {
+  const next = forceKitExclusions({ ...enabled })
   for (const mod of ERP_MODULES) {
     if (mod.alwaysOn) next[mod.id] = true
   }
@@ -540,6 +575,7 @@ export function isModuleEnabled(
   id: ErpModuleId,
   enabled = loadEnabledModules(),
 ): boolean {
+  if (!isModuleAvailableInKit(id)) return false
   return enabled[id] !== false
 }
 
@@ -589,7 +625,8 @@ export function getModuleIdsForPath(pathname: string): ErpModuleId[] {
     { prefix: "/dashboard", id: "dashboard" },
     { prefix: "/analytics", id: "dashboard" },
     { prefix: "/notifications", id: "dashboard" },
-    { prefix: "/messages", id: "dashboard" },
+    { prefix: "/messages", id: "messaging" },
+    { prefix: "/chats", id: "messaging" },
   ]
 
   for (const { prefix, id } of prefixMap) {
@@ -626,21 +663,37 @@ export function getPlaceholderItems(): Array<{
   return result
 }
 
-export function getEnabledSidebarGroups(enabled = loadEnabledModules()) {
+export function getEnabledSidebarGroups(
+  enabled = loadEnabledModules(),
+  /** Bila diisi, item tanpa permission ini disembunyikan (RBAC). */
+  allowedPermissions?: Iterable<string> | null,
+) {
+  const allow =
+    allowedPermissions == null ? null : new Set(allowedPermissions)
   // Settings lives in the secondary nav (single entry → /settings), not as a module group.
   return ERP_MODULES.filter(
-    (mod) => mod.id !== "settings" && isModuleEnabled(mod.id, enabled),
-  ).map((mod) => ({
-    id: mod.id,
-    label: mod.label,
-    items: mod.items.map((item) => ({
-      id: item.id,
-      title: item.title,
-      url: item.url,
-      icon: item.icon,
-      page: item.page,
-    })),
-  }))
+    (mod) =>
+      mod.id !== "settings" &&
+      mod.availableInKit !== false &&
+      isModuleEnabled(mod.id, enabled),
+  )
+    .map((mod) => ({
+      id: mod.id,
+      label: mod.label,
+      items: mod.items
+        .filter((item) => {
+          if (!allow) return true
+          return allow.has(`${mod.id}:${item.id}`)
+        })
+        .map((item) => ({
+          id: item.id,
+          title: item.title,
+          url: item.url,
+          icon: item.icon,
+          page: item.page,
+        })),
+    }))
+    .filter((group) => group.items.length > 0)
 }
 
 export function flattenErpNavItems(enabledOnly = false, enabled = loadEnabledModules()) {
@@ -651,6 +704,7 @@ export function flattenErpNavItems(enabledOnly = false, enabled = loadEnabledMod
   }> = []
 
   for (const mod of ERP_MODULES) {
+    if (mod.availableInKit === false) continue
     if (enabledOnly && !isModuleEnabled(mod.id, enabled)) continue
     for (const item of mod.items) {
       items.push({

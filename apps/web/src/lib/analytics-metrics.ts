@@ -1,0 +1,131 @@
+/**
+ * Metrik Analitik dari data operasional nyata (POS sales), bukan traffic demo.
+ */
+
+import {
+  eachDayKeys,
+  isWithinPeriod,
+  monthToDateRange,
+  normalizePeriodRange,
+  type PeriodRange,
+} from "@/lib/period-range"
+import { loadPosSales, type PosSaleRecord } from "@/lib/pos-sales-store"
+
+/** @deprecated Gunakan PeriodRange; tetap diekspor agar import lama tidak putus. */
+export type AnalyticsRange = PeriodRange
+
+function completedSalesInRange(range: PeriodRange): PosSaleRecord[] {
+  const normalized = normalizePeriodRange(range)
+  return loadPosSales().filter((sale) => {
+    if (sale.status !== "completed") return false
+    return isWithinPeriod(sale.completedAt, normalized)
+  })
+}
+
+export type ChannelRow = {
+  id: string
+  channel: string
+  sessions: number
+  conversion: number
+  trend: number
+}
+
+export type FunnelStep = { stage: string; value: number }
+
+export type AnalyticsSummary = {
+  /** Jumlah transaksi POS selesai */
+  transactions: number
+  /** Omzet (total) */
+  revenue: number
+  /** Rata-rata nilai transaksi */
+  avgTicket: number
+  /** Qty item terjual */
+  itemsSold: number
+  /** Pelanggan unik (member) dalam periode — 0 bila tanpa member */
+  memberTx: number
+}
+
+export function buildAnalyticsSummary(
+  range: PeriodRange = monthToDateRange(),
+): AnalyticsSummary {
+  const sales = completedSalesInRange(range)
+  const revenue = sales.reduce((s, row) => s + (Number(row.total) || 0), 0)
+  const itemsSold = sales.reduce((s, row) => s + (Number(row.itemCount) || 0), 0)
+  const memberTx = sales.filter((row) => row.memberId).length
+  return {
+    transactions: sales.length,
+    revenue,
+    avgTicket: sales.length ? revenue / sales.length : 0,
+    itemsSold,
+    memberTx,
+  }
+}
+
+/** Funnel ritel: transaksi → dengan member → item → omzet (skala untuk chart). */
+export function buildRetailFunnel(
+  range: PeriodRange = monthToDateRange(),
+): FunnelStep[] {
+  const summary = buildAnalyticsSummary(range)
+  return [
+    { stage: "Transaksi", value: summary.transactions },
+    { stage: "Dengan member", value: summary.memberTx },
+    { stage: "Item terjual", value: summary.itemsSold },
+    {
+      stage: "Omzet (rb)",
+      value: Math.round(summary.revenue / 1000),
+    },
+  ]
+}
+
+/** Breakdown metode pembayaran sebagai "channel". */
+export function buildPaymentChannels(
+  range: PeriodRange = monthToDateRange(),
+): ChannelRow[] {
+  const sales = completedSalesInRange(range)
+  const byMethod = new Map<string, { count: number; total: number }>()
+  for (const sale of sales) {
+    const key = (sale.paymentMethod || "other").trim() || "other"
+    const prev = byMethod.get(key) ?? { count: 0, total: 0 }
+    byMethod.set(key, {
+      count: prev.count + 1,
+      total: prev.total + (Number(sale.total) || 0),
+    })
+  }
+  const rows: ChannelRow[] = []
+  let i = 0
+  for (const [channel, agg] of byMethod) {
+    i += 1
+    rows.push({
+      id: `pay_${i}`,
+      channel,
+      sessions: agg.count,
+      conversion: sales.length ? (agg.count / sales.length) * 100 : 0,
+      trend: 0,
+    })
+  }
+  return rows.sort((a, b) => b.sessions - a.sessions)
+}
+
+/** Deret harian omzet untuk area chart (desktop=revenue, mobile=tx count). */
+export function buildDailySeries(
+  range: PeriodRange = monthToDateRange(),
+): Array<{ date: string; desktop: number; mobile: number }> {
+  const normalized = normalizePeriodRange(range)
+  const sales = completedSalesInRange(normalized)
+  const byDay = new Map<string, { revenue: number; tx: number }>()
+  for (const key of eachDayKeys(normalized)) {
+    byDay.set(key, { revenue: 0, tx: 0 })
+  }
+  for (const sale of sales) {
+    const key = sale.completedAt.slice(0, 10)
+    const bucket = byDay.get(key)
+    if (!bucket) continue
+    bucket.revenue += Number(sale.total) || 0
+    bucket.tx += 1
+  }
+  return [...byDay.entries()].map(([date, v]) => ({
+    date,
+    desktop: Math.round(v.revenue),
+    mobile: v.tx,
+  }))
+}

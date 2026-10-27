@@ -1,9 +1,11 @@
+import { isSeedBlank } from "@/lib/seed-profile"
 import {
   createSeedInventory,
   deriveInventoryStatus,
   primaryImage,
   type InventoryItem,
 } from "@/lib/inventory-store"
+import { syncStorageKeyToNest } from "@/lib/business-collections"
 import {
   adjustmentMovementsFor,
   STOCK_LOCATIONS,
@@ -210,7 +212,8 @@ export function lineFromInventoryItem(item: InventoryItem): StockTakingLine {
   }
 }
 
-export function createSeedStockTakingStore(): StockTakingStore {
+export function createSeedStockTakingStore(): StockTakingStore  {
+  if (isSeedBlank()) return { sessions: [] }
   const items = createSeedInventory()
   const bySku = (sku: string) => items.find((i) => i.sku === sku)!
   const line = (
@@ -341,6 +344,7 @@ function normalizeSession(
 export function persistStockTakingStore(store: StockTakingStore): boolean {
   try {
     localStorage.setItem(STOCK_TAKING_STORAGE_KEY, JSON.stringify(store))
+    syncStorageKeyToNest(STOCK_TAKING_STORAGE_KEY, store)
   } catch {
     return false
   }
@@ -351,6 +355,7 @@ export function loadStockTakingStore(): StockTakingStore {
   try {
     const raw = localStorage.getItem(STOCK_TAKING_STORAGE_KEY)
     if (!raw) {
+      if (isSeedBlank()) return { sessions: [] }
       const seed = createSeedStockTakingStore()
       persistStockTakingStore(seed)
       return seed
@@ -362,12 +367,14 @@ export function loadStockTakingStore(): StockTakingStore {
           .filter((s): s is StockTakingSession => Boolean(s))
       : []
     if (sessions.length === 0) {
+      if (isSeedBlank()) return { sessions: [] }
       const seed = createSeedStockTakingStore()
       persistStockTakingStore(seed)
       return seed
     }
     return { sessions }
   } catch {
+    if (isSeedBlank()) return { sessions: [] }
     const seed = createSeedStockTakingStore()
     persistStockTakingStore(seed)
     return seed

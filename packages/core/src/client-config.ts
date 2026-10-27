@@ -16,6 +16,7 @@ import {
 export const CLIENT_BACKENDS: ClientBackendChoice[] = ["gas", "nest-sqlite", "nest-postgres", "memory"]
 /** Mode resmi — master/slave LAN digabung di `lan` (peran di app lewat IP master). */
 export const DEPLOYMENT_MODES = ["standalone", "lan", "cloud"] as const
+export type DeploymentMode = (typeof DEPLOYMENT_MODES)[number]
 const LEGACY_LAN_MODES = ["lan-master", "lan-slave"] as const
 export const SOLUTION_PROFILES: SolutionProfileId[] = ["erp", "blank"]
 export const SLUG_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/

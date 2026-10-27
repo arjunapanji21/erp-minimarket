@@ -1,18 +1,21 @@
+import { roundMoney } from "@/lib/currency-settings"
+
 export const TAX_SETTINGS_KEY = "starter.tax-settings"
 export const TAX_SETTINGS_EVENT = "starter:tax-settings"
 
 export type TaxSettings = {
   enabled: boolean
-  /** Percentage rate, e.g. 8 for 8%. */
+  /** Percentage rate, e.g. 11 for PPN 11%. */
   ratePercent: number
-  /** Display label in cart summary, e.g. "Tax" or "VAT". */
+  /** Display label in cart summary, e.g. "PPN" or "Tax". */
   label: string
 }
 
+/** Default toko ID: PPN 11%. */
 export const DEFAULT_TAX_SETTINGS: TaxSettings = {
   enabled: true,
-  ratePercent: 8,
-  label: "Tax",
+  ratePercent: 11,
+  label: "PPN",
 }
 
 function clampRate(value: number): number {
@@ -58,7 +61,8 @@ export function saveTaxSettings(settings: TaxSettings) {
 
 export function computeTax(subtotal: number, settings: TaxSettings): number {
   if (!settings.enabled || subtotal <= 0) return 0
-  return subtotal * (settings.ratePercent / 100)
+  const raw = subtotal * (settings.ratePercent / 100)
+  return roundMoney(raw)
 }
 
 export function formatTaxLineLabel(settings: TaxSettings): string {

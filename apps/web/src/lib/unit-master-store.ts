@@ -2,11 +2,11 @@
  * Master satuan (UoM) per deployment — sumber kebenaran kode satuan untuk
  * inventory, konversi, dan POS. Simpan kode stabil (`pcs`), tampilkan label.
  *
- * Persist lokal tetap di sini; mirror ke ErpClient lewat `unit-master-sdk`
- * (pilot jalur data SDK / Fase B).
+ * Persist lokal + dual-write Nest SQLite via `syncStorageKeyToNest`.
  */
 
-import { scheduleUnitMasterSdkMirror } from "@/lib/unit-master-sdk"
+import { isSeedBlank } from "@/lib/seed-profile"
+import { syncStorageKeyToNest } from "@/lib/business-collections"
 
 export const UNIT_MASTER_KEY = "starter.unit-master"
 export const UNIT_MASTER_EVENT = "starter:unit-master-updated"
@@ -76,6 +76,15 @@ export const DEFAULT_MASTER_UNITS: MasterUnit[] = [
   { code: "cm", label: "cm", kind: "length", active: true, system: true },
 ]
 
+/** Unit platform minimal saat blank (bukan katalog produk demo). */
+const BLANK_PLATFORM_UNITS: MasterUnit[] = [
+  { code: "pcs", label: "Pcs", kind: "count", active: true, system: true },
+]
+
+function defaultUnitsForProfile(): MasterUnit[] {
+  return isSeedBlank() ? BLANK_PLATFORM_UNITS : DEFAULT_MASTER_UNITS
+}
+
 /** Normalisasi ke kode satuan: alias → huruf kecil/angka/tanda hubung. */
 export function normalizeUnitCode(raw: unknown, fallback = "pcs"): string {
   let value = String(raw ?? "")
@@ -117,7 +126,7 @@ function normalizeUnitRow(raw: Partial<MasterUnit> & { code?: string }): MasterU
 
 function mergeWithDefaults(stored: MasterUnit[]): MasterUnit[] {
   const byCode = new Map<string, MasterUnit>()
-  for (const unit of DEFAULT_MASTER_UNITS) byCode.set(unit.code, { ...unit })
+  for (const unit of defaultUnitsForProfile()) byCode.set(unit.code, { ...unit })
   for (const unit of stored) {
     const existing = byCode.get(unit.code)
     if (existing?.system) {
@@ -139,13 +148,13 @@ export function loadUnitMaster(): MasterUnit[] {
   try {
     const raw = localStorage.getItem(UNIT_MASTER_KEY)
     if (!raw) {
-      const seed = sortUnits(DEFAULT_MASTER_UNITS.map((u) => ({ ...u })))
+      const seed = sortUnits(defaultUnitsForProfile().map((u) => ({ ...u })))
       persistUnitMaster(seed)
       return seed
     }
     const parsed = JSON.parse(raw) as unknown
     if (!Array.isArray(parsed)) {
-      const seed = sortUnits(DEFAULT_MASTER_UNITS.map((u) => ({ ...u })))
+      const seed = sortUnits(defaultUnitsForProfile().map((u) => ({ ...u })))
       persistUnitMaster(seed)
       return seed
     }
@@ -155,7 +164,7 @@ export function loadUnitMaster(): MasterUnit[] {
     const merged = mergeWithDefaults(rows)
     return merged
   } catch {
-    return sortUnits(DEFAULT_MASTER_UNITS.map((u) => ({ ...u })))
+    return sortUnits(defaultUnitsForProfile().map((u) => ({ ...u })))
   }
 }
 
@@ -163,12 +172,12 @@ export function persistUnitMaster(units: MasterUnit[]): boolean {
   const sorted = sortUnits(units)
   try {
     localStorage.setItem(UNIT_MASTER_KEY, JSON.stringify(sorted))
+    syncStorageKeyToNest(UNIT_MASTER_KEY, sorted)
   } catch {
     return false
   }
   if (typeof window !== "undefined") {
     window.dispatchEvent(new Event(UNIT_MASTER_EVENT))
-    scheduleUnitMasterSdkMirror(sorted)
   }
   return true
 }

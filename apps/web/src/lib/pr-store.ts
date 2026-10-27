@@ -1,3 +1,5 @@
+import { isSeedBlank } from "@/lib/seed-profile"
+import { syncStorageKeyToNest } from "@/lib/business-collections"
 import {
   type CurrencyCode,
   CURRENCY_OPTIONS,
@@ -149,7 +151,8 @@ export function nextPrNumber(requisitions: PurchaseRequisition[]): string {
   return `PR-${max + 1}`
 }
 
-export function createSeedPrStore(): PrStore {
+export function createSeedPrStore(): PrStore  {
+  if (isSeedBlank()) return { requisitions: [] }
   const currency = loadCurrencySettings().code
 
   const requisitions: PurchaseRequisition[] = [
@@ -358,12 +361,14 @@ function normalizeRequisition(
 
 export function persistPrStore(store: PrStore) {
   localStorage.setItem(PR_STORAGE_KEY, JSON.stringify(store))
+  syncStorageKeyToNest(PR_STORAGE_KEY, store)
 }
 
 export function loadPrStore(): PrStore {
   try {
     const raw = localStorage.getItem(PR_STORAGE_KEY)
     if (!raw) {
+      if (isSeedBlank()) return { requisitions: [] }
       const seed = createSeedPrStore()
       persistPrStore(seed)
       return seed
@@ -380,6 +385,7 @@ export function loadPrStore(): PrStore {
       : []
 
     if (requisitions.length === 0) {
+      if (isSeedBlank()) return { requisitions: [] }
       const seed = createSeedPrStore()
       persistPrStore(seed)
       return seed
@@ -387,6 +393,7 @@ export function loadPrStore(): PrStore {
 
     return { requisitions }
   } catch {
+    if (isSeedBlank()) return { requisitions: [] }
     const seed = createSeedPrStore()
     persistPrStore(seed)
     return seed

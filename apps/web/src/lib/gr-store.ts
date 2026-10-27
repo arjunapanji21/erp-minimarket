@@ -1,3 +1,4 @@
+import { isSeedBlank } from "@/lib/seed-profile"
 import {
   adjustInventoryQuantity,
   findInventoryItemBySku,
@@ -20,6 +21,7 @@ import {
   type PurchaseOrder,
 } from "@/lib/po-store"
 import { normalizeUnitCode } from "@/lib/unit-master-store"
+import { syncStorageKeyToNest } from "@/lib/business-collections"
 
 export const GR_STORAGE_KEY = "starter.procurement.gr"
 
@@ -176,7 +178,8 @@ export function isPoFullyReceived(
   })
 }
 
-export function createSeedGrStore(): GrStore {
+export function createSeedGrStore(): GrStore  {
+  if (isSeedBlank()) return { receipts: [] }
   const receipts: GoodsReceipt[] = [
     {
       id: "gr_seed_01",
@@ -363,12 +366,14 @@ function normalizeReceipt(
 
 export function persistGrStore(store: GrStore) {
   localStorage.setItem(GR_STORAGE_KEY, JSON.stringify(store))
+  syncStorageKeyToNest(GR_STORAGE_KEY, store)
 }
 
 export function loadGrStore(): GrStore {
   try {
     const raw = localStorage.getItem(GR_STORAGE_KEY)
     if (!raw) {
+      if (isSeedBlank()) return { receipts: [] }
       const seed = createSeedGrStore()
       persistGrStore(seed)
       return seed
@@ -383,6 +388,7 @@ export function loadGrStore(): GrStore {
       : []
 
     if (receipts.length === 0) {
+      if (isSeedBlank()) return { receipts: [] }
       const seed = createSeedGrStore()
       persistGrStore(seed)
       return seed
@@ -390,6 +396,7 @@ export function loadGrStore(): GrStore {
 
     return { receipts }
   } catch {
+    if (isSeedBlank()) return { receipts: [] }
     const seed = createSeedGrStore()
     persistGrStore(seed)
     return seed
@@ -634,15 +641,13 @@ function applyStockFromReceipt(
     if (!item) {
       return {
         error: `Link Item Master for "${line.description}" before posting (stock cannot update without it).`,
+        stockLines: 0,
+        baseUnits: 0,
       }
     }
     const baseQty = toBaseQuantity(item, line.receivedQty, line.unit)
     if (baseQty <= 0) continue
-    if (direction < 0 && item.quantity < baseQty) {
-      return {
-        error: `Cannot reverse "${item.name}": need ${baseQty} ${item.unit} on hand, only ${item.quantity} available.`,
-      }
-    }
+    // Izinkan hasil negatif saat reverse (stok boleh minus setelah jual dulu).
     next = next.map((candidate) =>
       candidate.id === item.id
         ? adjustInventoryQuantity(item, direction * baseQty)
@@ -684,7 +689,11 @@ function applyStockFromReceipt(
   }
 
   if (stockLines > 0 && !persistInventory(next)) {
-    return { error: "Could not save inventory after goods receipt stock update." }
+    return {
+      error: "Could not save inventory after goods receipt stock update.",
+      stockLines: 0,
+      baseUnits: 0,
+    }
   }
 
   return { stockLines, baseUnits }

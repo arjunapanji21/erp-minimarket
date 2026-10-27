@@ -21,8 +21,11 @@
  * Lifecycle: Draft → Finalized (locked) → Draft again via Reopen.
  */
 import type { AttendanceRecord } from "@/lib/attendance-store"
+import { isSeedBlank } from "@/lib/seed-profile"
+
 import type { TimesheetEntry } from "@/lib/timesheet-store"
 import { entryHours } from "@/lib/timesheet-store"
+import { syncStorageKeyToNest } from "@/lib/business-collections"
 
 export const PERFORMANCE_STORAGE_KEY = "starter.hr.performance"
 export const PERFORMANCE_UPDATED_EVENT = "starter:performance-updated"
@@ -667,7 +670,8 @@ const SEED_EMPLOYEES: SeedEmployee[] = [
 ]
 const empById = (id: string): SeedEmployee => SEED_EMPLOYEES.find((e) => e.id === id) ?? SEED_EMPLOYEES[0]!
 
-export function createSeedPerformanceStore(): PerformanceStore {
+export function createSeedPerformanceStore(): PerformanceStore  {
+  if (isSeedBlank()) return { templates: [], reviews: [] }
   const ts = "2026-01-01T09:00:00.000Z"
   const templates: KpiTemplate[] = [
     {
@@ -848,6 +852,7 @@ function normalizeReview(raw: Partial<PerformanceReview> & { id: string }): Perf
 export function persistPerformanceStore(store: PerformanceStore): boolean {
   try {
     localStorage.setItem(PERFORMANCE_STORAGE_KEY, JSON.stringify(store))
+    syncStorageKeyToNest(PERFORMANCE_STORAGE_KEY, store)
   } catch { return false }
   if (typeof window !== "undefined") window.dispatchEvent(new Event(PERFORMANCE_UPDATED_EVENT))
   return true
@@ -856,7 +861,10 @@ export function persistPerformanceStore(store: PerformanceStore): boolean {
 export function loadPerformanceStore(): PerformanceStore {
   try {
     const raw = localStorage.getItem(PERFORMANCE_STORAGE_KEY)
-    if (!raw) { const seed = createSeedPerformanceStore(); persistPerformanceStore(seed); return seed }
+    if (!raw) {
+      if (isSeedBlank()) return { templates: [], reviews: [] }
+      const seed = createSeedPerformanceStore(); persistPerformanceStore(seed); return seed
+    }
     const parsed = JSON.parse(raw) as Partial<PerformanceStore>
     const templates = Array.isArray(parsed.templates)
       ? parsed.templates.map((t) => normalizeTemplate(t as Partial<KpiTemplate> & { id: string })).filter((t): t is KpiTemplate => Boolean(t))
@@ -865,10 +873,12 @@ export function loadPerformanceStore(): PerformanceStore {
       ? parsed.reviews.map((r) => normalizeReview(r as Partial<PerformanceReview> & { id: string })).filter((r): r is PerformanceReview => Boolean(r))
       : []
     if (templates.length === 0 && reviews.length === 0) {
+      if (isSeedBlank()) return { templates: [], reviews: [] }
       const seed = createSeedPerformanceStore(); persistPerformanceStore(seed); return seed
     }
     return { templates, reviews }
   } catch {
+    if (isSeedBlank()) return { templates: [], reviews: [] }
     const seed = createSeedPerformanceStore(); persistPerformanceStore(seed); return seed
   }
 }

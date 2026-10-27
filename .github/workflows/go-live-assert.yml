@@ -1,0 +1,14 @@
+name: Go-live assert
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+jobs:
+  assert:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Assert seed blank + no demo social login
+        run: node scripts/assert-go-live.mjs

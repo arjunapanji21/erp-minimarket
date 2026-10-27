@@ -5,13 +5,11 @@ import {
   type FormEvent,
   type ReactNode,
 } from "react";
-import { Link, Navigate, useSearchParams } from "react-router-dom";
+import { Link, Navigate, useNavigate, useSearchParams } from "react-router-dom";
 import {
   BellIcon,
-  BlocksIcon,
   Building2Icon,
   CircleDollarSignIcon,
-  CreditCardIcon,
   FileTextIcon,
   PaletteIcon,
   UserCogIcon,
@@ -21,13 +19,17 @@ import {
   MapPinnedIcon,
   NetworkIcon,
   PrinterIcon,
+  CloudUploadIcon,
   RulerIcon,
   ShieldCheckIcon,
+  StoreIcon,
   TriangleAlertIcon,
 } from "lucide-react";
 import { toast } from "sonner";
-import { cn } from "cn";
+import { cn } from "@/lib/utils";
 import { translateKnownLabel, useLanguage } from "@/lib/i18n";
+import { canAccessSettingsTab } from "@/lib/access-control";
+import { isBillingEnabled } from "@/lib/deployment-mode";
 import { AppLogo } from "@/components/app-logo";
 import { PasswordInput } from "@/components/password-input";
 import { Avatar, AvatarFallback, AvatarImage } from "@starter/ui/avatar";
@@ -44,22 +46,19 @@ import {
 } from "@starter/ui/select";
 import { Separator } from "@starter/ui/separator";
 import { Switch } from "@starter/ui/switch";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@starter/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@starter/ui/tabs";
 import { Textarea } from "@starter/ui/textarea";
-import { getSession, setSession } from "@/lib/auth";
+import {
+  changeAuthPassword,
+  findAuthAccountByEmail,
+  updateAuthAccountProfile,
+} from "@/lib/auth-accounts";
+import { clearSession, getSession, setSession } from "@/lib/auth";
+import { recordAudit } from "@/lib/audit-store";
 import {
   clearBrandingLogo,
   DEFAULT_BRANDING_SETTINGS,
   DEFAULT_LOGO_SRC,
-  getLogoSrc,
   loadBrandingSettings,
   readLogoFileAsDataUrl,
   saveBrandingSettings,
@@ -83,18 +82,12 @@ import {
   type TaxSettings,
 } from "@/lib/tax-settings";
 import {
-  ERP_MODULES,
-  loadEnabledModules,
-  saveEnabledModules,
-  type EnabledErpModules,
-  type ErpModuleId,
-} from "@/lib/erp-modules";
-import {
   DEFAULT_COMPANY_PROFILE,
   loadCompanyProfile,
   saveCompanyProfile,
   type CompanyProfile,
 } from "@/lib/company-info";
+import { CloudBillingPanel } from "@/components/licensing/cloud-billing-panel";
 import { LicenseSettingsPanel } from "@/components/licensing/license-settings-panel";
 import { ThemeSettingsPanel } from "@/components/theme-settings-panel";
 import { UserManagementPanel } from "@/pages/team-page";
@@ -106,6 +99,8 @@ import { PosExceptionsPanel } from "@/components/pos-exceptions-panel";
 import { UnitMasterSettingsPanel } from "@/components/unit-master-settings-panel";
 import { AttendanceGeofenceSettingsPanel } from "@/components/hr/attendance-geofence-settings-panel";
 import { LanRoleSettingsPanel } from "@/components/lan-role-settings-panel";
+import { CloudPublishSettingsPanel } from "@/components/cloud-publish-settings-panel";
+import { OutletsSettingsPanel } from "@/components/outlets-settings-panel";
 import { useIsErpModuleEnabled } from "@/hooks/use-enabled-erp-modules";
 
 const SETTINGS_KEY = "starter.app-settings";
@@ -114,10 +109,9 @@ const NOTIFICATIONS_KEY = "starter.notification-prefs";
 
 type SettingsTab =
   | "profile"
-  | "billing"
   | "appearance"
   | "company"
-  | "modules"
+  | "outlets"
   | "users"
   | "approvals"
   | "audit"
@@ -129,6 +123,7 @@ type SettingsTab =
   | "units"
   | "attendance-location"
   | "lan"
+  | "cloud"
   | "printing";
 
 /** Same order as NAV_GROUPS below (Personal → Company → System → This Device). */
@@ -137,18 +132,18 @@ const SETTINGS_TABS: SettingsTab[] = [
   "notifications",
   "appearance",
   "company",
-  "billing",
+  "outlets",
+  "license",
   "tax-currency",
   "units",
   "attendance-location",
-  "modules",
   "users",
   "approvals",
   "audit",
-  "license",
   "pos-security",
   "pos-exceptions",
   "lan",
+  "cloud",
   "printing",
 ];
 
@@ -158,26 +153,19 @@ const SETTINGS_TAB_ALIASES: Record<string, SettingsTab> = {
   display: "appearance",
   branding: "company",
   tax: "tax-currency",
+  billing: "license",
+  modules: "users",
   currency: "tax-currency",
 };
 
 type AppSettings = {
   emailNotifications: boolean;
   pushNotifications: boolean;
-  syncWhenOnline: boolean;
   compactSidebar: boolean;
   bio: string;
   urls: string[];
   language: string;
   timezone: string;
-};
-
-type DemoSession = {
-  id: string;
-  device: string;
-  location: string;
-  lastActive: string;
-  current: boolean;
 };
 
 type NotificationPrefs = {
@@ -192,20 +180,12 @@ type NotificationPrefs = {
 const DEFAULT_SETTINGS: AppSettings = {
   emailNotifications: true,
   pushNotifications: false,
-  syncWhenOnline: true,
   compactSidebar: false,
   bio: "",
   urls: [""],
   language: "en",
   timezone: "Asia/Jakarta",
 };
-
-const LANGUAGE_OPTIONS = [
-  { value: "en", label: "English" },
-  { value: "id", label: "Bahasa Indonesia" },
-  { value: "ja", label: "日本語" },
-  { value: "es", label: "Español" },
-] as const;
 
 const TIMEZONE_OPTIONS = [
   { value: "Asia/Jakarta", label: "Jakarta (WIB)" },
@@ -217,30 +197,6 @@ const TIMEZONE_OPTIONS = [
   { value: "UTC", label: "UTC" },
 ] as const;
 
-const DEMO_SESSIONS: DemoSession[] = [
-  {
-    id: "session-this",
-    device: "This browser",
-    location: "Jakarta, ID",
-    lastActive: "Active now",
-    current: true,
-  },
-  {
-    id: "session-desktop",
-    device: "macOS · Chrome",
-    location: "Jakarta, ID",
-    lastActive: "2 hours ago",
-    current: false,
-  },
-  {
-    id: "session-mobile",
-    device: "iPhone · Safari",
-    location: "Bandung, ID",
-    lastActive: "Yesterday",
-    current: false,
-  },
-];
-
 const DEFAULT_NOTIFICATION_PREFS: NotificationPrefs = {
   emailProduct: true,
   emailSecurity: true,
@@ -250,94 +206,69 @@ const DEFAULT_NOTIFICATION_PREFS: NotificationPrefs = {
   inAppUpdates: true,
 };
 
-const DEMO_INVOICES = [
-  {
-    id: "INV-2026-009",
-    date: "2026-09-01",
-    amount: "$29.00",
-    status: "Paid" as const,
-  },
-  {
-    id: "INV-2026-008",
-    date: "2026-08-01",
-    amount: "$29.00",
-    status: "Paid" as const,
-  },
-  {
-    id: "INV-2026-007",
-    date: "2026-07-01",
-    amount: "$29.00",
-    status: "Paid" as const,
-  },
-  {
-    id: "INV-2026-006",
-    date: "2026-06-01",
-    amount: "$29.00",
-    status: "Paid" as const,
-  },
-  {
-    id: "INV-2026-005",
-    date: "2026-05-01",
-    amount: "$19.00",
-    status: "Refunded" as const,
-  },
-];
-
 type SettingsNavItem = {
   id: SettingsTab;
   label: string;
   icon: ReactNode;
 };
 
-const NAV_GROUPS: { label: string; items: SettingsNavItem[] }[] = [
-  {
-    label: "Personal",
-    items: [
-      { id: "profile", label: "Profile & Account", icon: <UserIcon /> },
-      { id: "notifications", label: "Notifications", icon: <BellIcon /> },
-      { id: "appearance", label: "Appearance", icon: <PaletteIcon /> },
-    ],
-  },
-  {
-    label: "Company",
-    items: [
-      { id: "company", label: "Company Profile", icon: <Building2Icon /> },
-      { id: "billing", label: "Billing", icon: <CreditCardIcon /> },
-      {
-        id: "tax-currency",
-        label: "Tax & Currency",
-        icon: <CircleDollarSignIcon />,
-      },
-      { id: "units", label: "Units", icon: <RulerIcon /> },
-      {
-        id: "attendance-location",
-        label: "Attendance Location",
-        icon: <MapPinnedIcon />,
-      },
-    ],
-  },
-  {
-    label: "System & Access",
-    items: [
-      { id: "modules", label: "Modules", icon: <BlocksIcon /> },
-      { id: "users", label: "Users & Roles", icon: <UserCogIcon /> },
-      { id: "approvals", label: "Approval Workflows", icon: <WorkflowIcon /> },
-      { id: "audit", label: "Audit Logs", icon: <FileTextIcon /> },
-      { id: "license", label: "License", icon: <KeyRoundIcon /> },
-      { id: "pos-security", label: "POS Security", icon: <ShieldCheckIcon /> },
-      { id: "pos-exceptions", label: "POS Exceptions", icon: <TriangleAlertIcon /> },
-    ],
-  },
-  {
-    // Per-device settings (stored on this machine only, e.g. printer
-    // mapping) — kept apart from workspace-wide System & Access settings.
-    label: "This Device",
-    items: [
-      { id: "lan", label: "LAN Role", icon: <NetworkIcon /> },
-      { id: "printing", label: "Printing", icon: <PrinterIcon /> },
-    ],
-  },
-];
+function buildSettingsNavGroups(billingEnabled: boolean): {
+  label: string;
+  items: SettingsNavItem[];
+}[] {
+  const licenseLabel = billingEnabled ? "Billing & License" : "License";
+  return [
+    {
+      label: "Personal",
+      items: [
+        { id: "profile", label: "Profile & Account", icon: <UserIcon /> },
+        { id: "notifications", label: "Notifications", icon: <BellIcon /> },
+        { id: "appearance", label: "Appearance", icon: <PaletteIcon /> },
+      ],
+    },
+    {
+      label: "Company",
+      items: [
+        { id: "company", label: "Profile", icon: <Building2Icon /> },
+        { id: "outlets", label: "Outlets", icon: <StoreIcon /> },
+        { id: "license", label: licenseLabel, icon: <KeyRoundIcon /> },
+        {
+          id: "tax-currency",
+          label: "Tax & Currency",
+          icon: <CircleDollarSignIcon />,
+        },
+        { id: "units", label: "Units", icon: <RulerIcon /> },
+        {
+          id: "attendance-location",
+          label: "Attendance Location",
+          icon: <MapPinnedIcon />,
+        },
+      ],
+    },
+    {
+      label: "System & Access",
+      items: [
+        { id: "users", label: "Users & Roles", icon: <UserCogIcon /> },
+        { id: "approvals", label: "Approval Workflows", icon: <WorkflowIcon /> },
+        { id: "audit", label: "Audit Logs", icon: <FileTextIcon /> },
+        { id: "pos-security", label: "POS Security", icon: <ShieldCheckIcon /> },
+        {
+          id: "pos-exceptions",
+          label: "POS Exceptions",
+          icon: <TriangleAlertIcon />,
+        },
+      ],
+    },
+    {
+      label: "This Device",
+      items: [
+        { id: "lan", label: "LAN Role", icon: <NetworkIcon /> },
+        { id: "cloud", label: "Cloud Publish", icon: <CloudUploadIcon /> },
+        { id: "printing", label: "Printing", icon: <PrinterIcon /> },
+      ],
+    },
+  ];
+}
 
 function parseSettingsTab(value: string | null): SettingsTab | null {
   if (!value) return null;
@@ -349,7 +280,6 @@ function parseSettingsTab(value: string | null): SettingsTab | null {
 
 type ProfileInnerTab = "profile" | "account";
 type AppearanceInnerTab = "theme" | "display";
-type CompanyInnerTab = "branding" | "details";
 type TaxCurrencyInnerTab = "tax" | "currency";
 
 /**
@@ -446,37 +376,6 @@ function AppearancePanel({
   );
 }
 
-function CompanyPanel({
-  defaultInnerTab = "branding",
-  branding,
-  details,
-}: {
-  defaultInnerTab?: CompanyInnerTab;
-  branding: ReactNode;
-  details: ReactNode;
-}) {
-  const [innerTab, setInnerTab] = useState<CompanyInnerTab>(defaultInnerTab);
-  return (
-    <SettingsInnerTabs
-      value={innerTab}
-      onValueChange={setInnerTab}
-      triggers={[
-        { value: "branding", label: "Branding" },
-        // "Company Details", not "Company Profile": the outer tab/page
-        // heading already says Company Profile.
-        { value: "details", label: "Company Details" },
-      ]}
-    >
-      <TabsContent value="branding" className="min-w-0 outline-none">
-        {branding}
-      </TabsContent>
-      <TabsContent value="details" className="min-w-0 outline-none">
-        {details}
-      </TabsContent>
-    </SettingsInnerTabs>
-  );
-}
-
 function TaxCurrencyPanel({
   defaultInnerTab = "tax",
   tax,
@@ -567,9 +466,11 @@ function saveSettings(settings: AppSettings) {
 
 export function SettingsPage() {
   const { lang, setLang, t } = useLanguage()
+  const navigate = useNavigate();
   const session = getSession();
   const [searchParams, setSearchParams] = useSearchParams();
   const hrEnabled = useIsErpModuleEnabled("hr");
+  const billingEnabled = isBillingEnabled();
   // Raw (pre-alias) tab param: parseSettingsTab maps retired ids like
   // `account` -> `profile` and loses which alias was used. Keeping the raw
   // value lets merged panels preselect their inner tab (account -> Account,
@@ -598,9 +499,6 @@ export function SettingsPage() {
   const [brandingSettings, setBrandingSettings] = useState<BrandingSettings>(
     DEFAULT_BRANDING_SETTINGS,
   );
-  const [erpModules, setErpModules] = useState<EnabledErpModules>(() =>
-    loadEnabledModules(),
-  );
   const [companyProfile, setCompanyProfile] = useState<CompanyProfile>(
     DEFAULT_COMPANY_PROFILE,
   );
@@ -613,7 +511,6 @@ export function SettingsPage() {
     setTaxSettings(loadTaxSettings());
     setCurrencySettings(loadCurrencySettings());
     setBrandingSettings(loadBrandingSettings());
-    setErpModules(loadEnabledModules());
     setCompanyProfile(loadCompanyProfile());
     const current = getSession();
     if (current) {
@@ -629,22 +526,33 @@ export function SettingsPage() {
 
   useEffect(() => {
     if (!hrEnabled && tab === "attendance-location") {
-      setTab("modules");
-      setSearchParams({ tab: "modules" }, { replace: true });
+      setTab("profile");
+      setSearchParams({ tab: "profile" }, { replace: true });
     }
   }, [hrEnabled, tab, setSearchParams]);
 
+  useEffect(() => {
+    if (!canAccessSettingsTab(tab)) {
+      setTab("profile");
+      setSearchParams({ tab: "profile" }, { replace: true });
+    }
+  }, [tab, setSearchParams]);
+
   function selectTab(id: SettingsTab) {
+    if (!canAccessSettingsTab(id)) return;
     setTab(id);
     setSearchParams({ tab: id }, { replace: true });
   }
 
-  const visibleNavGroups = NAV_GROUPS.map((group) => ({
-    ...group,
-    items: group.items.filter(
-      (item) => item.id !== "attendance-location" || hrEnabled,
-    ),
-  })).filter((group) => group.items.length > 0);
+  const visibleNavGroups = buildSettingsNavGroups(billingEnabled)
+    .map((group) => ({
+      ...group,
+      items: group.items.filter((item) => {
+        if (item.id === "attendance-location" && !hrEnabled) return false;
+        return canAccessSettingsTab(item.id);
+      }),
+    }))
+    .filter((group) => group.items.length > 0);
 
   function updateSetting<K extends keyof AppSettings>(
     key: K,
@@ -729,75 +637,193 @@ export function SettingsPage() {
   function onSaveProfile(event: FormEvent) {
     event.preventDefault();
     const current = getSession();
-    const nextEmail = (email.trim() || current?.email || "").trim();
+    const previousEmail = (current?.email || email).trim();
+    const nextEmail = (email.trim() || previousEmail).trim();
+    const nextName = name.trim() || nextEmail.split("@")[0] || "User";
     if (!nextEmail) {
-      toast.error("Sign in again to update your profile");
+      toast.error(
+        lang === "id"
+          ? "Masuk lagi untuk memperbarui profil"
+          : "Sign in again to update your profile",
+      );
       return;
     }
-    setSession({
-      name: name.trim() || nextEmail.split("@")[0] || "User",
-      email: nextEmail,
-    });
-    localStorage.setItem(AVATAR_KEY, avatarUrl.trim());
-    saveSettings(settings);
-    toast.success("Profile updated");
+    try {
+      if (findAuthAccountByEmail(previousEmail) || findAuthAccountByEmail(nextEmail)) {
+        updateAuthAccountProfile({
+          email: nextEmail,
+          previousEmail,
+          name: nextName,
+        });
+      }
+      setSession({
+        name: nextName,
+        email: nextEmail,
+        role: current?.role,
+      });
+      localStorage.setItem(AVATAR_KEY, avatarUrl.trim());
+      const nextSettings = {
+        ...settings,
+        language: lang === "id" ? "id" : settings.language,
+      };
+      setSettings(nextSettings);
+      saveSettings(nextSettings);
+      if (settings.language === "id" || settings.language === "en") {
+        setLang(settings.language);
+      }
+      recordAudit({
+        action: "update",
+        module: "Settings",
+        entity: `Profile ${nextEmail}`,
+        details: `Updated profile for ${nextName}.`,
+      });
+      toast.success(lang === "id" ? "Profil diperbarui" : "Profile updated");
+    } catch (error) {
+      toast.error(
+        error instanceof Error
+          ? error.message
+          : lang === "id"
+            ? "Gagal menyimpan profil"
+            : "Could not save profile",
+      );
+    }
   }
 
   function onSaveAccount(event: FormEvent) {
     event.preventDefault();
     if (!email.trim()) {
-      toast.error("Email is required");
+      toast.error(lang === "id" ? "Email wajib diisi" : "Email is required");
       return;
     }
     const current = getSession();
-    setSession({
-      name: (
-        name.trim() ||
-        current?.name ||
-        email.split("@")[0] ||
-        "User"
-      ).trim(),
-      email: email.trim(),
-    });
-    saveSettings(settings);
-    toast.success("Account updated");
+    const previousEmail = (current?.email || "").trim();
+    const nextEmail = email.trim();
+    const nextName = (
+      name.trim() ||
+      current?.name ||
+      nextEmail.split("@")[0] ||
+      "User"
+    ).trim();
+    try {
+      if (previousEmail && (findAuthAccountByEmail(previousEmail) || findAuthAccountByEmail(nextEmail))) {
+        updateAuthAccountProfile({
+          email: nextEmail,
+          previousEmail: previousEmail || nextEmail,
+          name: nextName,
+        });
+      }
+      setSession({
+        name: nextName,
+        email: nextEmail,
+        role: current?.role,
+      });
+      saveSettings(settings);
+      recordAudit({
+        action: "update",
+        module: "Settings",
+        entity: `Account ${nextEmail}`,
+        details: `Updated account login identity.`,
+      });
+      toast.success(lang === "id" ? "Akun diperbarui" : "Account updated");
+    } catch (error) {
+      toast.error(
+        error instanceof Error
+          ? error.message
+          : lang === "id"
+            ? "Gagal menyimpan akun"
+            : "Could not save account",
+      );
+    }
   }
 
-  function onChangePassword(event: FormEvent) {
+  async function onChangePassword(event: FormEvent) {
     event.preventDefault();
     if (!currentPassword || !newPassword) {
-      toast.error("Fill in all password fields");
+      toast.error(
+        lang === "id"
+          ? "Isi semua kolom kata sandi"
+          : "Fill in all password fields",
+      );
       return;
     }
     if (newPassword.length < 8) {
-      toast.error("New password must be at least 8 characters");
+      toast.error(
+        lang === "id"
+          ? "Kata sandi baru minimal 8 karakter"
+          : "New password must be at least 8 characters",
+      );
       return;
     }
     if (newPassword !== confirmPassword) {
-      toast.error("New passwords do not match");
+      toast.error(
+        lang === "id"
+          ? "Konfirmasi kata sandi tidak cocok"
+          : "New passwords do not match",
+      );
       return;
     }
-    setCurrentPassword("");
-    setNewPassword("");
-    setConfirmPassword("");
-    toast.success("Password updated (demo — not stored)");
+    const loginEmail = (getSession()?.email || email).trim();
+    if (!loginEmail) {
+      toast.error(
+        lang === "id"
+          ? "Tidak ada sesi login"
+          : "No signed-in account",
+      );
+      return;
+    }
+    if (!findAuthAccountByEmail(loginEmail)) {
+      toast.error(
+        lang === "id"
+          ? "Akun login lokal tidak ditemukan — buat ulang dari Pengaturan → Pengguna."
+          : "Local login account not found — recreate it under Settings → Users.",
+      );
+      return;
+    }
+    try {
+      await changeAuthPassword({
+        email: loginEmail,
+        currentPassword,
+        newPassword,
+      });
+      setCurrentPassword("");
+      setNewPassword("");
+      setConfirmPassword("");
+      recordAudit({
+        action: "update",
+        module: "Settings",
+        entity: `Account ${loginEmail}`,
+        details: "Password changed.",
+        metadata: { security: true },
+      });
+      toast.success(
+        lang === "id" ? "Kata sandi diperbarui" : "Password updated",
+      );
+    } catch (error) {
+      toast.error(
+        error instanceof Error
+          ? error.message
+          : lang === "id"
+            ? "Gagal mengubah kata sandi"
+            : "Could not change password",
+      );
+    }
+  }
+
+  function onSignOutThisDevice() {
+    clearSession();
+    recordAudit({
+      action: "logout",
+      module: "Settings",
+      entity: email || "session",
+      details: "Signed out from Settings.",
+    });
+    toast.success(lang === "id" ? "Anda telah keluar" : "Signed out");
+    navigate("/login", { replace: true });
   }
 
   function persistNotificationPrefs() {
     saveNotificationPrefs(notificationPrefs);
     toast.success("Notification preferences saved");
-  }
-
-  function toggleErpModule(id: ErpModuleId, checked: boolean) {
-    const mod = ERP_MODULES.find((m) => m.id === id);
-    if (mod?.alwaysOn) return;
-    const next = saveEnabledModules({ ...erpModules, [id]: checked });
-    setErpModules(next);
-    toast.success(
-      checked
-        ? `${mod?.label ?? "Module"} enabled`
-        : `${mod?.label ?? "Module"} disabled`,
-    );
   }
 
   const accountInitials = initialsFor(name || session?.name || "User");
@@ -818,7 +844,7 @@ export function SettingsPage() {
         <p className="text-muted-foreground text-sm">
           {lang === "id"
             ? "Kelola akun, perusahaan, akses, dan preferensi perangkat ini."
-            : "Manage your account settings and set e-mail preferences."}
+            : "Manage account, company, access, and preferences for this device."}
         </p>
       </div>
 
@@ -859,7 +885,11 @@ export function SettingsPage() {
                     )}
                   >
                     <span className="[&_svg]:size-4">{item.icon}</span>
-                    {t(`settings.tab.${item.id}`)}
+                    {item.id === "license"
+                      ? billingEnabled
+                        ? t("settings.tab.billing")
+                        : t("settings.tab.license")
+                      : t(`settings.tab.${item.id}`)}
                   </button>
                 ))}
               </div>
@@ -911,7 +941,7 @@ export function SettingsPage() {
                         id="settings-name"
                         value={name}
                         onChange={(e) => setName(e.target.value)}
-                        placeholder="Demo User"
+                        placeholder={lang === "id" ? "Nama tampilan" : "Display name"}
                       />
                       <p className="text-muted-foreground text-sm">
                         Shown in the sidebar and across the workspace. Can be
@@ -925,11 +955,17 @@ export function SettingsPage() {
                         id="settings-bio"
                         value={settings.bio}
                         onChange={(e) => updateSetting("bio", e.target.value)}
-                        placeholder="Store lead · coffee and offline sync."
+                        placeholder={
+                          lang === "id"
+                            ? "Kasir utama · shift pagi"
+                            : "Lead cashier · morning shift"
+                        }
                         rows={4}
                       />
                       <p className="text-muted-foreground text-sm">
-                        A short line about your role or preferences.
+                        {lang === "id"
+                          ? "Ringkas peran atau catatan pribadi (opsional)."
+                          : "A short note about your role (optional)."}
                       </p>
                     </div>
 
@@ -966,31 +1002,6 @@ export function SettingsPage() {
                       >
                         Add URL
                       </Button>
-                    </div>
-
-                    <div className="grid max-w-xl gap-2">
-                      <Label htmlFor="profile-language">Language</Label>
-                      <Select
-                        value={settings.language}
-                        onValueChange={(value) =>
-                          updateSetting("language", value)
-                        }
-                      >
-                        <SelectTrigger id="profile-language" className="w-full">
-                          <SelectValue placeholder="Select language" />
-                        </SelectTrigger>
-                        <SelectContent>
-                          {LANGUAGE_OPTIONS.map((option) => (
-                            <SelectItem key={option.value} value={option.value}>
-                              {option.label}
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                      <p className="text-muted-foreground text-xs">
-                        Preferred language for your personal UI copy (demo
-                        preference).
-                      </p>
                     </div>
 
                     <div className="grid max-w-xl gap-2">
@@ -1043,31 +1054,13 @@ export function SettingsPage() {
                           type="email"
                           value={email}
                           onChange={(e) => setEmail(e.target.value)}
-                          placeholder="demo@starter.local"
+                          placeholder="nama@toko.local"
                         />
                         <p className="text-muted-foreground text-xs">
-                          Used as your session identity in this offline starter
-                          kit.
+                          {lang === "id"
+                            ? "Email login di perangkat ini (disimpan lokal + sinkron master bila online)."
+                            : "Login email on this device (stored locally and synced to the master when online)."}
                         </p>
-                      </div>
-
-                      <div className="flex max-w-xl items-center justify-between gap-4 rounded-lg border p-3">
-                        <div className="space-y-0.5">
-                          <Label htmlFor="sync-online">
-                            Auto-sync when online
-                          </Label>
-                          <p className="text-muted-foreground text-xs">
-                            Pull Electric document shapes into local SQLite on
-                            reconnect.
-                          </p>
-                        </div>
-                        <Switch
-                          id="sync-online"
-                          checked={settings.syncWhenOnline}
-                          onCheckedChange={(checked) =>
-                            updateSetting("syncWhenOnline", checked)
-                          }
-                        />
                       </div>
 
                       <Button type="submit">Update account</Button>
@@ -1077,8 +1070,9 @@ export function SettingsPage() {
                       <div className="space-y-1">
                         <h4 className="text-base font-medium">Password</h4>
                         <p className="text-muted-foreground text-sm">
-                          Change the password for this login. Demo only — not
-                          stored on a backend.
+                          {lang === "id"
+                            ? "Ubah kata sandi akun login lokal (hash PBKDF2 di perangkat ini)."
+                            : "Change the local login password (PBKDF2 hash on this device)."}
                         </p>
                       </div>
                       <Separator />
@@ -1104,6 +1098,11 @@ export function SettingsPage() {
                           onChange={(e) => setNewPassword(e.target.value)}
                           autoComplete="new-password"
                         />
+                        <p className="text-muted-foreground text-xs">
+                          {lang === "id"
+                            ? "Minimal 8 karakter."
+                            : "At least 8 characters."}
+                        </p>
                       </div>
                       <div className="grid max-w-xl gap-2">
                         <Label htmlFor="account-confirm-password">
@@ -1124,105 +1123,40 @@ export function SettingsPage() {
 
                     <div className="space-y-6">
                       <div className="space-y-1">
-                        <h4 className="text-base font-medium">Sessions</h4>
+                        <h4 className="text-base font-medium">
+                          {lang === "id" ? "Sesi perangkat" : "Device session"}
+                        </h4>
                         <p className="text-muted-foreground text-sm">
-                          Devices signed in with this account. Revoke ends
-                          access on that device (demo).
+                          {lang === "id"
+                            ? "Sesi aktif di browser / aplikasi desktop ini."
+                            : "Active session on this browser or desktop app."}
                         </p>
                       </div>
                       <Separator />
                       <div className="max-w-xl space-y-2">
-                        {DEMO_SESSIONS.map((sessionItem) => (
-                          <div
-                            key={sessionItem.id}
-                            className="flex items-center justify-between gap-4 rounded-lg border p-3"
-                          >
-                            <div className="min-w-0 space-y-0.5">
-                              <div className="flex flex-wrap items-center gap-2">
-                                <p className="text-sm font-medium">
-                                  {sessionItem.device}
-                                </p>
-                                {sessionItem.current ? (
-                                  <Badge variant="secondary">Current</Badge>
-                                ) : null}
-                              </div>
-                              <p className="text-muted-foreground text-xs">
-                                {sessionItem.location} ·{" "}
-                                {sessionItem.lastActive}
+                        <div className="flex items-center justify-between gap-4 rounded-lg border p-3">
+                          <div className="min-w-0 space-y-0.5">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <p className="text-sm font-medium">
+                                {lang === "id"
+                                  ? "Perangkat ini"
+                                  : "This device"}
                               </p>
+                              <Badge variant="secondary">
+                                {lang === "id" ? "Aktif" : "Current"}
+                              </Badge>
                             </div>
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="sm"
-                              disabled={sessionItem.current}
-                              onClick={() =>
-                                toast.message(
-                                  `Revoked ${sessionItem.device} (demo)`,
-                                )
-                              }
-                            >
-                              Revoke
-                            </Button>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-
-                    <div className="space-y-6">
-                      <div className="space-y-1">
-                        <h4 className="text-base font-medium text-destructive">
-                          Danger zone
-                        </h4>
-                        <p className="text-muted-foreground text-sm">
-                          Irreversible account actions. Demo only — nothing is
-                          deleted permanently.
-                        </p>
-                      </div>
-                      <Separator />
-                      <div className="max-w-xl space-y-3 rounded-lg border border-destructive/30 p-4">
-                        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                          <div className="space-y-0.5">
-                            <p className="text-sm font-medium">
-                              Deactivate account
-                            </p>
-                            <p className="text-muted-foreground text-xs">
-                              Temporarily disable sign-in for this login.
+                            <p className="text-muted-foreground truncate text-xs">
+                              {email || session?.email || "—"}
                             </p>
                           </div>
                           <Button
                             type="button"
                             variant="outline"
-                            onClick={() =>
-                              toast.message(
-                                "Deactivate is not available in demo",
-                              )
-                            }
+                            size="sm"
+                            onClick={onSignOutThisDevice}
                           >
-                            Deactivate
-                          </Button>
-                        </div>
-                        <Separator />
-                        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                          <div className="space-y-0.5">
-                            <p className="text-sm font-medium">
-                              Delete account
-                            </p>
-                            <p className="text-muted-foreground text-xs">
-                              Permanently remove this account and local session
-                              data.
-                            </p>
-                          </div>
-                          <Button
-                            type="button"
-                            variant="destructive"
-                            onClick={() =>
-                              toast.message(
-                                "Delete account is not available in demo",
-                              )
-                            }
-                          >
-                            Delete
+                            {lang === "id" ? "Keluar" : "Sign out"}
                           </Button>
                         </div>
                       </div>
@@ -1230,152 +1164,6 @@ export function SettingsPage() {
                   </div>
                 }
               />
-            </div>
-          ) : null}
-
-          {tab === "billing" ? (
-            <div className="space-y-6">
-              <div className="space-y-1">
-                <h3 className="text-lg font-medium">Billing</h3>
-                <p className="text-muted-foreground text-sm">
-                  View your plan, payment method, and invoice history (demo
-                  data).
-                </p>
-              </div>
-              <Separator />
-
-              <div className="grid max-w-3xl gap-6 lg:grid-cols-2">
-                <div className="space-y-4 rounded-lg border p-4">
-                  <div className="space-y-1">
-                    <h4 className="text-sm font-medium">Current plan</h4>
-                    <p className="text-muted-foreground text-xs">
-                      Workspace subscription for offline-app-starter.
-                    </p>
-                  </div>
-                  <div className="flex items-center justify-between gap-3">
-                    <div>
-                      <p className="text-2xl font-semibold tracking-tight">
-                        Pro
-                      </p>
-                      <p className="text-muted-foreground text-sm">
-                        $29 / month · renews Oct 1, 2026
-                      </p>
-                    </div>
-                    <Badge>Active</Badge>
-                  </div>
-                  <ul className="text-muted-foreground list-inside list-disc space-y-1 text-sm">
-                    <li>Unlimited outlets and registers</li>
-                    <li>Offline sync and desktop builds</li>
-                    <li>Priority support</li>
-                  </ul>
-                  <div className="flex flex-wrap gap-2">
-                    <Button
-                      type="button"
-                      onClick={() =>
-                        toast.message("Upgrade is not available in demo")
-                      }
-                    >
-                      Upgrade plan
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      onClick={() =>
-                        toast.message("Manage plan is not available in demo")
-                      }
-                    >
-                      Manage
-                    </Button>
-                  </div>
-                </div>
-
-                <div className="space-y-4 rounded-lg border p-4">
-                  <div className="space-y-1">
-                    <h4 className="text-sm font-medium">Payment method</h4>
-                    <p className="text-muted-foreground text-xs">
-                      Placeholder card on file for this demo workspace.
-                    </p>
-                  </div>
-                  <div className="flex items-center gap-3 rounded-lg border p-3">
-                    <div className="bg-muted flex size-10 items-center justify-center rounded-md">
-                      <CreditCardIcon className="text-muted-foreground size-5" />
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      <p className="truncate text-sm font-medium">
-                        Visa ending in 4242
-                      </p>
-                      <p className="text-muted-foreground text-sm">
-                        Expires 12/28
-                      </p>
-                    </div>
-                  </div>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    onClick={() =>
-                      toast.message("Payment method updates are demo-only")
-                    }
-                  >
-                    Update payment method
-                  </Button>
-                </div>
-              </div>
-
-              <div className="max-w-3xl space-y-3">
-                <div className="space-y-1">
-                  <h4 className="text-sm font-medium">Invoices</h4>
-                  <p className="text-muted-foreground text-xs">
-                    Recent invoices for this workspace. Download is demo-only.
-                  </p>
-                </div>
-                <div className="rounded-lg border">
-                  <Table>
-                    <TableHeader>
-                      <TableRow>
-                        <TableHead>Invoice</TableHead>
-                        <TableHead>Date</TableHead>
-                        <TableHead>Amount</TableHead>
-                        <TableHead>Status</TableHead>
-                        <TableHead className="text-right">Action</TableHead>
-                      </TableRow>
-                    </TableHeader>
-                    <TableBody>
-                      {DEMO_INVOICES.map((invoice) => (
-                        <TableRow key={invoice.id}>
-                          <TableCell className="font-medium">
-                            {invoice.id}
-                          </TableCell>
-                          <TableCell>{invoice.date}</TableCell>
-                          <TableCell>{invoice.amount}</TableCell>
-                          <TableCell>
-                            <Badge
-                              variant={
-                                invoice.status === "Paid"
-                                  ? "secondary"
-                                  : "outline"
-                              }
-                            >
-                              {invoice.status}
-                            </Badge>
-                          </TableCell>
-                          <TableCell className="text-right">
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="sm"
-                              onClick={() =>
-                                toast.message(`Download ${invoice.id} (demo)`)
-                              }
-                            >
-                              Download
-                            </Button>
-                          </TableCell>
-                        </TableRow>
-                      ))}
-                    </TableBody>
-                  </Table>
-                </div>
-              </div>
             </div>
           ) : null}
 
@@ -1448,234 +1236,176 @@ export function SettingsPage() {
             </div>
           ) : null}
 
-          {tab === "company" ? (
+          {tab === "outlets" ? (
             <div className="space-y-6">
               <div className="space-y-1">
-                <h3 className="text-lg font-medium">Company Profile</h3>
+                <h3 className="text-lg font-medium">Outlets</h3>
                 <p className="text-muted-foreground text-sm">
-                  Legal entity details and brand identity used across invoices,
-                  documents, and the app. Stored in this browser only.
+                  Store and warehouse locations. Limited by license (single
+                  outlet on trial / single-outlet plans).
                 </p>
               </div>
               <Separator />
-
-              <CompanyPanel
-                defaultInnerTab="branding"
-                branding={
-                  <div className="space-y-6">
-                    <div className="space-y-1">
-                      <p className="text-muted-foreground text-sm">
-                        Set the app logo used in the sidebar, login screen, and
-                        favicon. Changes are stored locally and can be reset
-                        anytime.
-                      </p>
-                    </div>
-
-                    <div className="flex max-w-xl flex-col gap-4 sm:flex-row sm:items-start">
-                      <div className="flex size-20 shrink-0 items-center justify-center overflow-hidden rounded-xl border bg-muted">
-                        <AppLogo className="size-16" alt="Current app logo" />
-                      </div>
-                      <div className="min-w-0 flex-1 space-y-3">
-                        <div className="space-y-1">
-                          <Label htmlFor="branding-logo">App logo</Label>
-                          <p className="text-muted-foreground text-xs">
-                            PNG, JPG, or WebP up to 2 MB.
-                            {brandingSettings.logoDataUrl
-                              ? " Using a custom upload."
-                              : ` Using default (${DEFAULT_LOGO_SRC}).`}
-                          </p>
-                        </div>
-                        <input
-                          ref={logoInputRef}
-                          id="branding-logo"
-                          type="file"
-                          accept="image/png,image/jpeg,image/webp,image/gif,image/svg+xml"
-                          className="sr-only"
-                          onChange={(event) =>
-                            void onLogoFileChange(event.target.files?.[0])
-                          }
-                        />
-                        <div className="flex flex-wrap gap-2">
-                          <Button
-                            type="button"
-                            variant="outline"
-                            onClick={() => logoInputRef.current?.click()}
-                          >
-                            Upload logo
-                          </Button>
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            disabled={!brandingSettings.logoDataUrl}
-                            onClick={resetLogoToDefault}
-                          >
-                            Reset to default
-                          </Button>
-                        </div>
-                        <p className="text-muted-foreground text-xs">
-                          Preview src:{" "}
-                          <span className="font-mono">
-                            {brandingSettings.logoDataUrl
-                              ? "custom data URL"
-                              : getLogoSrc(brandingSettings)}
-                          </span>
-                        </p>
-                      </div>
-                    </div>
-                  </div>
-                }
-                details={
-                  <form className="space-y-6" onSubmit={persistCompanyProfile}>
-                    <div className="space-y-1">
-                      <p className="text-muted-foreground text-sm">
-                        Legal entity details used across invoices and purchase
-                        documents.
-                      </p>
-                    </div>
-
-                    <div className="grid max-w-xl gap-2">
-                      <Label htmlFor="company-legal-name">Legal name</Label>
-                      <Input
-                        id="company-legal-name"
-                        value={companyProfile.legalName}
-                        onChange={(e) =>
-                          updateCompanyField("legalName", e.target.value)
-                        }
-                        placeholder="Acme Trading PT"
-                      />
-                    </div>
-
-                    <div className="grid max-w-xl gap-2">
-                      <Label htmlFor="company-trading-name">Trading name</Label>
-                      <Input
-                        id="company-trading-name"
-                        value={companyProfile.tradingName}
-                        onChange={(e) =>
-                          updateCompanyField("tradingName", e.target.value)
-                        }
-                        placeholder="Acme"
-                      />
-                    </div>
-
-                    <div className="grid max-w-xl gap-2">
-                      <Label htmlFor="company-tax-id">Tax ID / NPWP</Label>
-                      <Input
-                        id="company-tax-id"
-                        value={companyProfile.taxId}
-                        onChange={(e) =>
-                          updateCompanyField("taxId", e.target.value)
-                        }
-                        placeholder="10.0.0.0-000.000"
-                      />
-                    </div>
-
-                    <div className="grid max-w-xl gap-2 sm:grid-cols-2 sm:gap-4">
-                      <div className="grid gap-2">
-                        <Label htmlFor="company-email">Company email</Label>
-                        <Input
-                          id="company-email"
-                          type="email"
-                          value={companyProfile.email}
-                          onChange={(e) =>
-                            updateCompanyField("email", e.target.value)
-                          }
-                          placeholder="hello@acme.local"
-                        />
-                      </div>
-                      <div className="grid gap-2">
-                        <Label htmlFor="company-phone">Phone</Label>
-                        <Input
-                          id="company-phone"
-                          value={companyProfile.phone}
-                          onChange={(e) =>
-                            updateCompanyField("phone", e.target.value)
-                          }
-                          placeholder="+62 21 0000 0000"
-                        />
-                      </div>
-                    </div>
-
-                    <div className="grid max-w-xl gap-2">
-                      <Label htmlFor="company-website">Website</Label>
-                      <Input
-                        id="company-website"
-                        value={companyProfile.website}
-                        onChange={(e) =>
-                          updateCompanyField("website", e.target.value)
-                        }
-                        placeholder="https://acme.local"
-                      />
-                    </div>
-
-                    <div className="grid max-w-xl gap-2">
-                      <Label htmlFor="company-address">Address</Label>
-                      <Textarea
-                        id="company-address"
-                        value={companyProfile.address}
-                        onChange={(e) =>
-                          updateCompanyField("address", e.target.value)
-                        }
-                        placeholder="Street, city, postal code"
-                        rows={3}
-                      />
-                    </div>
-
-                    <Button type="submit">Save company profile</Button>
-                  </form>
-                }
-              />
+              <OutletsSettingsPanel />
             </div>
           ) : null}
 
-          {tab === "modules" ? (
+          {tab === "company" ? (
             <div className="space-y-6">
               <div className="space-y-1">
-                <h3 className="text-lg font-medium">Modules</h3>
+                <h3 className="text-lg font-medium">
+                  {lang === "id" ? "Profil" : "Profile"}
+                </h3>
                 <p className="text-muted-foreground text-sm">
-                  Turn ERP modules on or off. The sidebar and smart search only
-                  show enabled modules. Preferences are stored in this browser
-                  as{" "}
-                  <span className="font-mono text-xs">starter.erp.modules</span>
-                  .
+                  {lang === "id"
+                    ? "Logo dan data badan usaha untuk struk, dokumen, dan tampilan aplikasi."
+                    : "Logo and legal entity details used on receipts, documents, and the app."}
                 </p>
               </div>
               <Separator />
 
-              <div className="grid max-w-xl gap-3">
-                {ERP_MODULES.map((mod) => {
-                  const checked = erpModules[mod.id] !== false;
-                  const itemCount = mod.items.length;
-                  const realCount = mod.items.filter(
-                    (item) => item.page === "real",
-                  ).length;
-                  return (
-                    <div
-                      key={mod.id}
-                      className="flex items-start justify-between gap-4 rounded-lg border p-3"
-                    >
-                      <div className="min-w-0 space-y-1">
-                        <Label htmlFor={`erp-mod-${mod.id}`}>{mod.label}</Label>
-                        <p className="text-muted-foreground text-xs">
-                          {mod.description}
-                        </p>
-                        <p className="text-muted-foreground text-xs">
-                          {itemCount} menus · {realCount} live ·{" "}
-                          {itemCount - realCount} coming soon
-                          {mod.alwaysOn ? " · always on" : null}
-                        </p>
-                      </div>
-                      <Switch
-                        id={`erp-mod-${mod.id}`}
-                        checked={checked}
-                        disabled={mod.alwaysOn}
-                        onCheckedChange={(value) =>
-                          toggleErpModule(mod.id, value)
-                        }
-                      />
+              <form className="space-y-8" onSubmit={persistCompanyProfile}>
+                <div className="flex max-w-xl flex-col gap-4 sm:flex-row sm:items-start">
+                  <div className="flex size-20 shrink-0 items-center justify-center overflow-hidden rounded-xl border bg-muted">
+                    <AppLogo className="size-16" alt="Current app logo" />
+                  </div>
+                  <div className="min-w-0 flex-1 space-y-3">
+                    <div className="space-y-1">
+                      <Label htmlFor="branding-logo">
+                        {lang === "id" ? "Logo aplikasi" : "App logo"}
+                      </Label>
+                      <p className="text-muted-foreground text-xs">
+                        PNG, JPG, or WebP up to 2 MB.
+                        {brandingSettings.logoDataUrl
+                          ? lang === "id"
+                            ? " Menggunakan unggahan kustom."
+                            : " Using a custom upload."
+                          : ` ${lang === "id" ? "Default" : "Using default"} (${DEFAULT_LOGO_SRC}).`}
+                      </p>
                     </div>
-                  );
-                })}
-              </div>
+                    <input
+                      ref={logoInputRef}
+                      id="branding-logo"
+                      type="file"
+                      accept="image/png,image/jpeg,image/webp,image/gif,image/svg+xml"
+                      className="sr-only"
+                      onChange={(event) =>
+                        void onLogoFileChange(event.target.files?.[0])
+                      }
+                    />
+                    <div className="flex flex-wrap gap-2">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        onClick={() => logoInputRef.current?.click()}
+                      >
+                        {lang === "id" ? "Unggah logo" : "Upload logo"}
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        disabled={!brandingSettings.logoDataUrl}
+                        onClick={resetLogoToDefault}
+                      >
+                        {lang === "id" ? "Reset default" : "Reset to default"}
+                      </Button>
+                    </div>
+                  </div>
+                </div>
+
+                <Separator className="max-w-xl" />
+
+                <div className="grid max-w-xl gap-2">
+                  <Label htmlFor="company-legal-name">Legal name</Label>
+                  <Input
+                    id="company-legal-name"
+                    value={companyProfile.legalName}
+                    onChange={(e) =>
+                      updateCompanyField("legalName", e.target.value)
+                    }
+                    placeholder="PT Toko Sejahtera"
+                  />
+                </div>
+
+                <div className="grid max-w-xl gap-2">
+                  <Label htmlFor="company-trading-name">Trading name</Label>
+                  <Input
+                    id="company-trading-name"
+                    value={companyProfile.tradingName}
+                    onChange={(e) =>
+                      updateCompanyField("tradingName", e.target.value)
+                    }
+                    placeholder="Toko Sejahtera"
+                  />
+                </div>
+
+                <div className="grid max-w-xl gap-2">
+                  <Label htmlFor="company-tax-id">Tax ID / NPWP</Label>
+                  <Input
+                    id="company-tax-id"
+                    value={companyProfile.taxId}
+                    onChange={(e) =>
+                      updateCompanyField("taxId", e.target.value)
+                    }
+                    placeholder="10.0.0.0-000.000"
+                  />
+                </div>
+
+                <div className="grid max-w-xl gap-2 sm:grid-cols-2 sm:gap-4">
+                  <div className="grid gap-2">
+                    <Label htmlFor="company-email">Company email</Label>
+                    <Input
+                      id="company-email"
+                      type="email"
+                      value={companyProfile.email}
+                      onChange={(e) =>
+                        updateCompanyField("email", e.target.value)
+                      }
+                      placeholder="info@toko.local"
+                    />
+                  </div>
+                  <div className="grid gap-2">
+                    <Label htmlFor="company-phone">Phone</Label>
+                    <Input
+                      id="company-phone"
+                      value={companyProfile.phone}
+                      onChange={(e) =>
+                        updateCompanyField("phone", e.target.value)
+                      }
+                      placeholder="+62 21 0000 0000"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid max-w-xl gap-2">
+                  <Label htmlFor="company-website">Website</Label>
+                  <Input
+                    id="company-website"
+                    value={companyProfile.website}
+                    onChange={(e) =>
+                      updateCompanyField("website", e.target.value)
+                    }
+                    placeholder="https://toko.example"
+                  />
+                </div>
+
+                <div className="grid max-w-xl gap-2">
+                  <Label htmlFor="company-address">Address</Label>
+                  <Textarea
+                    id="company-address"
+                    value={companyProfile.address}
+                    onChange={(e) =>
+                      updateCompanyField("address", e.target.value)
+                    }
+                    placeholder="Jl. Contoh No. 1, Kota, 12345"
+                    rows={3}
+                  />
+                </div>
+
+                <Button type="submit">
+                  {lang === "id" ? "Simpan profil" : "Save profile"}
+                </Button>
+              </form>
             </div>
           ) : null}
 
@@ -1684,15 +1414,8 @@ export function SettingsPage() {
               <div className="space-y-1">
                 <h3 className="text-lg font-medium">Users &amp; Roles</h3>
                 <p className="text-muted-foreground text-sm">
-                  Login accounts and roles (RBAC). People without system access
-                  belong in the{" "}
-                  <Link
-                    to="/hr/employees"
-                    className="text-foreground underline underline-offset-4"
-                  >
-                    Employee Directory
-                  </Link>
-                  , not here.
+                  Offline login accounts and roles (RBAC). Added users can sign
+                  in immediately with email and password.
                 </p>
               </div>
               <Separator />
@@ -1707,12 +1430,12 @@ export function SettingsPage() {
                 <h3 className="text-lg font-medium">Approval Workflows</h3>
                 <p className="text-muted-foreground text-sm">
                   Configure multi-step approval chains for purchases, expenses,
-                  leave, and other documents. Pending requests live in the{" "}
+                  and sales quotations. Pending requests live in the{" "}
                   <Link
                     to="/approval-inbox"
                     className="text-foreground underline underline-offset-4"
                   >
-                    Approval
+                    Approval inbox
                   </Link>
                   .
                 </p>
@@ -1769,15 +1492,17 @@ export function SettingsPage() {
                       updateNotificationPref("emailSecurity", checked)
                     }
                   />
-                  <NotificationPrefRow
-                    id="email-billing"
-                    label="Billing notices"
-                    description="Invoices, failed payments, and plan changes."
-                    checked={notificationPrefs.emailBilling}
-                    onCheckedChange={(checked) =>
-                      updateNotificationPref("emailBilling", checked)
-                    }
-                  />
+                  {billingEnabled ? (
+                    <NotificationPrefRow
+                      id="email-billing"
+                      label="Billing notices"
+                      description="Invoices, failed payments, and plan changes."
+                      checked={notificationPrefs.emailBilling}
+                      onCheckedChange={(checked) =>
+                        updateNotificationPref("emailBilling", checked)
+                      }
+                    />
+                  ) : null}
                 </div>
 
                 <div className="space-y-3">
@@ -2005,13 +1730,25 @@ export function SettingsPage() {
             <AttendanceGeofenceSettingsPanel />
           ) : null}
 
-          {tab === "license" ? <LicenseSettingsPanel /> : null}
+          {tab === "license" ? (
+            <div className="space-y-8">
+              <LicenseSettingsPanel />
+              {billingEnabled ? (
+                <>
+                  <Separator />
+                  <CloudBillingPanel />
+                </>
+              ) : null}
+            </div>
+          ) : null}
 
           {tab === "pos-security" ? <PosSecuritySettingsPanel /> : null}
 
           {tab === "pos-exceptions" ? <PosExceptionsPanel /> : null}
 
           {tab === "lan" ? <LanRoleSettingsPanel /> : null}
+
+          {tab === "cloud" ? <CloudPublishSettingsPanel /> : null}
 
           {tab === "printing" ? <PrintSettingsPanel /> : null}
         </div>

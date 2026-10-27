@@ -22,6 +22,15 @@
     }
 }
 
+/* Sidebar chrome harus selalu menerima klik — GSAP/stacking kadang meninggalkan
+   inset di atas fixed sidebar sehingga menu tampak “mati” sementara konten POS hidup. */
+@layer components {
+  [data-slot="sidebar-container"] {
+    pointer-events: auto;
+    z-index: 40;
+  }
+}
+
 /* Ensure 5-col grids work even if Tailwind hasn't scanned a source yet. */
 @utility grid-cols-5 {
   grid-template-columns: repeat(5, minmax(0, 1fr));

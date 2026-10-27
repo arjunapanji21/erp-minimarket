@@ -1,3 +1,5 @@
+import { isSeedBlank } from "@/lib/seed-profile"
+import { syncStorageKeyToNest } from "@/lib/business-collections"
 /**
  * Promosi POS (lokal): definisi promo yang dapat diterapkan otomatis
  * (tanpa kode) atau lewat kode voucher saat checkout. Satu promo terbaik
@@ -118,7 +120,8 @@ function createPromoId(): string {
   return `promo_${Math.random().toString(36).slice(2, 10)}${Date.now().toString(36).slice(-4)}`
 }
 
-export function createSeedPromos(): Promo[] {
+export function createSeedPromos(): Promo[]  {
+  if (isSeedBlank()) return []
   const now = new Date().toISOString()
   const base = {
     minSubtotal: 0,
@@ -355,6 +358,7 @@ function normalizePromo(raw: Partial<Promo> & { id: string }): Promo | null {
 export function persistPromos(promos: Promo[]): void {
   try {
     localStorage.setItem(PROMO_STORAGE_KEY, JSON.stringify(promos))
+    syncStorageKeyToNest(PROMO_STORAGE_KEY, promos)
     window.dispatchEvent(new Event(PROMO_UPDATED_EVENT))
   } catch {
     // storage unavailable
@@ -365,17 +369,18 @@ export function loadPromos(): Promo[] {
   try {
     const raw = localStorage.getItem(PROMO_STORAGE_KEY)
     if (!raw) {
+      if (isSeedBlank()) return []
       const seed = createSeedPromos()
       persistPromos(seed)
       return seed
     }
     const parsed = JSON.parse(raw) as Partial<Promo>[]
-    if (!Array.isArray(parsed)) return createSeedPromos()
+    if (!Array.isArray(parsed)) return isSeedBlank() ? [] : createSeedPromos()
     return parsed
       .map((row) => normalizePromo(row as Partial<Promo> & { id: string }))
       .filter((item): item is Promo => Boolean(item))
   } catch {
-    return createSeedPromos()
+    return isSeedBlank() ? [] : createSeedPromos()
   }
 }
 

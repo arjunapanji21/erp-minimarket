@@ -1,3 +1,5 @@
+import { isSeedBlank } from "@/lib/seed-profile"
+import { syncStorageKeyToNest } from "@/lib/business-collections"
 import {
   type CurrencyCode,
   CURRENCY_OPTIONS,
@@ -204,7 +206,8 @@ export function isJournalBalanced(
   return money(debit, currency) === money(credit, currency) && debit > 0
 }
 
-export function createSeedGlStore(): GlStore {
+export function createSeedGlStore(): GlStore  {
+  if (isSeedBlank()) return { accounts: [], journals: [] }
   const accounts: GlAccount[] = [
     {
       id: "gla_1000",
@@ -440,6 +443,7 @@ function normalizeJournal(
 
 export function persistGlStore(store: GlStore) {
   localStorage.setItem(GL_STORAGE_KEY, JSON.stringify(store))
+  syncStorageKeyToNest(GL_STORAGE_KEY, store)
 }
 
 export function loadGlStore(): GlStore {
@@ -447,6 +451,7 @@ export function loadGlStore(): GlStore {
   try {
     const raw = localStorage.getItem(GL_STORAGE_KEY)
     if (!raw) {
+      if (isSeedBlank()) return { accounts: [], journals: [] }
       const seed = createSeedGlStore()
       persistGlStore(seed)
       return seed
@@ -471,6 +476,7 @@ export function loadGlStore(): GlStore {
       : []
 
     if (accounts.length === 0) {
+      if (isSeedBlank()) return { accounts: [], journals: [] }
       const seed = createSeedGlStore()
       persistGlStore(seed)
       return seed
@@ -478,6 +484,7 @@ export function loadGlStore(): GlStore {
 
     return { accounts, journals }
   } catch {
+    if (isSeedBlank()) return { accounts: [], journals: [] }
     const seed = createSeedGlStore()
     persistGlStore(seed)
     return seed

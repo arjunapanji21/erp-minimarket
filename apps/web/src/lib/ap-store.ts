@@ -1,3 +1,5 @@
+import { isSeedBlank } from "@/lib/seed-profile"
+import { syncStorageKeyToNest } from "@/lib/business-collections"
 import {
   type CurrencyCode,
   CURRENCY_OPTIONS,
@@ -224,7 +226,8 @@ export function agingBucketForBill(
   return "61+"
 }
 
-export function createSeedApStore(): ApStore {
+export function createSeedApStore(): ApStore  {
+  if (isSeedBlank()) return { vendors: [], bills: [], payments: [] }
   const vendors: ApVendor[] = [
     {
       id: "apv_papertrail",
@@ -465,12 +468,14 @@ function normalizeApPayment(
 
 export function persistApStore(store: ApStore) {
   localStorage.setItem(AP_STORAGE_KEY, JSON.stringify(store))
+  syncStorageKeyToNest(AP_STORAGE_KEY, store)
 }
 
 export function loadApStore(): ApStore {
   try {
     const raw = localStorage.getItem(AP_STORAGE_KEY)
     if (!raw) {
+      if (isSeedBlank()) return { vendors: [], bills: [], payments: [] }
       const seed = createSeedApStore()
       persistApStore(seed)
       return seed
@@ -499,6 +504,7 @@ export function loadApStore(): ApStore {
       : []
 
     if (vendors.length === 0 && bills.length === 0) {
+      if (isSeedBlank()) return { vendors: [], bills: [], payments: [] }
       const seed = createSeedApStore()
       persistApStore(seed)
       return seed
@@ -506,6 +512,7 @@ export function loadApStore(): ApStore {
 
     return { vendors, bills, payments }
   } catch {
+    if (isSeedBlank()) return { vendors: [], bills: [], payments: [] }
     const seed = createSeedApStore()
     persistApStore(seed)
     return seed

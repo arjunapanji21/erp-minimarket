@@ -29,68 +29,17 @@ import {
   ChartTooltipContent,
   type ChartConfig,
 } from "@starter/ui/chart"
+import { PeriodDateRangePicker } from "@/components/period-date-range-picker"
 import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@starter/ui/select"
-
-type Range = "7d" | "30d" | "90d"
-
-type ChannelRow = {
-  id: string
-  channel: string
-  sessions: number
-  conversion: number
-  trend: number
-}
-
-const CHANNELS_BY_RANGE: Record<Range, ChannelRow[]> = {
-  "7d": [
-    { id: "1", channel: "Organic search", sessions: 4820, conversion: 3.8, trend: 12.4 },
-    { id: "2", channel: "Direct", sessions: 3190, conversion: 4.2, trend: 2.1 },
-    { id: "3", channel: "Referral", sessions: 1540, conversion: 5.1, trend: -4.6 },
-    { id: "4", channel: "Social", sessions: 980, conversion: 2.4, trend: 18.0 },
-    { id: "5", channel: "Email", sessions: 640, conversion: 6.7, trend: 8.3 },
-  ],
-  "30d": [
-    { id: "1", channel: "Organic search", sessions: 18420, conversion: 3.6, trend: 9.2 },
-    { id: "2", channel: "Direct", sessions: 12110, conversion: 4.0, trend: 1.4 },
-    { id: "3", channel: "Referral", sessions: 6120, conversion: 4.9, trend: -2.8 },
-    { id: "4", channel: "Social", sessions: 4080, conversion: 2.2, trend: 14.5 },
-    { id: "5", channel: "Email", sessions: 2760, conversion: 6.4, trend: 5.7 },
-  ],
-  "90d": [
-    { id: "1", channel: "Organic search", sessions: 51200, conversion: 3.4, trend: 7.1 },
-    { id: "2", channel: "Direct", sessions: 33800, conversion: 3.9, trend: 0.8 },
-    { id: "3", channel: "Referral", sessions: 17650, conversion: 4.7, trend: -1.2 },
-    { id: "4", channel: "Social", sessions: 12400, conversion: 2.1, trend: 11.3 },
-    { id: "5", channel: "Email", sessions: 8910, conversion: 6.1, trend: 4.2 },
-  ],
-}
-
-const FUNNEL_BY_RANGE: Record<Range, { stage: string; value: number }[]> = {
-  "7d": [
-    { stage: "Visits", value: 11170 },
-    { stage: "Signups", value: 1840 },
-    { stage: "Activated", value: 920 },
-    { stage: "Paid", value: 210 },
-  ],
-  "30d": [
-    { stage: "Visits", value: 43490 },
-    { stage: "Signups", value: 6820 },
-    { stage: "Activated", value: 3410 },
-    { stage: "Paid", value: 780 },
-  ],
-  "90d": [
-    { stage: "Visits", value: 123960 },
-    { stage: "Signups", value: 18940 },
-    { stage: "Activated", value: 9420 },
-    { stage: "Paid", value: 2140 },
-  ],
-}
+  buildAnalyticsSummary,
+  buildDailySeries,
+  buildPaymentChannels,
+  buildRetailFunnel,
+  type ChannelRow,
+} from "@/lib/analytics-metrics"
+import { useTx } from "@/lib/i18n"
+import { monthToDateRange, type PeriodRange } from "@/lib/period-range"
+import { POS_SALES_UPDATED_EVENT } from "@/lib/pos-sales-store"
 
 const funnelConfig = {
   value: {
@@ -102,19 +51,37 @@ const funnelConfig = {
 const channelColumnHelper = createResourceColumnHelper<ChannelRow>()
 
 function formatNumber(value: number) {
-  return new Intl.NumberFormat("en-US").format(value)
+  return new Intl.NumberFormat("id-ID").format(Math.round(value))
+}
+
+function formatMoney(value: number) {
+  return new Intl.NumberFormat("id-ID", {
+    style: "currency",
+    currency: "IDR",
+    maximumFractionDigits: 0,
+  }).format(value)
 }
 
 export function AnalyticsPage() {
-  const [range, setRange] = useState<Range>("7d")
+  const tx = useTx()
+  const [range, setRange] = useState<PeriodRange>(() => monthToDateRange())
   const [channelQuery, setChannelQuery] = useState("")
-  const [channelRows, setChannelRows] = useState(CHANNELS_BY_RANGE["7d"])
+  const [tick, setTick] = useState(0)
 
   useEffect(() => {
-    setChannelRows(CHANNELS_BY_RANGE[range])
-  }, [range])
+    const sync = () => setTick((n) => n + 1)
+    window.addEventListener(POS_SALES_UPDATED_EVENT, sync)
+    window.addEventListener("storage", sync)
+    return () => {
+      window.removeEventListener(POS_SALES_UPDATED_EVENT, sync)
+      window.removeEventListener("storage", sync)
+    }
+  }, [])
 
-  const funnel = FUNNEL_BY_RANGE[range]
+  const summary = useMemo(() => buildAnalyticsSummary(range), [range, tick])
+  const funnel = useMemo(() => buildRetailFunnel(range), [range, tick])
+  const channelRows = useMemo(() => buildPaymentChannels(range), [range, tick])
+  const series = useMemo(() => buildDailySeries(range), [range, tick])
 
   const channels = useMemo(() => {
     const q = channelQuery.trim().toLowerCase()
@@ -123,28 +90,16 @@ export function AnalyticsPage() {
     )
   }, [channelRows, channelQuery])
 
-  const summary = useMemo(() => {
-    const source = CHANNELS_BY_RANGE[range]
-    const sessions = source.reduce((sum, row) => sum + row.sessions, 0)
-    const avgConversion =
-      source.reduce((sum, row) => sum + row.conversion, 0) / source.length
-    const paid = funnel.find((step) => step.stage === "Paid")?.value ?? 0
-    const visits = funnel.find((step) => step.stage === "Visits")?.value ?? 1
-    return {
-      sessions,
-      avgConversion,
-      paid,
-      visitToPaid: (paid / visits) * 100,
-    }
-  }, [range, funnel])
-
   const channelColumns = useMemo(
     () =>
       channelColumnHelper.columns([
         ...resourceBaseColumns<ChannelRow>(),
         channelColumnHelper.accessor("channel", {
           header: ({ column }) => (
-            <ResourceColumnHeader column={column} title="Channel" />
+            <ResourceColumnHeader
+              column={column}
+              title={tx("Payment method", "Metode bayar")}
+            />
           ),
           cell: ({ row }) => (
             <span className="font-medium">{row.original.channel}</span>
@@ -155,7 +110,7 @@ export function AnalyticsPage() {
           header: ({ column }) => (
             <ResourceColumnHeader
               column={column}
-              title="Sessions"
+              title={tx("Transactions", "Transaksi")}
               align="right"
             />
           ),
@@ -169,7 +124,7 @@ export function AnalyticsPage() {
           header: ({ column }) => (
             <ResourceColumnHeader
               column={column}
-              title="Conversion"
+              title={tx("Share", "Porsi")}
               align="right"
             />
           ),
@@ -198,7 +153,7 @@ export function AnalyticsPage() {
           ),
         }),
       ]),
-    [],
+    [tx],
   )
 
   return (
@@ -207,85 +162,86 @@ export function AnalyticsPage() {
         <div className="flex flex-col gap-4 py-4 md:gap-6 md:py-6">
           <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
             <div>
-              <h2 className="text-lg font-semibold tracking-tight">Analytics</h2>
+              <h2 className="text-lg font-semibold tracking-tight">
+                {tx("Analytics", "Analitik")}
+              </h2>
               <p className="text-sm text-muted-foreground">
-                Traffic, funnel, and channel performance for the starter
-                workspace.
+                {tx(
+                  "Live metrics from POS sales on this device / master database.",
+                  "Metrik langsung dari penjualan POS di perangkat / database master.",
+                )}
               </p>
             </div>
-            <Select
-              value={range}
-              onValueChange={(value) => setRange(value as Range)}
-            >
-              <SelectTrigger className="w-full sm:w-44">
-                <SelectValue placeholder="Range" />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="7d">Last 7 days</SelectItem>
-                <SelectItem value="30d">Last 30 days</SelectItem>
-                <SelectItem value="90d">Last 90 days</SelectItem>
-              </SelectContent>
-            </Select>
+            <PeriodDateRangePicker value={range} onChange={setRange} />
           </div>
 
           <div className="grid grid-cols-1 gap-4 @xl/main:grid-cols-2 @5xl/main:grid-cols-4">
             <Card>
               <CardHeader className="pb-2">
-                <CardDescription>Sessions</CardDescription>
+                <CardDescription>{tx("Transactions", "Transaksi")}</CardDescription>
                 <CardTitle className="text-2xl tabular-nums">
-                  {formatNumber(summary.sessions)}
+                  {formatNumber(summary.transactions)}
                 </CardTitle>
               </CardHeader>
               <CardContent>
-                <Badge variant="secondary">Across all channels</Badge>
+                <Badge variant="secondary">
+                  {summary.transactions === 0
+                    ? tx("No sales yet", "Belum ada penjualan")
+                    : tx("Completed POS sales", "Penjualan POS selesai")}
+                </Badge>
               </CardContent>
             </Card>
             <Card>
               <CardHeader className="pb-2">
-                <CardDescription>Avg. conversion</CardDescription>
+                <CardDescription>{tx("Revenue", "Omzet")}</CardDescription>
                 <CardTitle className="text-2xl tabular-nums">
-                  {summary.avgConversion.toFixed(1)}%
+                  {formatMoney(summary.revenue)}
                 </CardTitle>
               </CardHeader>
               <CardContent>
-                <Badge>Channel blend</Badge>
+                <Badge>{tx("Gross sales total", "Total penjualan kotor")}</Badge>
               </CardContent>
             </Card>
             <Card>
               <CardHeader className="pb-2">
-                <CardDescription>Paid conversions</CardDescription>
+                <CardDescription>{tx("Avg. ticket", "Rata-rata nota")}</CardDescription>
                 <CardTitle className="text-2xl tabular-nums">
-                  {formatNumber(summary.paid)}
+                  {formatMoney(summary.avgTicket)}
                 </CardTitle>
               </CardHeader>
               <CardContent>
-                <Badge variant="outline">Funnel bottom</Badge>
+                <Badge variant="outline">{tx("Per transaction", "Per transaksi")}</Badge>
               </CardContent>
             </Card>
             <Card>
               <CardHeader className="pb-2">
-                <CardDescription>Visit → paid</CardDescription>
+                <CardDescription>{tx("Items sold", "Item terjual")}</CardDescription>
                 <CardTitle className="text-2xl tabular-nums">
-                  {summary.visitToPaid.toFixed(2)}%
+                  {formatNumber(summary.itemsSold)}
                 </CardTitle>
               </CardHeader>
               <CardContent>
-                <Badge variant="secondary">Overall rate</Badge>
+                <Badge variant="secondary">
+                  {tx("Line quantities", "Jumlah baris qty")}
+                </Badge>
               </CardContent>
             </Card>
           </div>
 
           <div className="grid gap-4 md:gap-6 @5xl/main:grid-cols-[1.4fr_1fr]">
-            <ChartAreaInteractive timeRange={range} />
+            <ChartAreaInteractive timeRange={range} data={series} />
 
             <Card>
               <CardHeader>
                 <CardTitle className="flex items-center gap-2">
                   <ChartBarIcon className="size-4" />
-                  Conversion funnel
+                  {tx("Retail funnel", "Funnel ritel")}
                 </CardTitle>
                 <CardDescription>
-                  How visitors move from first visit to paid.
+                  {tx(
+                    "Transactions → member sales → items → revenue (thousands).",
+                    "Transaksi → penjualan member → item → omzet (ribuan).",
+                  )}
                 </CardDescription>
               </CardHeader>
               <CardContent>
@@ -301,7 +257,7 @@ export function AnalyticsPage() {
                       type="category"
                       tickLine={false}
                       axisLine={false}
-                      width={72}
+                      width={100}
                     />
                     <ChartTooltip
                       cursor={false}
@@ -316,9 +272,14 @@ export function AnalyticsPage() {
 
           <div className="flex flex-col gap-3">
             <div>
-              <h3 className="text-base font-medium">Channels</h3>
+              <h3 className="text-base font-medium">
+                {tx("Payment methods", "Metode pembayaran")}
+              </h3>
               <p className="text-sm text-muted-foreground">
-                Sessions, conversion rate, and trend by acquisition channel.
+                {tx(
+                  "Transaction count and share by tender type.",
+                  "Jumlah transaksi dan porsi per jenis pembayaran.",
+                )}
               </p>
             </div>
             <ResourceDataTable
@@ -326,8 +287,8 @@ export function AnalyticsPage() {
               columns={channelColumns}
               searchValue={channelQuery}
               onSearchChange={setChannelQuery}
-              searchPlaceholder="Search channel"
-              batchEntityName="channel"
+              searchPlaceholder={tx("Search method", "Cari metode")}
+              batchEntityName="method"
             />
           </div>
         </div>

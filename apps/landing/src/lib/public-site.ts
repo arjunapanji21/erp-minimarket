@@ -6,8 +6,8 @@
  * Env (server-only, JANGAN pakai NEXT_PUBLIC_):
  *   PUBLIC_SITE_URL        alamat GET proyeksi, mis. https://relay/.../exec?action=site
  *                          atau http://127.0.0.1:8787/public/site
- *   PUBLIC_OWNER_URL       alamat ringkasan owner (…/public/owner-summary)
- *   PUBLIC_PUBLISH_SECRET  rahasia untuk ringkasan owner
+ *   PUBLIC_OWNER_URL       alamat ringkasan owner (…?action=owner-summary atau /public/owner-summary)
+ *   PUBLIC_PUBLISH_SECRET  rahasia untuk ringkasan owner (Nest); GAS owner-summary publik dari snapshot
  */
 
 export type PublicStockStatus = "available" | "low" | "out"
@@ -35,6 +35,13 @@ export interface PublicSiteData {
     website?: string
   }
   products: PublicProduct[]
+  ownerMetrics?: {
+    revenueToday: number
+    transactionsToday: number
+    voidCountToday: number
+    refundCountToday: number
+    currency: string
+  }
 }
 
 export interface OwnerSummary {
@@ -44,12 +51,17 @@ export interface OwnerSummary {
   lowCount: number
   outCount: number
   serverTime: string
+  revenueToday?: number
+  transactionsToday?: number
+  voidCountToday?: number
+  refundCountToday?: number
+  currency?: string
 }
 
 export const FALLBACK_SITE: PublicSiteData = {
   version: 0,
   publishedAt: "",
-  config: { storeName: "Alfarizqi Mart", templateId: "template-1" },
+  config: { storeName: "LUNAKERAS ERP - POS & Back Office", templateId: "template-1" },
   products: [],
 }
 
@@ -81,5 +93,17 @@ export async function getOwnerSummary(): Promise<OwnerSummary | null> {
     return (await res.json()) as OwnerSummary
   } catch {
     return null
+  }
+}
+
+export function formatIdr(amount: number, currency = "IDR"): string {
+  try {
+    return new Intl.NumberFormat("id-ID", {
+      style: "currency",
+      currency,
+      maximumFractionDigits: currency === "IDR" ? 0 : 2,
+    }).format(amount)
+  } catch {
+    return `${currency} ${Math.round(amount).toLocaleString("id-ID")}`
   }
 }

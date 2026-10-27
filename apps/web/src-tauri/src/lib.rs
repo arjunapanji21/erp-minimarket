@@ -1,5 +1,9 @@
+mod db_backup;
+mod lan_role;
 mod machine_id;
+mod pairing;
 mod print;
+mod sidecar;
 
 use std::process::{Child, Command};
 use std::sync::Mutex;
@@ -12,34 +16,57 @@ struct SidecarProcess(Mutex<Option<Child>>);
 /// Satu build master+slave — peran di UI: IP master kosong = master.
 /// Override eksplisit: KIT_MODE=slave menonaktifkan sidecar; KIT_MODE=master
 /// memaksa sidecar. Default (KIT_MODE kosong) = master (sidecar aktif).
-/// Pengemasan runtime Node untuk installer produksi adalah pekerjaan lanjutan.
-fn spawn_api_sidecar() -> Option<Child> {
-    let kit_mode = std::env::var("KIT_MODE").ok();
-    if kit_mode.as_deref() == Some("slave") {
+///
+/// Produksi: set `KIT_API_ENTRY` ke `backends/api/dist/main.js`, atau bundel
+/// file itu ke resource Tauri sebagai `api/main.js` (lihat DEPLOYMENT.md).
+fn spawn_api_sidecar(resource_dir: Option<std::path::PathBuf>) -> Option<Child> {
+    // Slave (KIT_MODE atau lan-role.txt dari UI) tidak menjalankan Nest lokal.
+    if lan_role::is_slave_device() {
+        log::info!("LAN role=slave — sidecar Nest tidak dijalankan");
         return None;
     }
-    // master eksplisit atau default (kosong) → jalankan sidecar
-    if kit_mode.is_some() && kit_mode.as_deref() != Some("master") {
-        return None;
-    }
-    let entry = std::env::var("KIT_API_ENTRY").ok()?;
-    let child = Command::new("node")
+    let entry = match sidecar::resolve_api_entry(resource_dir.clone()) {
+        Some(e) => e,
+        None => {
+            log::error!(
+                "API sidecar: entry Nest tidak ditemukan. Set KIT_API_ENTRY atau bundel api/main.js"
+            );
+            return None;
+        }
+    };
+    let node_bin = sidecar::resolve_node_bin(resource_dir.as_ref());
+    // SQLite file: KIT_API_DB, else %APPDATA%/LUNAKERAS ERP/kit-master.db (Windows)
+    // atau ./kit-master.db di platform lain.
+    let default_db = std::env::var("APPDATA")
+        .ok()
+        .map(|appdata| {
+            let dir = std::path::PathBuf::from(appdata).join("LUNAKERAS ERP");
+            let _ = std::fs::create_dir_all(&dir);
+            dir.join("kit-master.db").to_string_lossy().into_owned()
+        })
+        .unwrap_or_else(|| "kit-master.db".into());
+    // Pairing code wajib non-kosong saat REQUIRE_DEVICE_TOKEN (produksi LAN).
+    let pairing_code = pairing::ensure_pairing_code();
+    log::info!("LAN pairing code siap ({} digit)", pairing_code.len());
+    log::info!("API sidecar node binary: {node_bin}");
+    let child = Command::new(&node_bin)
         .arg(&entry)
         .env("PORT", std::env::var("KIT_API_PORT").unwrap_or_else(|_| "8787".into()))
+        .env("DATABASE_KIND", "sqlite")
         .env(
             "DATABASE_FILE",
-            std::env::var("KIT_API_DB").unwrap_or_else(|_| "kit-master.db".into()),
+            std::env::var("KIT_API_DB").unwrap_or(default_db),
         )
         .env("REQUIRE_DEVICE_TOKEN", "true")
-        .env("PAIRING_CODE", std::env::var("KIT_PAIRING_CODE").unwrap_or_default())
+        .env("PAIRING_CODE", pairing_code)
         .spawn();
     match child {
         Ok(child) => {
-            log::info!("API sidecar (master) started from {entry}");
+            log::info!("API sidecar (master) started: {node_bin} {entry}");
             Some(child)
         }
         Err(error) => {
-            log::error!("Failed to start API sidecar: {error}");
+            log::error!("Failed to start API sidecar ({node_bin}): {error}");
             None
         }
     }
@@ -52,6 +79,13 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             machine_id::get_machine_id,
             machine_id::get_hwid,
+            pairing::get_pairing_code,
+            lan_role::get_lan_device_role,
+            lan_role::set_lan_device_role,
+            sidecar::get_sidecar_health,
+            db_backup::backup_master_db,
+            db_backup::restore_master_db,
+            db_backup::list_master_backups,
             print::list_printers,
             print::print_raw
         ])
@@ -63,7 +97,9 @@ pub fn run() {
                         .build(),
                 )?;
             }
-            app.handle().manage(SidecarProcess(Mutex::new(spawn_api_sidecar())));
+            let resource_dir = app.path().resource_dir().ok();
+            app.handle()
+                .manage(SidecarProcess(Mutex::new(spawn_api_sidecar(resource_dir))));
             Ok(())
         })
         .build(tauri::generate_context!())

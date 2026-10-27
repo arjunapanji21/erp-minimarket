@@ -21,6 +21,7 @@ import {
   resourceBaseColumns,
 } from "@/components/resource-data-table"
 import { CompanyPrintHeader } from "@/components/company-print-header"
+import { PeriodDateRangePicker } from "@/components/period-date-range-picker"
 import { ShellMainContent } from "@/components/shell-main-content"
 import { Badge } from "@starter/ui/badge"
 import { Button } from "@starter/ui/button"
@@ -31,6 +32,11 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@starter/ui/tabs"
 import { formatMoney } from "@/lib/currency-settings"
 import { useTx } from "@/lib/i18n"
+import {
+  isWithinPeriod,
+  monthToDateRange,
+  type PeriodRange,
+} from "@/lib/period-range"
 import {
   categoryLabel,
   INVENTORY_CATEGORIES,
@@ -82,7 +88,6 @@ const movementHelper = createResourceColumnHelper<MovementRow>()
 const varianceHelper = createResourceColumnHelper<VarianceRow>()
 
 type ReportType = "summary" | "low-stock" | "movement" | "variance"
-type MovementPeriod = "all" | "month" | "30d"
 
 function fmtQty(v: number): string { return Number.isInteger(v) ? String(v) : v.toFixed(2) }
 function signedQty(v: number): string { if (v === 0) return "0"; return `${v > 0 ? "+" : "−"}${fmtQty(Math.abs(v))}` }
@@ -192,19 +197,14 @@ function buildSummaryRows(rows: ValuationRow[], dimension: "category" | "status"
   return [...map.values()].map((r) => ({ ...r, share: (r.value / total) * 100 })).sort((a, b) => b.value - a.value)
 }
 
-function buildMovementRows(store: MovementStore, period: MovementPeriod): MovementRow[] {
+function buildMovementRows(
+  store: MovementStore,
+  period: PeriodRange | null,
+): MovementRow[] {
   const ledger = store.movements
-  // Anchor periods to the latest ledger date so seeded Oct-2026 data is
-  // never hidden just because the viewer's clock differs.
-  const anchorStr = ledger.reduce((max, m) => (m.date > max ? m.date : max), "")
-  const anchor = anchorStr ? new Date(`${anchorStr}T12:00:00`) : new Date()
   const inPeriod = (date: string) => {
-    if (period === "all") return true
-    const d = new Date(`${date}T12:00:00`)
-    if (Number.isNaN(d.getTime())) return false
-    if (period === "month") return d.getFullYear() === anchor.getFullYear() && d.getMonth() === anchor.getMonth()
-    const diffDays = (anchor.getTime() - d.getTime()) / 86_400_000
-    return diffDays >= 0 && diffDays <= 30
+    if (!period) return true
+    return isWithinPeriod(`${date}T12:00:00`, period)
   }
   const map = new Map<string, MovementRow>()
   for (const m of ledger) {
@@ -272,7 +272,9 @@ export function ValuationsReportsPage() {
   const [lowQuery, setLowQuery] = useState("")
   const [lowStatusFilters, setLowStatusFilters] = useState<string[]>([])
   const [moveQuery, setMoveQuery] = useState("")
-  const [movePeriod, setMovePeriod] = useState<MovementPeriod>("all")
+  const [movePeriod, setMovePeriod] = useState<PeriodRange | null>(() =>
+    monthToDateRange(),
+  )
   const [varQuery, setVarQuery] = useState("")
 
   function refresh() {
@@ -397,7 +399,7 @@ export function ValuationsReportsPage() {
 
   const movementRows = useMemo(() => buildMovementRows(movements, movePeriod), [movements, movePeriod])
   /** All-time movement rows for print — ignores the on-screen period filter. */
-  const movementAllRows = useMemo(() => buildMovementRows(movements, "all"), [movements])
+  const movementAllRows = useMemo(() => buildMovementRows(movements, null), [movements])
   const movementFiltered = useMemo(() => {
     const q = moveQuery.trim().toLowerCase()
     return q ? movementRows.filter((r) => `${r.name} ${r.sku}`.toLowerCase().includes(q)) : movementRows
@@ -748,16 +750,17 @@ export function ValuationsReportsPage() {
                           <h3 className="text-base font-semibold tracking-tight">{tx("Movement Summary", "Ringkasan Pergerakan")}</h3>
                           <p className="text-sm text-muted-foreground">{tx("Transfers in/out and stock-taking adjustments per item, from the movement ledger. Transfers move stock between locations, so in and out normally balance.", "Transfer masuk/keluar dan penyesuaian stok opname per item, dari buku pergerakan. Transfer memindahkan stok antar lokasi, jadi masuk dan keluar biasanya seimbang.")}</p>
                         </div>
-                        <div className="grid gap-1.5 print:hidden sm:w-52">
+                        <div className="grid gap-1.5 print:hidden sm:min-w-[14rem]">
                           <Label htmlFor="movement-period">{tx("Period", "Periode")}</Label>
-                          <Select value={movePeriod} onValueChange={(v) => setMovePeriod(v as MovementPeriod)}>
-                            <SelectTrigger id="movement-period" className="w-full"><SelectValue /></SelectTrigger>
-                            <SelectContent>
-                              <SelectItem value="all">{tx("All Time", "Semua waktu")}</SelectItem>
-                              <SelectItem value="month">{tx("Latest Ledger Month", "Bulan buku terbaru")}</SelectItem>
-                              <SelectItem value="30d">{tx("Last 30 Days (Ledger)", "30 hari terakhir (buku)")}</SelectItem>
-                            </SelectContent>
-                          </Select>
+                          <PeriodDateRangePicker
+                            id="movement-period"
+                            value={movePeriod ?? monthToDateRange()}
+                            onChange={setMovePeriod}
+                            allowAllTime
+                            isAllTime={movePeriod === null}
+                            onClear={() => setMovePeriod(null)}
+                            className="w-full"
+                          />
                         </div>
                       </div>
                       <ResourceDataTable data={movementFiltered} columns={movementColumns} searchValue={moveQuery} onSearchChange={setMoveQuery} searchPlaceholder={tx("Search item or SKU…", "Cari item atau SKU…")} batchEntityName="item" showToolbarAddButton={false} />

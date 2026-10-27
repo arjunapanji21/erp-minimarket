@@ -18,7 +18,7 @@ var SHEET_LEADS = "leads";
 var SHEET_COMMANDS = "commands";
 var SHEET_LOG = "publish_log";
 
-function jsonOut(obj, status) {
+function jsonOut(obj) {
   return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(
     ContentService.MimeType.JSON,
   );
@@ -35,7 +35,7 @@ function secret_() {
 
 function verifyHmac(bodyText, signatureHex) {
   var secret = secret_();
-  if (!secret) return false; // tanpa secret terpasang, tulis ditolak
+  if (!secret) return false;
   var digest = Utilities.computeHmacSha256Signature(bodyText, secret);
   var hex = digest
     .map(function (b) {
@@ -46,21 +46,80 @@ function verifyHmac(bodyText, signatureHex) {
   return hex === String(signatureHex || "").toLowerCase();
 }
 
-/** Endpoint baca publik: ?action=site (proyeksi) | ?action=owner (ringkasan, butuh header tidak tersedia di GET publik — lihat catatan di README). */
+function readSite_() {
+  var cell = sheet(SHEET_PUBLIC).getRange("A1").getValue();
+  if (!cell) return null;
+  try {
+    return JSON.parse(String(cell));
+  } catch (err) {
+    return null;
+  }
+}
+
+function buildOwnerSummary_(site) {
+  var products = (site && site.products) || [];
+  var metrics = (site && site.ownerMetrics) || {};
+  var available = 0;
+  var low = 0;
+  var out = 0;
+  for (var i = 0; i < products.length; i++) {
+    var s = products[i].stockStatus;
+    if (s === "available") available++;
+    else if (s === "low") low++;
+    else if (s === "out") out++;
+  }
+  return {
+    publishedAt: (site && site.publishedAt) || null,
+    productCount: products.length,
+    availableCount: available,
+    lowCount: low,
+    outCount: out,
+    revenueToday: Number(metrics.revenueToday || 0),
+    transactionsToday: Number(metrics.transactionsToday || 0),
+    voidCountToday: Number(metrics.voidCountToday || 0),
+    refundCountToday: Number(metrics.refundCountToday || 0),
+    currency: metrics.currency || "IDR",
+    serverTime: new Date().toISOString(),
+  };
+}
+
+/**
+ * Endpoint baca:
+ *   ?action=site            proyeksi publik
+ *   ?action=owner-summary   ringkasan owner (stok + omzet dari snapshot terakhir)
+ * Catatan: ringkasan owner tidak memuat rahasia; dilindungi obscurity URL +
+ * website Vercel memanggil server-side. Untuk pengerasan login lihat Fase E.
+ */
 function doGet(e) {
   var action = (e && e.parameter && e.parameter.action) || "site";
+  var site = readSite_();
   if (action === "site") {
-    var cell = sheet(SHEET_PUBLIC).getRange("A1").getValue();
-    if (!cell) return jsonOut({ status: "not-published" });
-    return ContentService.createTextOutput(String(cell)).setMimeType(
-      ContentService.MimeType.JSON,
-    );
+    if (!site) return jsonOut({ status: "not-published" });
+    return jsonOut(site);
+  }
+  if (action === "owner-summary" || action === "owner") {
+    if (!site) {
+      return jsonOut({
+        publishedAt: null,
+        productCount: 0,
+        availableCount: 0,
+        lowCount: 0,
+        outCount: 0,
+        revenueToday: 0,
+        transactionsToday: 0,
+        voidCountToday: 0,
+        refundCountToday: 0,
+        currency: "IDR",
+        serverTime: new Date().toISOString(),
+      });
+    }
+    return jsonOut(buildOwnerSummary_(site));
   }
   return jsonOut({ error: "unknown-action" });
 }
 
 /**
- * Endpoint tulis (header X-Signature: hex HMAC-SHA256 dari body, kunci PUBLISH_SECRET):
+ * Endpoint tulis (?signature=<hex HMAC-SHA256 body>):
  * POST {action:"publish", site:{...PublicSiteData}}  → simpan snapshot publik
  * POST {action:"backup", name, contentBase64}        → simpan snapshot ke Drive
  * POST {action:"lead", lead:{...}}                   → antre lead website
@@ -68,10 +127,7 @@ function doGet(e) {
  */
 function doPost(e) {
   var bodyText = (e && e.postData && e.postData.contents) || "";
-  var signature =
-    (e && e.parameter && e.parameter.signature) || "";
-  // Catatan: header HTTP tidak dapat dibaca Apps Script; tanda tangan dikirim
-  // sebagai query parameter ?signature=<hex> oleh pengirim tepercaya.
+  var signature = (e && e.parameter && e.parameter.signature) || "";
   if (!verifyHmac(bodyText, signature)) {
     return jsonOut({ error: "bad-signature" });
   }
@@ -87,7 +143,11 @@ function doPost(e) {
   try {
     if (body.action === "publish") {
       sheet(SHEET_PUBLIC).getRange("A1").setValue(JSON.stringify(body.site || {}));
-      sheet(SHEET_LOG).appendRow([new Date().toISOString(), "publish", (body.site && body.site.version) || ""]);
+      sheet(SHEET_LOG).appendRow([
+        new Date().toISOString(),
+        "publish",
+        (body.site && body.site.version) || "",
+      ]);
       return jsonOut({ ok: true });
     }
     if (body.action === "backup") {
@@ -107,7 +167,10 @@ function doPost(e) {
       return jsonOut({ ok: true });
     }
     if (body.action === "command") {
-      sheet(SHEET_COMMANDS).appendRow([new Date().toISOString(), JSON.stringify(body.command || {})]);
+      sheet(SHEET_COMMANDS).appendRow([
+        new Date().toISOString(),
+        JSON.stringify(body.command || {}),
+      ]);
       return jsonOut({ ok: true });
     }
     return jsonOut({ error: "unknown-action" });

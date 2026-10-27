@@ -1,5 +1,6 @@
 import type { Database, SqlJsStatic } from 'sql.js'
 import { SCHEMA_SQL, SEED_DOCUMENTS_SQL, type Document } from '@starter/shared'
+import { isSeedBlank } from '@/lib/seed-profile'
 import wasmUrl from 'sql.js/dist/sql-wasm.wasm?url'
 
 const DB_KEY = 'offline-app-starter.sqlite'
@@ -53,10 +54,13 @@ export async function getDb(): Promise<Database> {
 
   db.run(SCHEMA_SQL)
 
-  const count = db.exec('SELECT COUNT(*) AS c FROM documents')
-  const existing = Number(count[0]?.values[0]?.[0] ?? 0)
-  if (existing === 0) {
-    db.run(SEED_DOCUMENTS_SQL)
+  // seedProfile blank: jangan inject dokumen demo
+  if (!isSeedBlank()) {
+    const count = db.exec('SELECT COUNT(*) AS c FROM documents')
+    const existing = Number(count[0]?.values[0]?.[0] ?? 0)
+    if (existing === 0) {
+      db.run(SEED_DOCUMENTS_SQL)
+    }
   }
 
   persist(db)

@@ -1,3 +1,4 @@
+import { isSeedBlank } from "@/lib/seed-profile"
 import {
   bomBatchCost,
   bomUnitCost,
@@ -12,6 +13,7 @@ import {
   persistInventory,
   type InventoryItem,
 } from "@/lib/inventory-store"
+import { syncStorageKeyToNest } from "@/lib/business-collections"
 import {
   loadMovementStore,
   persistMovementStore,
@@ -252,7 +254,8 @@ export function snapshotFromBom(bom: Bom) {
 /* Seed                                                                */
 /* ------------------------------------------------------------------ */
 
-export function createSeedWorkOrderStore(): WorkOrderStore {
+export function createSeedWorkOrderStore(): WorkOrderStore  {
+  if (isSeedBlank()) return { orders: [] }
   const boms = createSeedBomStore().boms
   const byCode = (code: string) => boms.find((b) => b.code === code)!
   const wo = (
@@ -388,6 +391,7 @@ function normalizeOrder(raw: Partial<WorkOrder> & { id: string }): WorkOrder | n
 export function persistWorkOrderStore(store: WorkOrderStore): boolean {
   try {
     localStorage.setItem(WORK_ORDER_STORAGE_KEY, JSON.stringify(store))
+    syncStorageKeyToNest(WORK_ORDER_STORAGE_KEY, store)
   } catch {
     return false
   }
@@ -399,6 +403,7 @@ export function loadWorkOrderStore(): WorkOrderStore {
   try {
     const raw = localStorage.getItem(WORK_ORDER_STORAGE_KEY)
     if (!raw) {
+      if (isSeedBlank()) return { orders: [] }
       const seed = createSeedWorkOrderStore()
       persistWorkOrderStore(seed)
       return seed
@@ -410,12 +415,14 @@ export function loadWorkOrderStore(): WorkOrderStore {
           .filter((o): o is WorkOrder => Boolean(o))
       : []
     if (orders.length === 0) {
+      if (isSeedBlank()) return { orders: [] }
       const seed = createSeedWorkOrderStore()
       persistWorkOrderStore(seed)
       return seed
     }
     return { orders }
   } catch {
+    if (isSeedBlank()) return { orders: [] }
     const seed = createSeedWorkOrderStore()
     persistWorkOrderStore(seed)
     return seed

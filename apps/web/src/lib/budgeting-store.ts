@@ -1,4 +1,7 @@
 import { formatMoney, roundMoney } from "@/lib/currency-settings"
+import { isSeedBlank } from "@/lib/seed-profile"
+import { syncStorageKeyToNest } from "@/lib/business-collections"
+
 
 /**
  * Budgeting & Expense — frontend/localStorage only (Project Management module).
@@ -229,7 +232,8 @@ function dateIn(period: string, day: number): string {
   return `${period}-${String(day).padStart(2, "0")}`
 }
 
-export function createSeedBudgetingStore(): BudgetingStore {
+export function createSeedBudgetingStore(): BudgetingStore  {
+  if (isSeedBlank()) return { budgets: [], expenses: [] }
   const cur = shiftedPeriod(0)
   const prev = shiftedPeriod(-1)
   const budget = (
@@ -315,6 +319,7 @@ function normalizeExpense(raw: Partial<Expense> & { id: string }): Expense | nul
 export function persistBudgetingStore(store: BudgetingStore): boolean {
   try {
     localStorage.setItem(BUDGETING_STORAGE_KEY, JSON.stringify(store))
+    syncStorageKeyToNest(BUDGETING_STORAGE_KEY, store)
   } catch {
     return false
   }
@@ -326,6 +331,7 @@ export function loadBudgetingStore(): BudgetingStore {
   try {
     const raw = localStorage.getItem(BUDGETING_STORAGE_KEY)
     if (!raw) {
+      if (isSeedBlank()) return { budgets: [], expenses: [] }
       const seed = createSeedBudgetingStore()
       persistBudgetingStore(seed)
       return seed
@@ -338,12 +344,14 @@ export function loadBudgetingStore(): BudgetingStore {
       ? parsed.expenses.map((r) => normalizeExpense(r as Partial<Expense> & { id: string })).filter((e): e is Expense => Boolean(e))
       : []
     if (budgets.length === 0 && expenses.length === 0) {
+      if (isSeedBlank()) return { budgets: [], expenses: [] }
       const seed = createSeedBudgetingStore()
       persistBudgetingStore(seed)
       return seed
     }
     return { budgets, expenses }
   } catch {
+    if (isSeedBlank()) return { budgets: [], expenses: [] }
     const seed = createSeedBudgetingStore()
     persistBudgetingStore(seed)
     return seed

@@ -22,12 +22,19 @@ function isTauriRuntime(): boolean {
  * - Tauri: invoke('get_machine_id') ke Rust (MachineGuid / IOPlatformUUID / machine-id)
  * - Browser Vite (dev): sticky dev id di localStorage, ditandai DEV & tidak aman.
  */
+async function invokeMachineIdWithTimeout(ms = 4000): Promise<string | null> {
+  const { invoke } = await import('@tauri-apps/api/core')
+  return await Promise.race([
+    invoke<string>('get_machine_id').then((raw) => raw?.trim() || null),
+    new Promise<null>((resolve) => setTimeout(() => resolve(null), ms)),
+  ])
+}
+
 export async function getDeviceHwid(): Promise<DeviceHwid> {
   if (isTauriRuntime()) {
     try {
-      const { invoke } = await import('@tauri-apps/api/core')
-      const raw = await invoke<string>('get_machine_id')
-      if (raw?.trim()) {
+      const raw = await invokeMachineIdWithTimeout()
+      if (raw) {
         const prefixed = normalizeRawMachineId(raw, 'DESKTOP')
         return {
           hwid: await normalizeHwid(prefixed),
@@ -36,6 +43,7 @@ export async function getDeviceHwid(): Promise<DeviceHwid> {
           platformPrefix: 'DESKTOP',
         }
       }
+      console.warn('[licensing] get_machine_id timeout/empty — fallback web-dev id')
     } catch (err) {
       console.warn('[licensing] get_machine_id gagal, fallback ke web dev id:', err)
     }

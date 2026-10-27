@@ -1,4 +1,7 @@
 import { roundMoney } from "@/lib/currency-settings"
+import { isSeedBlank } from "@/lib/seed-profile"
+import { syncStorageKeyToNest } from "@/lib/business-collections"
+
 
 export const LEAD_STORAGE_KEY = "starter.sales.leads"
 
@@ -169,7 +172,8 @@ function isSameMonth(dateStr: string | undefined, reference = new Date()): boole
   )
 }
 
-export function createSeedLeadStore(): LeadStore {
+export function createSeedLeadStore(): LeadStore  {
+  if (isSeedBlank()) return { leads: [] }
   const leads: Lead[] = [
     {
       id: "lead_seed_01",
@@ -414,12 +418,14 @@ function normalizeLead(raw: Partial<Lead> & { id: string }): Lead | null {
 
 export function persistLeadStore(store: LeadStore) {
   localStorage.setItem(LEAD_STORAGE_KEY, JSON.stringify(store))
+  syncStorageKeyToNest(LEAD_STORAGE_KEY, store)
 }
 
 export function loadLeadStore(): LeadStore {
   try {
     const raw = localStorage.getItem(LEAD_STORAGE_KEY)
     if (!raw) {
+      if (isSeedBlank()) return { leads: [] }
       const seed = createSeedLeadStore()
       persistLeadStore(seed)
       return seed
@@ -431,12 +437,14 @@ export function loadLeadStore(): LeadStore {
           .filter((item): item is Lead => Boolean(item))
       : []
     if (leads.length === 0) {
+      if (isSeedBlank()) return { leads: [] }
       const seed = createSeedLeadStore()
       persistLeadStore(seed)
       return seed
     }
     return { leads }
   } catch {
+    if (isSeedBlank()) return { leads: [] }
     const seed = createSeedLeadStore()
     persistLeadStore(seed)
     return seed

@@ -1,6 +1,7 @@
 import gsap from "gsap"
 import * as React from "react"
-import { Navigate, Outlet } from "react-router-dom"
+import { Navigate, Outlet, useLocation, useNavigate } from "react-router-dom"
+import { toast } from "sonner"
 import {
   AppSidebar,
   CloseSidebarOnNavigate,
@@ -9,13 +10,19 @@ import { ErpModuleGuard } from "@/components/erp-module-guard"
 import { SiteCredit } from "@/components/site-credit"
 import { SiteHeader } from "@/components/site-header"
 import { SmartSearchProvider } from "@/components/smart-search"
+import { LicenseReadonlyBanner } from "@/components/licensing/license-readonly-banner"
+import { SidecarHealthBanner } from "@/components/sidecar-health-banner"
+import { useLicenseReadOnly } from "@/components/licensing/license-access-context"
 import { SidebarInset, SidebarProvider } from "@starter/ui/sidebar"
+import { cn } from "@/lib/utils"
 import {
   ShellEntranceProvider,
   useShellEntrance,
 } from "@/context/shell-entrance-provider"
 import { usePrefersReducedMotion } from "@/hooks/use-prefers-reduced-motion"
 import { isAuthenticated } from "@/lib/auth"
+import { startSessionIdleWatch } from "@/lib/session-idle"
+import { needsSetup } from "@/lib/setup-store"
 import { entrance } from "@/lib/page-motion"
 
 /** Survives React Strict Mode remount so the timeline isn't killed mid-flight. */
@@ -28,9 +35,16 @@ function restoreShellVisibility() {
   const inset = document.querySelector<HTMLElement>(
     '[data-slot="sidebar-inset"]',
   )
-  if (sidebar || inset) {
-    gsap.set([sidebar, inset].filter(Boolean), { clearProps: "all" })
-  }
+  const targets = [sidebar, inset].filter(Boolean) as HTMLElement[]
+  if (targets.length === 0) return
+  // Pastikan chrome tetap bisa diklik walau timeline GSAP terputus (HMR / Strict Mode).
+  gsap.set(targets, {
+    autoAlpha: 1,
+    x: 0,
+    y: 0,
+    pointerEvents: "auto",
+    clearProps: "opacity,visibility,transform,pointerEvents",
+  })
 }
 
 function ShellEntranceEffects() {
@@ -112,11 +126,35 @@ function ShellEntranceEffects() {
 }
 
 export function AppShell() {
+  // Subscribe ke sesi agar logout/idle memicu re-render + redirect (bukan hanya NavUser).
+  const [, setSessionEpoch] = React.useState(0)
+  React.useEffect(() => {
+    const bump = () => setSessionEpoch((n) => n + 1)
+    window.addEventListener("starter:session", bump)
+    window.addEventListener("storage", bump)
+    return () => {
+      window.removeEventListener("starter:session", bump)
+      window.removeEventListener("storage", bump)
+    }
+  }, [])
+
+  if (needsSetup()) {
+    return <Navigate to="/setup" replace />
+  }
   if (!isAuthenticated()) {
     return <Navigate to="/login" replace />
   }
 
-  // Reset singleton when leaving the authenticated shell (e.g. logout).
+  return <AuthenticatedShell />
+}
+
+function AuthenticatedShell() {
+  const readOnly = useLicenseReadOnly()
+  const location = useLocation()
+  const navigate = useNavigate()
+  const lockContent =
+    readOnly && !location.pathname.startsWith("/settings")
+
   React.useEffect(() => {
     return () => {
       activeShellEntrance?.kill()
@@ -124,6 +162,26 @@ export function AppShell() {
       restoreShellVisibility()
     }
   }, [])
+
+  React.useEffect(() => {
+    const onSession = () => {
+      if (!isAuthenticated()) {
+        restoreShellVisibility()
+        activeShellEntrance?.kill()
+        activeShellEntrance = null
+        navigate("/login", { replace: true })
+      }
+    }
+    window.addEventListener("starter:session", onSession)
+    return () => window.removeEventListener("starter:session", onSession)
+  }, [navigate])
+
+  React.useEffect(() => {
+    return startSessionIdleWatch(undefined, () => {
+      toast.message("Sesi berakhir karena tidak aktif. Silakan masuk lagi.")
+      navigate("/login", { replace: true })
+    })
+  }, [navigate])
 
   return (
     <ShellEntranceProvider>
@@ -139,15 +197,29 @@ export function AppShell() {
         <SmartSearchProvider>
           <CloseSidebarOnNavigate />
           <ShellEntranceEffects />
-          <AppSidebar />
-          <SidebarInset className="min-h-0">
+          {/* z-40: pastikan chrome sidebar di atas inset (hindari hit-test tertutup panel konten). */}
+          <AppSidebar className="z-40" />
+          <SidebarInset className="relative z-0 min-h-0 overflow-hidden">
+            <LicenseReadonlyBanner />
+            <SidecarHealthBanner />
             <SiteHeader />
-            <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+            {/*
+              Konten scroll terpisah dari credit: footer selalu di bawah inset
+              (tidak ikut mengambang di tengah halaman panjang seperti Settings).
+            */}
+            <div
+              className={cn(
+                "flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto",
+                lockContent && "pointer-events-none select-none opacity-90",
+              )}
+              aria-disabled={lockContent || undefined}
+              data-license-readonly={lockContent ? "true" : undefined}
+            >
               <ErpModuleGuard>
                 <Outlet />
               </ErpModuleGuard>
-              <SiteCredit className="mt-auto shrink-0 px-4 py-4 print:hidden lg:px-6" />
             </div>
+            <SiteCredit className="shrink-0 border-t bg-background px-4 py-3 print:hidden lg:px-6" />
           </SidebarInset>
         </SmartSearchProvider>
       </SidebarProvider>

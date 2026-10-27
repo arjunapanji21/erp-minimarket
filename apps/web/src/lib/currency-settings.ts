@@ -77,9 +77,10 @@ const OPTION_BY_CODE = Object.fromEntries(
   CURRENCY_OPTIONS.map((option) => [option.code, option]),
 ) as Record<CurrencyCode, CurrencyOption>
 
+/** Default toko ID: Rupiah bulat (tanpa sen). */
 export const DEFAULT_CURRENCY_SETTINGS: CurrencySettings = {
-  code: "USD",
-  locale: "en-US",
+  code: "IDR",
+  locale: "id-ID",
 }
 
 const LOCALE_PRESETS = [

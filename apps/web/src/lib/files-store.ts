@@ -1,3 +1,5 @@
+import { isSeedBlank } from "@/lib/seed-profile"
+import { syncStorageKeyToNest } from "@/lib/business-collections"
 export const FILES_STORAGE_KEY = "starter.files"
 
 export type FileKind =
@@ -35,7 +37,8 @@ function daysAgo(days: number): string {
   return d.toISOString()
 }
 
-export function createSeedNodes(): FileNode[] {
+export function createSeedNodes(): FileNode[]  {
+  if (isSeedBlank()) return []
   const documentsId = "folder_documents"
   const imagesId = "folder_images"
   const projectsId = "folder_projects"
@@ -215,20 +218,22 @@ function isValidNode(value: unknown): value is FileNode {
 export function loadFilesState(): FilesState {
   try {
     const raw = localStorage.getItem(FILES_STORAGE_KEY)
-    if (!raw) return { nodes: createSeedNodes() }
+    if (!raw) return { nodes: isSeedBlank() ? [] : createSeedNodes() }
     const parsed = JSON.parse(raw) as { nodes?: unknown }
     if (!parsed || !Array.isArray(parsed.nodes)) {
-      return { nodes: createSeedNodes() }
+      return { nodes: isSeedBlank() ? [] : createSeedNodes() }
     }
     const nodes = parsed.nodes.filter(isValidNode)
-    return { nodes: nodes.length > 0 ? nodes : createSeedNodes() }
+    if (nodes.length === 0) return { nodes: isSeedBlank() ? [] : createSeedNodes() }
+    return { nodes }
   } catch {
-    return { nodes: createSeedNodes() }
+    return { nodes: isSeedBlank() ? [] : createSeedNodes() }
   }
 }
 
 export function persistFilesState(state: FilesState) {
   localStorage.setItem(FILES_STORAGE_KEY, JSON.stringify(state))
+  syncStorageKeyToNest(FILES_STORAGE_KEY, state)
 }
 
 export function getChildren(

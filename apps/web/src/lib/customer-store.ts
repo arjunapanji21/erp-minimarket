@@ -1,4 +1,7 @@
 import { roundMoney } from "@/lib/currency-settings"
+import { isSeedBlank } from "@/lib/seed-profile"
+import { syncStorageKeyToNest } from "@/lib/business-collections"
+
 
 export const CUSTOMER_STORAGE_KEY = "starter.sales.customers"
 
@@ -99,7 +102,8 @@ export function nextCustomerCode(customers: Customer[]): string {
   return `CUST-${String(max + 1).padStart(3, "0")}`
 }
 
-export function createSeedCustomerStore(): CustomerStore {
+export function createSeedCustomerStore(): CustomerStore  {
+  if (isSeedBlank()) return { customers: [] }
   const customers: Customer[] = [
     {
       id: "cust_seed_01",
@@ -339,12 +343,14 @@ function normalizeCustomer(raw: Partial<Customer> & { id: string }): Customer | 
 
 export function persistCustomerStore(store: CustomerStore) {
   localStorage.setItem(CUSTOMER_STORAGE_KEY, JSON.stringify(store))
+  syncStorageKeyToNest(CUSTOMER_STORAGE_KEY, store)
 }
 
 export function loadCustomerStore(): CustomerStore {
   try {
     const raw = localStorage.getItem(CUSTOMER_STORAGE_KEY)
     if (!raw) {
+      if (isSeedBlank()) return { customers: [] }
       const seed = createSeedCustomerStore()
       persistCustomerStore(seed)
       return seed
@@ -356,12 +362,14 @@ export function loadCustomerStore(): CustomerStore {
           .filter((item): item is Customer => Boolean(item))
       : []
     if (customers.length === 0) {
+      if (isSeedBlank()) return { customers: [] }
       const seed = createSeedCustomerStore()
       persistCustomerStore(seed)
       return seed
     }
     return { customers }
   } catch {
+    if (isSeedBlank()) return { customers: [] }
     const seed = createSeedCustomerStore()
     persistCustomerStore(seed)
     return seed

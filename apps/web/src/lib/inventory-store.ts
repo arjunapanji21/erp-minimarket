@@ -1,4 +1,7 @@
 import { ensureUnitsExist, normalizeUnitCode } from "@/lib/unit-master-store"
+import { isSeedBlank } from "@/lib/seed-profile"
+import { syncStorageKeyToNest } from "@/lib/business-collections"
+
 
 export const INVENTORY_STORAGE_KEY = "starter.inventory"
 /** Dispatched (same-tab) whenever inventory is persisted, so POS / public views can refresh. */
@@ -165,19 +168,30 @@ export function fromBaseQuantity(
   return factor > 0 ? baseQuantity / factor : baseQuantity
 }
 
+function finitePrice(value: unknown): number {
+  const n = Number(value)
+  return Number.isFinite(n) && n > 0 ? n : 0
+}
+
 /** Harga jual per 1 satuan yang dipilih. */
 export function priceForUnit(
-  item: Pick<InventoryItem, "unit" | "sellPrice" | "conversions">,
+  item: Pick<InventoryItem, "unit" | "sellPrice" | "conversions"> & {
+    /** Alias POS katalog (`Product.price`). */
+    price?: number
+  },
   unit: string,
 ): number {
+  const base = finitePrice(item.sellPrice ?? item.price)
   const needle = unit.trim().toLowerCase()
-  if (!needle || needle === item.unit.trim().toLowerCase()) {
-    return Math.max(0, item.sellPrice)
-  }
+  const baseUnit = (item.unit ?? "").trim().toLowerCase()
+  if (!needle || needle === baseUnit) return base
   const found = item.conversions.find((c) => c.unit.trim().toLowerCase() === needle)
-  if (!found) return Math.max(0, item.sellPrice)
-  if (found.sellPrice != null && found.sellPrice > 0) return found.sellPrice
-  return Math.max(0, item.sellPrice) * found.factorToBase
+  if (!found) return base
+  const convPrice = finitePrice(found.sellPrice)
+  if (convPrice > 0) return convPrice
+  const factor = Number(found.factorToBase)
+  if (!Number.isFinite(factor) || factor <= 0) return base
+  return base * factor
 }
 
 /** Satuan yang boleh dijual di POS: dasar + konversi (urutan: dasar dulu). */
@@ -370,7 +384,8 @@ function today(): string {
   return new Date().toISOString().slice(0, 10)
 }
 
-export function createSeedInventory(): InventoryItem[] {
+export function createSeedInventory(): InventoryItem[]  {
+  if (isSeedBlank()) return []
   type Seed = Omit<
     InventoryItem,
     "status" | "imageUrl" | "images" | "showOnPublic" | "conversions"
@@ -572,12 +587,14 @@ export function loadInventory(): InventoryItem[] {
   try {
     const raw = localStorage.getItem(INVENTORY_STORAGE_KEY)
     if (!raw) {
+      if (isSeedBlank()) return []
       const seed = createSeedInventory()
       persistInventory(seed)
       return seed
     }
     const parsed = JSON.parse(raw) as unknown
     if (!Array.isArray(parsed)) {
+      if (isSeedBlank()) return []
       const seed = createSeedInventory()
       persistInventory(seed)
       return seed
@@ -588,6 +605,7 @@ export function loadInventory(): InventoryItem[] {
       )
       .filter((item): item is InventoryItem => Boolean(item))
     if (items.length === 0) {
+      if (isSeedBlank()) return []
       const seed = createSeedInventory()
       persistInventory(seed)
       return seed
@@ -601,20 +619,23 @@ export function loadInventory(): InventoryItem[] {
     ensureUnitsExist([...unitCodes])
     return items
   } catch {
+    if (isSeedBlank()) return []
     const seed = createSeedInventory()
     persistInventory(seed)
     return seed
   }
 }
 
-/** Persist inventory. Returns `false` on quota / storage errors so callers can toast. */
-export function persistInventory(items: InventoryItem[]): boolean {
+/**
+ * Persist inventory ke localStorage saja (tanpa push Nest).
+ * Dipakai POS sale/void: Nest `submitSale` adalah penulis SoT qty — hindari double-deduct.
+ */
+export function persistInventoryLocal(items: InventoryItem[]): boolean {
   try {
     localStorage.setItem(INVENTORY_STORAGE_KEY, JSON.stringify(items))
   } catch {
     return false
   }
-  // Sinkronkan satuan item ke master agar combobox & laporan konsisten.
   const unitCodes = new Set<string>()
   for (const item of items) {
     unitCodes.add(item.unit)
@@ -624,6 +645,13 @@ export function persistInventory(items: InventoryItem[]): boolean {
   if (typeof window !== "undefined") {
     window.dispatchEvent(new Event(INVENTORY_UPDATED_EVENT))
   }
+  return true
+}
+
+/** Persist inventory + sync ke Nest. Returns `false` on quota / storage errors so callers can toast. */
+export function persistInventory(items: InventoryItem[]): boolean {
+  if (!persistInventoryLocal(items)) return false
+  syncStorageKeyToNest(INVENTORY_STORAGE_KEY, items)
   return true
 }
 
@@ -674,7 +702,8 @@ export function adjustInventoryQuantity(
   item: InventoryItem,
   delta: number,
 ): InventoryItem {
-  const quantity = Math.max(0, item.quantity + delta)
+  // Izinkan negatif agar jual tetap bisa saat stok 0; GR nanti menambah dari qty aktual.
+  const quantity = item.quantity + delta
   return {
     ...item,
     quantity,
@@ -685,4 +714,361 @@ export function adjustInventoryQuantity(
     ),
     updatedAt: today(),
   }
+}
+
+/* ── CSV import / export ───────────────────────────────────────────── */
+
+export const INVENTORY_CSV_HEADERS = [
+  "sku",
+  "name",
+  "category",
+  "quantity",
+  "sell_price",
+  "unit",
+  "low_stock_threshold",
+  "show_on_public",
+  "status",
+] as const
+
+export type InventoryImportMode = "skip" | "update"
+
+export type InventoryImportDraft = {
+  sku: string
+  name: string
+  category: InventoryCategory
+  quantity: number
+  sellPrice: number
+  unit: string
+  lowStockThreshold: number
+  showOnPublic: boolean
+  status?: InventoryStatus
+  line: number
+}
+
+export type InventoryImportParseResult = {
+  drafts: InventoryImportDraft[]
+  errors: Array<{ line: number; message: string }>
+}
+
+export type InventoryImportApplyResult = {
+  items: InventoryItem[]
+  created: number
+  updated: number
+  skipped: number
+  errors: Array<{ line: number; message: string }>
+}
+
+const CATEGORY_ALIASES: Record<string, InventoryCategory> = {
+  beverages: "beverages",
+  beverage: "beverages",
+  minuman: "beverages",
+  food: "food",
+  makanan: "food",
+  merch: "merch",
+  merchandise: "merch",
+  supplies: "supplies",
+  perlengkapan: "supplies",
+  equipment: "equipment",
+  peralatan: "equipment",
+}
+
+function parseCsvRecords(text: string): string[][] {
+  const normalized = text.replace(/^\uFEFF/, "").replace(/\r\n/g, "\n").replace(/\r/g, "\n")
+  const rows: string[][] = []
+  let row: string[] = []
+  let cell = ""
+  let inQuotes = false
+  for (let i = 0; i < normalized.length; i++) {
+    const ch = normalized[i]!
+    if (inQuotes) {
+      if (ch === '"') {
+        if (normalized[i + 1] === '"') {
+          cell += '"'
+          i += 1
+        } else {
+          inQuotes = false
+        }
+      } else {
+        cell += ch
+      }
+      continue
+    }
+    if (ch === '"') {
+      inQuotes = true
+      continue
+    }
+    if (ch === ",") {
+      row.push(cell.trim())
+      cell = ""
+      continue
+    }
+    if (ch === "\n") {
+      row.push(cell.trim())
+      cell = ""
+      if (row.some((c) => c.length > 0)) rows.push(row)
+      row = []
+      continue
+    }
+    cell += ch
+  }
+  row.push(cell.trim())
+  if (row.some((c) => c.length > 0)) rows.push(row)
+  return rows
+}
+
+function headerKey(raw: string): string {
+  return raw
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, "_")
+    .replace(/-/g, "_")
+}
+
+function resolveCategory(raw: string): InventoryCategory | null {
+  const key = raw.trim().toLowerCase()
+  if (!key) return "supplies"
+  if (CATEGORY_ALIASES[key]) return CATEGORY_ALIASES[key]!
+  const byLabel = INVENTORY_CATEGORIES.find(
+    (c) => c.label.toLowerCase() === key || c.value === key,
+  )
+  return byLabel?.value ?? null
+}
+
+function parseBool(raw: string): boolean {
+  const v = raw.trim().toLowerCase()
+  return v === "1" || v === "true" || v === "yes" || v === "y" || v === "ya"
+}
+
+function findInventoryHeaderIndex(records: string[][]): number {
+  for (let i = 0; i < Math.min(records.length, 40); i++) {
+    const keys = records[i]!.map(headerKey)
+    const hasSku = keys.some((k) => k === "sku" || k === "kode" || k === "kode_sku")
+    const hasName = keys.some(
+      (k) => k === "name" || k === "nama" || k === "product" || k === "produk",
+    )
+    if (hasSku && hasName) return i
+  }
+  return -1
+}
+
+/** Parse CSV teks → draft baris siap impor (tanpa mutasi store). */
+export function parseInventoryCsv(text: string): InventoryImportParseResult {
+  const records = parseCsvRecords(text)
+  if (records.length === 0) {
+    return { drafts: [], errors: [{ line: 0, message: "File CSV kosong." }] }
+  }
+  const headerIndex = findInventoryHeaderIndex(records)
+  if (headerIndex < 0) {
+    return {
+      drafts: [],
+      errors: [
+        {
+          line: 1,
+          message:
+            "Header wajib: sku, name (atau nama). Unduh template untuk format yang benar.",
+        },
+      ],
+    }
+  }
+  const headerRow = records[headerIndex]!.map(headerKey)
+  const idx = (names: string[]) => {
+    for (const name of names) {
+      const i = headerRow.indexOf(name)
+      if (i >= 0) return i
+    }
+    return -1
+  }
+  const col = {
+    sku: idx(["sku", "kode", "kode_sku"]),
+    name: idx(["name", "nama", "product", "produk"]),
+    category: idx(["category", "kategori"]),
+    quantity: idx(["quantity", "qty", "stok", "stock"]),
+    sellPrice: idx(["sell_price", "sellprice", "harga", "price", "harga_jual"]),
+    unit: idx(["unit", "satuan"]),
+    low: idx(["low_stock_threshold", "low_stock", "batas_stok", "threshold"]),
+    pub: idx(["show_on_public", "public", "publik", "tampil_publik"]),
+    status: idx(["status"]),
+  }
+  if (col.sku < 0 || col.name < 0) {
+    return {
+      drafts: [],
+      errors: [
+        {
+          line: headerIndex + 1,
+          message:
+            "Header wajib: sku, name (atau nama). Unduh template untuk format yang benar.",
+        },
+      ],
+    }
+  }
+
+  const drafts: InventoryImportDraft[] = []
+  const errors: Array<{ line: number; message: string }> = []
+  const seenSku = new Set<string>()
+
+  for (let r = headerIndex + 1; r < records.length; r++) {
+    const line = r + 1
+    const cells = records[r]!
+    const sku = (cells[col.sku] ?? "").trim().toUpperCase()
+    const name = (cells[col.name] ?? "").trim()
+    if (!sku && !name) continue
+    if (!sku) {
+      errors.push({ line, message: "SKU kosong." })
+      continue
+    }
+    if (!name) {
+      errors.push({ line, message: `SKU ${sku}: nama kosong.` })
+      continue
+    }
+    if (seenSku.has(sku)) {
+      errors.push({ line, message: `SKU ${sku} duplikat di file.` })
+      continue
+    }
+    seenSku.add(sku)
+
+    const categoryRaw = col.category >= 0 ? (cells[col.category] ?? "") : "supplies"
+    const category = resolveCategory(categoryRaw)
+    if (!category) {
+      errors.push({
+        line,
+        message: `SKU ${sku}: kategori tidak dikenal “${categoryRaw}”.`,
+      })
+      continue
+    }
+
+    const quantity = Math.max(
+      0,
+      Math.floor(Number(col.quantity >= 0 ? cells[col.quantity] : 0) || 0),
+    )
+    const sellPrice = Math.max(
+      0,
+      Number(col.sellPrice >= 0 ? cells[col.sellPrice] : 0) || 0,
+    )
+    const unit = normalizeUnitLabel(
+      col.unit >= 0 ? cells[col.unit] : "pcs",
+      "pcs",
+    )
+    const lowStockThreshold = Math.max(
+      0,
+      Math.floor(Number(col.low >= 0 ? cells[col.low] : 5) || 0),
+    )
+    const showOnPublic = col.pub >= 0 ? parseBool(cells[col.pub] ?? "") : false
+    let status: InventoryStatus | undefined
+    if (col.status >= 0) {
+      const s = (cells[col.status] ?? "").trim().toLowerCase()
+      if (s === "archived" || s === "arsip") status = "archived"
+    }
+
+    drafts.push({
+      sku,
+      name,
+      category,
+      quantity,
+      sellPrice,
+      unit,
+      lowStockThreshold,
+      showOnPublic,
+      status,
+      line,
+    })
+  }
+
+  return { drafts, errors }
+}
+
+/** Terapkan draft ke daftar inventaris (skip atau update SKU yang sudah ada). */
+export function applyInventoryImport(
+  existing: InventoryItem[],
+  drafts: InventoryImportDraft[],
+  mode: InventoryImportMode,
+): InventoryImportApplyResult {
+  const bySku = new Map(
+    existing.map((item) => [item.sku.toUpperCase(), item] as const),
+  )
+  let created = 0
+  let updated = 0
+  let skipped = 0
+  const errors: Array<{ line: number; message: string }> = []
+
+  for (const draft of drafts) {
+    const prev = bySku.get(draft.sku)
+    if (prev) {
+      if (mode === "skip") {
+        skipped += 1
+        continue
+      }
+      const next: InventoryItem = {
+        ...prev,
+        name: draft.name,
+        category: draft.category,
+        quantity: draft.quantity,
+        sellPrice: draft.sellPrice,
+        unit: draft.unit,
+        lowStockThreshold: draft.lowStockThreshold,
+        showOnPublic: draft.showOnPublic,
+        status: deriveInventoryStatus(
+          draft.quantity,
+          draft.lowStockThreshold,
+          draft.status === "archived" ? "archived" : undefined,
+        ),
+        updatedAt: today(),
+      }
+      bySku.set(draft.sku, next)
+      updated += 1
+      continue
+    }
+    const item = createInventoryItem({
+      name: draft.name,
+      sku: draft.sku,
+      category: draft.category,
+      quantity: draft.quantity,
+      sellPrice: draft.sellPrice,
+      unit: draft.unit,
+      lowStockThreshold: draft.lowStockThreshold,
+      showOnPublic: draft.showOnPublic,
+      status: draft.status,
+    })
+    bySku.set(draft.sku, item)
+    created += 1
+  }
+
+  return {
+    items: [...bySku.values()].sort((a, b) => a.sku.localeCompare(b.sku)),
+    created,
+    updated,
+    skipped,
+    errors,
+  }
+}
+
+export function inventoryCsvTemplateText(): string {
+  const header = INVENTORY_CSV_HEADERS.join(",")
+  const sample = [
+    "BEV-TEH-350",
+    "Teh Botol 350ml",
+    "beverages",
+    "120",
+    "5000",
+    "pcs",
+    "24",
+    "true",
+    "in_stock",
+  ].join(",")
+  return `${header}\n${sample}\n`
+}
+
+export function inventoryToCsvRows(
+  items: InventoryItem[],
+): Array<Array<string | number>> {
+  return items.map((item) => [
+    item.sku,
+    item.name,
+    item.category,
+    item.quantity,
+    item.sellPrice,
+    item.unit,
+    item.lowStockThreshold,
+    item.showOnPublic ? "true" : "false",
+    item.status,
+  ])
 }

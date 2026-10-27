@@ -27,8 +27,7 @@ export function ErpPlaceholderPage() {
         <h2 className="text-2xl font-semibold tracking-tight">{title}</h2>
         <p className="text-muted-foreground text-sm">{description}</p>
         <p className="text-muted-foreground text-xs">
-          UI shell only — no business logic yet. Enable or disable modules under
-          Settings → Modules.
+          UI shell only — this screen is not part of the minimarket kit.
         </p>
       </div>
       <div className="flex flex-wrap items-center justify-center gap-2">
@@ -36,7 +35,7 @@ export function ErpPlaceholderPage() {
           <Link to="/dashboard">Back to dashboard</Link>
         </Button>
         <Button asChild variant="ghost">
-          <Link to="/settings?tab=modules">Manage modules</Link>
+          <Link to="/settings">Open settings</Link>
         </Button>
       </div>
     </div>

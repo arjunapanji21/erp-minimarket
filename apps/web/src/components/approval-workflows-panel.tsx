@@ -14,21 +14,53 @@ import { Label } from "@starter/ui/label"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@starter/ui/select"
 import { Separator } from "@starter/ui/separator"
 import { Switch } from "@starter/ui/switch"
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@starter/ui/dialog"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@starter/ui/table"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@starter/ui/tabs"
 import { Textarea } from "@starter/ui/textarea"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@starter/ui/tooltip"
+import { recordAudit } from "@/lib/audit-store"
 import { formatMoney } from "@/lib/currency-settings"
 import { useTx } from "@/lib/i18n"
 import { loadRoles } from "@/lib/roles-store"
 import { loadEmployees } from "@/lib/employees-store"
 import { cn } from "@/lib/utils"
 import {
-  APPROVAL_DOC_TYPES, APPROVALS_UPDATED_EVENT, activeWorkflowFor, anyActiveWorkflowFor, approvalCounts, approveRequest, approverLabel,
-  conditionLabel, createRequest, createWorkflow, currentApproverLabel, currentStep, deleteWorkflow, docTypeLabel,
-  formatApprovalDate, loadApprovalStore, persistApprovalStore, rejectRequest, setWorkflowStatus, stepProgressLabel,
-  updateWorkflow, type ApprovalDocType, type ApprovalRequest, type ApprovalStore, type ApprovalWorkflow, type ApproverType,
+  APPROVALS_UPDATED_EVENT,
+  RETAIL_APPROVAL_DOC_TYPES,
+  activeWorkflowFor,
+  anyActiveWorkflowFor,
+  approvalCounts,
+  approveRequest,
+  approverLabel,
+  conditionLabel,
+  createRequest,
+  createWorkflow,
+  currentApproverLabel,
+  currentStep,
+  deleteWorkflow,
+  docTypeLabel,
+  formatApprovalDate,
+  loadApprovalStore,
+  persistApprovalStore,
+  rejectRequest,
+  setWorkflowStatus,
+  stepProgressLabel,
+  updateWorkflow,
+  type ApprovalDocType,
+  type ApprovalRequest,
+  type ApprovalStore,
+  type ApprovalWorkflow,
+  type ApproverType,
 } from "@/lib/approval-store"
+import { pushNotification } from "@/lib/notifications-inbox"
 
 type Tx = (en: string, id: string) => string
 
@@ -57,18 +89,18 @@ function statusLabelTx(status: string, tx: Tx): string {
 }
 
 type ApproverOption = { id: string; name: string }
-const FALLBACK_USERS: ApproverOption[] = [
-  { id: "1", name: "Eddie Lake" }, { id: "2", name: "Jamik Tashpulatov" }, { id: "3", name: "Demo User" },
-  { id: "4", name: "Alex Rivera" }, { id: "5", name: "Sarah Chen" }, { id: "6", name: "Morgan Lee" },
-]
 function loadUsers(): ApproverOption[] {
   try {
     const raw = localStorage.getItem("starter.team")
-    if (!raw) return FALLBACK_USERS
+    if (!raw) return []
     const parsed = JSON.parse(raw) as Array<{ id?: string; name?: string }>
-    const users = Array.isArray(parsed) ? parsed.filter((u) => u?.id && u?.name).map((u) => ({ id: String(u.id), name: String(u.name) })) : []
-    return users.length ? users : FALLBACK_USERS
-  } catch { return FALLBACK_USERS }
+    if (!Array.isArray(parsed)) return []
+    return parsed
+      .filter((u) => u?.id && u?.name)
+      .map((u) => ({ id: String(u.id), name: String(u.name) }))
+  } catch {
+    return []
+  }
 }
 
 type StepDraft = { name: string; approverType: ApproverType; approverId: string }
@@ -96,7 +128,7 @@ export function ApprovalInboxPanel() {
 function ApprovalPanel({ mode }: { mode: "config" | "inbox" }) {
   const tx = useTx()
   const [store, setStore] = useState<ApprovalStore>({ workflows: [], requests: [] })
-  const [users, setUsers] = useState<ApproverOption[]>(FALLBACK_USERS)
+  const [users, setUsers] = useState<ApproverOption[]>([])
   const [roles, setRoles] = useState(() => { try { return loadRoles() } catch { return [] } })
   const [people, setPeople] = useState<string[]>([])
   const [tab, setTab] = useState(mode === "inbox" ? "inbox" : "workflows")
@@ -104,6 +136,7 @@ function ApprovalPanel({ mode }: { mode: "config" | "inbox" }) {
   const [docFilters, setDocFilters] = useState<string[]>([])
   const [statusFilters, setStatusFilters] = useState<string[]>([])
   const [selectedIds, setSelectedIds] = useState<string[]>([])
+  const [deleteTarget, setDeleteTarget] = useState<ApprovalWorkflow | null>(null)
 
   // workflow sheet
   const [wfSheet, setWfSheet] = useState(false)
@@ -186,6 +219,14 @@ function ApprovalPanel({ mode }: { mode: "config" | "inbox" }) {
     const result = editingId ? updateWorkflow(store, editingId, input) : createWorkflow(store, input)
     if ("error" in result) { toast.error(result.error); return }
     commit(result, editingId ? "Workflow updated" : "Workflow created")
+    recordAudit({
+      action: editingId ? "update" : "create",
+      module: "Settings",
+      entity: `Approval Workflow ${input.name.trim()}`,
+      details: editingId
+        ? `Updated workflow “${input.name.trim()}”.`
+        : `Created workflow “${input.name.trim()}”.`,
+    })
     if (conflict) toast.message(`“${conflict.name}” was deactivated — only one Active workflow per document type.`)
     setWfSheet(false)
   }
@@ -195,7 +236,34 @@ function ApprovalPanel({ mode }: { mode: "config" | "inbox" }) {
     const result = setWorkflowStatus(store, w.id, nextStatus)
     if ("error" in result) { toast.error(result.error); return }
     commit(result, nextStatus === "active" ? `“${w.name}” activated` : `“${w.name}” deactivated`)
+    recordAudit({
+      action: "status-change",
+      module: "Settings",
+      entity: `Approval Workflow ${w.name}`,
+      details:
+        nextStatus === "active"
+          ? `Activated workflow “${w.name}”.`
+          : `Deactivated workflow “${w.name}”.`,
+    })
     if (conflict) toast.message(`“${conflict.name}” was deactivated — only one Active workflow per document type.`)
+  }
+
+  function confirmDeleteWorkflow() {
+    if (!deleteTarget) return
+    const target = deleteTarget
+    const result = deleteWorkflow(store, target.id)
+    if ("error" in result) {
+      toast.error(result.error)
+      return
+    }
+    commit(result, tx("Workflow deleted", "Alur dihapus"))
+    recordAudit({
+      action: "delete",
+      module: "Settings",
+      entity: `Approval Workflow ${target.name}`,
+      details: `Deleted workflow “${target.name}” (${docTypeLabel(target.documentType)}).`,
+    })
+    setDeleteTarget(null)
   }
 
   /* ---------------- requests ---------------- */
@@ -203,9 +271,29 @@ function ApprovalPanel({ mode }: { mode: "config" | "inbox" }) {
     e.preventDefault()
     const amount = simAmount.trim() === "" ? undefined : Number(simAmount)
     const wf = activeWorkflowFor(store, simDoc as ApprovalRequest["documentType"], amount)
-    const result = createRequest(store, { title: simTitle, documentType: simDoc as ApprovalRequest["documentType"], amount, requester: simRequester || people[0] || "Demo User" })
+    const requester = simRequester.trim() || people[0]
+    if (!requester) {
+      toast.error(tx("Add a team member or employee first", "Tambah anggota tim atau karyawan dulu"))
+      return
+    }
+    const result = createRequest(store, {
+      title: simTitle,
+      documentType: simDoc as ApprovalRequest["documentType"],
+      amount,
+      requester,
+    })
     if ("error" in result) { toast.error(result.error); return }
+    const created = result.requests[0]
     commit(result, wf ? `Test request routed via “${wf.name}” (${wf.steps.length} step${wf.steps.length > 1 ? "s" : ""})` : "Test request created — no active workflow matched, so it was not routed")
+    if (created) {
+      pushNotification({
+        title: tx("Approval request", "Permintaan persetujuan"),
+        body: wf
+          ? `${created.title} · ${created.requester} → ${wf.name}`
+          : `${created.title} · ${created.requester} (no workflow)`,
+        category: "system",
+      })
+    }
     setSimSheet(false); setSimTitle(""); setSimAmount(""); setTab(wf ? "inbox" : "inbox")
   }
   function doApprove(r: ApprovalRequest) {
@@ -215,12 +303,27 @@ function ApprovalPanel({ mode }: { mode: "config" | "inbox" }) {
     commit(result, updated?.status === "approved"
       ? tx("Request fully approved", "Permintaan disetujui sepenuhnya")
       : tx(`Approved — advanced to step ${(updated?.currentStepIndex ?? 0) + 1}`, `Disetujui — lanjut ke langkah ${(updated?.currentStepIndex ?? 0) + 1}`))
+    if (updated) {
+      pushNotification({
+        title:
+          updated.status === "approved"
+            ? tx("Request approved", "Permintaan disetujui")
+            : tx("Approval step advanced", "Langkah persetujuan maju"),
+        body: updated.title,
+        category: "system",
+      })
+    }
   }
   function doReject() {
     if (!detail) return
     const result = rejectRequest(store, detail.id, rejectReason)
     if ("error" in result) { toast.error(result.error); return }
     commit(result, tx("Request rejected", "Permintaan ditolak"))
+    pushNotification({
+      title: tx("Request rejected", "Permintaan ditolak"),
+      body: `${detail.title}: ${rejectReason.trim()}`,
+      category: "system",
+    })
     setShowReject(false)
     setRejectReason("")
   }
@@ -274,7 +377,10 @@ function ApprovalPanel({ mode }: { mode: "config" | "inbox" }) {
     [selectedIds, store.requests],
   )
 
-  const docOptions = APPROVAL_DOC_TYPES.map((t) => ({ label: docTypeLabelTx(t, tx), value: t }))
+  const docOptions = RETAIL_APPROVAL_DOC_TYPES.map((t) => ({
+    label: docTypeLabelTx(t, tx),
+    value: t,
+  }))
   const wfStatusOptions = [
     { label: tx("Active", "Aktif"), value: "active" },
     { label: tx("Inactive", "Nonaktif"), value: "inactive" },
@@ -395,12 +501,26 @@ function ApprovalPanel({ mode }: { mode: "config" | "inbox" }) {
               <TableCell><div className="flex justify-end gap-1">
                 <Button size="sm" variant="ghost" onClick={() => openEditWorkflow(w)}><PencilIcon /> Edit</Button>
                 <Button size="sm" variant="ghost" onClick={() => toggleWorkflow(w)}><PowerIcon /> {w.status === "active" ? "Deactivate" : "Activate"}</Button>
-                <Button size="sm" variant="ghost" className="text-destructive" onClick={() => { if (!window.confirm(`Delete workflow “${w.name}”? In-flight requests keep their step snapshot.`)) return; const r = deleteWorkflow(store, w.id); if ("error" in r) toast.error(r.error); else commit(r, "Workflow deleted") }}><Trash2Icon /></Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  className="text-destructive"
+                  onClick={() => setDeleteTarget(w)}
+                  aria-label={tx(`Delete ${w.name}`, `Hapus ${w.name}`)}
+                >
+                  <Trash2Icon />
+                </Button>
               </div></TableCell>
             </TableRow>))}
           </TableBody></Table></div>
       )}
-      <p className="text-muted-foreground mt-3 text-xs">Only one Active workflow per document type — activating another auto-deactivates the previous one. In-flight requests keep a snapshot of the steps they were routed through.</p>
+      <p className="text-muted-foreground mt-3 text-xs">
+        {tx(
+          "Only one Active workflow per document type — activating another auto-deactivates the previous one. In-flight requests keep a snapshot of the steps they were routed through.",
+          "Hanya satu alur Aktif per tipe dokumen — mengaktifkan alur lain menonaktifkan yang sebelumnya. Permintaan yang sedang berjalan tetap memakai snapshot langkah saat diarahkan.",
+        )}
+      </p>
     </>
   )
 
@@ -436,7 +556,7 @@ function ApprovalPanel({ mode }: { mode: "config" | "inbox" }) {
               <TabsTrigger value="inbox">{tx("Inbox", "Kotak masuk")}<Badge variant="secondary" className="ms-1 h-5 px-1.5 text-[10px]">{pendingRequests.length}</Badge></TabsTrigger>
               <TabsTrigger value="completed">{tx("Completed", "Selesai")}<Badge variant="secondary" className="ms-1 h-5 px-1.5 text-[10px]">{completedRequests.length}</Badge></TabsTrigger>
             </TabsList>
-            {tab === "inbox" ? <Button size="sm" onClick={() => { setSimRequester(people[0] ?? ""); setSimSheet(true) }}><SparklesIcon /> {tx("Simulate Request", "Simulasikan Permintaan")}</Button> : null}
+            {tab === "inbox" ? <Button size="sm" onClick={() => { setSimRequester(people[0] ?? ""); setSimSheet(true) }}><SparklesIcon /> {tx("New test request", "Permintaan uji")}</Button> : null}
           </div>
           {filtersRow}
           <TabsContent value="inbox" className="mt-3 min-w-0 outline-none">{requestTable(filteredPending, true)}</TabsContent>
@@ -501,10 +621,50 @@ function ApprovalPanel({ mode }: { mode: "config" | "inbox" }) {
 
       <p className="text-muted-foreground text-xs">
         {tx(
-          "Note: workflows are configuration + a test inbox simulation for now — approval enforcement inside the Purchase, Expense, Leave, and other document pages is not yet wired (future integration).",
-          "Catatan: alur masih konfigurasi + simulasi kotak masuk uji — penegakan persetujuan di halaman Pembelian, Biaya, Cuti, dan dokumen lain belum dihubungkan (integrasi nanti).",
+          "Workflows route new approval requests (PO, PR, expense, sales quotation). Pending items appear in Approval inbox.",
+          "Alur mengarahkan permintaan persetujuan baru (PO, PR, biaya, penawaran). Item menunggu muncul di kotak masuk Persetujuan.",
         )}
       </p>
+
+      <Dialog
+        open={deleteTarget !== null}
+        onOpenChange={(open) => {
+          if (!open) setDeleteTarget(null)
+        }}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>
+              {tx("Delete workflow?", "Hapus alur?")}
+            </DialogTitle>
+            <DialogDescription>
+              {deleteTarget
+                ? tx(
+                    `“${deleteTarget.name}” will be removed. In-flight requests keep their step snapshot and are not deleted.`,
+                    `“${deleteTarget.name}” akan dihapus. Permintaan yang sedang berjalan tetap menyimpan snapshot langkah dan tidak ikut terhapus.`,
+                  )
+                : null}
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setDeleteTarget(null)}
+            >
+              {tx("Cancel", "Batal")}
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              onClick={confirmDeleteWorkflow}
+            >
+              <Trash2Icon data-icon="inline-start" />
+              {tx("Delete workflow", "Hapus alur")}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       {/* workflow create/edit */}
       <CreateSheet open={wfSheet} onOpenChange={setWfSheet} title={editingId ? "Edit workflow" : "New workflow"} description="Sequential steps — each step must approve before the next is asked." footer={<CreateSheetSubmit form="awf-form"><PlusIcon />{editingId ? "Save changes" : "Create workflow"}</CreateSheetSubmit>}>
@@ -518,7 +678,7 @@ function ApprovalPanel({ mode }: { mode: "config" | "inbox" }) {
             <Select value={wfCond} onValueChange={(v) => setWfCond(v as "always" | "min-amount")}><SelectTrigger className="w-full"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="always">Always</SelectItem><SelectItem value="min-amount">Amount ≥ threshold</SelectItem></SelectContent></Select>
           </div>
           {wfCond === "min-amount" ? <div className="grid gap-2"><Label htmlFor="awf-threshold">Threshold amount</Label><Input id="awf-threshold" type="number" min={0} step="0.01" value={wfThreshold} onChange={(e) => setWfThreshold(e.target.value)} placeholder="1000" /><p className="text-muted-foreground text-xs">{wfThreshold ? formatMoney(Number(wfThreshold) || 0) : ""} and above requires approval.</p></div> : null}
-          <div className="flex items-center justify-between rounded-lg border p-3"><div><Label htmlFor="awf-active">Active</Label><p className="text-muted-foreground text-xs">Active workflows route new simulated requests.</p></div><Switch id="awf-active" checked={wfActive} onCheckedChange={setWfActive} /></div>
+          <div className="flex items-center justify-between rounded-lg border p-3"><div><Label htmlFor="awf-active">Active</Label><p className="text-muted-foreground text-xs">Active workflows route new approval requests for this document type.</p></div><Switch id="awf-active" checked={wfActive} onCheckedChange={setWfActive} /></div>
           <Separator />
           <div className="space-y-3">
             <div className="flex items-center justify-between"><Label>Steps (in order)</Label><Button type="button" size="sm" variant="outline" onClick={() => setSteps((p) => [...p, emptyStep()])}><PlusIcon /> Add step</Button></div>
@@ -541,7 +701,7 @@ function ApprovalPanel({ mode }: { mode: "config" | "inbox" }) {
       </CreateSheet>
 
       {/* simulate request */}
-      <CreateSheet open={simSheet} onOpenChange={setSimSheet} title="Simulate test request" description="Routes through the Active workflow for the chosen document type (steps are snapshotted)." footer={<CreateSheetSubmit form="sim-form"><PlayIcon /> Create & route request</CreateSheetSubmit>}>
+      <CreateSheet open={simSheet} onOpenChange={setSimSheet} title={tx("New test request", "Permintaan uji")} description={tx("Routes through the active workflow for the chosen document type (steps are snapshotted).", "Melalui alur aktif untuk jenis dokumen yang dipilih (langkah disalin saat dibuat).")} footer={<CreateSheetSubmit form="sim-form"><PlayIcon /> {tx("Create & route", "Buat & arahkan")}</CreateSheetSubmit>}>
         <form id="sim-form" className="space-y-4" onSubmit={submitSimulate}>
           <div className="grid gap-2"><Label htmlFor="sim-title">Title</Label><Input id="sim-title" value={simTitle} onChange={(e) => setSimTitle(e.target.value)} placeholder="PO-2026-042 · Office laptops" required /></div>
           <div className="grid gap-2"><Label>Document type</Label><Select value={simDoc} onValueChange={setSimDoc}><SelectTrigger className="w-full"><SelectValue /></SelectTrigger><SelectContent>{docOptions.map((o) => <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>)}</SelectContent></Select></div>

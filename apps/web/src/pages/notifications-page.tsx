@@ -88,8 +88,8 @@ export function NotificationsPage() {
         <div>
           <h2 className="text-lg font-semibold tracking-tight">Notifications</h2>
           <p className="text-sm text-muted-foreground">
-            Messages and alerts for this workspace. Read state stays in this
-            browser.
+            Real alerts from this workspace (approvals, license, system). Empty
+            until something happens — no demo data.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -137,8 +137,8 @@ export function NotificationsPage() {
           </p>
           <p className="max-w-sm text-sm text-muted-foreground">
             {filter === "unread"
-              ? "There are no unread messages. Switch to All to review earlier alerts."
-              : "When the app has something to tell you, it will show up here."}
+              ? "There are no unread alerts. Switch to All to review earlier ones."
+              : "Approval actions, license changes, and other system events will appear here."}
           </p>
         </div>
       ) : (

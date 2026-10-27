@@ -8,6 +8,7 @@ export const POS_SALES_KEY = "starter.pos.sales"
 export const POS_CASH_MOVEMENTS_KEY = "starter.pos.cash-movements"
 export const POS_REGISTER_CODE_KEY = "starter.pos.register-code"
 export const POS_SALE_SEQUENCE_KEY = "starter.pos.sale-sequence"
+export const POS_SALES_UPDATED_EVENT = "starter:pos-sales-updated"
 
 export type PosSaleLine = {
   productId: string
@@ -84,6 +85,9 @@ function readList<T>(key: string): T[] {
 function writeList<T>(key: string, rows: T[]): void {
   try {
     localStorage.setItem(key, JSON.stringify(rows))
+    if (key === POS_SALES_KEY && typeof window !== "undefined") {
+      window.dispatchEvent(new Event(POS_SALES_UPDATED_EVENT))
+    }
   } catch {
     // storage unavailable
   }
@@ -95,6 +99,23 @@ export function loadPosSales(): PosSaleRecord[] {
 
 export function appendPosSale(sale: PosSaleRecord): PosSaleRecord[] {
   const next = [sale, ...loadPosSales()].slice(0, 500)
+  writeList(POS_SALES_KEY, next)
+  return next
+}
+
+/** Merge ledger master ke local (by id); master menang untuk status/total. Cap 500. */
+export function mergePosSalesFromMaster(remote: PosSaleRecord[]): PosSaleRecord[] {
+  const byId = new Map<string, PosSaleRecord>()
+  for (const sale of loadPosSales()) {
+    if (sale?.id) byId.set(sale.id, sale)
+  }
+  for (const sale of remote) {
+    if (!sale?.id) continue
+    byId.set(sale.id, { ...byId.get(sale.id), ...sale })
+  }
+  const next = [...byId.values()]
+    .sort((a, b) => String(b.completedAt).localeCompare(String(a.completedAt)))
+    .slice(0, 500)
   writeList(POS_SALES_KEY, next)
   return next
 }

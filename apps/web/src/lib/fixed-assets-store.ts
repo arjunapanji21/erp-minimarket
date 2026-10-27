@@ -1,3 +1,5 @@
+import { isSeedBlank } from "@/lib/seed-profile"
+import { syncStorageKeyToNest } from "@/lib/business-collections"
 import {
   type CurrencyCode,
   CURRENCY_OPTIONS,
@@ -199,7 +201,8 @@ export function depreciationForPeriod(
   return money(Math.min(monthly, remaining), currency)
 }
 
-export function createSeedFixedAssetsStore(): FaStore {
+export function createSeedFixedAssetsStore(): FaStore  {
+  if (isSeedBlank()) return { categories: [], assets: [], depreciationRuns: [] }
   const categories: FaCategory[] = [
     {
       id: "fac_buildings",
@@ -436,6 +439,7 @@ function normalizeRun(
 
 export function persistFixedAssetsStore(store: FaStore) {
   localStorage.setItem(FIXED_ASSETS_STORAGE_KEY, JSON.stringify(store))
+  syncStorageKeyToNest(FIXED_ASSETS_STORAGE_KEY, store)
 }
 
 export function loadFixedAssetsStore(): FaStore {
@@ -443,6 +447,7 @@ export function loadFixedAssetsStore(): FaStore {
   try {
     const raw = localStorage.getItem(FIXED_ASSETS_STORAGE_KEY)
     if (!raw) {
+      if (isSeedBlank()) return { categories: [], assets: [], depreciationRuns: [] }
       const seed = createSeedFixedAssetsStore()
       persistFixedAssetsStore(seed)
       return seed
@@ -474,6 +479,7 @@ export function loadFixedAssetsStore(): FaStore {
       : []
 
     if (categories.length === 0 || assets.length === 0) {
+      if (isSeedBlank()) return { categories: [], assets: [], depreciationRuns: [] }
       const seed = createSeedFixedAssetsStore()
       persistFixedAssetsStore(seed)
       return seed
@@ -481,6 +487,7 @@ export function loadFixedAssetsStore(): FaStore {
 
     return { categories, assets, depreciationRuns }
   } catch {
+    if (isSeedBlank()) return { categories: [], assets: [], depreciationRuns: [] }
     const seed = createSeedFixedAssetsStore()
     persistFixedAssetsStore(seed)
     return seed

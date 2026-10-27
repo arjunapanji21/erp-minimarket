@@ -1,3 +1,12 @@
+/**
+ * Inbox notifikasi operasional — SoT lokal + dual-write Nest (`notifications`).
+ * Tanpa seed demo: daftar kosong sampai event nyata di-push.
+ */
+
+import { syncStorageKeyToNest } from "@/lib/business-collections"
+import { isBillingEnabled } from "@/lib/deployment-mode"
+import { isSeedBlank } from "@/lib/seed-profile"
+
 export const NOTIFICATIONS_INBOX_KEY = "starter.notifications-inbox"
 export const NOTIFICATIONS_INBOX_EVENT = "starter:notifications-inbox"
 
@@ -7,128 +16,167 @@ export type InboxNotification = {
   body: string
   createdAt: string
   category: "security" | "sync" | "mention" | "billing" | "system"
+  read?: boolean
 }
 
 type InboxStorage = {
-  readIds: string[]
+  items: InboxNotification[]
 }
 
-/** Fixed demo messages; read state is stored separately. */
-export const DEMO_NOTIFICATIONS: InboxNotification[] = [
-  {
-    id: "n-export-ready",
-    title: "Export ready",
-    body: "Your Data Library export “Q3 inventory” finished and can be downloaded.",
-    createdAt: hoursAgo(1),
-    category: "system",
-  },
-  {
-    id: "n-mention-tasks",
-    title: "You were mentioned",
-    body: "Alex mentioned you on “Finalize POS tax rates” in Harbor Cafe rollout.",
-    createdAt: hoursAgo(3),
-    category: "mention",
-  },
-  {
-    id: "n-sync-caught-up",
-    title: "Workspace synced",
-    body: "Offline changes from this device finished syncing with no conflicts.",
-    createdAt: hoursAgo(8),
-    category: "sync",
-  },
-  {
-    id: "n-security-signin",
-    title: "New sign-in",
-    body: "A sign-in to your account was detected from Chrome on macOS.",
-    createdAt: daysAgo(1),
-    category: "security",
-  },
-  {
-    id: "n-billing-invoice",
-    title: "Invoice available",
-    body: "October invoice for the Pro plan is ready in Billing.",
-    createdAt: daysAgo(2),
-    category: "billing",
-  },
-  {
-    id: "n-report-failed",
-    title: "Report failed",
-    body: "Weekly sales report could not run. Check Reports and try again.",
-    createdAt: daysAgo(3),
-    category: "system",
-  },
-  {
-    id: "n-mention-comment",
-    title: "New comment",
-    body: "Jordan left a comment on project “Harbor Cafe rollout”.",
-    createdAt: daysAgo(4),
-    category: "mention",
-  },
-  {
-    id: "n-product-tip",
-    title: "Tip: Notification preferences",
-    body: "Choose email, push, and in-app alerts under Settings → Notification preferences.",
-    createdAt: daysAgo(6),
-    category: "system",
-  },
-]
+/** Judul dari seed UI lama — dibuang saat seedProfile blank. */
+const DEMO_TITLES = new Set([
+  "export ready",
+  "you were mentioned",
+  "workspace synced",
+  "new sign-in",
+  "invoice available",
+  "report failed",
+  "password changed",
+  "device paired",
+  "backup complete",
+  "low stock alert",
+])
 
-function hoursAgo(hours: number) {
-  return new Date(Date.now() - hours * 60 * 60 * 1000).toISOString()
+function isDemoNotification(item: InboxNotification): boolean {
+  if (item.id.startsWith("demo") || item.id.startsWith("n_demo")) return true
+  if (DEMO_TITLES.has(item.title.trim().toLowerCase())) return true
+  const hay = `${item.title} ${item.body}`.toLowerCase()
+  if (hay.includes("harbor cafe")) return true
+  if (hay.includes("q3 inventory")) return true
+  if (hay.includes("pro plan")) return true
+  if (hay.includes("@starter.local")) return true
+  return false
 }
 
-function daysAgo(days: number) {
-  return new Date(Date.now() - days * 24 * 60 * 60 * 1000).toISOString()
+function normalizeItem(raw: unknown): InboxNotification | null {
+  if (!raw || typeof raw !== "object") return null
+  const row = raw as Partial<InboxNotification>
+  if (typeof row.id !== "string" || typeof row.title !== "string") return null
+  const category = row.category
+  const allowed =
+    category === "security" ||
+    category === "sync" ||
+    category === "mention" ||
+    category === "billing" ||
+    category === "system"
+  return {
+    id: row.id,
+    title: row.title,
+    body: typeof row.body === "string" ? row.body : "",
+    createdAt:
+      typeof row.createdAt === "string" && row.createdAt
+        ? row.createdAt
+        : new Date().toISOString(),
+    category: allowed ? category : "system",
+    read: Boolean(row.read),
+  }
 }
 
 function loadStorage(): InboxStorage {
   try {
     const raw = localStorage.getItem(NOTIFICATIONS_INBOX_KEY)
-    if (!raw) return { readIds: [] }
-    const parsed = JSON.parse(raw) as Partial<InboxStorage>
-    return {
-      readIds: Array.isArray(parsed.readIds)
-        ? parsed.readIds.filter((id): id is string => typeof id === "string")
-        : [],
+    if (!raw) return { items: [] }
+    const parsed = JSON.parse(raw) as Partial<InboxStorage> & {
+      readIds?: string[]
     }
+    // Format lama { readIds } tanpa items → kosong
+    if (!Array.isArray(parsed.items)) return { items: [] }
+
+    let items = parsed.items
+      .map(normalizeItem)
+      .filter((row): row is InboxNotification => Boolean(row))
+
+    if (isSeedBlank()) {
+      const cleaned = items.filter((item) => !isDemoNotification(item))
+      if (cleaned.length !== items.length) {
+        items = cleaned
+        try {
+          const payload = { items }
+          localStorage.setItem(NOTIFICATIONS_INBOX_KEY, JSON.stringify(payload))
+          syncStorageKeyToNest(NOTIFICATIONS_INBOX_KEY, payload)
+        } catch {
+          /* ignore */
+        }
+      }
+    }
+
+    if (!isBillingEnabled()) {
+      items = items.filter((item) => item.category !== "billing")
+    }
+
+    return { items }
   } catch {
-    return { readIds: [] }
+    return { items: [] }
   }
 }
 
 function saveStorage(storage: InboxStorage) {
   localStorage.setItem(NOTIFICATIONS_INBOX_KEY, JSON.stringify(storage))
+  syncStorageKeyToNest(NOTIFICATIONS_INBOX_KEY, storage)
   window.dispatchEvent(new Event(NOTIFICATIONS_INBOX_EVENT))
 }
 
 export type InboxItem = InboxNotification & { read: boolean }
 
 export function getInboxItems(): InboxItem[] {
-  const { readIds } = loadStorage()
-  const readSet = new Set(readIds)
-  return DEMO_NOTIFICATIONS.map((item) => ({
-    ...item,
-    read: readSet.has(item.id),
-  })).sort(
-    (a, b) =>
-      new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
-  )
+  return loadStorage()
+    .items.map((item) => ({
+      ...item,
+      read: Boolean(item.read),
+    }))
+    .sort(
+      (a, b) =>
+        new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
+    )
 }
 
 export function getUnreadCount() {
   return getInboxItems().filter((item) => !item.read).length
 }
 
+export function pushNotification(
+  input: Omit<InboxNotification, "id" | "createdAt" | "read"> & {
+    id?: string
+    createdAt?: string
+  },
+): InboxNotification | null {
+  if (input.category === "billing" && !isBillingEnabled()) {
+    return null
+  }
+  const item: InboxNotification = {
+    id: input.id ?? `n_${Date.now().toString(36)}`,
+    title: input.title.trim(),
+    body: input.body.trim(),
+    category: input.category,
+    createdAt: input.createdAt ?? new Date().toISOString(),
+    read: false,
+  }
+  if (!item.title) return null
+  const storage = loadStorage()
+  // Hindari duplikat id
+  const without = storage.items.filter((row) => row.id !== item.id)
+  saveStorage({ items: [item, ...without].slice(0, 200) })
+  return item
+}
+
 export function markNotificationRead(id: string) {
   const storage = loadStorage()
-  if (storage.readIds.includes(id)) return
-  saveStorage({ readIds: [...storage.readIds, id] })
+  const next = storage.items.map((item) =>
+    item.id === id ? { ...item, read: true } : item,
+  )
+  saveStorage({ items: next })
 }
 
 export function markAllNotificationsRead() {
+  const storage = loadStorage()
   saveStorage({
-    readIds: DEMO_NOTIFICATIONS.map((item) => item.id),
+    items: storage.items.map((item) => ({ ...item, read: true })),
   })
+}
+
+/** Hapus semua notifikasi (opsional admin). */
+export function clearNotifications(): void {
+  saveStorage({ items: [] })
 }
 
 export function formatNotificationTime(iso: string) {

@@ -1,5 +1,8 @@
 import { effectiveQty } from "@/lib/bom-store"
+import { isSeedBlank } from "@/lib/seed-profile"
+
 import { createSeedInventory } from "@/lib/inventory-store"
+import { syncStorageKeyToNest } from "@/lib/business-collections"
 
 /**
  * Material Issuance — frontend/localStorage only. Model (B): a picking /
@@ -239,7 +242,8 @@ export function canDeleteIssuance(s: MaterialIssuanceStatus) { return s === "dra
 /* Seed — consistent with WO seeds WO-1002 / WO-1003 (if still present) */
 /* ------------------------------------------------------------------ */
 
-export function createSeedMaterialIssuanceStore(): MaterialIssuanceStore {
+export function createSeedMaterialIssuanceStore(): MaterialIssuanceStore  {
+  if (isSeedBlank()) return { issuances: [] }
   const items = createSeedInventory()
   const bySku = (sku: string) => items.find((i) => i.sku === sku)!
   const line = (
@@ -355,6 +359,7 @@ function normalizeDoc(raw: Partial<MaterialIssuance> & { id: string }): Material
 export function persistMaterialIssuanceStore(store: MaterialIssuanceStore): boolean {
   try {
     localStorage.setItem(MATERIAL_ISSUANCE_STORAGE_KEY, JSON.stringify(store))
+    syncStorageKeyToNest(MATERIAL_ISSUANCE_STORAGE_KEY, store)
   } catch { return false }
   if (typeof window !== "undefined") window.dispatchEvent(new Event(MATERIAL_ISSUANCE_UPDATED_EVENT))
   return true
@@ -364,6 +369,7 @@ export function loadMaterialIssuanceStore(): MaterialIssuanceStore {
   try {
     const raw = localStorage.getItem(MATERIAL_ISSUANCE_STORAGE_KEY)
     if (!raw) {
+      if (isSeedBlank()) return { issuances: [] }
       const seed = createSeedMaterialIssuanceStore()
       persistMaterialIssuanceStore(seed)
       return seed
@@ -373,12 +379,14 @@ export function loadMaterialIssuanceStore(): MaterialIssuanceStore {
       ? parsed.issuances.map((r) => normalizeDoc(r as Partial<MaterialIssuance> & { id: string })).filter((d): d is MaterialIssuance => Boolean(d))
       : []
     if (issuances.length === 0) {
+      if (isSeedBlank()) return { issuances: [] }
       const seed = createSeedMaterialIssuanceStore()
       persistMaterialIssuanceStore(seed)
       return seed
     }
     return { issuances }
   } catch {
+    if (isSeedBlank()) return { issuances: [] }
     const seed = createSeedMaterialIssuanceStore()
     persistMaterialIssuanceStore(seed)
     return seed

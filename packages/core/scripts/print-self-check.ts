@@ -43,4 +43,9 @@ assert.equal(escp[escp.length - 1], 0x0c, "ESC/P diakhiri form feed")
 const layout80 = buildReceiptLayout({ ...job, paperWidthMm: 80 })
 assert.equal(layout80.widthChars, 42)
 
-console.log("print-self-check: OK (layout 58/80mm, ESC/POS, ESC/P)")
+// Epson TM-U220/U330: ESC/POS 80mm tanpa perintah cut (GS V)
+const tmU = buildEscPosBytes(layout80, { autoCut: false })
+const hasGsV = [...tmU].some((b, i) => b === 0x1d && tmU[i + 1] === 0x56)
+assert.equal(hasGsV, false, "TM-U tanpa GS V cut")
+
+console.log("print-self-check: OK (layout 58/80mm, ESC/POS, ESC/P, TM-U no-cut)")

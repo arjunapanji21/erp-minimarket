@@ -33,9 +33,12 @@ pub struct PrintResult {
 /// Heuristik jenis printer dari nama antrean (pola donor printer discovery).
 fn guess_kind(name: &str) -> &'static str {
     let n = name.to_lowercase();
+    // ESC/P form-feed (LX/FX/LQ). Jangan masukkan tm-u di sini — TM-U220/U330
+    // adalah impact receipt ESC/POS (jalur thermal), bukan ESC/P.
     const DOT: &[&str] = &["dot", "matrix", "epson lx", "epson fx", "epson lq", "lx-", "lx ", "fx-", "lq-"];
     const THERMAL: &[&str] = &[
-        "thermal", "receipt", "xprinter", "pos-58", "pos-80", "pos58", "pos80", "cla", "rpp", "tm-t", "tm-m",
+        "thermal", "receipt", "xprinter", "pos-58", "pos-80", "pos58", "pos80", "cla", "rpp",
+        "tm-t", "tm-m", "tm-u", "tm-u220", "tm-u330", "epson tm",
     ];
     if DOT.iter().any(|k| n.contains(k)) {
         "dot-matrix"

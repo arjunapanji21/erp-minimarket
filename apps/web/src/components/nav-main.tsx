@@ -1,6 +1,6 @@
 "use client"
 
-import { Link, useLocation } from "react-router-dom"
+import { useLocation, useNavigate } from "react-router-dom"
 import {
   SidebarGroup,
   SidebarGroupContent,
@@ -10,6 +10,7 @@ import {
   SidebarMenuButton,
   SidebarMenuItem,
 } from "@starter/ui/sidebar"
+import { appNavigate } from "@/lib/app-navigate"
 
 export type NavMainItem = {
   title: string
@@ -26,7 +27,6 @@ export type NavMainGroup = {
 function isNavItemActive(pathname: string, url: string) {
   const itemPath = url.split("?")[0]
   if (pathname === itemPath) return true
-  // Keep Project Master highlighted on project detail boards (not sibling menus)
   if (
     itemPath === "/projects" &&
     /^\/projects\/[^/]+$/.test(pathname) &&
@@ -40,6 +40,7 @@ function isNavItemActive(pathname: string, url: string) {
 
 export function NavMain({ groups }: { groups: NavMainGroup[] }) {
   const { pathname } = useLocation()
+  const navigate = useNavigate()
 
   return (
     <>
@@ -51,14 +52,13 @@ export function NavMain({ groups }: { groups: NavMainGroup[] }) {
               {group.items.map((item) => (
                 <SidebarMenuItem key={`${group.label}-${item.title}`}>
                   <SidebarMenuButton
-                    asChild
+                    type="button"
                     tooltip={item.title}
                     isActive={isNavItemActive(pathname, item.url)}
+                    onClick={() => appNavigate(navigate, item.url)}
                   >
-                    <Link to={item.url}>
-                      {item.icon}
-                      <span>{item.title}</span>
-                    </Link>
+                    {item.icon}
+                    <span>{item.title}</span>
                   </SidebarMenuButton>
                   {item.badge != null && item.badge !== 0 ? (
                     <SidebarMenuBadge className="rounded-full bg-primary text-primary-foreground">

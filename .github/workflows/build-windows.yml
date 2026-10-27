@@ -1,0 +1,95 @@
+name: Build Windows (.exe)
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+concurrency:
+  group: build-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  assert:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Go-live assert
+        run: node scripts/assert-go-live.mjs
+
+  build-windows:
+    needs: assert
+    runs-on: windows-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.9.0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: apps/web/src-tauri -> target
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Package Nest sidecar (strict)
+        shell: bash
+        run: |
+          set -euo pipefail
+          pnpm package:sidecar
+          test -f apps/web/src-tauri/resources/api/main.js
+          test -d apps/web/src-tauri/resources/api/node_modules/@nestjs/core
+          echo "Nest sidecar packaged OK"
+
+      - name: Package portable Node (Windows x64)
+        shell: bash
+        run: |
+          set -euo pipefail
+          NODE_PLATFORM=win-x64 pnpm package:node
+          test -f apps/web/src-tauri/resources/node/node.exe
+          echo "Portable Node packaged OK"
+
+      - name: Verify license env for production build
+        shell: bash
+        run: |
+          if [[ ! -f apps/web/.env.production ]]; then
+            if [[ -n "${VITE_LICENSE_PUBLIC_KEY_B64URL:-}" ]]; then
+              printf 'VITE_LICENSE_PUBLIC_KEY_B64URL=%s\nVITE_LICENSE_REQUIRED=true\n' \
+                "$VITE_LICENSE_PUBLIC_KEY_B64URL" > apps/web/.env.production
+              echo "Wrote .env.production from CI secret"
+            else
+              echo "ERROR: apps/web/.env.production wajib ada (atau set secret VITE_LICENSE_PUBLIC_KEY_B64URL)"
+              exit 1
+            fi
+          fi
+          grep -q 'VITE_LICENSE_REQUIRED=true' apps/web/.env.production
+          grep -qE 'VITE_LICENSE_PUBLIC_KEY_B64URL=[A-Za-z0-9_-]{43}' apps/web/.env.production
+          echo "License production env OK (trial 30 hari tanpa key; aktivasi LIC1 menghapus trial)"
+        env:
+          VITE_LICENSE_PUBLIC_KEY_B64URL: ${{ secrets.VITE_LICENSE_PUBLIC_KEY_B64URL }}
+
+      - name: Build Tauri Windows installer
+        working-directory: apps/web
+        run: pnpm tauri:build
+
+      - name: Upload NSIS / MSI artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: lunakeras-erp-windows
+          path: |
+            apps/web/src-tauri/target/release/bundle/nsis/*.exe
+            apps/web/src-tauri/target/release/bundle/msi/*.msi
+          if-no-files-found: error

@@ -1,3 +1,5 @@
+import { isSeedBlank } from "@/lib/seed-profile"
+import { syncStorageKeyToNest } from "@/lib/business-collections"
 import {
   type CurrencyCode,
   CURRENCY_OPTIONS,
@@ -155,7 +157,8 @@ function isMovementType(value: unknown): value is CashBankMovementType {
   )
 }
 
-export function createSeedCashBankStore(): CashBankStore {
+export function createSeedCashBankStore(): CashBankStore  {
+  if (isSeedBlank()) return { accounts: [], movements: [] }
   const accounts: CashBankAccount[] = [
     {
       id: "cba_petty_cash",
@@ -362,12 +365,14 @@ function normalizeMovement(
 
 export function persistCashBankStore(store: CashBankStore) {
   localStorage.setItem(CASH_BANK_STORAGE_KEY, JSON.stringify(store))
+  syncStorageKeyToNest(CASH_BANK_STORAGE_KEY, store)
 }
 
 export function loadCashBankStore(): CashBankStore {
   try {
     const raw = localStorage.getItem(CASH_BANK_STORAGE_KEY)
     if (!raw) {
+      if (isSeedBlank()) return { accounts: [], movements: [] }
       const seed = createSeedCashBankStore()
       persistCashBankStore(seed)
       return seed
@@ -391,6 +396,7 @@ export function loadCashBankStore(): CashBankStore {
       : []
 
     if (accounts.length === 0) {
+      if (isSeedBlank()) return { accounts: [], movements: [] }
       const seed = createSeedCashBankStore()
       persistCashBankStore(seed)
       return seed
@@ -398,6 +404,7 @@ export function loadCashBankStore(): CashBankStore {
 
     return { accounts, movements }
   } catch {
+    if (isSeedBlank()) return { accounts: [], movements: [] }
     const seed = createSeedCashBankStore()
     persistCashBankStore(seed)
     return seed

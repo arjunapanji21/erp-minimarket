@@ -1,0 +1,147 @@
+/**
+ * First-run setup — deteksi DB/instalasi fresh & terapkan hasil wizard.
+ */
+
+import { createAuthAccount, hasAnyAuthAccount } from "@/lib/auth-accounts"
+import { setSession } from "@/lib/auth"
+import { saveCompanyProfile } from "@/lib/company-info"
+import { createOutlet } from "@/lib/outlets-store"
+import { syncStorageKeyToNest } from "@/lib/business-collections"
+import { recordAudit } from "@/lib/audit-store"
+import { ensureTrialStarted } from "@/lib/licensing/entitlements"
+import { isLanSlaveDevice, loadLanDeviceToken } from "@/lib/lan-role-store"
+
+export const SETUP_COMPLETED_KEY = "starter.setup.completed"
+export const TEAM_STORAGE_KEY = "starter.team"
+
+export type SetupWizardInput = {
+  companyName: string
+  companyPhone?: string
+  companyAddress?: string
+  ownerName: string
+  ownerEmail: string
+  password: string
+  outletName?: string
+}
+
+export function isSetupCompleted(): boolean {
+  try {
+    return localStorage.getItem(SETUP_COMPLETED_KEY) === "1"
+  } catch {
+    return false
+  }
+}
+
+/** True bila belum ada akun pemilik — wizard wajib sebelum login. */
+export function needsSetup(): boolean {
+  // Slave yang sudah pair (atau ditandai selesai) → login akun master, bukan wizard owner.
+  if (isLanSlaveDevice()) {
+    if (isSetupCompleted()) return false
+    if (loadLanDeviceToken()) return false
+    // Belum pair: tetap butuh wizard mode slave (bukan create owner).
+    return true
+  }
+  if (isSetupCompleted() && hasAnyAuthAccount()) return false
+  return !hasAnyAuthAccount()
+}
+
+/** Tandai instalasi slave selesai tanpa membuat akun owner lokal. */
+export function markSlaveSetupCompleted(): void {
+  localStorage.setItem(SETUP_COMPLETED_KEY, "1")
+}
+
+function writeOwnerTeamMember(input: {
+  id: string
+  name: string
+  email: string
+}): void {
+  const username =
+    input.email.split("@")[0]?.replace(/[^a-z0-9]/gi, "") || "owner"
+  const member = {
+    id: input.id,
+    username: username.toLowerCase(),
+    name: input.name,
+    email: input.email,
+    phone: "—",
+    role: "superadmin",
+    status: "active",
+    joinedAt: new Date().toISOString().slice(0, 10),
+  }
+  let existing: unknown[] = []
+  try {
+    const raw = localStorage.getItem(TEAM_STORAGE_KEY)
+    if (raw) {
+      const parsed = JSON.parse(raw) as unknown
+      if (Array.isArray(parsed)) existing = parsed
+    }
+  } catch {
+    existing = []
+  }
+  const next = [
+    member,
+    ...existing.filter(
+      (row) =>
+        !(
+          row &&
+          typeof row === "object" &&
+          "id" in row &&
+          (row as { id: string }).id === member.id
+        ),
+    ),
+  ]
+  localStorage.setItem(TEAM_STORAGE_KEY, JSON.stringify(next))
+  syncStorageKeyToNest(TEAM_STORAGE_KEY, next)
+}
+
+export async function completeSetup(input: SetupWizardInput): Promise<void> {
+  const companyName = input.companyName.trim()
+  if (!companyName) throw new Error("Nama usaha wajib diisi")
+
+  ensureTrialStarted()
+
+  const ownerUsername =
+    input.ownerEmail.split("@")[0]?.replace(/[^a-z0-9._-]/gi, "").toLowerCase() ||
+    "owner"
+  const account = await createAuthAccount({
+    email: input.ownerEmail,
+    username: ownerUsername,
+    name: input.ownerName,
+    password: input.password,
+    role: "superadmin",
+  })
+
+  saveCompanyProfile({
+    legalName: companyName,
+    tradingName: companyName,
+    taxId: "",
+    email: account.email,
+    phone: (input.companyPhone ?? "").trim(),
+    address: (input.companyAddress ?? "").trim(),
+    website: "",
+  })
+
+  writeOwnerTeamMember({
+    id: account.id,
+    name: account.name,
+    email: account.email,
+  })
+
+  const outletName = (input.outletName ?? companyName).trim()
+  if (outletName) {
+    createOutlet({
+      name: outletName,
+      description: "Outlet utama",
+      kind: "store",
+    })
+  }
+
+  localStorage.setItem(SETUP_COMPLETED_KEY, "1")
+
+  setSession({ email: account.email, name: account.name, role: account.role })
+  recordAudit({
+    action: "activate",
+    module: "Setup",
+    entity: `Owner ${account.email}`,
+    details: `First-run setup completed for ${companyName}.`,
+  })
+}

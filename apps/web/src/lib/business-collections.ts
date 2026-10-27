@@ -1,0 +1,595 @@
+/**
+ * Registry koleksi bisnis → localStorage + hydrate/sync Nest SQLite.
+ * Keys disimpan sebagai literal (hindari circular import dengan *-store).
+ */
+import { scheduleCollectionSync, hydrateCollection, writeLocalCache } from "@/lib/collection-bridge"
+
+export type CollectionBinding = {
+  collection: string
+  storageKey: string
+  shape: "array" | "wrap" | "raw"
+  wrapKey?: string
+  toRows?: (cached: unknown) => Array<Record<string, unknown> & { id: string }>
+  fromRows?: (rows: Array<Record<string, unknown>>) => unknown
+}
+
+function wrapBinding(collection: string, storageKey: string, wrapKey: string): CollectionBinding {
+  return { collection, storageKey, shape: "wrap", wrapKey }
+}
+
+function arrayBinding(collection: string, storageKey: string): CollectionBinding {
+  return { collection, storageKey, shape: "array" }
+}
+
+function stripBase(row: Record<string, unknown>): Record<string, unknown> {
+  const {
+    createdAt: _c,
+    updatedAt: _u,
+    version: _v,
+    deletedAt: _d,
+    originDeviceId: _o,
+    ...rest
+  } = row
+  return rest
+}
+
+export const ACTIVE_COLLECTION_BINDINGS: CollectionBinding[] = [
+  arrayBinding("inventory", "starter.inventory"),
+  /** Akun login PBKDF2 — sync master→slave agar multi-kasir satu kredensial. */
+  arrayBinding("auth_accounts", "starter.auth.accounts"),
+  /** Profil perusahaan — SoT bersama antar perangkat LAN. */
+  {
+    collection: "company_profile",
+    storageKey: "starter.company-profile",
+    shape: "raw",
+    toRows: (c) => {
+      const row = (c && typeof c === "object" ? c : {}) as Record<string, unknown>
+      return [{ id: "company", ...row }]
+    },
+    fromRows: (rows) => {
+      const row = rows[0]
+      if (!row) return null
+      const rest = stripBase(row)
+      delete rest.id
+      return rest
+    },
+  },
+  arrayBinding("roles", "starter.roles"),
+  {
+    collection: "print_settings",
+    storageKey: "starter.print.settings",
+    shape: "raw",
+    toRows: (c) => {
+      const row = (c && typeof c === "object" ? c : {}) as Record<string, unknown>
+      return [{ id: "print", ...row }]
+    },
+    fromRows: (rows) => {
+      const row = rows[0]
+      if (!row) return null
+      const rest = stripBase(row)
+      delete rest.id
+      return rest
+    },
+  },
+  {
+    collection: "pos_security_policy",
+    storageKey: "starter.pos.security-policy",
+    shape: "raw",
+    toRows: (c) => {
+      const row = (c && typeof c === "object" ? c : {}) as Record<string, unknown>
+      return [{ id: "policy", ...row }]
+    },
+    fromRows: (rows) => {
+      const row = rows[0]
+      if (!row) return null
+      const rest = stripBase(row)
+      delete rest.id
+      return rest
+    },
+  },
+  {
+    collection: "unit_master",
+    storageKey: "starter.unit-master",
+    shape: "array",
+    toRows: (cached) => {
+      const units = Array.isArray(cached) ? cached : []
+      return units
+        .map((u) => {
+          const row = u as Record<string, unknown>
+          const code = String(row.code ?? "")
+          return { ...row, id: code ? `unit_${code}` : String(row.id ?? "") }
+        })
+        .filter((r) => r.id)
+    },
+    fromRows: (rows) =>
+      rows.map((row) => {
+        const rest = stripBase(row)
+        delete rest.id
+        return rest
+      }),
+  },
+  wrapBinding("customers", "starter.sales.customers", "customers"),
+  wrapBinding("vendors", "starter.procurement.vendors", "vendors"),
+  wrapBinding("leads", "starter.sales.leads", "leads"),
+  wrapBinding("quotations", "starter.sales.quotations", "quotations"),
+  wrapBinding("sales_orders", "starter.sales.orders", "orders"),
+  wrapBinding("delivery_orders", "starter.sales.delivery-orders", "orders"),
+  arrayBinding("promos", "starter.pos.promos"),
+  arrayBinding("members", "starter.pos.members"),
+  wrapBinding("purchase_orders", "starter.procurement.po", "orders"),
+  wrapBinding("purchase_requisitions", "starter.procurement.pr", "requisitions"),
+  wrapBinding("rfqs", "starter.procurement.rfq", "rfqs"),
+  wrapBinding("goods_receipts", "starter.procurement.gr", "receipts"),
+  {
+    collection: "stock_movements",
+    storageKey: "starter.inventory.movements",
+    shape: "raw",
+    toRows: (cached) => {
+      const store = (cached ?? {}) as { transfers?: unknown[]; movements?: unknown[] }
+      const transfers = Array.isArray(store.transfers) ? store.transfers : []
+      const movements = Array.isArray(store.movements) ? store.movements : []
+      return [
+        ...transfers.map((t) => ({
+          ...(t as object),
+          id: String((t as { id: string }).id),
+          _kind: "transfer",
+        })),
+        ...movements.map((m) => ({
+          ...(m as object),
+          id: String((m as { id: string }).id),
+          _kind: "movement",
+        })),
+      ] as Array<Record<string, unknown> & { id: string }>
+    },
+    fromRows: (rows) => ({
+      transfers: rows
+        .filter((r) => r._kind === "transfer")
+        .map((r) => {
+          const rest = stripBase(r)
+          delete rest._kind
+          return rest
+        }),
+      movements: rows
+        .filter((r) => r._kind === "movement")
+        .map((r) => {
+          const rest = stripBase(r)
+          delete rest._kind
+          return rest
+        }),
+    }),
+  },
+  wrapBinding("stock_taking", "starter.inventory.stock-taking", "sessions"),
+  {
+    collection: "valuations",
+    storageKey: "starter.inventory.valuation",
+    shape: "raw",
+    toRows: (cached) => {
+      const v = (cached ?? {}) as Record<string, unknown>
+      return [{ id: "valuation_current", ...v }]
+    },
+    fromRows: (rows) => {
+      const row = rows[0]
+      if (!row) return { method: "average", costs: {}, updatedAt: new Date().toISOString() }
+      const rest = stripBase(row)
+      delete rest.id
+      return { ...rest, updatedAt: row.updatedAt ?? new Date().toISOString() }
+    },
+  },
+]
+
+export const REST_COLLECTION_BINDINGS: CollectionBinding[] = [
+  arrayBinding("employees", "starter.employees"),
+  wrapBinding("bom", "starter.manufacturing.boms", "boms"),
+  wrapBinding("work_orders", "starter.manufacturing.work-orders", "orders"),
+  wrapBinding("quality_checks", "starter.manufacturing.quality-checks", "checks"),
+  wrapBinding("material_issuance", "starter.manufacturing.material-issuances", "issuances"),
+  {
+    collection: "ap",
+    storageKey: "starter.finance.ap",
+    shape: "raw",
+    toRows: (c) => {
+      const s = (c ?? {}) as {
+        vendors?: { id: string }[]
+        bills?: { id: string }[]
+        payments?: { id: string }[]
+      }
+      return [
+        ...(s.vendors ?? []).map((r) => ({ ...r, _kind: "vendor" })),
+        ...(s.bills ?? []).map((r) => ({ ...r, _kind: "bill" })),
+        ...(s.payments ?? []).map((r) => ({ ...r, _kind: "payment" })),
+      ]
+    },
+    fromRows: (rows) => ({
+      vendors: rows.filter((r) => r._kind === "vendor").map((r) => {
+        const rest = stripBase(r)
+        delete rest._kind
+        return rest
+      }),
+      bills: rows.filter((r) => r._kind === "bill").map((r) => {
+        const rest = stripBase(r)
+        delete rest._kind
+        return rest
+      }),
+      payments: rows.filter((r) => r._kind === "payment").map((r) => {
+        const rest = stripBase(r)
+        delete rest._kind
+        return rest
+      }),
+    }),
+  },
+  {
+    collection: "ar",
+    storageKey: "starter.finance.ar",
+    shape: "raw",
+    toRows: (c) => {
+      const s = (c ?? {}) as {
+        customers?: { id: string }[]
+        invoices?: { id: string }[]
+        payments?: { id: string }[]
+      }
+      return [
+        ...(s.customers ?? []).map((r) => ({ ...r, _kind: "customer" })),
+        ...(s.invoices ?? []).map((r) => ({ ...r, _kind: "invoice" })),
+        ...(s.payments ?? []).map((r) => ({ ...r, _kind: "payment" })),
+      ]
+    },
+    fromRows: (rows) => ({
+      customers: rows.filter((r) => r._kind === "customer").map((r) => {
+        const rest = stripBase(r)
+        delete rest._kind
+        return rest
+      }),
+      invoices: rows.filter((r) => r._kind === "invoice").map((r) => {
+        const rest = stripBase(r)
+        delete rest._kind
+        return rest
+      }),
+      payments: rows.filter((r) => r._kind === "payment").map((r) => {
+        const rest = stripBase(r)
+        delete rest._kind
+        return rest
+      }),
+    }),
+  },
+  {
+    collection: "gl",
+    storageKey: "starter.finance.gl",
+    shape: "raw",
+    toRows: (c) => {
+      const s = (c ?? {}) as { accounts?: { id: string }[]; journals?: { id: string }[] }
+      return [
+        ...(s.accounts ?? []).map((r) => ({ ...r, _kind: "account" })),
+        ...(s.journals ?? []).map((r) => ({ ...r, _kind: "journal" })),
+      ]
+    },
+    fromRows: (rows) => ({
+      accounts: rows.filter((r) => r._kind === "account").map((r) => {
+        const rest = stripBase(r)
+        delete rest._kind
+        return rest
+      }),
+      journals: rows.filter((r) => r._kind === "journal").map((r) => {
+        const rest = stripBase(r)
+        delete rest._kind
+        return rest
+      }),
+    }),
+  },
+  {
+    collection: "cash_bank",
+    storageKey: "starter.finance.cash-banks",
+    shape: "raw",
+    toRows: (c) => {
+      const s = (c ?? {}) as { accounts?: { id: string }[]; movements?: { id: string }[] }
+      return [
+        ...(s.accounts ?? []).map((r) => ({ ...r, _kind: "account" })),
+        ...(s.movements ?? []).map((r) => ({ ...r, _kind: "movement" })),
+      ]
+    },
+    fromRows: (rows) => ({
+      accounts: rows.filter((r) => r._kind === "account").map((r) => {
+        const rest = stripBase(r)
+        delete rest._kind
+        return rest
+      }),
+      movements: rows.filter((r) => r._kind === "movement").map((r) => {
+        const rest = stripBase(r)
+        delete rest._kind
+        return rest
+      }),
+    }),
+  },
+  {
+    collection: "budgeting",
+    storageKey: "starter.projects.budgeting",
+    shape: "raw",
+    toRows: (c) => {
+      const s = (c ?? {}) as { budgets?: { id: string }[]; expenses?: { id: string }[] }
+      return [
+        ...(s.budgets ?? []).map((r) => ({ ...r, _kind: "budget" })),
+        ...(s.expenses ?? []).map((r) => ({ ...r, _kind: "expense" })),
+      ]
+    },
+    fromRows: (rows) => ({
+      budgets: rows.filter((r) => r._kind === "budget").map((r) => {
+        const rest = stripBase(r)
+        delete rest._kind
+        return rest
+      }),
+      expenses: rows.filter((r) => r._kind === "expense").map((r) => {
+        const rest = stripBase(r)
+        delete rest._kind
+        return rest
+      }),
+    }),
+  },
+  {
+    collection: "fixed_assets",
+    storageKey: "starter.finance.fixed-assets",
+    shape: "raw",
+    toRows: (c) => {
+      const s = (c ?? {}) as {
+        categories?: { id: string }[]
+        assets?: { id: string }[]
+        depreciationRuns?: { id: string }[]
+      }
+      return [
+        ...(s.categories ?? []).map((r) => ({ ...r, _kind: "category" })),
+        ...(s.assets ?? []).map((r) => ({ ...r, _kind: "asset" })),
+        ...(s.depreciationRuns ?? []).map((r) => ({ ...r, _kind: "run" })),
+      ]
+    },
+    fromRows: (rows) => ({
+      categories: rows.filter((r) => r._kind === "category").map((r) => {
+        const rest = stripBase(r)
+        delete rest._kind
+        return rest
+      }),
+      assets: rows.filter((r) => r._kind === "asset").map((r) => {
+        const rest = stripBase(r)
+        delete rest._kind
+        return rest
+      }),
+      depreciationRuns: rows.filter((r) => r._kind === "run").map((r) => {
+        const rest = stripBase(r)
+        delete rest._kind
+        return rest
+      }),
+    }),
+  },
+  arrayBinding("team", "starter.team"),
+  arrayBinding("outlets", "starter.outlets"),
+  arrayBinding("projects", "starter.projects"),
+  wrapBinding("notifications", "starter.notifications-inbox", "items"),
+  arrayBinding("messages", "starter.messages"),
+  arrayBinding("audit_logs", "starter.settings.audit-logs"),
+  {
+    collection: "approvals",
+    storageKey: "starter.settings.approvals",
+    shape: "raw",
+    toRows: (c) => {
+      const s = (c ?? {}) as { workflows?: { id: string }[]; requests?: { id: string }[] }
+      return [
+        ...(s.workflows ?? []).map((r) => ({ ...r, _kind: "workflow" })),
+        ...(s.requests ?? []).map((r) => ({ ...r, _kind: "request" })),
+      ]
+    },
+    fromRows: (rows) => ({
+      workflows: rows.filter((r) => r._kind === "workflow").map((r) => {
+        const rest = stripBase(r)
+        delete rest._kind
+        return rest
+      }),
+      requests: rows.filter((r) => r._kind === "request").map((r) => {
+        const rest = stripBase(r)
+        delete rest._kind
+        return rest
+      }),
+    }),
+  },
+  {
+    collection: "payroll",
+    storageKey: "starter.hr.payroll",
+    shape: "raw",
+    toRows: (c) => {
+      const s = (c ?? {}) as {
+        runs?: { id: string }[]
+        salaryConfigs?: { id: string }[]
+      }
+      return [
+        ...(s.runs ?? []).map((r) => ({ ...r, _kind: "run" })),
+        ...(s.salaryConfigs ?? []).map((r) => ({ ...r, _kind: "salary" })),
+      ]
+    },
+    fromRows: (rows) => ({
+      runs: rows.filter((r) => r._kind === "run").map((r) => {
+        const rest = stripBase(r)
+        delete rest._kind
+        return rest
+      }),
+      salaryConfigs: rows.filter((r) => r._kind === "salary").map((r) => {
+        const rest = stripBase(r)
+        delete rest._kind
+        return rest
+      }),
+    }),
+  },
+  {
+    collection: "performance",
+    storageKey: "starter.hr.performance",
+    shape: "raw",
+    toRows: (c) => {
+      const s = (c ?? {}) as {
+        templates?: { id: string }[]
+        reviews?: { id: string }[]
+      }
+      return [
+        ...(s.templates ?? []).map((r) => ({ ...r, _kind: "template" })),
+        ...(s.reviews ?? []).map((r) => ({ ...r, _kind: "review" })),
+      ]
+    },
+    fromRows: (rows) => ({
+      templates: rows.filter((r) => r._kind === "template").map((r) => {
+        const rest = stripBase(r)
+        delete rest._kind
+        return rest
+      }),
+      reviews: rows.filter((r) => r._kind === "review").map((r) => {
+        const rest = stripBase(r)
+        delete rest._kind
+        return rest
+      }),
+    }),
+  },
+  {
+    collection: "attendance",
+    storageKey: "starter.hr.attendance-leaves",
+    shape: "raw",
+    toRows: (c) => {
+      const s = (c ?? {}) as {
+        attendance?: { id: string }[]
+        leaves?: { id: string }[]
+        entitlements?: { id: string }[]
+      }
+      return [
+        ...(s.attendance ?? []).map((r) => ({ ...r, _kind: "attendance" })),
+        ...(s.leaves ?? []).map((r) => ({ ...r, _kind: "leave" })),
+        ...(s.entitlements ?? []).map((r) => ({ ...r, _kind: "entitlement" })),
+      ]
+    },
+    fromRows: (rows) => ({
+      attendance: rows.filter((r) => r._kind === "attendance").map((r) => {
+        const rest = stripBase(r)
+        delete rest._kind
+        return rest
+      }),
+      leaves: rows.filter((r) => r._kind === "leave").map((r) => {
+        const rest = stripBase(r)
+        delete rest._kind
+        return rest
+      }),
+      entitlements: rows.filter((r) => r._kind === "entitlement").map((r) => {
+        const rest = stripBase(r)
+        delete rest._kind
+        return rest
+      }),
+    }),
+  },
+  wrapBinding("timesheets", "starter.projects.timesheets", "entries"),
+  arrayBinding("voucher_programs", "starter.pos.voucher-programs"),
+  arrayBinding("reminders", "starter.reminders"),
+  {
+    collection: "files",
+    storageKey: "starter.files",
+    shape: "raw",
+    toRows: (c) => {
+      const s = (c ?? {}) as { nodes?: { id: string }[] }
+      return (s.nodes ?? []).map((r) => ({ ...r }))
+    },
+    fromRows: (rows) => ({ nodes: rows.map((r) => stripBase(r)) }),
+  },
+]
+
+export const ALL_COLLECTION_BINDINGS = [
+  ...ACTIVE_COLLECTION_BINDINGS,
+  ...REST_COLLECTION_BINDINGS,
+]
+
+function defaultToRows(
+  binding: CollectionBinding,
+  cached: unknown,
+): Array<Record<string, unknown> & { id: string }> {
+  if (binding.toRows) return binding.toRows(cached)
+  if (binding.shape === "array" && Array.isArray(cached)) {
+    return cached.filter((r) => r && typeof r === "object" && "id" in (r as object)) as Array<
+      Record<string, unknown> & { id: string }
+    >
+  }
+  if (binding.shape === "wrap" && binding.wrapKey && cached && typeof cached === "object") {
+    const list = (cached as Record<string, unknown>)[binding.wrapKey]
+    if (Array.isArray(list)) {
+      return list.filter((r) => r && typeof r === "object" && "id" in (r as object)) as Array<
+        Record<string, unknown> & { id: string }
+      >
+    }
+  }
+  return []
+}
+
+function defaultFromRows(binding: CollectionBinding, rows: Array<Record<string, unknown>>): unknown {
+  if (binding.fromRows) return binding.fromRows(rows)
+  const domain = rows.map((row) => stripBase(row))
+  if (binding.shape === "wrap" && binding.wrapKey) {
+    return { [binding.wrapKey]: domain }
+  }
+  return domain
+}
+
+const HYDRATE_EVENTS: Record<string, string> = {
+  "starter.notifications-inbox": "starter:notifications-inbox",
+  "starter.messages": "starter:messages-updated",
+  "starter.settings.approvals": "approvals-updated",
+  "starter.settings.audit-logs": "audit-log-updated",
+}
+
+function localCacheNonEmpty(storageKey: string): boolean {
+  try {
+    const raw = localStorage.getItem(storageKey)
+    if (!raw) return false
+    const parsed = JSON.parse(raw) as unknown
+    if (Array.isArray(parsed)) return parsed.length > 0
+    if (parsed && typeof parsed === "object") return Object.keys(parsed as object).length > 0
+    return Boolean(parsed)
+  } catch {
+    return false
+  }
+}
+
+export async function hydrateBusinessCollection(collection: string): Promise<boolean> {
+  const binding = ALL_COLLECTION_BINDINGS.find((b) => b.collection === collection)
+  if (!binding) return false
+  const rows = await hydrateCollection(binding.collection)
+  if (rows === null) return false
+  // DB Nest baru/kosong: jangan hapus katalog lokal yang sudah ada (belum di-push).
+  if (rows.length === 0 && localCacheNonEmpty(binding.storageKey)) {
+    console.warn(
+      `[hydrate] Nest ${collection} kosong — mempertahankan cache lokal ${binding.storageKey}`,
+    )
+    return false
+  }
+  const next = defaultFromRows(binding, rows)
+  // Jangan timpa cache lokal dengan null/undefined dari koleksi Nest kosong.
+  if (next === null || next === undefined) return false
+  writeLocalCache(binding.storageKey, next)
+  const eventName = HYDRATE_EVENTS[binding.storageKey]
+  if (eventName && typeof window !== "undefined") {
+    try {
+      window.dispatchEvent(new Event(eventName))
+    } catch {
+      /* ignore */
+    }
+  }
+  return true
+}
+
+export async function hydrateAllBusinessCollections(
+  bindings: CollectionBinding[] = ALL_COLLECTION_BINDINGS,
+): Promise<void> {
+  for (const binding of bindings) {
+    await hydrateBusinessCollection(binding.collection)
+  }
+}
+
+export function scheduleBindingSync(binding: CollectionBinding, cached: unknown): void {
+  scheduleCollectionSync(binding.collection, defaultToRows(binding, cached))
+}
+
+export function bindingByStorageKey(key: string): CollectionBinding | undefined {
+  return ALL_COLLECTION_BINDINGS.find((b) => b.storageKey === key)
+}
+
+/** Dual-write: setelah persist localStorage, sync snapshot ke Nest. */
+export function syncStorageKeyToNest(storageKey: string, cached: unknown): void {
+  const binding = bindingByStorageKey(storageKey)
+  if (binding) scheduleBindingSync(binding, cached)
+}

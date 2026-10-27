@@ -14,6 +14,7 @@ import { FilesPage } from '@/pages/files-page'
 import { HelpPage } from '@/pages/help-page'
 import { InventoryPage } from '@/pages/inventory-page'
 import { LoginPage } from '@/pages/login-page'
+import { SetupWizardPage } from '@/pages/setup-wizard-page'
 import { GoodsReceiptPage } from '@/pages/goods-receipt-page'
 import { PurchaseOrdersPage } from '@/pages/purchase-orders-page'
 import { PurchaseRequisitionsPage } from '@/pages/purchase-requisitions-page'
@@ -65,6 +66,7 @@ export default function App() {
     <AppProviders>
       <LicenseGate>
       <Routes>
+        <Route path="/setup" element={<SetupWizardPage />} />
         <Route path="/login" element={<LoginPage />} />
         <Route element={<AppShell />}>
           <Route path="/dashboard" element={<DashboardPage />} />
@@ -181,11 +183,11 @@ export default function App() {
           />
           <Route
             path="/billing"
-            element={<Navigate to="/settings?tab=billing" replace />}
+            element={<Navigate to="/settings?tab=license" replace />}
           />
           <Route
             path="/billings"
-            element={<Navigate to="/settings?tab=billing" replace />}
+            element={<Navigate to="/settings?tab=license" replace />}
           />
           <Route path="/approval-inbox" element={<ApprovalInboxPage />} />
           <Route
@@ -195,7 +197,7 @@ export default function App() {
           <Route path="/notifications" element={<NotificationsPage />} />
           <Route path="/reminders" element={<RemindersPage />} />
           <Route path="/help" element={<HelpPage />} />
-          <Route path="/search" element={<Navigate to="/dashboard" replace />} />
+          <Route path="/search" element={<Navigate to="/pos" replace />} />
 
           {otherPlaceholders.map(({ item }) => (
             <Route
@@ -205,8 +207,8 @@ export default function App() {
             />
           ))}
         </Route>
-        <Route path="/" element={<Navigate to="/dashboard" replace />} />
-        <Route path="*" element={<Navigate to="/dashboard" replace />} />
+        <Route path="/" element={<Navigate to="/login" replace />} />
+        <Route path="*" element={<Navigate to="/login" replace />} />
       </Routes>
       </LicenseGate>
     </AppProviders>

@@ -1,4 +1,7 @@
 import { buildCsvPreambleRows } from "@/lib/company-info"
+import { isSeedBlank } from "@/lib/seed-profile"
+
+import { syncStorageKeyToNest } from "@/lib/business-collections"
 import {
   createSeedInventory,
   type InventoryItem,
@@ -97,12 +100,14 @@ function isMethod(v: unknown): v is ValuationMethod {
 }
 
 export function createSeedValuationStore(): ValuationStore {
+  if (isSeedBlank()) return { method: "average", costs: {}, updatedAt: nowIso() }
   return { method: "average", costs: seedCosts(), updatedAt: nowIso() }
 }
 
 export function persistValuationStore(store: ValuationStore): boolean {
   try {
     localStorage.setItem(VALUATION_STORAGE_KEY, JSON.stringify(store))
+    syncStorageKeyToNest(VALUATION_STORAGE_KEY, store)
   } catch {
     return false
   }
@@ -116,6 +121,7 @@ export function loadValuationStore(): ValuationStore {
   try {
     const raw = localStorage.getItem(VALUATION_STORAGE_KEY)
     if (!raw) {
+      if (isSeedBlank()) return { method: "average", costs: {}, updatedAt: new Date().toISOString() }
       const seed = createSeedValuationStore()
       persistValuationStore(seed)
       return seed
@@ -139,6 +145,7 @@ export function loadValuationStore(): ValuationStore {
       updatedAt: typeof parsed.updatedAt === "string" ? parsed.updatedAt : nowIso(),
     }
   } catch {
+    if (isSeedBlank()) return { method: "average", costs: {}, updatedAt: new Date().toISOString() }
     const seed = createSeedValuationStore()
     persistValuationStore(seed)
     return seed

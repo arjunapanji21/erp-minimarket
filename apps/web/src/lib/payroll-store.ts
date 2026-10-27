@@ -27,6 +27,9 @@
  * All money math flows through `computePayrollLine` — the single source.
  */
 import { roundMoney } from "@/lib/currency-settings"
+import { isSeedBlank } from "@/lib/seed-profile"
+
+import { syncStorageKeyToNest } from "@/lib/business-collections"
 import {
   workingDaysBetween,
   type AttendanceRecord,
@@ -526,7 +529,8 @@ function seedLines(
   })
 }
 
-export function createSeedPayrollStore(): PayrollStore {
+export function createSeedPayrollStore(): PayrollStore  {
+  if (isSeedBlank()) return { runs: [], salaryConfigs: [] }
   const configs = seedConfigs()
   const ts = "2026-01-01T09:00:00.000Z"
   const prev = shiftPeriod(currentPeriod(), -1)
@@ -620,6 +624,7 @@ function normalizeRun(raw: Partial<PayrollRun> & { id: string }): PayrollRun | n
 export function persistPayrollStore(store: PayrollStore): boolean {
   try {
     localStorage.setItem(PAYROLL_STORAGE_KEY, JSON.stringify(store))
+    syncStorageKeyToNest(PAYROLL_STORAGE_KEY, store)
   } catch { return false }
   if (typeof window !== "undefined") window.dispatchEvent(new Event(PAYROLL_UPDATED_EVENT))
   return true
@@ -628,7 +633,10 @@ export function persistPayrollStore(store: PayrollStore): boolean {
 export function loadPayrollStore(): PayrollStore {
   try {
     const raw = localStorage.getItem(PAYROLL_STORAGE_KEY)
-    if (!raw) { const seed = createSeedPayrollStore(); persistPayrollStore(seed); return seed }
+    if (!raw) {
+      if (isSeedBlank()) return { runs: [], salaryConfigs: [] }
+      const seed = createSeedPayrollStore(); persistPayrollStore(seed); return seed
+    }
     const parsed = JSON.parse(raw) as Partial<PayrollStore>
     const runs = Array.isArray(parsed.runs)
       ? parsed.runs.map((r) => normalizeRun(r as Partial<PayrollRun> & { id: string })).filter((r): r is PayrollRun => Boolean(r))
@@ -637,10 +645,12 @@ export function loadPayrollStore(): PayrollStore {
       ? parsed.salaryConfigs.map(normalizeConfig).filter((c): c is SalaryConfig => Boolean(c))
       : []
     if (runs.length === 0 && salaryConfigs.length === 0) {
+      if (isSeedBlank()) return { runs: [], salaryConfigs: [] }
       const seed = createSeedPayrollStore(); persistPayrollStore(seed); return seed
     }
     return { runs, salaryConfigs }
   } catch {
+    if (isSeedBlank()) return { runs: [], salaryConfigs: [] }
     const seed = createSeedPayrollStore(); persistPayrollStore(seed); return seed
   }
 }

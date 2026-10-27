@@ -2,6 +2,7 @@ import type { BackendCapabilities, BaseEntity, Repository } from "@starter/contr
 import { resolveClientConfig, type ClientConfig } from "./config.ts"
 import { HttpRepository } from "./http-repository.ts"
 import { MemoryRepository, type EntityInput } from "./memory-repository.ts"
+import { getSafeFetch } from "./safe-fetch.ts"
 
 export const MEMORY_CAPABILITIES: BackendCapabilities = {
   transactions: false,
@@ -72,7 +73,7 @@ export class ErpClient {
       repo = new HttpRepository<BaseEntity>(
         this.apiBaseUrl as string,
         name,
-        fetch,
+        getSafeFetch(),
         this.deviceToken,
       ) as unknown as Repository<
         BaseEntity,

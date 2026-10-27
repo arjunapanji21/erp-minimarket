@@ -1,3 +1,5 @@
+import { isSeedBlank } from "@/lib/seed-profile"
+import { syncStorageKeyToNest } from "@/lib/business-collections"
 /**
  * Member loyalty POS (lokal): member berbasis nomor telepon dengan tier
  * otomatis dari total belanja seumur member, saldo poin, dan riwayat
@@ -95,7 +97,8 @@ export function nextMemberCode(members: Member[]): string {
   return `MEM-${String(max + 1).padStart(3, "0")}`
 }
 
-export function createSeedMembers(): Member[] {
+export function createSeedMembers(): Member[]  {
+  if (isSeedBlank()) return []
   const now = new Date().toISOString()
   const seeds: Omit<Member, "id" | "updatedAt">[] = [
     {
@@ -193,6 +196,7 @@ function normalizeMember(raw: Partial<Member> & { id: string }): Member | null {
 export function persistMembers(members: Member[]): void {
   try {
     localStorage.setItem(MEMBER_STORAGE_KEY, JSON.stringify(members))
+    syncStorageKeyToNest(MEMBER_STORAGE_KEY, members)
     window.dispatchEvent(new Event(MEMBER_UPDATED_EVENT))
   } catch {
     // storage unavailable
@@ -203,17 +207,18 @@ export function loadMembers(): Member[] {
   try {
     const raw = localStorage.getItem(MEMBER_STORAGE_KEY)
     if (!raw) {
+      if (isSeedBlank()) return []
       const seed = createSeedMembers()
       persistMembers(seed)
       return seed
     }
     const parsed = JSON.parse(raw) as Partial<Member>[]
-    if (!Array.isArray(parsed)) return createSeedMembers()
+    if (!Array.isArray(parsed)) return isSeedBlank() ? [] : createSeedMembers()
     return parsed
       .map((row) => normalizeMember(row as Partial<Member> & { id: string }))
       .filter((item): item is Member => Boolean(item))
   } catch {
-    return createSeedMembers()
+    return isSeedBlank() ? [] : createSeedMembers()
   }
 }
 

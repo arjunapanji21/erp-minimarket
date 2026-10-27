@@ -18,6 +18,10 @@ import { useDirection } from "@/context/direction-provider"
 import { useLayout } from "@/context/layout-provider"
 import { useEnabledErpModules } from "@/hooks/use-enabled-erp-modules"
 import { useSessionUser } from "@/hooks/use-session-user"
+import {
+  getCurrentPermissions,
+  hasPermission,
+} from "@/lib/access-control"
 import { getEnabledSidebarGroups } from "@/lib/erp-modules"
 import { navItemTitle, navModuleLabel, useLanguage } from "@/lib/i18n"
 import {
@@ -31,8 +35,16 @@ import {
   loadApprovalStore,
   pendingActionableCount,
 } from "@/lib/approval-store"
+import {
+  getMessagingUnreadCount,
+  MESSAGING_UPDATED_EVENT,
+} from "@/lib/messaging-store"
+import {
+  getUnreadCount,
+  NOTIFICATIONS_INBOX_EVENT,
+} from "@/lib/notifications-inbox"
 
-/** Live pending + no-workflow count for the Approval nav badge (hidden at 0, like Messages). */
+/** Live pending + no-workflow count for the Approval nav badge (hidden at 0). */
 function useApprovalPendingCount() {
   const [count, setCount] = React.useState(0)
   React.useEffect(() => {
@@ -54,8 +66,47 @@ function useApprovalPendingCount() {
   return count
 }
 
-/** Demo unread chat count shown on the Messages nav item. */
-const MESSAGES_UNREAD_BADGE = 3
+function useMessagingUnreadCount() {
+  const [count, setCount] = React.useState(0)
+  React.useEffect(() => {
+    const sync = () => {
+      try {
+        setCount(getMessagingUnreadCount())
+      } catch {
+        setCount(0)
+      }
+    }
+    sync()
+    window.addEventListener(MESSAGING_UPDATED_EVENT, sync)
+    window.addEventListener("storage", sync)
+    return () => {
+      window.removeEventListener(MESSAGING_UPDATED_EVENT, sync)
+      window.removeEventListener("storage", sync)
+    }
+  }, [])
+  return count
+}
+
+function useNotificationsUnreadCount() {
+  const [count, setCount] = React.useState(0)
+  React.useEffect(() => {
+    const sync = () => {
+      try {
+        setCount(getUnreadCount())
+      } catch {
+        setCount(0)
+      }
+    }
+    sync()
+    window.addEventListener(NOTIFICATIONS_INBOX_EVENT, sync)
+    window.addEventListener("storage", sync)
+    return () => {
+      window.removeEventListener(NOTIFICATIONS_INBOX_EVENT, sync)
+      window.removeEventListener("storage", sync)
+    }
+  }, [])
+  return count
+}
 
 function buildNavSecondary(t: (key: string) => string) {
   return [
@@ -105,35 +156,56 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
   const { dir } = useDirection()
   const enabledModules = useEnabledErpModules()
   const approvalPending = useApprovalPendingCount()
+  const messagesUnread = useMessagingUnreadCount()
+  const notificationsUnread = useNotificationsUnreadCount()
+
+  const permissions = React.useMemo(() => getCurrentPermissions(), [user.role, user.email])
+  const canSeeApprovals = hasPermission("dashboard:approvals")
 
   const navGroups = React.useMemo(() => {
-    return getEnabledSidebarGroups(enabledModules).map((group) => {
+    return getEnabledSidebarGroups(enabledModules, permissions).map((group) => {
       const items = group.items.map((item) => {
         const Icon = item.icon
+        let badge: number | undefined
+        if (item.id === "messages" && messagesUnread > 0) badge = messagesUnread
+        if (item.id === "notifications" && notificationsUnread > 0) {
+          badge = notificationsUnread
+        }
         return {
           title: navItemTitle(item.id, item.title, lang),
           url: item.url,
           icon: <Icon />,
-          badge:
-            item.id === "messages" ? MESSAGES_UNREAD_BADGE : undefined,
+          badge,
         }
       })
-      // Approval is an explicit operational item (not an ERP module, so
-      // it is unaffected by module toggles / RBAC catalog): Dashboard group,
-      // after Notifications and before Messages.
-      if (group.id !== "dashboard") return { label: navModuleLabel(group.id, group.label, lang), items }
-      const approvalItem = {
-        title: t("shell.approval"),
-        url: "/approval-inbox",
-        icon: <ClipboardCheckIcon />,
-        badge: approvalPending > 0 ? approvalPending : undefined,
+      // Approval is an explicit operational item (not an ERP module): Dashboard
+      // group, after Notifications. Messaging is its own toggleable module.
+      if (group.id !== "dashboard") {
+        return { label: navModuleLabel(group.id, group.label, lang), items }
       }
-      const idx = items.findIndex((i) => i.url === "/notifications")
-      if (idx >= 0) items.splice(idx + 1, 0, approvalItem)
-      else items.push(approvalItem)
+      if (canSeeApprovals) {
+        const approvalItem = {
+          title: t("shell.approval"),
+          url: "/approval-inbox",
+          icon: <ClipboardCheckIcon />,
+          badge: approvalPending > 0 ? approvalPending : undefined,
+        }
+        const idx = items.findIndex((i) => i.url === "/notifications")
+        if (idx >= 0) items.splice(idx + 1, 0, approvalItem)
+        else items.push(approvalItem)
+      }
       return { label: navModuleLabel(group.id, group.label, lang), items }
     })
-  }, [enabledModules, approvalPending, lang, t])
+  }, [
+    enabledModules,
+    permissions,
+    canSeeApprovals,
+    approvalPending,
+    messagesUnread,
+    notificationsUnread,
+    lang,
+    t,
+  ])
 
   return (
     <Sidebar

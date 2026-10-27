@@ -43,143 +43,17 @@ import {
 import { ScrollArea } from "@starter/ui/scroll-area"
 import { Separator } from "@starter/ui/separator"
 import { cn } from "@/lib/utils"
-
-type ChatMessage = {
-  id: string
-  from: "me" | "them"
-  text: string
-  time: string
-}
-
-type Conversation = {
-  id: string
-  name: string
-  handle: string
-  avatar?: string
-  initials: string
-  preview: string
-  unread?: number
-  messages: ChatMessage[]
-}
-
-const DEMO_CONVERSATIONS: Conversation[] = [
-  {
-    id: "alex",
-    name: "Alex John",
-    handle: "alex_dev",
-    initials: "AJ",
-    preview: "You: See you later, Alex!",
-    unread: 0,
-    messages: [
-      {
-        id: "a1",
-        from: "them",
-        text: "Hey! Are we still on for the inventory walkthrough?",
-        time: "10:12 AM",
-      },
-      {
-        id: "a2",
-        from: "me",
-        text: "Yes — I'll be at the front counter around 2.",
-        time: "10:14 AM",
-      },
-      {
-        id: "a3",
-        from: "them",
-        text: "Perfect. I'll bring the counted sheets.",
-        time: "10:15 AM",
-      },
-      {
-        id: "a4",
-        from: "me",
-        text: "See you later, Alex!",
-        time: "10:16 AM",
-      },
-    ],
-  },
-  {
-    id: "taylor",
-    name: "Taylor Grande",
-    handle: "taylor",
-    initials: "TG",
-    preview: "Can we review the POS shift report?",
-    unread: 2,
-    messages: [
-      {
-        id: "t1",
-        from: "them",
-        text: "Morning — can we review the POS shift report?",
-        time: "9:02 AM",
-      },
-      {
-        id: "t2",
-        from: "them",
-        text: "Cash drawer was $12 over last night.",
-        time: "9:03 AM",
-      },
-    ],
-  },
-  {
-    id: "jordan",
-    name: "Jordan Lee",
-    handle: "jordan_lee",
-    initials: "JL",
-    preview: "You: Shared the weekly summary.",
-    unread: 0,
-    messages: [
-      {
-        id: "j1",
-        from: "me",
-        text: "Shared the weekly summary in Reports.",
-        time: "Yesterday",
-      },
-      {
-        id: "j2",
-        from: "them",
-        text: "Thanks — looks good. I'll nudge the team.",
-        time: "Yesterday",
-      },
-    ],
-  },
-  {
-    id: "sam",
-    name: "Sam Rivera",
-    handle: "ricerivera",
-    initials: "SR",
-    preview: "Gift cards are restocked.",
-    unread: 1,
-    messages: [
-      {
-        id: "s1",
-        from: "them",
-        text: "Gift cards are restocked behind the register.",
-        time: "Mon",
-      },
-    ],
-  },
-  {
-    id: "morgan",
-    name: "Morgan Blake",
-    handle: "morganb",
-    initials: "MB",
-    preview: "You: Workshop seats are full.",
-    unread: 0,
-    messages: [
-      {
-        id: "m1",
-        from: "them",
-        text: "Any seats left for Saturday's workshop?",
-        time: "Sun",
-      },
-      {
-        id: "m2",
-        from: "me",
-        text: "Workshop seats are full.",
-        time: "Sun",
-      },
-    ],
-  },
-]
+import {
+  appendMessage,
+  listMessagingPeople,
+  loadConversations,
+  markConversationRead,
+  MESSAGING_UPDATED_EVENT,
+  persistConversations,
+  startConversation,
+  type ChatMessage,
+  type Conversation,
+} from "@/lib/messaging-store"
 
 function InitialsAvatar({
   name,
@@ -305,6 +179,14 @@ function Composer({
   )
 }
 
+type PersonOption = {
+  id: string
+  name: string
+  handle: string
+  initials: string
+  avatar?: string
+}
+
 function NewMessageDialog({
   open,
   onOpenChange,
@@ -313,8 +195,8 @@ function NewMessageDialog({
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
-  people: Conversation[]
-  onChat: (personId: string) => void
+  people: PersonOption[]
+  onChat: (person: PersonOption) => void
 }) {
   const [peopleQuery, setPeopleQuery] = React.useState("")
   const [pickedId, setPickedId] = React.useState<string | null>(null)
@@ -350,8 +232,9 @@ function NewMessageDialog({
   }, [filteredPeople, open, pickedId])
 
   function startChat() {
-    if (!pickedId) return
-    onChat(pickedId)
+    const person = people.find((p) => p.id === pickedId)
+    if (!person) return
+    onChat(person)
     onOpenChange(false)
   }
 
@@ -395,7 +278,7 @@ function NewMessageDialog({
                     onClick={() => setPickedId(person.id)}
                     onDoubleClick={() => {
                       setPickedId(person.id)
-                      onChat(person.id)
+                      onChat(person)
                       onOpenChange(false)
                     }}
                     className={cn(
@@ -420,7 +303,7 @@ function NewMessageDialog({
             })}
             {filteredPeople.length === 0 ? (
               <li className="px-3 py-8 text-center text-sm text-muted-foreground">
-                No people match your search.
+                No teammates yet. Add users under Settings → Users first.
               </li>
             ) : null}
           </ul>
@@ -446,8 +329,18 @@ export function MessagesPage() {
   const [selectedId, setSelectedId] = React.useState<string | null>(null)
   const [draft, setDraft] = React.useState("")
   const [composeOpen, setComposeOpen] = React.useState(false)
-  const [conversations, setConversations] =
-    React.useState<Conversation[]>(DEMO_CONVERSATIONS)
+  const [conversations, setConversations] = React.useState(loadConversations)
+  const people = React.useMemo(() => listMessagingPeople(), [composeOpen])
+
+  React.useEffect(() => {
+    const sync = () => setConversations(loadConversations())
+    window.addEventListener(MESSAGING_UPDATED_EVENT, sync)
+    window.addEventListener("storage", sync)
+    return () => {
+      window.removeEventListener(MESSAGING_UPDATED_EVENT, sync)
+      window.removeEventListener("storage", sync)
+    }
+  }, [])
 
   const selected = conversations.find((c) => c.id === selectedId) ?? null
 
@@ -463,31 +356,36 @@ export function MessagesPage() {
 
   function selectConversation(id: string) {
     setSelectedId(id)
-    setConversations((prev) =>
-      prev.map((c) => (c.id === id ? { ...c, unread: 0 } : c)),
+    setConversations(markConversationRead(id))
+  }
+
+  function openChatWithPerson(person: PersonOption) {
+    const existing = conversations.find(
+      (c) =>
+        c.id === person.id ||
+        c.handle === person.handle ||
+        c.name.toLowerCase() === person.name.toLowerCase(),
     )
+    if (existing) {
+      selectConversation(existing.id)
+      return
+    }
+    const created = startConversation({
+      name: person.name,
+      handle: person.handle,
+    })
+    const next = loadConversations().map((c) =>
+      c.id === created.id ? { ...c, id: person.id } : c,
+    )
+    persistConversations(next)
+    setConversations(next)
+    setSelectedId(person.id)
   }
 
   function sendMessage() {
     const text = draft.trim()
     if (!text || !selected) return
-    const next: ChatMessage = {
-      id: `local-${Date.now()}`,
-      from: "me",
-      text,
-      time: "Just now",
-    }
-    setConversations((prev) =>
-      prev.map((c) =>
-        c.id === selected.id
-          ? {
-              ...c,
-              preview: `You: ${text}`,
-              messages: [...c.messages, next],
-            }
-          : c,
-      ),
-    )
+    setConversations(appendMessage(selected.id, text, "me"))
     setDraft("")
   }
 
@@ -511,8 +409,8 @@ export function MessagesPage() {
       <NewMessageDialog
         open={composeOpen}
         onOpenChange={setComposeOpen}
-        people={conversations}
-        onChat={selectConversation}
+        people={people}
+        onChat={openChatWithPerson}
       />
 
       <aside className="flex w-full min-w-0 flex-col border-r md:w-[340px] md:shrink-0 lg:w-[380px]">

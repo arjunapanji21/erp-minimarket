@@ -44,29 +44,29 @@ type HelpTicket = {
 
 const FAQ = [
   {
-    id: "offline",
-    title: "How does offline mode work?",
-    body: "The web app stores documents in sql.js (SQLite in the browser) and mirrors key lists in localStorage. When Electric/Postgres is available, shapes sync back in the background.",
+    id: "master-slave",
+    title: "Master dan slave kasir — bagaimana caranya?",
+    body: "Satu PC master (IP master kosong) menjalankan Nest+SQLite. Kasir lain isi IP master di Settings → Peran LAN, masukkan kode pairing 8 digit, lalu login dengan akun yang dibuat di master.",
   },
   {
-    id: "sidebar",
-    title: "Sidebar looks wrong on mobile",
-    body: "On small screens the sidebar opens as a sheet with a solid chrome background. Use the menu button in the header, then close with the X, overlay tap, or by navigating to another page.",
+    id: "stock",
+    title: "Stok beda antar kasir?",
+    body: "Qty Item Master otoritatif di master (Nest). Setelah jual, perangkat menarik ulang inventory. Buka ulang POS atau tunggu sync outbox selesai.",
   },
   {
-    id: "theme",
-    title: "Where do I change theme colors?",
-    body: "Go to Settings > Appearance (or tap the gear in the header) to change theme mode, sidebar style, layout, direction, and color presets.",
+    id: "backup",
+    title: "Di mana backup database toko?",
+    body: "Settings → Cloud → Backup SQLite master menyalin kit-master.db ke folder backups dengan nama backup_{outlet}_{yyyymmdd}_{hhiiss}.db. Cloud Publish = snapshot omzet, bukan restore DB.",
   },
   {
-    id: "desktop",
-    title: "How do I run the desktop app?",
-    body: "From apps/web, use the Tauri scripts (pnpm tauri:dev). The same Vite frontend loads inside a native window with optional SQLite via the Tauri SQL plugin.",
+    id: "print",
+    title: "Struk tidak keluar / potong kertas?",
+    body: "Settings → Printing: pilih printer Epson TM-U, lebar 80 mm, Auto-cut OFF, lalu Test Print. Pastikan driver Windows terpasang.",
   },
   {
-    id: "mobile",
-    title: "Is there a mobile app?",
-    body: "Yes — apps/mobile is an Expo TypeScript starter with expo-sqlite for local storage. Shared types live in packages/shared.",
+    id: "license",
+    title: "Lisensi / mode baca saja?",
+    body: "Di Settings → Lisensi: salin HWID, minta kunci LIC1.… ke vendor, lalu tempel di kolom aktivasi. Build produksi memakai VITE_LICENSE_REQUIRED=true (uji coba 30 hari tanpa kunci). Setelah trial atau tanpa kunci valid, modul bisa readonly.",
   },
 ]
 
@@ -88,15 +88,15 @@ function persistTickets(tickets: HelpTicket[]) {
 function topicLabel(topic: TicketTopic) {
   switch (topic) {
     case "sync":
-      return "Sync / Electric"
+      return "LAN / Sync master"
     case "offline":
       return "Offline / SQLite"
     case "ui":
-      return "UI / Layout"
+      return "Tampilan"
     case "account":
-      return "Account"
+      return "Akun / PIN"
     case "other":
-      return "Other"
+      return "Lainnya"
   }
 }
 
@@ -153,9 +153,9 @@ export function HelpPage() {
     <div className="flex flex-1 flex-col gap-6 p-4 md:gap-8 md:p-6 lg:p-8">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
         <div>
-          <h2 className="text-lg font-semibold tracking-tight">Get Help</h2>
+          <h2 className="text-lg font-semibold tracking-tight">Bantuan</h2>
           <p className="text-sm text-muted-foreground">
-            Starter-kit FAQ and a local help inbox. Requests stay in this browser.
+            FAQ operasional toko (LAN, stok, backup, printer) dan kotak bantuan lokal di perangkat ini.
           </p>
         </div>
         <Badge variant="secondary" className="w-fit">
@@ -225,7 +225,7 @@ export function HelpPage() {
                       <SelectValue placeholder="Topic" />
                     </SelectTrigger>
                     <SelectContent>
-                      <SelectItem value="sync">Sync / Electric</SelectItem>
+                      <SelectItem value="sync">LAN / Sync master</SelectItem>
                       <SelectItem value="offline">Offline / SQLite</SelectItem>
                       <SelectItem value="ui">UI / Layout</SelectItem>
                       <SelectItem value="account">Account</SelectItem>

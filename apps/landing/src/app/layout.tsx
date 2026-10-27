@@ -32,9 +32,9 @@ const cabinetGrotesk = localFont({
 })
 
 export const metadata: Metadata = {
-  title: `${BRAND_NAME} — Offline-first web, desktop & mobile`,
+  title: `${BRAND_NAME}`,
   description:
-    "Ship an offline-first starter across Vite web, Tauri desktop, and Expo mobile with shared UI, SQLite, and ElectricSQL sync.",
+    "LUNAKERAS ERP — POS & Back Office offline-first: kasir desktop LAN, katalog publik, dan dashboard owner.",
   icons: {
     icon: "/favicon.png",
   },

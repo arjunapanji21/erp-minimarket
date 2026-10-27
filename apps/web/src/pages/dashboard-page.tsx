@@ -1,26 +1,14 @@
-import { useQuery } from '@tanstack/react-query'
-import { useEffect, useMemo, useState } from 'react'
+import { useState } from 'react'
 import { useLocation } from 'react-router-dom'
-import {
-  ChartAreaInteractive,
-  type ChartTimeRange,
-} from '@/components/chart-area-interactive'
-import { DataTable } from '@/components/data-table'
+import { ChartAreaInteractive } from '@/components/chart-area-interactive'
+import { DashboardOpsWidgets } from '@/components/dashboard-ops-widgets'
+import { PeriodDateRangePicker } from '@/components/period-date-range-picker'
 import { SectionCards } from '@/components/section-cards'
 import { ShellMainContent } from '@/components/shell-main-content'
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@starter/ui/select"
 import { useSessionUser } from '@/hooks/use-session-user'
-import { getDb, listDocuments } from '@/lib/db'
-import { syncDocumentsFromElectric } from '@/lib/electric-sync'
 import { getNavItemByPath } from '@/lib/navigation'
+import { monthToDateRange, type PeriodRange } from '@/lib/period-range'
 import { translateKnownLabel, useLanguage, useTx } from '@/lib/i18n'
-import fallbackData from '@/app/dashboard/data.json'
 
 /** Shared workspace view — breadcrumbs/header reflect the active route. */
 export function DashboardPage() {
@@ -30,51 +18,10 @@ export function DashboardPage() {
   const navItem = getNavItemByPath(pathname)
   const sessionUser = useSessionUser()
   const isMainDashboard = pathname === '/dashboard'
-  const [range, setRange] = useState<ChartTimeRange>('7d')
-
-  const { data = fallbackData, refetch } = useQuery({
-    queryKey: ['documents'],
-    queryFn: async () => {
-      const database = await getDb()
-      return listDocuments(database)
-    },
-  })
-
-  useEffect(() => {
-    void (async () => {
-      await syncDocumentsFromElectric()
-      await refetch()
-    })()
-  }, [refetch])
-
-  const tableData = useMemo(
-    () =>
-      data.map((row, index) => ({
-        id: Number(row.id) || index + 1,
-        header: row.header,
-        type: row.type,
-        status: row.status,
-        target: row.target,
-        limit: row.limit,
-        reviewer: row.reviewer,
-      })),
-    [data],
-  )
+  const [range, setRange] = useState<PeriodRange>(() => monthToDateRange())
 
   const periodSelect = (
-    <Select
-      value={range}
-      onValueChange={(value) => setRange(value as ChartTimeRange)}
-    >
-      <SelectTrigger className="w-full sm:w-44">
-        <SelectValue placeholder={tx("Range", "Rentang")} />
-      </SelectTrigger>
-      <SelectContent>
-        <SelectItem value="7d">{tx("Last 7 days", "7 hari terakhir")}</SelectItem>
-        <SelectItem value="30d">{tx("Last 30 days", "30 hari terakhir")}</SelectItem>
-        <SelectItem value="90d">{tx("Last 90 days", "90 hari terakhir")}</SelectItem>
-      </SelectContent>
-    </Select>
+    <PeriodDateRangePicker value={range} onChange={setRange} />
   )
 
   return (
@@ -110,10 +57,7 @@ export function DashboardPage() {
           ) : null}
           <SectionCards range={range} />
           <ChartAreaInteractive timeRange={range} />
-          <DataTable
-            key={tableData.map((row) => row.id).join('-')}
-            data={tableData}
-          />
+          <DashboardOpsWidgets />
         </div>
       </ShellMainContent>
     </div>

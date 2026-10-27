@@ -5,8 +5,10 @@ import {
   AlertTriangleIcon,
   ArchiveIcon,
   CheckCircle2Icon,
+  DownloadIcon,
   EllipsisVerticalIcon,
   EyeIcon,
+  FileUpIcon,
   GlobeIcon,
   ImagePlusIcon,
   PackageIcon,
@@ -60,27 +62,37 @@ import {
 } from "@starter/ui/select"
 import {
   adjustInventoryQuantity,
+  applyInventoryImport,
   categoryLabel,
   createInventoryItem,
   deriveInventoryStatus,
   formatStockWithConversions,
   INVENTORY_CATEGORIES,
+  INVENTORY_CSV_HEADERS,
   INVENTORY_STATUSES,
+  INVENTORY_UPDATED_EVENT,
+  inventoryCsvTemplateText,
+  inventoryToCsvRows,
   loadInventory,
   normalizeConversions,
+  parseInventoryCsv,
   persistInventory,
   primaryImage,
   processImageFile,
   statusLabel,
   type InventoryCategory,
+  type InventoryImportMode,
   type InventoryItem,
   type InventoryStatus,
   type InventoryUnitConversion,
 } from "@/lib/inventory-store"
 import { UnitCombobox } from "@/components/unit-combobox"
+import { recordAudit } from "@/lib/audit-store"
+import { pushNotification } from "@/lib/notifications-inbox"
 import { normalizeUnitCode, unitLabel } from "@/lib/unit-master-store"
 import { cn } from "@/lib/utils"
 import { useTx } from "@/lib/i18n"
+import { downloadCsv } from "@/lib/valuation-store"
 
 const columnHelper = createResourceColumnHelper<InventoryItem>()
 
@@ -239,9 +251,25 @@ export function InventoryPage() {
   const [adjustDelta, setAdjustDelta] = useState("0")
   const [imageUrlDraft, setImageUrlDraft] = useState("")
   const [detailItem, setDetailItem] = useState<InventoryItem | null>(null)
+  const [importOpen, setImportOpen] = useState(false)
+  const [importMode, setImportMode] = useState<InventoryImportMode>("update")
+  const [importBusy, setImportBusy] = useState(false)
+  const [importPreview, setImportPreview] = useState<{
+    fileName: string
+    draftCount: number
+    parseErrors: Array<{ line: number; message: string }>
+  } | null>(null)
+  const [importFileText, setImportFileText] = useState<string | null>(null)
 
   useEffect(() => {
-    setItems(loadInventory())
+    const sync = () => setItems(loadInventory())
+    sync()
+    window.addEventListener(INVENTORY_UPDATED_EVENT, sync)
+    window.addEventListener("storage", sync)
+    return () => {
+      window.removeEventListener(INVENTORY_UPDATED_EVENT, sync)
+      window.removeEventListener("storage", sync)
+    }
   }, [])
 
   const queryFiltered = useMemo(() => {
@@ -498,6 +526,12 @@ export function InventoryPage() {
         ),
       )
       toast.success(tx("Item updated", "Item diperbarui"))
+      recordAudit({
+        action: "update",
+        module: "Inventory & Warehouse",
+        entity: `Item Master ${sku}`,
+        details: `Updated item “${form.name.trim()}”.`,
+      })
     } else {
       const item = createInventoryItem({
         name: form.name,
@@ -514,6 +548,12 @@ export function InventoryPage() {
       })
       updateItems([item, ...items])
       toast.success(tx("Item added", "Item ditambahkan"))
+      recordAudit({
+        action: "create",
+        module: "Inventory & Warehouse",
+        entity: `Item Master ${item.sku}`,
+        details: `Created item “${item.name}”.`,
+      })
     }
 
     setSheetOpen(false)
@@ -521,8 +561,17 @@ export function InventoryPage() {
   }
 
   function onDelete(id: string) {
+    const removed = items.find((item) => item.id === id)
     updateItems(items.filter((item) => item.id !== id))
     toast.success(tx("Item removed", "Item dihapus"))
+    if (removed) {
+      recordAudit({
+        action: "delete",
+        module: "Inventory & Warehouse",
+        entity: `Item Master ${removed.sku}`,
+        details: `Deleted item “${removed.name}”.`,
+      })
+    }
   }
 
   function onBulkDelete(ids: string[]) {
@@ -530,6 +579,151 @@ export function InventoryPage() {
     const removed = ids.length
     updateItems(items.filter((item) => !idSet.has(item.id)))
     toast.success(`Removed ${removed} item${removed > 1 ? "s" : ""}`)
+    recordAudit({
+      action: "delete",
+      module: "Inventory & Warehouse",
+      entity: "Item Master",
+      details:
+        removed === 1
+          ? "Deleted 1 inventory item."
+          : `Deleted ${removed} inventory items.`,
+      metadata: { count: removed },
+    })
+  }
+
+  function onExportCsv() {
+    const stamp = new Date().toISOString().slice(0, 10)
+    downloadCsv(
+      `inventory-master-${stamp}.csv`,
+      [...INVENTORY_CSV_HEADERS],
+      inventoryToCsvRows(items),
+      { title: tx("Inventory master", "Master inventaris") },
+    )
+    toast.success(
+      tx(
+        `Exported ${items.length} item${items.length === 1 ? "" : "s"}`,
+        `Diekspor ${items.length} item`,
+      ),
+    )
+    recordAudit({
+      action: "export",
+      module: "Inventory & Warehouse",
+      entity: "Item Master",
+      details: `Exported ${items.length} inventory items to CSV.`,
+      metadata: { format: "csv", rows: items.length },
+    })
+  }
+
+  function onDownloadTemplate() {
+    const blob = new Blob([`\uFEFF${inventoryCsvTemplateText()}`], {
+      type: "text/csv;charset=utf-8",
+    })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement("a")
+    a.href = url
+    a.download = "inventory-import-template.csv"
+    document.body.appendChild(a)
+    a.click()
+    a.remove()
+    URL.revokeObjectURL(url)
+  }
+
+  async function onImportFileChange(file: File | null) {
+    setImportPreview(null)
+    setImportFileText(null)
+    if (!file) return
+    if (!/\.csv$/i.test(file.name) && file.type && !file.type.includes("csv")) {
+      toast.error(tx("Please choose a .csv file", "Pilih file .csv"))
+      return
+    }
+    try {
+      const text = await file.text()
+      const parsed = parseInventoryCsv(text)
+      setImportFileText(text)
+      setImportPreview({
+        fileName: file.name,
+        draftCount: parsed.drafts.length,
+        parseErrors: parsed.errors.slice(0, 8),
+      })
+      if (parsed.drafts.length === 0 && parsed.errors.length > 0) {
+        toast.error(parsed.errors[0]?.message ?? "CSV invalid")
+      }
+    } catch {
+      toast.error(tx("Could not read file", "Gagal membaca file"))
+    }
+  }
+
+  function onConfirmImport() {
+    if (!importFileText) {
+      toast.error(tx("Choose a CSV file first", "Pilih file CSV dulu"))
+      return
+    }
+    setImportBusy(true)
+    try {
+      const parsed = parseInventoryCsv(importFileText)
+      if (parsed.drafts.length === 0) {
+        toast.error(
+          tx("No valid rows to import", "Tidak ada baris valid untuk diimpor"),
+        )
+        return
+      }
+      const result = applyInventoryImport(items, parsed.drafts, importMode)
+      if (!persistInventory(result.items)) {
+        toast.error(
+          tx(
+            "Storage full — import could not be saved.",
+            "Penyimpanan penuh — impor tidak bisa disimpan.",
+          ),
+        )
+        return
+      }
+      setItems(result.items)
+      setImportOpen(false)
+      setImportPreview(null)
+      setImportFileText(null)
+      const parts = [
+        result.created
+          ? tx(`${result.created} created`, `${result.created} ditambah`)
+          : null,
+        result.updated
+          ? tx(`${result.updated} updated`, `${result.updated} diperbarui`)
+          : null,
+        result.skipped
+          ? tx(`${result.skipped} skipped`, `${result.skipped} dilewati`)
+          : null,
+      ].filter(Boolean)
+      toast.success(
+        tx("Import finished", "Impor selesai"),
+        { description: parts.join(" · ") || undefined },
+      )
+      recordAudit({
+        action: "create",
+        module: "Inventory & Warehouse",
+        entity: "Item Master",
+        details: `Imported CSV: ${result.created} created, ${result.updated} updated, ${result.skipped} skipped.`,
+        metadata: {
+          created: result.created,
+          updated: result.updated,
+          skipped: result.skipped,
+          mode: importMode,
+        },
+      })
+      pushNotification({
+        title: tx("Inventory import finished", "Impor inventaris selesai"),
+        body: parts.join(" · ") || tx("CSV applied.", "CSV diterapkan."),
+        category: "system",
+      })
+      if (parsed.errors.length > 0) {
+        toast.message(
+          tx(
+            `${parsed.errors.length} row warning(s)`,
+            `${parsed.errors.length} peringatan baris`,
+          ),
+        )
+      }
+    } finally {
+      setImportBusy(false)
+    }
   }
 
   function onConfirmAdjust(event: FormEvent) {
@@ -693,15 +887,41 @@ export function InventoryPage() {
         <div>
           <h2 className="text-lg font-semibold tracking-tight">{tx("Inventory", "Inventaris")}</h2>
           <p className="text-sm text-muted-foreground">
-            {tx("Track SKUs, stock levels, and low-stock alerts offline. Data is stored in localStorage.", "Kelola SKU, tingkat stok, dan peringatan stok menipis secara offline. Data tersimpan di penyimpanan lokal.")}
+            {tx(
+              "Manage SKUs, stock levels, and low-stock alerts offline. Synced to the master database when online. Import/export via CSV.",
+              "Kelola SKU, tingkat stok, dan peringatan stok menipis secara offline. Disinkronkan ke database master saat online. Impor/ekspor lewat CSV.",
+            )}
           </p>
         </div>
-        <div className="flex flex-wrap gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <Badge variant="secondary">{counts.total} SKU</Badge>
           <Badge variant={counts.low > 0 ? "destructive" : "outline"}>
             {counts.low} {tx("low", "menipis")}
           </Badge>
           <Badge variant="outline">{counts.out} {tx("out", "habis")}</Badge>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => {
+              setImportOpen(true)
+              setImportPreview(null)
+              setImportFileText(null)
+            }}
+          >
+            <FileUpIcon data-icon="inline-start" />
+            {tx("Import", "Impor")}
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={onExportCsv}
+            disabled={items.length === 0}
+          >
+            <DownloadIcon data-icon="inline-start" />
+            {tx("Export", "Ekspor")}
+          </Button>
         </div>
       </div>
 
@@ -744,6 +964,15 @@ export function InventoryPage() {
           </div>
         }
       />
+
+      {items.length === 0 && !isFiltered ? (
+        <p className="text-muted-foreground -mt-2 text-center text-sm">
+          {tx(
+            "No products yet — add one manually or import a CSV (use the template).",
+            "Belum ada produk — tambah manual atau impor CSV (pakai template).",
+          )}
+        </p>
+      ) : null}
 
       <CreateSheet
         open={sheetOpen}
@@ -1279,6 +1508,131 @@ export function InventoryPage() {
               <Button type="submit">Apply</Button>
             </DialogFooter>
           </form>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog
+        open={importOpen}
+        onOpenChange={(open) => {
+          setImportOpen(open)
+          if (!open) {
+            setImportPreview(null)
+            setImportFileText(null)
+            setImportBusy(false)
+          }
+        }}
+      >
+        <DialogContent className="sm:max-w-lg">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <FileUpIcon className="size-4 text-muted-foreground" />
+              {tx("Import inventory CSV", "Impor inventaris CSV")}
+            </DialogTitle>
+            <DialogDescription>
+              {tx(
+                "Upload a CSV with sku, name, category, quantity, sell_price, unit, low_stock_threshold, show_on_public, status. Existing SKUs follow the mode below.",
+                "Unggah CSV berisi sku, name, category, quantity, sell_price, unit, low_stock_threshold, show_on_public, status. SKU yang sudah ada mengikuti mode di bawah.",
+              )}
+            </DialogDescription>
+          </DialogHeader>
+          <div className="grid gap-4">
+            <div className="flex flex-wrap gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={onDownloadTemplate}
+              >
+                <DownloadIcon data-icon="inline-start" />
+                {tx("Download template", "Unduh template")}
+              </Button>
+            </div>
+            <div className="grid gap-2">
+              <Label htmlFor="inv-import-file">
+                {tx("CSV file", "File CSV")}
+              </Label>
+              <Input
+                id="inv-import-file"
+                type="file"
+                accept=".csv,text/csv"
+                disabled={importBusy}
+                onChange={(e) => {
+                  void onImportFileChange(e.target.files?.[0] ?? null)
+                  e.target.value = ""
+                }}
+              />
+            </div>
+            <div className="grid gap-2">
+              <Label>{tx("If SKU already exists", "Jika SKU sudah ada")}</Label>
+              <Select
+                value={importMode}
+                onValueChange={(value) =>
+                  setImportMode(value as InventoryImportMode)
+                }
+                disabled={importBusy}
+              >
+                <SelectTrigger className="w-full">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="update">
+                    {tx("Update existing rows", "Perbarui baris yang ada")}
+                  </SelectItem>
+                  <SelectItem value="skip">
+                    {tx("Skip existing SKUs", "Lewati SKU yang sudah ada")}
+                  </SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+            {importPreview ? (
+              <div className="bg-muted/40 space-y-2 rounded-lg border p-3 text-sm">
+                <p className="font-medium">{importPreview.fileName}</p>
+                <p className="text-muted-foreground">
+                  {tx(
+                    `${importPreview.draftCount} valid row(s) ready`,
+                    `${importPreview.draftCount} baris valid siap diimpor`,
+                  )}
+                </p>
+                {importPreview.parseErrors.length > 0 ? (
+                  <ul className="text-destructive list-inside list-disc text-xs">
+                    {importPreview.parseErrors.map((err) => (
+                      <li key={`${err.line}-${err.message}`}>
+                        {err.line > 0
+                          ? tx(
+                              `Line ${err.line}: ${err.message}`,
+                              `Baris ${err.line}: ${err.message}`,
+                            )
+                          : err.message}
+                      </li>
+                    ))}
+                  </ul>
+                ) : null}
+              </div>
+            ) : null}
+          </div>
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={importBusy}
+              onClick={() => setImportOpen(false)}
+            >
+              {tx("Cancel", "Batal")}
+            </Button>
+            <Button
+              type="button"
+              disabled={
+                importBusy ||
+                !importFileText ||
+                (importPreview?.draftCount ?? 0) === 0
+              }
+              onClick={onConfirmImport}
+            >
+              {importBusy
+                ? tx("Importing…", "Mengimpor…")
+                : tx("Import", "Impor")}
+            </Button>
+          </DialogFooter>
         </DialogContent>
       </Dialog>
     </div>

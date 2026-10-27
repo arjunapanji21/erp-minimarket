@@ -16,6 +16,12 @@ coverage
 .idea
 .vscode/*
 !.vscode/extensions.json
+# Portable Node / Nest dist di resources Tauri (hasil pnpm package:*)
+apps/web/src-tauri/resources/node/**
+!apps/web/src-tauri/resources/node/.gitkeep
+apps/web/src-tauri/resources/api/**
+!apps/web/src-tauri/resources/api/.gitkeep
+
 # License vendor secrets — JANGAN PERNAH commit private key
 .license-keys/
 tools/license-generator/*.private*

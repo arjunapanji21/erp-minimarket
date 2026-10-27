@@ -1,3 +1,4 @@
+import { canAccessPath, defaultHomePathForRole, resolveCurrentRole } from './access-control'
 import { getProjectById } from './projects'
 import {
   ERP_MODULES,
@@ -51,23 +52,16 @@ function buildNavItems(): NavItem[] {
       moduleId: 'settings',
     },
     {
-      title: 'Company Profile',
+      title: 'Profile',
       path: '/settings?tab=company',
-      breadcrumbs: ['Settings', 'Company Profile'],
+      breadcrumbs: ['Settings', 'Profile'],
       section: 'secondary',
       moduleId: 'settings',
     },
     {
-      title: 'Billing',
-      path: '/settings?tab=billing',
-      breadcrumbs: ['Settings', 'Billing'],
-      section: 'secondary',
-      moduleId: 'settings',
-    },
-    {
-      title: 'Modules',
-      path: '/settings?tab=modules',
-      breadcrumbs: ['Settings', 'Modules'],
+      title: 'License',
+      path: '/settings?tab=license',
+      breadcrumbs: ['Settings', 'License'],
       section: 'secondary',
       moduleId: 'settings',
     },
@@ -119,10 +113,11 @@ export function getSearchableNavItems(
   if (!enabledOnly) return NAV_ITEMS
   const enabled = loadEnabledModules()
   return NAV_ITEMS.filter((item) => {
-    const pathname = item.path.split('?')[0]
-    // Help and other secondary items without a module stay visible
-    if (!item.moduleId) return true
-    return isPathAllowed(pathname, enabled)
+    const [pathname, query = ''] = item.path.split('?')
+    const search = query ? `?${query}` : ''
+    if (!isPathAllowed(pathname, enabled)) return false
+    // Help / secondary tanpa modul: tetap cek RBAC bila ada mapping.
+    return canAccessPath(pathname, search, { enabledModules: enabled })
   })
 }
 
@@ -174,11 +169,13 @@ export function getBreadcrumbsForPath(
   const hasSettingsTab =
     pathname === '/settings' && normalizeSearch(search).includes('tab=')
 
+  const homeHref = defaultHomePathForRole(resolveCurrentRole())
+
   if (!hasSettingsTab) {
     const erpMatch = findErpItemByPath(pathname)
     if (erpMatch) {
       return [
-        { label: 'Home', href: '/dashboard' },
+        { label: 'Home', href: homeHref },
         { label: erpMatch.module.label },
         { label: erpMatch.item.title },
       ]
@@ -186,7 +183,7 @@ export function getBreadcrumbsForPath(
   }
 
   const crumbs: { label: string; href?: string }[] = [
-    { label: 'Home', href: '/dashboard' },
+    { label: 'Home', href: homeHref },
   ]
 
   if (!item) {

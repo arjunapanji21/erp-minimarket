@@ -119,8 +119,9 @@ export function UserFormDialog({
             {isEdit ? "Edit User" : "Add New User"}
           </DialogTitle>
           <DialogDescription>
-            {isEdit ? "Update the user here. " : "Create new user here. "}
-            Click save when you&apos;re done.
+            {isEdit
+              ? "Update profile or set a new password so they can sign in offline."
+              : "Creates a login account on this device. They can sign in with username or email and password."}
           </DialogDescription>
         </DialogHeader>
 
@@ -214,7 +215,7 @@ export function UserFormDialog({
 
         <DialogFooter className="-mx-0 -mb-0 border-0 bg-transparent p-0">
           <Button type="submit" form={formId}>
-            Save changes
+            {isEdit ? "Save changes" : "Add user"}
           </Button>
         </DialogFooter>
       </DialogContent>

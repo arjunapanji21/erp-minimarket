@@ -336,8 +336,8 @@ export function PosSecuritySettingsPanel() {
         <div className="space-y-3">
           <h4 className="text-sm font-medium">PIN POS per pengguna</h4>
           <p className="text-muted-foreground max-w-xl text-xs">
-            PIN awal demo: Eddie 111111 · Jamik 222222 · Demo 333333 · Alex 444444 · Morgan 555555.
-            Segera ganti pada deployment nyata. PIN tersimpan sebagai hash PBKDF2, tidak pernah dalam teks biasa.
+            Atur PIN 4–6 digit untuk setiap kasir. Pengguna tanpa PIN tidak dapat membuka laci/override
+            yang dilindungi. PIN tersimpan sebagai hash PBKDF2, tidak pernah dalam teks biasa.
           </p>
           <div className="flex max-w-xl flex-wrap items-end gap-2">
             <div className="grid min-w-44 flex-1 gap-2">

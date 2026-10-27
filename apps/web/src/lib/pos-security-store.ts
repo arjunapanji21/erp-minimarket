@@ -15,6 +15,7 @@
 export const POS_SECURITY_KEY = "starter.pos.security-policy"
 export const POS_SECURITY_EVENT = "starter:pos-security"
 export const POS_SHIFT_KEY = "starter.pos.shift-v2"
+export const POS_SHIFT_EVENT = "starter:pos-shift"
 export const POS_HELD_KEY = "starter.pos.held-bills"
 export const POS_SHIFT_HISTORY_KEY = "starter.pos.shift-history"
 export const POS_PIN_KEY = "starter.pos.pin-credentials"
@@ -132,6 +133,9 @@ export function loadPosPolicy(): PosSecurityPolicy {
 
 export function savePosPolicy(policy: PosSecurityPolicy): PosSecurityPolicy {
   localStorage.setItem(POS_SECURITY_KEY, JSON.stringify(policy))
+  void import("@/lib/business-collections").then(({ syncStorageKeyToNest }) => {
+    syncStorageKeyToNest(POS_SECURITY_KEY, policy)
+  })
   try {
     window.dispatchEvent(new Event(POS_SECURITY_EVENT))
   } catch {
@@ -150,13 +154,7 @@ export type PosOperator = {
   status: string
 }
 
-const DEFAULT_OPERATORS: PosOperator[] = [
-  { username: "eddielake", name: "Eddie Lake", email: "eddie@starter.local", role: "superadmin", status: "active" },
-  { username: "jamiktash", name: "Jamik Tashpulatov", email: "jamik@starter.local", role: "admin", status: "active" },
-  { username: "demouser", name: "Demo User", email: "demo@starter.local", role: "manager", status: "active" },
-  { username: "alexrivera", name: "Alex Rivera", email: "alex@starter.local", role: "cashier", status: "active" },
-  { username: "morganlee", name: "Morgan Lee", email: "morgan@starter.local", role: "cashier", status: "active" },
-]
+const DEFAULT_OPERATORS: PosOperator[] = []
 
 export function loadPosOperators(): PosOperator[] {
   try {
@@ -174,7 +172,7 @@ export function loadPosOperators(): PosOperator[] {
         status: typeof m.status === "string" ? m.status : "active",
       }))
       .filter((o) => o.status === "active")
-    return ops.length ? ops : DEFAULT_OPERATORS
+    return ops
   } catch {
     return DEFAULT_OPERATORS
   }
@@ -192,17 +190,9 @@ export function isOwnerRole(role: string | undefined): boolean {
   return r === "superadmin" || r === "owner"
 }
 
-/* ── PIN credentials (PBKDF2 via WebCrypto; demo bootstrap PINs) ───── */
+/* ── PIN credentials (PBKDF2 via WebCrypto) ───── */
 
-/** Demo bootstrap PINs — user is forced to replace them via Settings in real deployments. */
-export const DEMO_POS_PINS: Record<string, string> = {
-  eddielake: "111111",
-  jamiktash: "222222",
-  demouser: "333333",
-  alexrivera: "444444",
-  morganlee: "555555",
-}
-
+/** Legacy empty map — PIN diisi dari Settings → POS Security. */
 type PinCredential = { salt: string; hash: string; updatedAt: string }
 
 function loadCredentials(): Record<string, PinCredential> {
@@ -229,7 +219,7 @@ async function hashPin(pin: string, salt: string): Promise<string> {
     )
     return [...new Uint8Array(bits)].map((b) => b.toString(16).padStart(2, "0")).join("")
   } catch {
-    // Non-secure fallback for environments without WebCrypto (demo only).
+    // Non-secure fallback when WebCrypto is unavailable (rare / embedded).
     let h = 0
     const s = `${salt}:${pin}`
     for (let i = 0; i < s.length; i++) h = (Math.imul(31, h) + s.charCodeAt(i)) | 0
@@ -242,23 +232,67 @@ export async function setPosPin(username: string, pin: string): Promise<void> {
   const credentials = loadCredentials()
   credentials[username] = { salt, hash: await hashPin(pin, salt), updatedAt: new Date().toISOString() }
   localStorage.setItem(POS_PIN_KEY, JSON.stringify(credentials))
+  // Dual-write Nest (scrypt) agar slave verifikasi ke master.
+  try {
+    const { registerUserOnMaster } = await import("@/lib/pos-master-sync")
+    const key = username.trim().toLowerCase()
+    let name = key
+    let role = "cashier"
+    try {
+      const raw = localStorage.getItem("starter.team")
+      const team = raw ? (JSON.parse(raw) as Array<{ email?: string; name?: string; role?: string }>) : []
+      const member = Array.isArray(team)
+        ? team.find((m) => (m.email ?? "").trim().toLowerCase() === key || (m.name ?? "").trim().toLowerCase() === key)
+        : undefined
+      if (member?.name) name = member.name
+      if (member?.role) role = member.role
+    } catch {
+      /* ignore */
+    }
+    void registerUserOnMaster({ username: key, name, role, pin })
+  } catch {
+    /* offline — lokal tetap berlaku */
+  }
 }
 
 export function hasPosPin(username: string): boolean {
-  return Boolean(loadCredentials()[username] || DEMO_POS_PINS[username])
+  return Boolean(loadCredentials()[username])
 }
 
 export async function verifyPosPin(username: string, pin: string): Promise<boolean> {
   if (!/^\d{4,6}$/.test(pin)) return false
+  // Prefer Nest scrypt SoT bila API master terjangkau (multi-kasir).
+  try {
+    const { ensureLanDeviceToken, loadLanDeviceToken, resolveLanApiBaseUrl } = await import(
+      "@/lib/lan-role-store"
+    )
+    const base = resolveLanApiBaseUrl()
+    if (base) {
+      const headers: Record<string, string> = { "content-type": "application/json" }
+      const token = (await ensureLanDeviceToken()) ?? loadLanDeviceToken()
+      if (token) headers["x-device-token"] = token
+      const res = await fetch(`${base}/pos/pins/verify`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ username, pin }),
+      })
+      if (res.ok) {
+        const data = (await res.json()) as { ok?: boolean }
+        if (data.ok === true) return true
+        // Master reachable dan menolak — jangan pakai hash lokal usang (fail-closed).
+        if (data.ok === false) return false
+      }
+    }
+  } catch {
+    /* master unreachable → lokal */
+  }
+  return verifyPosPinLocal(username, pin)
+}
+
+async function verifyPosPinLocal(username: string, pin: string): Promise<boolean> {
   const credentials = loadCredentials()
   const existing = credentials[username]
-  if (!existing) {
-    if (DEMO_POS_PINS[username] === pin) {
-      await setPosPin(username, pin)
-      return true
-    }
-    return false
-  }
+  if (!existing) return false
   return (await hashPin(pin, existing.salt)) === existing.hash
 }
 
@@ -313,7 +347,16 @@ export type PosHeldBill = {
   discardReason?: string
 }
 
-export function loadActiveShift(): PosShiftRecord | null {
+export function normalizePosUsername(username: string): string {
+  return username.trim().toLowerCase()
+}
+
+export function isShiftOwner(shift: PosShiftRecord, username: string): boolean {
+  return normalizePosUsername(shift.cashierUsername) === normalizePosUsername(username)
+}
+
+/** Raw active shift in local storage (may belong to another cashier). */
+export function peekActiveShift(): PosShiftRecord | null {
   try {
     const raw = localStorage.getItem(POS_SHIFT_KEY)
     return raw ? (JSON.parse(raw) as PosShiftRecord) : null
@@ -322,13 +365,63 @@ export function loadActiveShift(): PosShiftRecord | null {
   }
 }
 
+/**
+ * @deprecated Prefer resolveShiftAccess — raw load exposes foreign shifts.
+ * Kept as alias of peek for older call sites.
+ */
+export function loadActiveShift(): PosShiftRecord | null {
+  return peekActiveShift()
+}
+
+/** Owned shift for this user, plus any foreign open shift that must stay parked. */
+export function resolveShiftAccess(username: string): {
+  owned: PosShiftRecord | null
+  foreign: PosShiftRecord | null
+} {
+  const active = peekActiveShift()
+  if (!active) return { owned: null, foreign: null }
+  if (isShiftOwner(active, username)) return { owned: active, foreign: null }
+  return { owned: null, foreign: active }
+}
+
+function emitShiftChanged(): void {
+  try {
+    window.dispatchEvent(new Event(POS_SHIFT_EVENT))
+  } catch {
+    // non-browser
+  }
+}
+
 export function saveActiveShift(shift: PosShiftRecord | null): void {
   try {
-    if (shift) localStorage.setItem(POS_SHIFT_KEY, JSON.stringify(shift))
-    else localStorage.removeItem(POS_SHIFT_KEY)
+    const next = shift ? JSON.stringify(shift) : null
+    const prev = localStorage.getItem(POS_SHIFT_KEY)
+    if (next === null) {
+      if (prev === null) return
+      localStorage.removeItem(POS_SHIFT_KEY)
+    } else {
+      if (prev === next) return
+      localStorage.setItem(POS_SHIFT_KEY, next)
+    }
+    emitShiftChanged()
   } catch {
     // storage unavailable
   }
+}
+
+/**
+ * Persist only when the shift belongs to `username`.
+ * Never wipe a foreign cashier's open shift from another session.
+ */
+export function persistOwnedShift(shift: PosShiftRecord | null, username: string): void {
+  if (shift) {
+    if (!isShiftOwner(shift, username)) return
+    saveActiveShift(shift)
+    return
+  }
+  const peek = peekActiveShift()
+  if (peek && !isShiftOwner(peek, username)) return
+  saveActiveShift(null)
 }
 
 export function loadHeldBills(): PosHeldBill[] {

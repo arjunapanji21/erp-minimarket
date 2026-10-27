@@ -1,3 +1,5 @@
+import { isSeedBlank } from "@/lib/seed-profile"
+import { syncStorageKeyToNest } from "@/lib/business-collections"
 /**
  * Attendance & Leaves — frontend/localStorage only.
  *
@@ -311,7 +313,8 @@ function createId(prefix: string): string {
   return `${prefix}_${Math.random().toString(36).slice(2, 10)}${Date.now().toString(36).slice(-4)}`
 }
 
-export function createSeedAttendanceStore(): AttendanceLeavesStore {
+export function createSeedAttendanceStore(): AttendanceLeavesStore  {
+  if (isSeedBlank()) return { attendance: [], leaves: [], entitlements: [] }
   const today = todayStr()
   const yesterday = addDays(today, -1)
   const ts = "2026-01-01T09:00:00.000Z"
@@ -438,6 +441,7 @@ function normalizeEntitlement(raw: Partial<LeaveEntitlement>): LeaveEntitlement 
 export function persistAttendanceStore(store: AttendanceLeavesStore): boolean {
   try {
     localStorage.setItem(ATTENDANCE_STORAGE_KEY, JSON.stringify(store))
+    syncStorageKeyToNest(ATTENDANCE_STORAGE_KEY, store)
   } catch { return false }
   if (typeof window !== "undefined") window.dispatchEvent(new Event(ATTENDANCE_UPDATED_EVENT))
   return true
@@ -446,7 +450,10 @@ export function persistAttendanceStore(store: AttendanceLeavesStore): boolean {
 export function loadAttendanceStore(): AttendanceLeavesStore {
   try {
     const raw = localStorage.getItem(ATTENDANCE_STORAGE_KEY)
-    if (!raw) { const seed = createSeedAttendanceStore(); persistAttendanceStore(seed); return seed }
+    if (!raw) {
+      if (isSeedBlank()) return { attendance: [], leaves: [], entitlements: [] }
+      const seed = createSeedAttendanceStore(); persistAttendanceStore(seed); return seed
+    }
     const parsed = JSON.parse(raw) as Partial<AttendanceLeavesStore>
     const attendance = Array.isArray(parsed.attendance)
       ? parsed.attendance.map((r) => normalizeAttendance(r as Partial<AttendanceRecord> & { id: string })).filter((r): r is AttendanceRecord => Boolean(r))
@@ -458,10 +465,12 @@ export function loadAttendanceStore(): AttendanceLeavesStore {
       ? parsed.entitlements.map(normalizeEntitlement).filter((r): r is LeaveEntitlement => Boolean(r))
       : []
     if (attendance.length === 0 && leaves.length === 0) {
+      if (isSeedBlank()) return { attendance: [], leaves: [], entitlements: [] }
       const seed = createSeedAttendanceStore(); persistAttendanceStore(seed); return seed
     }
     return { attendance, leaves, entitlements }
   } catch {
+    if (isSeedBlank()) return { attendance: [], leaves: [], entitlements: [] }
     const seed = createSeedAttendanceStore(); persistAttendanceStore(seed); return seed
   }
 }

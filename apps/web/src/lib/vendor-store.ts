@@ -1,3 +1,5 @@
+import { isSeedBlank } from "@/lib/seed-profile"
+import { syncStorageKeyToNest } from "@/lib/business-collections"
 export const VENDOR_STORAGE_KEY = "starter.procurement.vendors"
 
 export type VendorStatus = "active" | "on-hold" | "blacklisted"
@@ -88,7 +90,8 @@ export function nextVendorCode(vendors: Vendor[]): string {
   return `VND-${String(max + 1).padStart(3, "0")}`
 }
 
-export function createSeedVendorStore(): VendorStore {
+export function createSeedVendorStore(): VendorStore  {
+  if (isSeedBlank()) return { vendors: [] }
   const vendors: Vendor[] = [
     {
       id: "vnd_seed_01",
@@ -345,12 +348,14 @@ function normalizeVendor(raw: Partial<Vendor> & { id: string }): Vendor | null {
 
 export function persistVendorStore(store: VendorStore) {
   localStorage.setItem(VENDOR_STORAGE_KEY, JSON.stringify(store))
+  syncStorageKeyToNest(VENDOR_STORAGE_KEY, store)
 }
 
 export function loadVendorStore(): VendorStore {
   try {
     const raw = localStorage.getItem(VENDOR_STORAGE_KEY)
     if (!raw) {
+      if (isSeedBlank()) return { vendors: [] }
       const seed = createSeedVendorStore()
       persistVendorStore(seed)
       return seed
@@ -362,12 +367,14 @@ export function loadVendorStore(): VendorStore {
           .filter((item): item is Vendor => Boolean(item))
       : []
     if (vendors.length === 0) {
+      if (isSeedBlank()) return { vendors: [] }
       const seed = createSeedVendorStore()
       persistVendorStore(seed)
       return seed
     }
     return { vendors }
   } catch {
+    if (isSeedBlank()) return { vendors: [] }
     const seed = createSeedVendorStore()
     persistVendorStore(seed)
     return seed

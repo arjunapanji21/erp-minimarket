@@ -1,4 +1,7 @@
 import { loadInventory } from "@/lib/inventory-store"
+import { isSeedBlank } from "@/lib/seed-profile"
+
+import { syncStorageKeyToNest } from "@/lib/business-collections"
 import {
   lineStockItem,
   loadSalesOrderStore,
@@ -231,7 +234,8 @@ function deliveredTargetsFor(so: SalesOrder, orders: DeliveryOrder[], order: Del
 /* Seed / load / persist                                               */
 /* ------------------------------------------------------------------ */
 
-export function createSeedDoStore(): DoStore {
+export function createSeedDoStore(): DoStore  {
+  if (isSeedBlank()) return { orders: [] }
   const line = (id: string, soLineId: string, itemId: string, sku: string, description: string, unit: string, orderedQty: number, shipQty: number): DoLine => ({
     id, soLineId, itemId, sku, description, unit, orderedQty, shipQty,
   })
@@ -347,12 +351,14 @@ function normalizeOrder(raw: Partial<DeliveryOrder> & { id: string }): DeliveryO
 
 export function persistDoStore(store: DoStore) {
   localStorage.setItem(DO_STORAGE_KEY, JSON.stringify(store))
+  syncStorageKeyToNest(DO_STORAGE_KEY, store)
 }
 
 export function loadDoStore(): DoStore {
   try {
     const raw = localStorage.getItem(DO_STORAGE_KEY)
     if (!raw) {
+      if (isSeedBlank()) return { orders: [] }
       const seed = createSeedDoStore()
       persistDoStore(seed)
       return seed
@@ -362,12 +368,14 @@ export function loadDoStore(): DoStore {
       ? parsed.orders.map((r) => normalizeOrder(r as Partial<DeliveryOrder> & { id: string })).filter((o): o is DeliveryOrder => Boolean(o))
       : []
     if (orders.length === 0) {
+      if (isSeedBlank()) return { orders: [] }
       const seed = createSeedDoStore()
       persistDoStore(seed)
       return seed
     }
     return { orders }
   } catch {
+    if (isSeedBlank()) return { orders: [] }
     const seed = createSeedDoStore()
     persistDoStore(seed)
     return seed

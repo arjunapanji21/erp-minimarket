@@ -59,8 +59,12 @@ export default defineConfig({
   },
   clearScreen: false,
   server: {
+    // Bind IPv4 explicitly. Default Vite-on-macOS often listens on ::1 only;
+    // WKWebView/Tauri then hits 127.0.0.1 → blank window.
+    host: "127.0.0.1",
     port: 5173,
     strictPort: true,
+    hmr: { host: "127.0.0.1" },
     fs: {
       allow: [searchForWorkspaceRoot(rootDir), monorepoRoot],
     },

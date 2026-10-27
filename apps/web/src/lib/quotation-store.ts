@@ -1,3 +1,4 @@
+import { isSeedBlank } from "@/lib/seed-profile"
 import {
   type CurrencyCode,
   CURRENCY_OPTIONS,
@@ -6,6 +7,7 @@ import {
   roundMoney,
 } from "@/lib/currency-settings"
 import { loadLeadStore, type Lead } from "@/lib/lead-store"
+import { syncStorageKeyToNest } from "@/lib/business-collections"
 
 export const QUOTATION_STORAGE_KEY = "starter.sales.quotations"
 
@@ -232,7 +234,8 @@ export function listLeadsForQuotation(): Lead[] {
   }
 }
 
-export function createSeedQuotationStore(): QuotationStore {
+export function createSeedQuotationStore(): QuotationStore  {
+  if (isSeedBlank()) return { quotations: [] }
   const currency = loadCurrencySettings().code
   const line = (
     id: string,
@@ -405,12 +408,14 @@ function normalizeQuotation(raw: Partial<SalesQuotation> & { id: string }): Sale
 
 export function persistQuotationStore(store: QuotationStore) {
   localStorage.setItem(QUOTATION_STORAGE_KEY, JSON.stringify(store))
+  syncStorageKeyToNest(QUOTATION_STORAGE_KEY, store)
 }
 
 export function loadQuotationStore(): QuotationStore {
   try {
     const raw = localStorage.getItem(QUOTATION_STORAGE_KEY)
     if (!raw) {
+      if (isSeedBlank()) return { quotations: [] }
       const seed = createSeedQuotationStore()
       persistQuotationStore(seed)
       return seed
@@ -420,12 +425,14 @@ export function loadQuotationStore(): QuotationStore {
       ? parsed.quotations.map((r) => normalizeQuotation(r as Partial<SalesQuotation> & { id: string })).filter((i): i is SalesQuotation => Boolean(i))
       : []
     if (quotations.length === 0) {
+      if (isSeedBlank()) return { quotations: [] }
       const seed = createSeedQuotationStore()
       persistQuotationStore(seed)
       return seed
     }
     return { quotations }
   } catch {
+    if (isSeedBlank()) return { quotations: [] }
     const seed = createSeedQuotationStore()
     persistQuotationStore(seed)
     return seed

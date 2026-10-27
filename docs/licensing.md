@@ -18,6 +18,8 @@ Verifikasi selalu **signature dulu**, baru cek versi → product → HWID → ex
 
 `features` memetakan modul ERP (`pos`, `inventory`, `finance`, `procurement`, `hr`, … sesuai `apps/web/src/lib/erp-modules.ts`).
 
+Fitur khusus outlet: sertakan `multi-outlet` (atau edition `Pro` / `Multi` / `Enterprise`) agar UI menampilkan **Add outlet**. Tanpa itu (dan tanpa kunci) aplikasi hanya 1 outlet. Tanpa kunci, jendela diam 30 hari sejak first-run tetap full-access (teks "trial" tidak ditampilkan); setelah itu mode baca saja + banner aktivasi.
+
 ## Arsitektur
 
 | Lapisan | Lokasi |
@@ -139,12 +141,39 @@ Untuk proyek Tauri/Expo **terpisah**: salin `packages/license-core`, folder
 - HWID adalah hash satu arah SHA-256 atas raw id ber-prefix platform — raw MachineGuid /
   Android ID tidak pernah dikirim ke vendor / disimpan di license payload.
 
+## Produksi (installer .exe) — trial 30 hari → aktivasi kunci
+
+Build Windows (`pnpm tauri:build` / workflow `build-windows.yml`) memakai
+`apps/web/.env.production`:
+
+- `VITE_LICENSE_PUBLIC_KEY_B64URL` — public key Ed25519 (aman di repo)
+- `VITE_LICENSE_REQUIRED=true` — setelah 30 hari tanpa kunci → mode baca saja
+
+Alur klien:
+
+1. Install .exe → first-run mencatat `starter.trial.startedAt` (silent 30 hari, penuh).
+2. Settings → Lisensi → **Salin HWID** → kirim ke admin Lunakeras.
+3. Generator internal (private key di `.license-keys/production/`, **jangan commit**):
+
+```bash
+LICENSE_PRIVATE_KEY_FILE=.license-keys/production/private-key.txt \
+node tools/license-generator/generate-license.mjs \
+  --hwid <HWID_DARI_KLIEN> \
+  --product offline-app-starter \
+  --features pos,inventory,procurement,multi-outlet \
+  --edition Pro --licensee "Nama Toko" --days 365
+```
+
+4. Tempel output `LIC1.…` di Settings → Lisensi → Aktivasi.
+5. App memverifikasi signature + HWID + product → **trial diabaikan**; UI menampilkan
+   edisi, expiry, fitur dari payload kunci.
+
 ## Lisensi DEV contoh
 
 Keypair DEV dibuat lokal saat pengembangan (private key di `.license-keys/dev/`,
 gitignored, **tidak** di repo). Lihat `apps/web/.env.example` untuk public key DEV,
-license contoh untuk HWID `WEBDEV:` fallback, dan perintah regenerasinya. Ganti dengan
-keypair produksi sebelum rilis — anggap keypair DEV sudah publik & tidak aman.
+license contoh untuk HWID `WEBDEV:` fallback, dan perintah regenerasinya. Keypair
+produksi untuk .exe saat ini di `.license-keys/production/` (gitignored).
 
 ## Verifikasi
 

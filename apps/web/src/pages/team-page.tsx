@@ -8,7 +8,6 @@ import {
   PlusIcon,
   ShieldIcon,
   UserCheckIcon,
-  UserPlusIcon,
   UsersIcon,
 } from "lucide-react"
 import { toast } from "sonner"
@@ -46,12 +45,21 @@ import {
 } from "@/components/data-table-faceted-filter"
 import { DataTableToolbarReset } from "@/components/data-table-toolbar-reset"
 import { UsersTableBatchActions } from "@/components/users-table-batch-actions"
+import { recordAudit } from "@/lib/audit-store"
+import {
+  createAuthAccount,
+  deleteAuthAccountByEmail,
+  updateAuthAccountProfile,
+  upsertAuthAccount,
+} from "@/lib/auth-accounts"
+import { syncStorageKeyToNest } from "@/lib/business-collections"
 
 const TEAM_KEY = "starter.team"
 
 /** Role id slug — built-in (superadmin|admin|manager|cashier) or a custom role from starter.roles. */
 type MemberRole = string
-type MemberStatus = "active" | "invited" | "suspended" | "inactive"
+/** Offline/LAN: tidak ada status undangan — user langsung aktif atau ditangguhkan. */
+type MemberStatus = "active" | "suspended" | "inactive"
 
 type TeamMember = {
   id: string
@@ -76,7 +84,6 @@ const STATUS_STYLES: Record<MemberStatus, string> = {
   active:
     "bg-teal-100/30 text-teal-900 dark:text-teal-200 border-teal-200",
   inactive: "bg-neutral-300/40 border-neutral-300 text-muted-foreground",
-  invited: "bg-sky-200/40 text-sky-900 dark:text-sky-100 border-sky-300",
   suspended:
     "bg-destructive/10 text-destructive dark:text-destructive border-destructive/20",
 }
@@ -91,72 +98,10 @@ const ROLE_ICONS: Record<string, typeof ShieldIcon> = {
 const STATUS_OPTIONS: { label: string; value: MemberStatus }[] = [
   { label: "Active", value: "active" },
   { label: "Inactive", value: "inactive" },
-  { label: "Invited", value: "invited" },
   { label: "Suspended", value: "suspended" },
 ]
 
-const SEED_MEMBERS: TeamMember[] = [
-  {
-    id: "1",
-    username: "eddielake",
-    name: "Eddie Lake",
-    email: "eddie@starter.local",
-    phone: "+1 555 0100",
-    role: "superadmin",
-    status: "active",
-    joinedAt: "2026-09-01",
-  },
-  {
-    id: "2",
-    username: "jamiktash",
-    name: "Jamik Tashpulatov",
-    email: "jamik@starter.local",
-    phone: "+1 555 0101",
-    role: "admin",
-    status: "active",
-    joinedAt: "2026-09-12",
-  },
-  {
-    id: "3",
-    username: "demouser",
-    name: "Demo User",
-    email: "demo@starter.local",
-    phone: "+1 555 0102",
-    role: "manager",
-    status: "active",
-    joinedAt: "2026-10-01",
-  },
-  {
-    id: "4",
-    username: "alexrivera",
-    name: "Alex Rivera",
-    email: "alex@starter.local",
-    phone: "+1 555 0103",
-    role: "cashier",
-    status: "invited",
-    joinedAt: "2026-10-15",
-  },
-  {
-    id: "5",
-    username: "sarahchen",
-    name: "Sarah Chen",
-    email: "sarah@starter.local",
-    phone: "+1 555 0104",
-    role: "manager",
-    status: "suspended",
-    joinedAt: "2026-08-20",
-  },
-  {
-    id: "6",
-    username: "morganlee",
-    name: "Morgan Lee",
-    email: "morgan@starter.local",
-    phone: "+1 555 0105",
-    role: "cashier",
-    status: "inactive",
-    joinedAt: "2026-07-11",
-  },
-]
+const SEED_MEMBERS: TeamMember[] = []
 
 const LEGACY_ROLE_MAP: Record<string, MemberRole> = {
   owner: "superadmin",
@@ -172,16 +117,10 @@ function slugUsername(name: string, email: string) {
 }
 
 function normalizeStatus(status?: string): MemberStatus {
-  if (status === "paused") return "suspended"
-  if (
-    status === "active" ||
-    status === "invited" ||
-    status === "suspended" ||
-    status === "inactive"
-  ) {
-    return status
-  }
-  return "invited"
+  if (status === "paused" || status === "suspended") return "suspended"
+  if (status === "inactive") return "inactive"
+  // Legacy "invited" → active (offline LAN: user langsung bisa login)
+  return "active"
 }
 
 function normalizeRole(role?: string): MemberRole {
@@ -214,7 +153,13 @@ function loadMembers(): TeamMember[] {
     if (!raw) return SEED_MEMBERS
     const parsed = JSON.parse(raw) as StoredMember[]
     if (!Array.isArray(parsed) || parsed.length === 0) return SEED_MEMBERS
-    return parsed.map(normalizeMember)
+    const members = parsed.map(normalizeMember)
+    // Persist migrasi invited → active bila masih ada status lama di storage.
+    const needsRewrite = parsed.some(
+      (row) => (row as { status?: string }).status === "invited",
+    )
+    if (needsRewrite) persistMembers(members)
+    return members
   } catch {
     return SEED_MEMBERS
   }
@@ -222,6 +167,7 @@ function loadMembers(): TeamMember[] {
 
 function persistMembers(members: TeamMember[]) {
   localStorage.setItem(TEAM_KEY, JSON.stringify(members))
+  syncStorageKeyToNest(TEAM_KEY, members)
 }
 
 function roleIcon(role: string) {
@@ -433,7 +379,7 @@ export function TeamPage({ embedded = false }: { embedded?: boolean } = {}) {
     setStatusFilters([])
   }
 
-  function onSaveUser(event: FormEvent) {
+  async function onSaveUser(event: FormEvent) {
     event.preventDefault()
     const displayName = [firstName.trim(), lastName.trim()]
       .filter(Boolean)
@@ -457,8 +403,33 @@ export function TeamPage({ embedded = false }: { embedded?: boolean } = {}) {
         toast.error("Password is required")
         return
       }
+      if (password.length < 8) {
+        toast.error("Password must be at least 8 characters")
+        return
+      }
       if (password !== confirmPassword) {
         toast.error("Passwords do not match")
+        return
+      }
+
+      const memberEmail = email.trim().toLowerCase()
+      if (members.some((m) => m.email === memberEmail)) {
+        toast.error("Email already exists")
+        return
+      }
+
+      try {
+        await createAuthAccount({
+          email: memberEmail,
+          username: username.trim().toLowerCase(),
+          name: displayName,
+          password,
+          role,
+        })
+      } catch (error) {
+        toast.error(
+          error instanceof Error ? error.message : "Could not create login account",
+        )
         return
       }
 
@@ -466,21 +437,75 @@ export function TeamPage({ embedded = false }: { embedded?: boolean } = {}) {
         id: crypto.randomUUID(),
         username: username.trim().toLowerCase(),
         name: displayName,
-        email: email.trim().toLowerCase(),
+        email: memberEmail,
         phone: phone.trim() || "—",
         role,
-        status: "invited",
+        status: "active",
         joinedAt: new Date().toISOString().slice(0, 10),
       }
 
       updateMembers([member, ...members])
-      toast.success("User added")
+      toast.success("User added — can sign in with username or email & password")
+      recordAudit({
+        action: "create",
+        module: "Settings",
+        entity: `User ${member.username}`,
+        details: `Added user “${member.name}” (${member.role}).`,
+      })
     } else if (editingId) {
+      const previous = members.find((m) => m.id === editingId)
+      if (!previous) return
+
       if (password || confirmPassword) {
+        if (password.length < 8) {
+          toast.error("Password must be at least 8 characters")
+          return
+        }
         if (password !== confirmPassword) {
           toast.error("Passwords do not match")
           return
         }
+      }
+
+      const nextEmail = email.trim().toLowerCase()
+      if (
+        members.some((m) => m.id !== editingId && m.email === nextEmail)
+      ) {
+        toast.error("Email already exists")
+        return
+      }
+
+      try {
+        if (password) {
+          if (previous.email !== nextEmail) {
+            deleteAuthAccountByEmail(previous.email)
+          }
+          await upsertAuthAccount({
+            email: nextEmail,
+            username: username.trim().toLowerCase(),
+            name: displayName,
+            password,
+            role,
+          })
+        } else {
+          const profile = updateAuthAccountProfile({
+            email: nextEmail,
+            previousEmail: previous.email,
+            username: username.trim().toLowerCase(),
+            name: displayName,
+            role,
+          })
+          if (!profile) {
+            toast.message(
+              "No login yet — set a password to let this user sign in.",
+            )
+          }
+        }
+      } catch (error) {
+        toast.error(
+          error instanceof Error ? error.message : "Could not update login account",
+        )
+        return
       }
 
       updateMembers(
@@ -490,14 +515,25 @@ export function TeamPage({ embedded = false }: { embedded?: boolean } = {}) {
                 ...member,
                 username: username.trim().toLowerCase(),
                 name: displayName,
-                email: email.trim().toLowerCase(),
+                email: nextEmail,
                 phone: phone.trim() || "—",
                 role,
+                status: "active",
               }
             : member,
         ),
       )
-      toast.success("User updated")
+      toast.success(
+        password
+          ? "User updated — can sign in with the new password"
+          : "User updated",
+      )
+      recordAudit({
+        action: "update",
+        module: "Settings",
+        entity: `User ${username.trim().toLowerCase()}`,
+        details: `Updated user “${displayName}”.`,
+      })
     }
 
     setDialogOpen(false)
@@ -505,16 +541,54 @@ export function TeamPage({ embedded = false }: { embedded?: boolean } = {}) {
   }
 
   function onDelete(id: string) {
+    const removed = members.find((member) => member.id === id)
     updateMembers(members.filter((member) => member.id !== id))
+    if (removed) {
+      deleteAuthAccountByEmail(removed.email)
+      recordAudit({
+        action: "delete",
+        module: "Settings",
+        entity: `User ${removed.username}`,
+        details: `Removed user “${removed.name}”.`,
+      })
+    }
     toast.success("User removed")
   }
 
   function onBulkDelete(ids: string[]) {
     const idSet = new Set(ids)
-    const removed = ids.length
+    const removedMembers = members.filter((member) => idSet.has(member.id))
+    const removed = removedMembers.length
+    for (const member of removedMembers) {
+      deleteAuthAccountByEmail(member.email)
+    }
     updateMembers(members.filter((member) => !idSet.has(member.id)))
     toast.success(
       `Removed ${removed} user${removed > 1 ? "s" : ""}`,
+    )
+    recordAudit({
+      action: "delete",
+      module: "Settings",
+      entity: "Users",
+      details:
+        removed === 1
+          ? "Deleted 1 user account."
+          : `Deleted ${removed} user accounts.`,
+      metadata: { count: removed },
+    })
+  }
+
+  function onBulkActivate(ids: string[]) {
+    const idSet = new Set(ids)
+    updateMembers(
+      members.map((member) =>
+        idSet.has(member.id) ? { ...member, status: "active" as const } : member,
+      ),
+    )
+    toast.success(
+      ids.length === 1
+        ? "User activated"
+        : `${ids.length} users activated`,
     )
   }
 
@@ -604,13 +678,13 @@ export function TeamPage({ embedded = false }: { embedded?: boolean } = {}) {
                 <DropdownMenuItem onClick={() => openEditDialog(row.original)}>
                   Edit
                 </DropdownMenuItem>
-                <DropdownMenuItem
-                  onClick={() =>
-                    toast.message(`Resending invite to ${row.original.email}`)
-                  }
-                >
-                  Resend invite
-                </DropdownMenuItem>
+                {row.original.status !== "active" ? (
+                  <DropdownMenuItem
+                    onClick={() => onBulkActivate([row.original.id])}
+                  >
+                    Activate
+                  </DropdownMenuItem>
+                ) : null}
                 <DropdownMenuSeparator />
                 <DropdownMenuItem
                   variant="destructive"
@@ -710,20 +784,10 @@ export function TeamPage({ embedded = false }: { embedded?: boolean } = {}) {
   })
 
   const actionButtons = (
-    <>
-      <Button
-        type="button"
-        variant="outline"
-        onClick={() => toast.message("Invite user flow coming soon")}
-      >
-        <UserPlusIcon data-icon="inline-start" />
-        Invite User
-      </Button>
-      <Button type="button" onClick={openCreateDialog}>
-        <PlusIcon data-icon="inline-start" />
-        Add User
-      </Button>
-    </>
+    <Button type="button" onClick={openCreateDialog}>
+      <PlusIcon data-icon="inline-start" />
+      Add User
+    </Button>
   )
 
   return (
@@ -774,7 +838,11 @@ export function TeamPage({ embedded = false }: { embedded?: boolean } = {}) {
             showToolbarAddButton={false}
             batchEntityName="user"
             renderBatchActions={(context) => (
-              <UsersTableBatchActions context={context} onDelete={onBulkDelete} />
+              <UsersTableBatchActions
+                context={context}
+                onDelete={onBulkDelete}
+                onActivate={onBulkActivate}
+              />
             )}
             filterSlot={
               <div className="flex flex-wrap items-center gap-2">

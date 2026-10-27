@@ -1,18 +1,19 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
-  "productName": "Alfarizqi Mart",
+  "productName": "LUNAKERAS ERP - POS & Back Office",
   "version": "0.1.0",
   "identifier": "id.lunakeras.erpminimarket",
   "build": {
     "frontendDist": "../dist",
-    "devUrl": "http://localhost:5173",
+    "devUrl": "http://127.0.0.1:5173",
     "beforeDevCommand": "pnpm dev",
     "beforeBuildCommand": "pnpm build"
   },
   "app": {
     "windows": [
       {
-        "title": "Tauri-Expo Kit",
+        "label": "main",
+        "title": "LUNAKERAS ERP - POS & Back Office",
         "width": 1280,
         "height": 800,
         "resizable": true,
@@ -31,6 +32,10 @@
   "bundle": {
     "active": true,
     "targets": "all",
+    "resources": [
+      "resources/api/**/*",
+      "resources/node/**/*"
+    ],
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",

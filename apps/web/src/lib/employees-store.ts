@@ -1,4 +1,7 @@
 import { DEMO_USERS } from "@/lib/projects"
+import { isSeedBlank } from "@/lib/seed-profile"
+import { syncStorageKeyToNest } from "@/lib/business-collections"
+
 
 export const EMPLOYEES_STORAGE_KEY = "starter.employees"
 
@@ -63,7 +66,8 @@ function today(): string {
   return new Date().toISOString().slice(0, 10)
 }
 
-export function createSeedEmployees(): Employee[] {
+export function createSeedEmployees(): Employee[]  {
+  if (isSeedBlank()) return []
   return [
     {
       id: "emp_eddie",
@@ -92,7 +96,7 @@ export function createSeedEmployees(): Employee[] {
       title: "Account Manager",
       status: "active",
       userId: "3",
-      email: "demo@starter.local",
+      email: "sample.user@example.local",
       hiredAt: "2025-01-08",
     },
     {
@@ -162,19 +166,20 @@ function normalizeEmployee(raw: Partial<Employee> & { id: string }): Employee {
 export function loadEmployees(): Employee[] {
   try {
     const raw = localStorage.getItem(EMPLOYEES_STORAGE_KEY)
-    if (!raw) return createSeedEmployees()
+    if (!raw) return isSeedBlank() ? [] : createSeedEmployees()
     const parsed = JSON.parse(raw) as Array<Partial<Employee> & { id: string }>
     if (!Array.isArray(parsed) || parsed.length === 0) {
-      return createSeedEmployees()
+      return isSeedBlank() ? [] : createSeedEmployees()
     }
     return parsed.map(normalizeEmployee)
   } catch {
-    return createSeedEmployees()
+    return isSeedBlank() ? [] : createSeedEmployees()
   }
 }
 
 export function persistEmployees(employees: Employee[]) {
   localStorage.setItem(EMPLOYEES_STORAGE_KEY, JSON.stringify(employees))
+  syncStorageKeyToNest(EMPLOYEES_STORAGE_KEY, employees)
 }
 
 export function createEmployee(

@@ -1,13 +1,7 @@
 "use client"
 
 import type { RowData } from "@tanstack/react-table"
-import {
-  MailIcon,
-  Trash2Icon,
-  UserCheckIcon,
-  UserPlusIcon,
-} from "lucide-react"
-import { toast } from "sonner"
+import { Trash2Icon, UserCheckIcon } from "lucide-react"
 import type { ResourceDataTableBatchContext } from "@/components/resource-data-table-batch-bar"
 import { Button } from "@starter/ui/button"
 import {
@@ -19,6 +13,7 @@ import {
 type UsersTableBatchActionsProps<TData extends RowData & { id: string }> = {
   context: ResourceDataTableBatchContext<TData>
   onDelete: (ids: string[]) => void
+  onActivate?: (ids: string[]) => void
 }
 
 function BatchIconButton({
@@ -52,54 +47,26 @@ function BatchIconButton({
 export function UsersTableBatchActions<TData extends RowData & { id: string }>({
   context,
   onDelete,
+  onActivate,
 }: UsersTableBatchActionsProps<TData>) {
   const { selectedRows, clearSelection } = context
   const selectedUsers = selectedRows.map((row) => row.original)
   const count = selectedUsers.length
-
-  function withSelection(action: () => void) {
-    action()
-    clearSelection()
-  }
+  const ids = selectedUsers.map((user) => user.id)
 
   return (
     <>
-      <BatchIconButton
-        label="Email selected users"
-        onClick={() =>
-          withSelection(() =>
-            toast.message(
-              `Email draft opened for ${count} user${count > 1 ? "s" : ""}`,
-            ),
-          )
-        }
-      >
-        <MailIcon className="size-4" />
-      </BatchIconButton>
-      <BatchIconButton
-        label="Invite selected users"
-        onClick={() =>
-          withSelection(() =>
-            toast.message(
-              `Invites queued for ${count} user${count > 1 ? "s" : ""}`,
-            ),
-          )
-        }
-      >
-        <UserPlusIcon className="size-4" />
-      </BatchIconButton>
-      <BatchIconButton
-        label="Activate selected users"
-        onClick={() =>
-          withSelection(() =>
-            toast.success(
-              `Activated ${count} user${count > 1 ? "s" : ""} (demo)`,
-            ),
-          )
-        }
-      >
-        <UserCheckIcon className="size-4" />
-      </BatchIconButton>
+      {onActivate ? (
+        <BatchIconButton
+          label="Activate selected users"
+          onClick={() => {
+            onActivate(ids)
+            clearSelection()
+          }}
+        >
+          <UserCheckIcon className="size-4" />
+        </BatchIconButton>
+      ) : null}
       <Tooltip>
         <TooltipTrigger asChild>
           <Button
@@ -107,7 +74,7 @@ export function UsersTableBatchActions<TData extends RowData & { id: string }>({
             size="icon-sm"
             className="size-8 rounded-full bg-destructive text-white hover:bg-destructive/90"
             onClick={() => {
-              onDelete(selectedUsers.map((user) => user.id))
+              onDelete(ids)
               clearSelection()
             }}
             aria-label="Delete selected users"
@@ -115,7 +82,9 @@ export function UsersTableBatchActions<TData extends RowData & { id: string }>({
             <Trash2Icon className="size-4" />
           </Button>
         </TooltipTrigger>
-        <TooltipContent>Delete selected users</TooltipContent>
+        <TooltipContent>
+          Delete {count} selected user{count > 1 ? "s" : ""}
+        </TooltipContent>
       </Tooltip>
     </>
   )

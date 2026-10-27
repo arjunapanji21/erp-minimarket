@@ -1,0 +1,474 @@
+import { useState, type FormEvent } from "react"
+import { Navigate, useNavigate } from "react-router-dom"
+import { Loader2Icon, ArrowRightIcon, ArrowLeftIcon, CheckIcon } from "lucide-react"
+import { toast } from "sonner"
+import { AppLogo } from "@/components/app-logo"
+import { PasswordInput } from "@/components/password-input"
+import { SiteCredit } from "@/components/site-credit"
+import { Button } from "@starter/ui/button"
+import { Input } from "@starter/ui/input"
+import { Label } from "@starter/ui/label"
+import { isAuthenticated } from "@/lib/auth"
+import { refreshAuthAccountsFromMaster } from "@/lib/auth-accounts"
+import {
+  loadLanMasterHost,
+  pairWithMaster,
+  persistLanMasterHost,
+} from "@/lib/lan-role-store"
+import {
+  completeSetup,
+  markSlaveSetupCompleted,
+  needsSetup,
+} from "@/lib/setup-store"
+import { useTx } from "@/lib/i18n"
+import { cn } from "@/lib/utils"
+
+type DeviceMode = "choose" | "master" | "slave"
+type Step = 1 | 2 | 3
+
+const chromeField =
+  "border-white/25 bg-white/10 text-primary-foreground placeholder:text-primary-foreground/50 focus-visible:border-white/50 focus-visible:ring-white/25"
+
+export function SetupWizardPage() {
+  const tx = useTx()
+  const navigate = useNavigate()
+  const [mode, setMode] = useState<DeviceMode>("choose")
+  const [step, setStep] = useState<Step>(1)
+  const [busy, setBusy] = useState(false)
+
+  const [companyName, setCompanyName] = useState("LUNAKERAS ERP - POS & Back Office")
+  const [companyPhone, setCompanyPhone] = useState("")
+  const [companyAddress, setCompanyAddress] = useState("")
+  const [ownerName, setOwnerName] = useState("")
+  const [ownerEmail, setOwnerEmail] = useState("")
+  const [password, setPassword] = useState("")
+  const [password2, setPassword2] = useState("")
+  const [outletName, setOutletName] = useState("")
+
+  const [masterHost, setMasterHost] = useState(() => loadLanMasterHost())
+  const [pairingCode, setPairingCode] = useState("")
+  const [deviceName, setDeviceName] = useState("Kasir")
+
+  if (!needsSetup()) {
+    if (isAuthenticated()) return <Navigate to="/dashboard" replace />
+    return <Navigate to="/login" replace />
+  }
+
+  function goNext() {
+    if (step === 1) {
+      if (!companyName.trim()) {
+        toast.error(tx("Enter your store name.", "Masukkan nama usaha."))
+        return
+      }
+      if (!outletName.trim()) setOutletName(companyName.trim())
+      setStep(2)
+      return
+    }
+    if (step === 2) {
+      if (!ownerName.trim()) {
+        toast.error(tx("Enter owner name.", "Masukkan nama pemilik."))
+        return
+      }
+      if (!ownerEmail.trim() || !ownerEmail.includes("@")) {
+        toast.error(tx("Enter a valid email.", "Masukkan email yang valid."))
+        return
+      }
+      if (password.length < 8) {
+        toast.error(tx("Password must be at least 8 characters.", "Kata sandi minimal 8 karakter."))
+        return
+      }
+      if (password !== password2) {
+        toast.error(tx("Passwords do not match.", "Kata sandi tidak cocok."))
+        return
+      }
+      setStep(3)
+    }
+  }
+
+  async function onFinishMaster(event: FormEvent) {
+    event.preventDefault()
+    if (busy) return
+    setBusy(true)
+    try {
+      persistLanMasterHost("")
+      await completeSetup({
+        companyName,
+        companyPhone,
+        companyAddress,
+        ownerName,
+        ownerEmail,
+        password,
+        outletName: outletName.trim() || companyName,
+      })
+      toast.success(tx("Setup complete. Welcome!", "Setup selesai. Selamat datang!"))
+      navigate("/dashboard", { replace: true })
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : tx("Setup failed", "Setup gagal"))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function onFinishSlave(event: FormEvent) {
+    event.preventDefault()
+    if (busy) return
+    const host = masterHost.trim()
+    const code = pairingCode.trim()
+    if (!host) {
+      toast.error(tx("Enter master IP / host.", "Masukkan IP / host master."))
+      return
+    }
+    if (!/^\d{8}$/.test(code)) {
+      toast.error(tx("Enter the 8-digit pairing code.", "Masukkan kode pairing 8 digit."))
+      return
+    }
+    setBusy(true)
+    try {
+      if (!persistLanMasterHost(host)) {
+        throw new Error(tx("Could not save master host", "Gagal menyimpan host master"))
+      }
+      await pairWithMaster({ code, name: deviceName.trim() || "Kasir" })
+      await refreshAuthAccountsFromMaster()
+      markSlaveSetupCompleted()
+      toast.success(
+        tx(
+          "Paired with master. Sign in with a master account.",
+          "Terpasang ke master. Masuk dengan akun dari master.",
+        ),
+      )
+      navigate("/login", { replace: true })
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : tx("Pairing failed", "Pairing gagal"))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className="min-h-svh bg-[var(--root-background)] text-primary-foreground">
+      <div className="mx-auto flex min-h-svh w-full max-w-lg flex-col justify-center px-6 py-10">
+        <div className="mb-8 flex items-center justify-center gap-2">
+          <AppLogo className="size-8 rounded-md" alt="" decorative />
+          <h1 className="text-xl font-medium">LUNAKERAS ERP - POS &amp; Back Office</h1>
+        </div>
+
+        {mode === "choose" ? (
+          <div className="space-y-6">
+            <div className="space-y-1 text-center">
+              <h2 className="text-lg font-semibold tracking-tight">
+                {tx("How will this PC be used?", "Bagaimana PC ini dipakai?")}
+              </h2>
+              <p className="text-sm text-primary-foreground/70">
+                {tx(
+                  "Master holds the database. Cashier PCs join as slaves over LAN.",
+                  "Master menyimpan database. PC kasir bergabung sebagai slave di LAN.",
+                )}
+              </p>
+            </div>
+            <div className="grid gap-3">
+              <Button
+                type="button"
+                className="h-auto flex-col items-start gap-1 bg-white px-4 py-4 text-left text-[var(--root-background)] hover:bg-white/90"
+                onClick={() => setMode("master")}
+              >
+                <span className="font-semibold">
+                  {tx("Master (main store PC)", "Master (PC toko utama)")}
+                </span>
+                <span className="text-xs font-normal opacity-80">
+                  {tx(
+                    "Create owner account and run Nest + SQLite here.",
+                    "Buat akun pemilik dan jalankan Nest + SQLite di sini.",
+                  )}
+                </span>
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                className="h-auto flex-col items-start gap-1 border-white/25 bg-white/10 px-4 py-4 text-left text-primary-foreground hover:bg-white/20 hover:text-primary-foreground"
+                onClick={() => setMode("slave")}
+              >
+                <span className="font-semibold">
+                  {tx("Slave (cashier PC)", "Slave (PC kasir)")}
+                </span>
+                <span className="text-xs font-normal opacity-80">
+                  {tx(
+                    "Enter master IP and pairing code — no local owner setup.",
+                    "Isi IP master dan kode pairing — tanpa setup pemilik lokal.",
+                  )}
+                </span>
+              </Button>
+            </div>
+            <SiteCredit tone="chrome" className="pt-4" />
+          </div>
+        ) : null}
+
+        {mode === "slave" ? (
+          <form className="mt-2 grid gap-3" onSubmit={(e) => void onFinishSlave(e)}>
+            <div className="space-y-1 text-center">
+              <h2 className="text-lg font-semibold tracking-tight">
+                {tx("Join LAN master", "Gabung ke master LAN")}
+              </h2>
+              <p className="text-sm text-primary-foreground/70">
+                {tx(
+                  "Ask the master PC for its LAN IP and 8-digit pairing code.",
+                  "Minta IP LAN dan kode pairing 8 digit dari PC master.",
+                )}
+              </p>
+            </div>
+            <div className="grid gap-2">
+              <Label className="text-primary-foreground">
+                {tx("Master IP / host", "IP / host master")}
+              </Label>
+              <Input
+                value={masterHost}
+                onChange={(e) => setMasterHost(e.target.value)}
+                className={chromeField}
+                placeholder="192.168.1.10"
+                required
+                autoFocus
+              />
+            </div>
+            <div className="grid gap-2">
+              <Label className="text-primary-foreground">
+                {tx("Pairing code", "Kode pairing")}
+              </Label>
+              <Input
+                value={pairingCode}
+                onChange={(e) => setPairingCode(e.target.value.replace(/\D/g, "").slice(0, 8))}
+                className={chromeField}
+                inputMode="numeric"
+                maxLength={8}
+                placeholder="12345678"
+                required
+              />
+            </div>
+            <div className="grid gap-2">
+              <Label className="text-primary-foreground">
+                {tx("This device name", "Nama perangkat ini")}
+              </Label>
+              <Input
+                value={deviceName}
+                onChange={(e) => setDeviceName(e.target.value)}
+                className={chromeField}
+                placeholder="Kasir 2"
+              />
+            </div>
+            <div className="mt-4 flex gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                className="border-white/25 bg-white/10 text-primary-foreground hover:bg-white/20 hover:text-primary-foreground"
+                disabled={busy}
+                onClick={() => setMode("choose")}
+              >
+                <ArrowLeftIcon />
+                {tx("Back", "Kembali")}
+              </Button>
+              <Button
+                type="submit"
+                className="flex-1 bg-white text-[var(--root-background)] hover:bg-white/90"
+                disabled={busy}
+              >
+                {busy ? <Loader2Icon className="animate-spin" /> : <CheckIcon />}
+                {tx("Pair & continue to login", "Pasangkan & lanjut login")}
+              </Button>
+            </div>
+            <SiteCredit tone="chrome" className="pt-8" />
+          </form>
+        ) : null}
+
+        {mode === "master" ? (
+          <>
+            <div className="mb-6 flex items-center justify-center gap-2">
+              {([1, 2, 3] as Step[]).map((n) => (
+                <div
+                  key={n}
+                  className={cn(
+                    "flex size-8 items-center justify-center rounded-full text-sm font-medium",
+                    step === n
+                      ? "bg-white text-[var(--root-background)]"
+                      : step > n
+                        ? "bg-white/30 text-primary-foreground"
+                        : "bg-white/10 text-primary-foreground/60",
+                  )}
+                  aria-current={step === n ? "step" : undefined}
+                >
+                  {step > n ? <CheckIcon className="size-4" /> : n}
+                </div>
+              ))}
+            </div>
+
+            <div className="space-y-1 text-center">
+              <h2 className="text-lg font-semibold tracking-tight">
+                {step === 1 && tx("Your store", "Toko Anda")}
+                {step === 2 && tx("Owner account", "Akun pemilik")}
+                {step === 3 && tx("First outlet", "Outlet pertama")}
+              </h2>
+              <p className="text-sm text-primary-foreground/70">
+                {step === 1 &&
+                  tx(
+                    "Database is empty. Set up your business to get started.",
+                    "Database masih kosong. Atur usaha Anda untuk memulai.",
+                  )}
+                {step === 2 &&
+                  tx(
+                    "This account can manage settings, team, and all modules.",
+                    "Akun ini dapat mengelola pengaturan, tim, dan semua modul.",
+                  )}
+                {step === 3 &&
+                  tx(
+                    "Create your main location. You can add more later.",
+                    "Buat lokasi utama. Anda bisa menambah lagi nanti.",
+                  )}
+              </p>
+            </div>
+
+            <form
+              className="mt-6 grid gap-3"
+              onSubmit={(e) => {
+                e.preventDefault()
+                if (step < 3) goNext()
+                else void onFinishMaster(e)
+              }}
+            >
+              {step === 1 && (
+                <>
+                  <div className="grid gap-2">
+                    <Label className="text-primary-foreground">
+                      {tx("Store name", "Nama usaha")}
+                    </Label>
+                    <Input
+                      value={companyName}
+                      onChange={(e) => setCompanyName(e.target.value)}
+                      className={chromeField}
+                      required
+                      autoFocus
+                    />
+                  </div>
+                  <div className="grid gap-2">
+                    <Label className="text-primary-foreground">
+                      {tx("Phone (optional)", "Telepon (opsional)")}
+                    </Label>
+                    <Input
+                      value={companyPhone}
+                      onChange={(e) => setCompanyPhone(e.target.value)}
+                      className={chromeField}
+                      placeholder="08…"
+                    />
+                  </div>
+                  <div className="grid gap-2">
+                    <Label className="text-primary-foreground">
+                      {tx("Address (optional)", "Alamat (opsional)")}
+                    </Label>
+                    <Input
+                      value={companyAddress}
+                      onChange={(e) => setCompanyAddress(e.target.value)}
+                      className={chromeField}
+                    />
+                  </div>
+                </>
+              )}
+
+              {step === 2 && (
+                <>
+                  <div className="grid gap-2">
+                    <Label className="text-primary-foreground">{tx("Full name", "Nama lengkap")}</Label>
+                    <Input
+                      value={ownerName}
+                      onChange={(e) => setOwnerName(e.target.value)}
+                      className={chromeField}
+                      required
+                      autoFocus
+                    />
+                  </div>
+                  <div className="grid gap-2">
+                    <Label className="text-primary-foreground">Email</Label>
+                    <Input
+                      type="email"
+                      value={ownerEmail}
+                      onChange={(e) => setOwnerEmail(e.target.value)}
+                      className={chromeField}
+                      placeholder="nama@toko.com"
+                      required
+                      autoComplete="username"
+                    />
+                  </div>
+                  <div className="grid gap-2">
+                    <Label className="text-primary-foreground">{tx("Password", "Kata sandi")}</Label>
+                    <PasswordInput
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      className={chromeField}
+                      required
+                      autoComplete="new-password"
+                      placeholder="••••••••"
+                    />
+                  </div>
+                  <div className="grid gap-2">
+                    <Label className="text-primary-foreground">
+                      {tx("Confirm password", "Ulangi kata sandi")}
+                    </Label>
+                    <PasswordInput
+                      value={password2}
+                      onChange={(e) => setPassword2(e.target.value)}
+                      className={chromeField}
+                      required
+                      autoComplete="new-password"
+                      placeholder="••••••••"
+                    />
+                  </div>
+                </>
+              )}
+
+              {step === 3 && (
+                <div className="grid gap-2">
+                  <Label className="text-primary-foreground">{tx("Outlet name", "Nama outlet")}</Label>
+                  <Input
+                    value={outletName}
+                    onChange={(e) => setOutletName(e.target.value)}
+                    className={chromeField}
+                    required
+                    autoFocus
+                  />
+                </div>
+              )}
+
+              <div className="mt-4 flex gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="border-white/25 bg-white/10 text-primary-foreground hover:bg-white/20 hover:text-primary-foreground"
+                  disabled={busy}
+                  onClick={() => {
+                    if (step > 1) setStep((s) => (s === 3 ? 2 : 1))
+                    else setMode("choose")
+                  }}
+                >
+                  <ArrowLeftIcon />
+                  {tx("Back", "Kembali")}
+                </Button>
+                <Button
+                  type="submit"
+                  className="flex-1 bg-white text-[var(--root-background)] hover:bg-white/90"
+                  disabled={busy}
+                >
+                  {busy ? (
+                    <Loader2Icon className="animate-spin" />
+                  ) : step < 3 ? (
+                    <ArrowRightIcon />
+                  ) : (
+                    <CheckIcon />
+                  )}
+                  {step < 3
+                    ? tx("Continue", "Lanjut")
+                    : tx("Finish & open app", "Selesai & buka aplikasi")}
+                </Button>
+              </div>
+            </form>
+            <SiteCredit tone="chrome" className="pt-8" />
+          </>
+        ) : null}
+      </div>
+    </div>
+  )
+}

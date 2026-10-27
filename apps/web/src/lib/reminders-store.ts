@@ -1,3 +1,5 @@
+import { isSeedBlank } from "@/lib/seed-profile"
+import { syncStorageKeyToNest } from "@/lib/business-collections"
 export const REMINDERS_STORAGE_KEY = "starter.reminders"
 export const REMINDERS_EVENT = "starter:reminders-change"
 
@@ -29,6 +31,7 @@ function addDays(base: Date, days: number): Date {
 }
 
 function createSeedReminders(): Reminder[] {
+  if (isSeedBlank()) return []
   const today = new Date()
   today.setHours(12, 0, 0, 0)
 
@@ -81,7 +84,9 @@ export function loadReminders(): Reminder[] {
     const raw = localStorage.getItem(REMINDERS_STORAGE_KEY)
     if (!raw) {
       const seed = createSeedReminders()
-      localStorage.setItem(REMINDERS_STORAGE_KEY, JSON.stringify(seed))
+      if (!isSeedBlank()) {
+        localStorage.setItem(REMINDERS_STORAGE_KEY, JSON.stringify(seed))
+      }
       return seed
     }
     const parsed = JSON.parse(raw) as Reminder[]
@@ -100,6 +105,7 @@ export function loadReminders(): Reminder[] {
 
 export function persistReminders(reminders: Reminder[]) {
   localStorage.setItem(REMINDERS_STORAGE_KEY, JSON.stringify(reminders))
+  syncStorageKeyToNest(REMINDERS_STORAGE_KEY, reminders)
   notifyChange()
 }
 

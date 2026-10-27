@@ -132,16 +132,16 @@ export function LoginDashboardPreview({ className }: { className?: string }) {
             <div className="min-h-0 flex-1 rounded-xl bg-card p-4 ring-1 ring-foreground/10">
               <div className="mb-3 flex items-center justify-between">
                 <div>
-                  <p className="text-sm font-medium">Total Visitors</p>
-                  <p className="text-xs text-muted-foreground">Last 3 months</p>
+                  <p className="text-sm font-medium">Omzet harian</p>
+                  <p className="text-xs text-muted-foreground">MTD</p>
                 </div>
                 <div className="flex gap-1">
-                  {["7d", "30d", "90d"].map((range, index) => (
+                  {["MTD", "7d", "30d"].map((range, index) => (
                     <span
                       key={range}
                       className={cn(
                         "rounded-md px-2 py-1 text-[10px]",
-                        index === 1
+                        index === 0
                           ? "bg-muted text-foreground"
                           : "text-muted-foreground",
                       )}

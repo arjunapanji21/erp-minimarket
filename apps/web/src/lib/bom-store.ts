@@ -1,9 +1,11 @@
+import { isSeedBlank } from "@/lib/seed-profile"
 import {
   createSeedInventory,
   primaryImage,
   type InventoryItem,
 } from "@/lib/inventory-store"
 import { loadValuationStore, unitCostFor } from "@/lib/valuation-store"
+import { syncStorageKeyToNest } from "@/lib/business-collections"
 
 /**
  * Bill of Materials — frontend/localStorage only.
@@ -64,9 +66,6 @@ export function bomStatusLabel(status: BomStatus): string {
   return BOM_STATUSES.find((s) => s.value === status)?.label ?? status
 }
 
-function today(): string {
-  return new Date().toISOString().slice(0, 10)
-}
 function nowIso(): string {
   return new Date().toISOString()
 }
@@ -208,7 +207,8 @@ export function bumpVersion(version: string): string {
 /* Seed                                                                */
 /* ------------------------------------------------------------------ */
 
-export function createSeedBomStore(): BomStore {
+export function createSeedBomStore(): BomStore  {
+  if (isSeedBlank()) return { boms: [] }
   const items = createSeedInventory()
   const valuation = loadValuationStoreSafe()
   const bySku = (sku: string) => items.find((i) => i.sku === sku)!
@@ -344,6 +344,7 @@ function normalizeBom(raw: Partial<Bom> & { id: string }): Bom | null {
 export function persistBomStore(store: BomStore): boolean {
   try {
     localStorage.setItem(BOM_STORAGE_KEY, JSON.stringify(store))
+    syncStorageKeyToNest(BOM_STORAGE_KEY, store)
   } catch {
     return false
   }
@@ -355,6 +356,7 @@ export function loadBomStore(): BomStore {
   try {
     const raw = localStorage.getItem(BOM_STORAGE_KEY)
     if (!raw) {
+      if (isSeedBlank()) return { boms: [] }
       const seed = createSeedBomStore()
       persistBomStore(seed)
       return seed
@@ -366,12 +368,14 @@ export function loadBomStore(): BomStore {
           .filter((b): b is Bom => Boolean(b))
       : []
     if (boms.length === 0) {
+      if (isSeedBlank()) return { boms: [] }
       const seed = createSeedBomStore()
       persistBomStore(seed)
       return seed
     }
     return { boms }
   } catch {
+    if (isSeedBlank()) return { boms: [] }
     const seed = createSeedBomStore()
     persistBomStore(seed)
     return seed

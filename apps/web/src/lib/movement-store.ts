@@ -1,4 +1,7 @@
 import { createSeedInventory } from "@/lib/inventory-store"
+import { isSeedBlank } from "@/lib/seed-profile"
+import { syncStorageKeyToNest } from "@/lib/business-collections"
+
 
 /**
  * Movement & Transfers — frontend/localStorage only.
@@ -32,12 +35,8 @@ export type StockLocation = {
   description: string
 }
 
-/** Mirrors the outlets in `components/outlet-switcher.tsx` — the app's only location list. */
-export const STOCK_LOCATIONS: StockLocation[] = [
-  { id: "warehouse", name: "Warehouse", description: "Fulfillment" },
-  { id: "main", name: "Main Outlet", description: "Primary" },
-  { id: "downtown", name: "Downtown", description: "Retail" },
-]
+/** Location list — sinkron dengan outlet-switcher; kosong sampai diisi manual. */
+export const STOCK_LOCATIONS: StockLocation[] = []
 
 export function locationLabel(id: string): string {
   return STOCK_LOCATIONS.find((loc) => loc.id === id)?.name ?? id
@@ -378,7 +377,8 @@ export function purchaseOutMovementsFor(input: {
   return purchaseMovementsFor("purchase_out", input)
 }
 
-export function createSeedMovementStore(): MovementStore {
+export function createSeedMovementStore(): MovementStore  {
+  if (isSeedBlank()) return { transfers: [], movements: [] }
   const items = createSeedInventory()
   const bySku = (sku: string) => items.find((i) => i.sku === sku)!
   const line = (id: string, sku: string, quantity: number): TransferLine => {
@@ -538,12 +538,14 @@ function normalizeMovement(raw: Partial<StockMovement> & { id: string }): StockM
 
 export function persistMovementStore(store: MovementStore) {
   localStorage.setItem(MOVEMENT_STORAGE_KEY, JSON.stringify(store))
+  syncStorageKeyToNest(MOVEMENT_STORAGE_KEY, store)
 }
 
 export function loadMovementStore(): MovementStore {
   try {
     const raw = localStorage.getItem(MOVEMENT_STORAGE_KEY)
     if (!raw) {
+      if (isSeedBlank()) return { transfers: [], movements: [] }
       const seed = createSeedMovementStore()
       persistMovementStore(seed)
       return seed
@@ -556,12 +558,14 @@ export function loadMovementStore(): MovementStore {
       ? parsed.movements.map((r) => normalizeMovement(r as Partial<StockMovement> & { id: string })).filter((m): m is StockMovement => Boolean(m))
       : []
     if (transfers.length === 0) {
+      if (isSeedBlank()) return { transfers: [], movements: [] }
       const seed = createSeedMovementStore()
       persistMovementStore(seed)
       return seed
     }
     return { transfers, movements }
   } catch {
+    if (isSeedBlank()) return { transfers: [], movements: [] }
     const seed = createSeedMovementStore()
     persistMovementStore(seed)
     return seed

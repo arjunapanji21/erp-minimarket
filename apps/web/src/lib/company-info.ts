@@ -3,9 +3,8 @@ import { getLogoSrc, loadBrandingSettings } from "@/lib/branding-settings"
 /**
  * Company info — single source of truth for print / export headers.
  *
- * Profile fields are written by Settings → Company Profile and stored under
- * `starter.company-profile` (previously a settings-page-local key/loader,
- * now shared here). The logo comes from Settings → Branding
+ * Profile fields are written by Settings → Profile and stored under
+ * `starter.company-profile`. The logo is on the same page
  * (`starter.branding` via `branding-settings.ts`): a custom data URL, or the
  * default `/logo.png` asset, so `logoUrl` is never empty.
  */
@@ -13,7 +12,7 @@ import { getLogoSrc, loadBrandingSettings } from "@/lib/branding-settings"
 export const COMPANY_PROFILE_KEY = "starter.company-profile"
 
 /** Shown when no company name has been saved yet (matches app title/login). */
-export const FALLBACK_COMPANY_NAME = "Tauri-Expo Kit"
+export const FALLBACK_COMPANY_NAME = "LUNAKERAS ERP - POS & Back Office"
 
 export type CompanyProfile = {
   legalName: string
@@ -86,6 +85,9 @@ export function saveCompanyProfile(profile: CompanyProfile): CompanyProfile {
   }
   try {
     localStorage.setItem(COMPANY_PROFILE_KEY, JSON.stringify(next))
+    void import("@/lib/business-collections").then(({ syncStorageKeyToNest }) => {
+      syncStorageKeyToNest(COMPANY_PROFILE_KEY, next)
+    })
   } catch {
     // Storage full / unavailable — the form still holds the values.
   }

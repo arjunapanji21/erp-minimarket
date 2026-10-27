@@ -1,3 +1,6 @@
+import { isSeedBlank } from "@/lib/seed-profile"
+import { syncStorageKeyToNest } from "@/lib/business-collections"
+
 export const PROJECTS_KEY = "starter.projects"
 
 export type ProjectStatus = "planned" | "active" | "paused" | "done"
@@ -646,26 +649,27 @@ export function normalizeProject(raw: unknown, index = 0): Project | null {
 }
 
 export function loadProjects(): Project[] {
+  const emptySeed = (): Project[] =>
+    isSeedBlank() ? [] : SEED_PROJECTS.map((project) => ({ ...project }))
   try {
     const raw = localStorage.getItem(PROJECTS_KEY)
-    if (!raw) return SEED_PROJECTS.map((project) => ({ ...project }))
+    if (!raw) return emptySeed()
     const parsed = JSON.parse(raw) as unknown
     if (!Array.isArray(parsed) || parsed.length === 0) {
-      return SEED_PROJECTS.map((project) => ({ ...project }))
+      return emptySeed()
     }
     const projects = parsed
       .map((item, index) => normalizeProject(item, index))
       .filter((project): project is Project => Boolean(project))
-    return projects.length > 0
-      ? projects
-      : SEED_PROJECTS.map((project) => ({ ...project }))
+    return projects.length > 0 ? projects : emptySeed()
   } catch {
-    return SEED_PROJECTS.map((project) => ({ ...project }))
+    return emptySeed()
   }
 }
 
 export function persistProjects(projects: Project[]) {
   localStorage.setItem(PROJECTS_KEY, JSON.stringify(projects))
+  syncStorageKeyToNest(PROJECTS_KEY, projects)
 }
 
 export function getProjectById(id: string): Project | undefined {

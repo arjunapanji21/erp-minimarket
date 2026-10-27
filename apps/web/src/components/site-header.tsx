@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useState } from "react"
-import { Link, useLocation } from "react-router-dom"
+import { useLocation, useNavigate } from "react-router-dom"
 import { MoonIcon, SunIcon } from "lucide-react"
 import { NotificationsBell } from "@/components/notifications-bell"
 import { useTheme } from "@/providers/theme-provider"
@@ -14,6 +14,7 @@ import {
 } from "@starter/ui/breadcrumb"
 import { Separator } from "@starter/ui/separator"
 import { SidebarTrigger } from "@starter/ui/sidebar"
+import { appNavigate } from "@/lib/app-navigate"
 import { getBreadcrumbsForPath } from "@/lib/navigation"
 import { translateKnownLabel, useLanguage } from "@/lib/i18n"
 
@@ -61,6 +62,7 @@ function HeaderDateTime() {
 
 export function SiteHeader() {
   const { pathname, search } = useLocation()
+  const navigate = useNavigate()
   const { lang, t } = useLanguage()
   const crumbs = getBreadcrumbsForPath(pathname, search).map((crumb) => ({
     ...crumb,
@@ -97,9 +99,13 @@ export function SiteHeader() {
                       </BreadcrumbPage>
                     ) : (
                       <BreadcrumbLink asChild>
-                        <Link to={crumb.href} className="truncate">
+                        <button
+                          type="button"
+                          className="truncate"
+                          onClick={() => appNavigate(navigate, crumb.href!)}
+                        >
                           {crumb.label}
-                        </Link>
+                        </button>
                       </BreadcrumbLink>
                     )}
                   </BreadcrumbItem>

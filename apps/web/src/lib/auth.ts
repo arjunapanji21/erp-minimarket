@@ -5,13 +5,21 @@ const AUTH_KEY = 'starter.auth.session'
 export type SessionUser = {
   email: string
   name: string
+  /** Role slug (RBAC) — diisi saat login; boleh kosong pada sesi lama. */
+  role?: string
 }
 
 export function getSession(): SessionUser | null {
   try {
     const raw = localStorage.getItem(AUTH_KEY)
     if (!raw) return null
-    return JSON.parse(raw) as SessionUser
+    const parsed = JSON.parse(raw) as Partial<SessionUser>
+    if (!parsed || typeof parsed.email !== "string") return null
+    return {
+      email: parsed.email,
+      name: typeof parsed.name === "string" ? parsed.name : parsed.email,
+      role: typeof parsed.role === "string" ? parsed.role : undefined,
+    }
   } catch {
     return null
   }

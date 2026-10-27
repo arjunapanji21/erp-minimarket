@@ -1,11 +1,13 @@
 {
   "client": {
     "slug": "erp-minimarket",
-    "businessName": "Alfarizqi Mart"
+    "businessName": "LUNAKERAS ERP - POS & Back Office",
+    "legalName": "LUNAKERAS ERP - POS & Back Office",
+    "domain": "alfarizqimart.com"
   },
   "solutionProfile": "erp",
   "deploymentMode": "lan",
-  "backend": "nest-postgres",
+  "backend": "nest-sqlite",
   "publicSite": {
     "enabled": true,
     "templateId": "template-1"
@@ -17,7 +19,7 @@
     "procurement"
   ],
   "branding": {
-    "primaryColor": "Y",
+    "primaryColor": "#0f766e",
     "logoPath": "branding/logo.png"
   },
   "seedProfile": "blank"

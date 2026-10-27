@@ -305,30 +305,30 @@ export const faqs = [
 /** Template 2 pricing-style kit paths (not agency packages). */
 export const kitPaths = [
   {
-    name: "Local-first",
+    name: "Toko offline (1 outlet)",
     description:
-      "Ideal when you want a polished offline dashboard today — SQLite in the browser, shadcn UI, and room to wrap in Tauri later.",
+      "POS & back office di PC master — Nest+SQLite, blank seed, siap multi-kasir LAN tanpa cloud wajib.",
     features: [
-      "Vite + React dashboard",
-      "Local SQLite (sql.js)",
-      "Shared @starter/ui kit",
-      "Demo auth that works offline",
+      "Tauri desktop + POS",
+      "SQLite SoT di master",
+      "Auth lokal PBKDF2",
+      "Print struk Epson 80mm",
     ],
-    cta: "Open dashboard",
+    cta: "Buka dashboard",
     featured: false,
   },
   {
-    name: "Multi-surface",
+    name: "Multi-kasir LAN",
     description:
-      "Full-kit path across web, Tauri desktop, and Expo mobile with one data shape — sync only when you need it.",
+      "Satu master, N slave kasir — pairing fail-closed, stok & akun tersinkron, backup DB operasional.",
     features: [
-      "Web + Tauri + Expo shells",
-      "Aligned offline schemas",
-      "Working product modules",
-      "ElectricSQL-ready path",
-      "Monorepo workspace layout",
+      "1 Master → N Slave",
+      "Outbox penjualan offline",
+      "Cloud relay GAS (opsional)",
+      "Dashboard owner Vercel",
+      "Lisensi HWID offline",
     ],
-    cta: "Explore the kit",
+    cta: "Pelajari go-live",
     featured: true,
   },
 ] as const

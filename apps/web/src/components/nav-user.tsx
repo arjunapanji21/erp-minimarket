@@ -24,16 +24,23 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@starter/ui/tooltip"
+import {
+  hasPermission,
+  isLicenseOwnerRole,
+  resolveCurrentRole,
+} from "@/lib/access-control"
+import { appNavigate } from "@/lib/app-navigate"
 import { clearSession } from "@/lib/auth"
 import { useLanguage } from "@/lib/i18n"
 import { recordAudit } from "@/lib/audit-store"
 import {
   EllipsisVerticalIcon,
-  CreditCardIcon,
   BellIcon,
+  KeyRoundIcon,
   LogOutIcon,
   UserIcon,
 } from "lucide-react"
+import { isBillingEnabled } from "@/lib/deployment-mode"
 
 export function NavUser({
   user,
@@ -47,6 +54,8 @@ export function NavUser({
   const { isMobile, state } = useSidebar()
   const { t } = useLanguage()
   const navigate = useNavigate()
+  const billingEnabled = isBillingEnabled()
+  const canManageLicense = isLicenseOwnerRole(resolveCurrentRole())
   const initials = user.name
     .split(" ")
     .map((part) => part[0])
@@ -57,7 +66,8 @@ export function NavUser({
   return (
     <SidebarMenu>
       <SidebarMenuItem>
-        <DropdownMenu>
+        {/* modal=false: jangan pasang dismiss-layer penuh layar yang menelan klik sidebar/POS */}
+        <DropdownMenu modal={false}>
           <Tooltip>
             <TooltipTrigger asChild>
               <DropdownMenuTrigger asChild>
@@ -117,26 +127,35 @@ export function NavUser({
             <DropdownMenuSeparator />
             <DropdownMenuGroup>
               <DropdownMenuItem
-                onClick={() => navigate("/settings?tab=profile")}
+                onClick={() => appNavigate(navigate, "/settings?tab=profile")}
               >
                 <UserIcon />
                 {t("shell.profileAccount")}
               </DropdownMenuItem>
-              <DropdownMenuItem
-                onClick={() => navigate("/settings?tab=billing")}
-              >
-                <CreditCardIcon />
-                {t("shell.billing")}
-              </DropdownMenuItem>
-              <DropdownMenuItem onClick={() => navigate("/notifications")}>
-                <BellIcon />
-                {t("shell.notifications")}
-              </DropdownMenuItem>
+              {canManageLicense ? (
+                <DropdownMenuItem
+                  onClick={() =>
+                    appNavigate(navigate, "/settings?tab=license")
+                  }
+                >
+                  <KeyRoundIcon />
+                  {billingEnabled
+                    ? t("settings.tab.billing")
+                    : t("settings.tab.license")}
+                </DropdownMenuItem>
+              ) : null}
+              {hasPermission("dashboard:notifications") ? (
+                <DropdownMenuItem
+                  onClick={() => appNavigate(navigate, "/notifications")}
+                >
+                  <BellIcon />
+                  {t("shell.notifications")}
+                </DropdownMenuItem>
+              ) : null}
             </DropdownMenuGroup>
             <DropdownMenuSeparator />
             <DropdownMenuItem
               onClick={() => {
-                // Record before clearing so the actor resolves from the session.
                 recordAudit({
                   action: "logout",
                   module: "Auth",
@@ -144,7 +163,7 @@ export function NavUser({
                   details: "Signed out.",
                 })
                 clearSession()
-                navigate("/login", { replace: true })
+                appNavigate(navigate, "/login", { replace: true })
               }}
             >
               <LogOutIcon />

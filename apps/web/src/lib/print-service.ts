@@ -14,11 +14,24 @@ import { buildEscPBytes, buildEscPosBytes, buildReceiptLayout } from "@starter/c
 
 export const PRINT_SETTINGS_KEY = "starter.print.settings"
 
+/** Default: Epson TM-U220/U330 80mm impact (ESC/POS, tanpa auto-cut). */
 export const DEFAULT_PRINT_SETTINGS: PrintSettings = {
-  paperWidthMm: 58,
-  autoCut: true,
+  paperWidthMm: 80,
+  autoCut: false,
   copies: 1,
-  footer: "Terima kasih telah berbelanja.",
+  footer: "Terima kasih telah berbelanja di LUNAKERAS ERP.",
+}
+
+/** Preset printer struk Epson TM-U series 80mm. */
+export function applyTmU80Preset(current: PrintSettings): PrintSettings {
+  return {
+    ...current,
+    paperWidthMm: 80,
+    autoCut: false,
+    footer: current.footer?.trim()
+      ? current.footer
+      : "Terima kasih telah berbelanja di LUNAKERAS ERP.",
+  }
 }
 
 export function loadPrintSettings(): PrintSettings {
@@ -33,6 +46,9 @@ export function loadPrintSettings(): PrintSettings {
 
 export function savePrintSettings(settings: PrintSettings) {
   localStorage.setItem(PRINT_SETTINGS_KEY, JSON.stringify(settings))
+  void import("@/lib/business-collections").then(({ syncStorageKeyToNest }) => {
+    syncStorageKeyToNest(PRINT_SETTINGS_KEY, settings)
+  })
 }
 
 function isTauriRuntime(): boolean {
@@ -144,17 +160,25 @@ export async function printJob(
 
 /** Struk uji untuk tombol Test Print di Settings (bukan dokumen bisnis). */
 export function buildTestPrintJob(kind: "receipt" | "document"): PrintJob {
+  const settings = loadPrintSettings()
   return {
     kind,
     documentNo: "TEST-001",
-    storeName: "Test Print",
-    headerLines: ["Boilerplate Print Service"],
+    storeName: "LUNAKERAS ERP - POS & Back Office",
+    headerLines: ["Uji Print Service"],
     metaLines: [
-      { label: "Jenis", value: kind === "receipt" ? "Thermal (ESC/POS)" : "Dokumen (ESC/P)" },
+      {
+        label: "Jenis",
+        value:
+          kind === "receipt"
+            ? `ESC/POS ${settings.paperWidthMm}mm (TM-U / thermal)`
+            : "Dokumen (ESC/P)",
+      },
       { label: "Status", value: "Uji koneksi printer" },
     ],
     lines: [{ name: "Item uji cetak", qty: 1, unitPrice: 1000 }],
     total: 1000,
+    paperWidthMm: settings.paperWidthMm,
     footerLines: ["Jika struk ini terbaca jelas, printer siap."],
   }
 }

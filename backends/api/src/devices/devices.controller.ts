@@ -20,8 +20,13 @@ export class DevicesController {
 
   @Delete(":id")
   @UseGuards(DeviceAuthGuard)
-  async revoke(@Param("id") id: string) {
-    if (!(await this.devices.revoke(id))) throw new NotFoundException("Perangkat tidak ditemukan");
+  async revoke(
+    @Param("id") id: string,
+    @Body() body: { confirmCode?: string },
+  ) {
+    if (!(await this.devices.revoke(id, body?.confirmCode))) {
+      throw new NotFoundException("Perangkat tidak ditemukan");
+    }
     return { revoked: true };
   }
 }

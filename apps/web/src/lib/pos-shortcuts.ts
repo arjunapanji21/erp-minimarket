@@ -20,7 +20,7 @@ export const POS_SHORTCUTS: PosShortcutDef[] = [
   { key: "F5", labelEn: "Hold / save draft bill", labelId: "Simpan nota (hold)" },
   { key: "F6", labelEn: "Open held bills", labelId: "Buka nota tersimpan" },
   { key: "F7", labelEn: "Reprint last receipt", labelId: "Cetak ulang struk terakhir" },
-  { key: "F10", labelEn: "Checkout / pay", labelId: "Bayar / checkout" },
+  { key: "Ctrl+Enter", labelEn: "Checkout / pay", labelId: "Bayar / checkout", allowInFields: true },
   { key: "F11", labelEn: "Open shift", labelId: "Buka shift" },
   { key: "F12", labelEn: "Close shift", labelId: "Tutup shift" },
   { key: "Escape", labelEn: "Close dialogs", labelId: "Tutup dialog", allowInFields: true },
@@ -54,10 +54,11 @@ function isEditableTarget(target: EventTarget | null): boolean {
 
 function matchShortcut(event: KeyboardEvent): string | null {
   const key = event.key
-  if (key === "F1" || key === "F2" || key === "F3" || key === "F5" || key === "F6" || key === "F7" || key === "F10" || key === "F11" || key === "F12") {
+  if (key === "F1" || key === "F2" || key === "F3" || key === "F5" || key === "F6" || key === "F7" || key === "F11" || key === "F12") {
     return key
   }
   if (key === "Escape") return "Escape"
+  if ((event.ctrlKey || event.metaKey) && key === "Enter") return "Ctrl+Enter"
   if ((event.ctrlKey || event.metaKey) && key.toLowerCase() === "d") return "Ctrl+D"
   return null
 }
@@ -103,7 +104,7 @@ export function bindPosShortcuts(
       case "F7":
         handlers.reprintLast()
         break
-      case "F10":
+      case "Ctrl+Enter":
         handlers.openCheckout()
         break
       case "F11":

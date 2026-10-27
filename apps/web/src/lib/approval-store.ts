@@ -1,10 +1,12 @@
 import { formatMoney } from "@/lib/currency-settings"
+import { isSeedBlank } from "@/lib/seed-profile"
+import { syncStorageKeyToNest } from "@/lib/business-collections"
+
 
 /**
- * Approval Workflows — frontend/localStorage only.
- * Single atomic key { workflows, requests } (budgeting-store pattern).
- * NOTE: configuration + inbox simulation only. Enforcement inside
- * PR/PO/Expense/Leave/etc. pages is NOT wired yet (future integration).
+ * Approval Workflows — lokal + dual-write Nest.
+ * Single atomic key { workflows, requests }.
+ * seedProfile blank: tanpa seed demo; id `awf_seed_*` / `areq_seed_*` dibuang saat load.
  */
 export const APPROVALS_STORAGE_KEY = "starter.settings.approvals"
 export const APPROVALS_UPDATED_EVENT = "approvals-updated"
@@ -19,6 +21,14 @@ export const APPROVAL_DOC_TYPES = [
   "sales-quotation",
 ] as const
 export type ApprovalDocType = (typeof APPROVAL_DOC_TYPES)[number]
+
+/** Tipe dokumen relevan kit minimarket (tanpa HR/projects). */
+export const RETAIL_APPROVAL_DOC_TYPES: readonly ApprovalDocType[] = [
+  "purchase-requisition",
+  "purchase-order",
+  "expense",
+  "sales-quotation",
+] as const
 
 export const APPROVAL_DOC_TYPE_LABELS: Record<ApprovalDocType, string> = {
   "purchase-requisition": "Purchase Requisition",
@@ -114,7 +124,8 @@ export function stepProgressLabel(r: ApprovalRequest): string {
 const step = (id: string, name: string, approverType: ApproverType, approverId: string, approverLabel: string): ApprovalStep => ({ id, name, approverType, approverId, approverLabel })
 const ev = (id: string, at: string, actor: string, action: ApprovalHistoryEvent["action"], stepIndex?: number, stepName?: string, note?: string): ApprovalHistoryEvent => ({ id, at, actor, action, stepIndex, stepName, note })
 
-export function createSeedApprovalStore(): ApprovalStore {
+export function createSeedApprovalStore(): ApprovalStore  {
+  if (isSeedBlank()) return { workflows: [], requests: [] }
   const workflows: ApprovalWorkflow[] = [
     { id: "awf_seed_po", name: "Purchase Approval", documentType: "purchase-order", condition: { type: "min-amount", threshold: 1000 }, status: "active", updatedAt: "2026-10-10T09:00:00.000Z", steps: [step("stp_po_1", "Manager Review", "role", "manager", "Manager"), step("stp_po_2", "Admin Approval", "role", "admin", "Admin")] },
     { id: "awf_seed_pr", name: "Requisition Approval", documentType: "purchase-requisition", condition: { type: "always" }, status: "active", updatedAt: "2026-10-10T09:00:00.000Z", steps: [step("stp_pr_1", "Manager Review", "role", "manager", "Manager")] },
@@ -154,20 +165,65 @@ function normRequest(raw: Partial<ApprovalRequest> & { id: string }): ApprovalRe
   return { id: raw.id, title: String(raw.title).trim(), documentType: raw.documentType, amount: raw.amount != null && Number.isFinite(Number(raw.amount)) ? Number(raw.amount) : undefined, requester: String(raw.requester || "Unknown"), workflowId: raw.workflowId ? String(raw.workflowId) : undefined, workflowName: raw.workflowName ? String(raw.workflowName) : undefined, steps, currentStepIndex: Math.max(0, Math.min(Number(raw.currentStepIndex) || 0, Math.max(0, steps.length - 1))), status, createdAt: String(raw.createdAt || nowIso()), updatedAt: String(raw.updatedAt || nowIso()), history: Array.isArray(raw.history) ? (raw.history as ApprovalHistoryEvent[]) : [] }
 }
 export function persistApprovalStore(store: ApprovalStore): boolean {
-  try { localStorage.setItem(APPROVALS_STORAGE_KEY, JSON.stringify(store)) } catch { return false }
+  try {
+    localStorage.setItem(APPROVALS_STORAGE_KEY, JSON.stringify(store))
+    syncStorageKeyToNest(APPROVALS_STORAGE_KEY, store)
+  } catch {
+    return false
+  }
   if (typeof window !== "undefined") window.dispatchEvent(new Event(APPROVALS_UPDATED_EVENT))
   return true
 }
+function isDemoSeedId(id: string): boolean {
+  return id.startsWith("awf_seed_") || id.startsWith("areq_seed_")
+}
+
 export function loadApprovalStore(): ApprovalStore {
   try {
     const raw = localStorage.getItem(APPROVALS_STORAGE_KEY)
-    if (!raw) { const seed = createSeedApprovalStore(); persistApprovalStore(seed); return seed }
+    if (!raw) {
+      if (isSeedBlank()) return { workflows: [], requests: [] }
+      const seed = createSeedApprovalStore()
+      persistApprovalStore(seed)
+      return seed
+    }
     const parsed = JSON.parse(raw) as Partial<ApprovalStore>
-    const workflows = Array.isArray(parsed.workflows) ? parsed.workflows.map((r) => normWorkflow(r as Partial<ApprovalWorkflow> & { id: string })).filter((w): w is ApprovalWorkflow => Boolean(w)) : []
-    const requests = Array.isArray(parsed.requests) ? parsed.requests.map((r) => normRequest(r as Partial<ApprovalRequest> & { id: string })).filter((r): r is ApprovalRequest => Boolean(r)) : []
-    if (workflows.length === 0 && requests.length === 0) { const seed = createSeedApprovalStore(); persistApprovalStore(seed); return seed }
+    let workflows = Array.isArray(parsed.workflows)
+      ? parsed.workflows
+          .map((r) => normWorkflow(r as Partial<ApprovalWorkflow> & { id: string }))
+          .filter((w): w is ApprovalWorkflow => Boolean(w))
+      : []
+    let requests = Array.isArray(parsed.requests)
+      ? parsed.requests
+          .map((r) => normRequest(r as Partial<ApprovalRequest> & { id: string }))
+          .filter((r): r is ApprovalRequest => Boolean(r))
+      : []
+
+    if (isSeedBlank()) {
+      const beforeW = workflows.length
+      const beforeR = requests.length
+      workflows = workflows.filter((w) => !isDemoSeedId(w.id))
+      requests = requests.filter((r) => !isDemoSeedId(r.id))
+      if (workflows.length !== beforeW || requests.length !== beforeR) {
+        const cleaned = { workflows, requests }
+        persistApprovalStore(cleaned)
+        return cleaned
+      }
+      return { workflows, requests }
+    }
+
+    if (workflows.length === 0 && requests.length === 0) {
+      const seed = createSeedApprovalStore()
+      persistApprovalStore(seed)
+      return seed
+    }
     return { workflows, requests }
-  } catch { const seed = createSeedApprovalStore(); persistApprovalStore(seed); return seed }
+  } catch {
+    if (isSeedBlank()) return { workflows: [], requests: [] }
+    const seed = createSeedApprovalStore()
+    persistApprovalStore(seed)
+    return seed
+  }
 }
 
 /* ------------------------------ workflows ------------------------------ */

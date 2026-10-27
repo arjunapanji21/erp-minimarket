@@ -1,20 +1,37 @@
+import { useState } from "react"
 import { motion } from "framer-motion"
-import { Link, Navigate } from "react-router-dom"
+import { Navigate } from "react-router-dom"
 import { AppLogo } from "@/components/app-logo"
+import {
+  LegalDocDialog,
+  type LegalDocKind,
+} from "@/components/legal-doc-dialog"
 import { LoginDashboardPreview } from "@/components/login-dashboard-preview"
 import { LoginForm } from "@/components/login-form"
 import { SiteCredit } from "@/components/site-credit"
 import { usePrefersReducedMotion } from "@/hooks/use-prefers-reduced-motion"
-import { isAuthenticated } from "@/lib/auth"
+import { defaultHomePathForRole, resolveCurrentRole } from "@/lib/access-control"
+import { getSession, isAuthenticated } from "@/lib/auth"
+import { needsSetup } from "@/lib/setup-store"
 import { useTx } from "@/lib/i18n"
 import { entrance, motionTransition } from "@/lib/page-motion"
 
 export function LoginPage() {
   const tx = useTx()
   const reducedMotion = usePrefersReducedMotion()
+  const [legalKind, setLegalKind] = useState<LegalDocKind | null>(null)
+
+  if (needsSetup()) {
+    return <Navigate to="/setup" replace />
+  }
 
   if (isAuthenticated()) {
-    return <Navigate to="/dashboard" replace />
+    return (
+      <Navigate
+        to={defaultHomePathForRole(resolveCurrentRole(getSession()))}
+        replace
+      />
+    )
   }
 
   return (
@@ -30,7 +47,7 @@ export function LoginPage() {
           <div className="mx-auto flex w-full flex-col justify-center space-y-2 py-8 sm:w-[30rem] sm:p-8">
             <div className="mb-4 flex items-center justify-center gap-2">
               <AppLogo className="size-8 rounded-md" alt="" decorative />
-              <h1 className="text-xl font-medium">Tauri-Expo Kit</h1>
+              <h1 className="text-xl font-medium">LUNAKERAS ERP - POS &amp; Back Office</h1>
             </div>
           </div>
 
@@ -38,14 +55,10 @@ export function LoginPage() {
             <div className="flex flex-col space-y-2 text-start">
               <h2 className="text-lg font-semibold tracking-tight">{tx("Sign in", "Masuk")}</h2>
               <p className="text-sm text-primary-foreground/70">
-                {tx("Enter your email and password below to log into your account. Don't have an account?", "Masukkan email dan kata sandi Anda untuk masuk ke akun. Belum punya akun?")}{" "}
-                <Link
-                  to="/login"
-                  className="text-nowrap text-primary-foreground underline underline-offset-4 hover:opacity-80"
-                  onClick={(event) => event.preventDefault()}
-                >
-                  {tx("Sign Up", "Daftar")}
-                </Link>
+                {tx(
+                  "Sign in with username or email, and your password.",
+                  "Masuk dengan username atau email, plus kata sandi Anda.",
+                )}
               </p>
             </div>
 
@@ -53,21 +66,21 @@ export function LoginPage() {
 
             <p className="px-8 text-center text-sm text-primary-foreground/70">
               {tx("By clicking sign in, you agree to our", "Dengan mengklik masuk, Anda menyetujui")}{" "}
-              <a
-                href="#"
+              <button
+                type="button"
                 className="underline underline-offset-4 hover:opacity-80"
-                onClick={(event) => event.preventDefault()}
+                onClick={() => setLegalKind("terms")}
               >
                 {tx("Terms of Service", "Ketentuan Layanan")}
-              </a>{" "}
+              </button>{" "}
               {tx("and", "dan")}{" "}
-              <a
-                href="#"
+              <button
+                type="button"
                 className="underline underline-offset-4 hover:opacity-80"
-                onClick={(event) => event.preventDefault()}
+                onClick={() => setLegalKind("privacy")}
               >
                 {tx("Privacy Policy", "Kebijakan Privasi")}
-              </a>
+              </button>
               .
             </p>
 
@@ -78,6 +91,14 @@ export function LoginPage() {
         {/* Right preview panel wrapper (rounded) — enters after left */}
         <LoginDashboardPreview />
       </div>
+
+      <LegalDocDialog
+        kind={legalKind}
+        open={legalKind !== null}
+        onOpenChange={(open) => {
+          if (!open) setLegalKind(null)
+        }}
+      />
     </div>
   )
 }

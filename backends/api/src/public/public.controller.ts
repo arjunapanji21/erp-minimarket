@@ -24,8 +24,18 @@ export class PublicController {
   constructor(@Inject(DATA_STORE) private readonly db: DataStore) {}
 
   private checkSecret(secret?: string): void {
-    const expected = process.env.PUBLISH_SECRET;
-    if (expected && secret !== expected) {
+    const expected = (process.env.PUBLISH_SECRET ?? "").trim();
+    const failClosed =
+      expected.length > 0 ||
+      (process.env.REQUIRE_DEVICE_TOKEN ?? "").trim() === "true" ||
+      (process.env.NODE_ENV ?? "").trim() === "production";
+    if (!failClosed) return;
+    if (!expected) {
+      throw new UnauthorizedException(
+        "PUBLISH_SECRET wajib dikonfigurasi (produksi / master LAN dengan REQUIRE_DEVICE_TOKEN)",
+      );
+    }
+    if (secret !== expected) {
       throw new UnauthorizedException("Publish secret tidak valid");
     }
   }
@@ -58,15 +68,31 @@ export class PublicController {
   async ownerSummary(@Headers("x-publish-secret") secret: string | undefined) {
     this.checkSecret(secret);
     const site = (await this.db.get(PUBLIC_COLLECTION, SITE_ID)) as
-      | (Record<string, unknown> & { publishedAt?: string; products?: { stockStatus?: string }[] })
+      | (Record<string, unknown> & {
+          publishedAt?: string
+          products?: { stockStatus?: string }[]
+          ownerMetrics?: {
+            revenueToday?: number
+            transactionsToday?: number
+            voidCountToday?: number
+            refundCountToday?: number
+            currency?: string
+          }
+        })
       | null;
     const products = site?.products ?? [];
+    const metrics = site?.ownerMetrics ?? {};
     return {
       publishedAt: site?.publishedAt ?? null,
       productCount: products.length,
       availableCount: products.filter((p) => p.stockStatus === "available").length,
       lowCount: products.filter((p) => p.stockStatus === "low").length,
       outCount: products.filter((p) => p.stockStatus === "out").length,
+      revenueToday: Number(metrics.revenueToday ?? 0),
+      transactionsToday: Number(metrics.transactionsToday ?? 0),
+      voidCountToday: Number(metrics.voidCountToday ?? 0),
+      refundCountToday: Number(metrics.refundCountToday ?? 0),
+      currency: metrics.currency ?? "IDR",
       serverTime: new Date().toISOString(),
     };
   }

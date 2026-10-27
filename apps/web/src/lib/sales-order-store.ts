@@ -1,3 +1,4 @@
+import { isSeedBlank } from "@/lib/seed-profile"
 import {
   type CurrencyCode,
   CURRENCY_OPTIONS,
@@ -18,6 +19,7 @@ import {
   persistMovementStore,
   salesOutMovementsFor,
 } from "@/lib/movement-store"
+import { syncStorageKeyToNest } from "@/lib/business-collections"
 import {
   loadQuotationStore,
   persistQuotationStore,
@@ -309,7 +311,8 @@ function deductStockForDeliveredOrder(order: SalesOrder): void {
   } catch { /* stock side effect is best-effort; flag still prevents retries from UI state */ }
 }
 
-export function createSeedSalesOrderStore(): SalesOrderStore {
+export function createSeedSalesOrderStore(): SalesOrderStore  {
+  if (isSeedBlank()) return { orders: [] }
   const currency = loadCurrencySettings().code
   // Inventory seed ids/skus: espresso beans, oat milk, croissant, mug, tote, cups, lids.
   const line = (id: string, description: string, quantity: number, unitPrice: number, extra: Partial<SalesOrderLine> = {}): SalesOrderLine => ({
@@ -453,19 +456,29 @@ function normalizeOrder(raw: Partial<SalesOrder> & { id: string }): SalesOrder |
 
 export function persistSalesOrderStore(store: SalesOrderStore) {
   localStorage.setItem(SALES_ORDER_STORAGE_KEY, JSON.stringify(store))
+  syncStorageKeyToNest(SALES_ORDER_STORAGE_KEY, store)
 }
 
 export function loadSalesOrderStore(): SalesOrderStore {
   try {
     const raw = localStorage.getItem(SALES_ORDER_STORAGE_KEY)
-    if (!raw) { const seed = createSeedSalesOrderStore(); persistSalesOrderStore(seed); return seed }
+    if (!raw) {
+      if (isSeedBlank()) return { orders: [] }
+      const seed = createSeedSalesOrderStore(); persistSalesOrderStore(seed); return seed
+    }
     const parsed = JSON.parse(raw) as Partial<SalesOrderStore>
     const orders = Array.isArray(parsed.orders)
       ? parsed.orders.map((r) => normalizeOrder(r as Partial<SalesOrder> & { id: string })).filter((i): i is SalesOrder => Boolean(i))
       : []
-    if (orders.length === 0) { const seed = createSeedSalesOrderStore(); persistSalesOrderStore(seed); return seed }
+    if (orders.length === 0) {
+      if (isSeedBlank()) return { orders: [] }
+      const seed = createSeedSalesOrderStore(); persistSalesOrderStore(seed); return seed
+    }
     return { orders }
-  } catch { const seed = createSeedSalesOrderStore(); persistSalesOrderStore(seed); return seed }
+  } catch {
+    if (isSeedBlank()) return { orders: [] }
+    const seed = createSeedSalesOrderStore(); persistSalesOrderStore(seed); return seed
+  }
 }
 
 export function sortSalesOrdersNewestFirst(orders: SalesOrder[]): SalesOrder[] {

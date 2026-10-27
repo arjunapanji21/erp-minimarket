@@ -1,8 +1,9 @@
 "use client"
 
 import * as React from "react"
-import { Link, useLocation } from "react-router-dom"
+import { useLocation, useNavigate } from "react-router-dom"
 import { useSmartSearch } from "@/components/smart-search"
+import { appNavigate } from "@/lib/app-navigate"
 import {
   SidebarGroup,
   SidebarGroupContent,
@@ -24,12 +25,18 @@ export function NavSecondary({
   }[]
 } & React.ComponentPropsWithoutRef<typeof SidebarGroup>) {
   const { pathname } = useLocation()
+  const navigate = useNavigate()
   const { setOpen } = useSmartSearch()
   const { isMobile, setOpenMobile } = useSidebar()
 
   function onOpenSearch() {
     if (isMobile) setOpenMobile(false)
     setOpen(true)
+  }
+
+  function onNav(url: string) {
+    if (isMobile) setOpenMobile(false)
+    appNavigate(navigate, url)
   }
 
   return (
@@ -49,14 +56,13 @@ export function NavSecondary({
                 </SidebarMenuButton>
               ) : (
                 <SidebarMenuButton
-                  asChild
+                  type="button"
                   tooltip={item.title}
-                  isActive={pathname === item.url}
+                  isActive={pathname === item.url.split("?")[0]}
+                  onClick={() => onNav(item.url)}
                 >
-                  <Link to={item.url}>
-                    {item.icon}
-                    <span>{item.title}</span>
-                  </Link>
+                  {item.icon}
+                  <span>{item.title}</span>
                 </SidebarMenuButton>
               )}
             </SidebarMenuItem>

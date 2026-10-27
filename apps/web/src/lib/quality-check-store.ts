@@ -1,8 +1,10 @@
+import { isSeedBlank } from "@/lib/seed-profile"
 import {
   adjustInventoryQuantity,
   createSeedInventory,
   type InventoryItem,
 } from "@/lib/inventory-store"
+import { syncStorageKeyToNest } from "@/lib/business-collections"
 import {
   adjustmentMovementsFor,
   type MovementStore,
@@ -228,7 +230,8 @@ export function canDeleteQualityCheck(c: Pick<QualityCheck, "status">): boolean 
 /* Seed                                                                */
 /* ------------------------------------------------------------------ */
 
-export function createSeedQualityCheckStore(): QualityCheckStore {
+export function createSeedQualityCheckStore(): QualityCheckStore  {
+  if (isSeedBlank()) return { checks: [] }
   const items = createSeedInventory()
   const bySku = (sku: string) => items.find((i) => i.sku === sku)!
   const checklist = (overrides: Partial<Record<string, ChecklistResult>> = {}): ChecklistItem[] =>
@@ -362,6 +365,7 @@ function normalizeCheck(raw: Partial<QualityCheck> & { id: string }): QualityChe
 export function persistQualityCheckStore(store: QualityCheckStore): boolean {
   try {
     localStorage.setItem(QUALITY_CHECK_STORAGE_KEY, JSON.stringify(store))
+    syncStorageKeyToNest(QUALITY_CHECK_STORAGE_KEY, store)
   } catch { return false }
   if (typeof window !== "undefined") window.dispatchEvent(new Event(QUALITY_CHECK_UPDATED_EVENT))
   return true
@@ -369,14 +373,21 @@ export function persistQualityCheckStore(store: QualityCheckStore): boolean {
 export function loadQualityCheckStore(): QualityCheckStore {
   try {
     const raw = localStorage.getItem(QUALITY_CHECK_STORAGE_KEY)
-    if (!raw) { const seed = createSeedQualityCheckStore(); persistQualityCheckStore(seed); return seed }
+    if (!raw) {
+      if (isSeedBlank()) return { checks: [] }
+      const seed = createSeedQualityCheckStore(); persistQualityCheckStore(seed); return seed
+    }
     const parsed = JSON.parse(raw) as Partial<QualityCheckStore>
     const checks = Array.isArray(parsed.checks)
       ? parsed.checks.map((r) => normalizeCheck(r as Partial<QualityCheck> & { id: string })).filter((c): c is QualityCheck => Boolean(c))
       : []
-    if (checks.length === 0) { const seed = createSeedQualityCheckStore(); persistQualityCheckStore(seed); return seed }
+    if (checks.length === 0) {
+      if (isSeedBlank()) return { checks: [] }
+      const seed = createSeedQualityCheckStore(); persistQualityCheckStore(seed); return seed
+    }
     return { checks }
   } catch {
+    if (isSeedBlank()) return { checks: [] }
     const seed = createSeedQualityCheckStore(); persistQualityCheckStore(seed); return seed
   }
 }

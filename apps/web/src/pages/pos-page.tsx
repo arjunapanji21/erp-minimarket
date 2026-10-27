@@ -3,6 +3,7 @@
 import * as React from "react"
 import { AnimatePresence, motion } from "framer-motion"
 import {
+  InfoIcon,
   KeyboardIcon,
   LockIcon,
   MinusIcon,
@@ -13,6 +14,7 @@ import {
   SearchIcon,
   ShoppingCartIcon,
   Trash2Icon,
+  UserRoundIcon,
 } from "lucide-react"
 import { toast } from "sonner"
 import { BarcodeScannerDialog } from "@/components/barcode-scanner-dialog"
@@ -95,7 +97,7 @@ import {
   INVENTORY_UPDATED_EVENT,
   loadInventory,
   maxQtyInUnit,
-  persistInventory,
+  persistInventoryLocal,
   priceForUnit,
   sellableUnits,
   toBaseQuantity,
@@ -145,7 +147,9 @@ import { printJob } from "@/lib/print-service"
 import { bindPosShortcuts, POS_SHORTCUTS } from "@/lib/pos-shortcuts"
 import {
   flushPosOutbox,
+  POS_OUTBOX_EVENT,
   posMasterEnabled,
+  posOutboxPendingCount,
   pushSaleStatusToMaster,
   pushSaleToMaster,
   pushShiftCloseToMaster,
@@ -169,14 +173,18 @@ import {
   expectedShiftCash,
   isOwnerRole,
   isPrivilegedRole,
-  loadActiveShift,
+  isShiftOwner,
   loadHeldBills,
   loadPosOperators,
   loadPosPolicy,
+  persistOwnedShift,
+  resolveShiftAccess,
   saveActiveShift,
   saveHeldBills,
   verifyPosPin,
   POS_SECURITY_EVENT,
+  POS_SHIFT_EVENT,
+  POS_SHIFT_KEY,
   type ActionRequirement,
   type PosActionKind,
   type PosHeldBill,
@@ -192,11 +200,15 @@ type Product = {
   id: string
   name: string
   category: Exclude<ProductCategory, "all">
-  /** Harga per satuan dasar. */
+  /** Harga per satuan dasar (alias UI). */
   price: number
+  /** Alias Item Master — dipakai `priceForUnit` / helper inventori. */
+  sellPrice: number
   sku: string
-  /** Stok on-hand dalam satuan dasar. */
+  /** Stok on-hand dalam satuan dasar (alias UI). */
   stock: number
+  /** Alias Item Master `quantity` — helper stok/UoM. */
+  quantity: number
   /** Satuan dasar. */
   unit: string
   conversions: InventoryUnitConversion[]
@@ -355,7 +367,12 @@ type PendingPosAction = {
   targetId: string
   amount: number
   requirement: ActionRequirement
-  execute: (ctx: { reason: string; approverUsername: string | null; approvalSource: ApprovalSource }) => void
+  execute: (ctx: {
+    reason: string
+    approverUsername: string | null
+    approvalSource: ApprovalSource
+    approvalId?: string | null
+  }) => void
 }
 
 const REASON_OPTIONS = [
@@ -566,13 +583,21 @@ function playScanBeep() {
 export function PosPage() {
   const tx = useTx()
   const sessionUser = useSessionUser()
-  const actor = React.useMemo(() => getCurrentActor(), [])
+  const actor = React.useMemo(
+    () => getCurrentActor(),
+    [sessionUser.email, sessionUser.name, sessionUser.role],
+  )
   const operators = React.useMemo(() => loadPosOperators(), [])
   const [policy, setPolicy] = React.useState<PosSecurityPolicy>(() => loadPosPolicy())
   const [query, setQuery] = React.useState("")
   const [category, setCategory] = React.useState<ProductCategory>("all")
   const [cart, setCart] = React.useState<CartLine[]>(() => loadCart())
-  const [shift, setShift] = React.useState<PosShiftRecord | null>(() => loadActiveShift())
+  const [shift, setShift] = React.useState<PosShiftRecord | null>(() =>
+    resolveShiftAccess(getCurrentActor().username).owned,
+  )
+  const [foreignShift, setForeignShift] = React.useState<PosShiftRecord | null>(() =>
+    resolveShiftAccess(getCurrentActor().username).foreign,
+  )
   const [locked, setLocked] = React.useState(false)
   const [lockPin, setLockPin] = React.useState("")
   const [openCashier, setOpenCashier] = React.useState(() => {
@@ -582,7 +607,7 @@ export function PosPage() {
   const [openingCashInput, setOpeningCashInput] = React.useState(() =>
     String(loadPosPolicy().defaultOpeningCash || ""),
   )
-  const [openPin, setOpenPin] = React.useState("")
+  const [takeoverPin, setTakeoverPin] = React.useState("")
   const [heldBills, setHeldBills] = React.useState<PosHeldBill[]>(() => loadHeldBills())
   const [heldOpen, setHeldOpen] = React.useState(false)
   const [pendingAction, setPendingAction] = React.useState<PendingPosAction | null>(null)
@@ -624,6 +649,7 @@ export function PosPage() {
   } | null>(null)
   /** Produk dengan multi-satuan: dialog pilih satuan sebelum masuk cart. */
   const [unitPickProduct, setUnitPickProduct] = React.useState<Product | null>(null)
+  const [outboxPending, setOutboxPending] = React.useState(() => posOutboxPendingCount())
   const [taxSettings, setTaxSettings] = React.useState<TaxSettings>(() =>
     loadTaxSettings(),
   )
@@ -657,9 +683,27 @@ export function PosPage() {
     saveCart(cart)
   }, [cart])
 
+  const refreshShiftAccess = React.useEffectEvent(() => {
+    const { owned, foreign } = resolveShiftAccess(actor.username)
+    setShift((prev) => {
+      if (prev?.id === owned?.id && prev?.openedAt === owned?.openedAt) return prev
+      return owned
+    })
+    setForeignShift((prev) => {
+      if (prev?.id === foreign?.id) return prev
+      return foreign
+    })
+    if (foreign) setLocked(true)
+    setOpenCashier(actor.username)
+  })
+
   React.useEffect(() => {
-    saveActiveShift(shift)
-  }, [shift])
+    refreshShiftAccess()
+  }, [actor.username, refreshShiftAccess])
+
+  React.useEffect(() => {
+    persistOwnedShift(shift, actor.username)
+  }, [shift, actor.username])
 
   React.useEffect(() => {
     const refresh = () => setPolicy(loadPosPolicy())
@@ -668,7 +712,47 @@ export function PosPage() {
   }, [])
 
   React.useEffect(() => {
+    const refresh = () => setOutboxPending(posOutboxPendingCount())
+    window.addEventListener(POS_OUTBOX_EVENT, refresh)
+    window.addEventListener("storage", refresh)
+    return () => {
+      window.removeEventListener(POS_OUTBOX_EVENT, refresh)
+      window.removeEventListener("storage", refresh)
+    }
+  }, [])
+
+  React.useEffect(() => {
+    const onShiftChanged = () => refreshShiftAccess()
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === POS_SHIFT_KEY || event.key === null) refreshShiftAccess()
+    }
+    const onVisible = () => {
+      if (document.visibilityState === "visible") refreshShiftAccess()
+    }
+    window.addEventListener(POS_SHIFT_EVENT, onShiftChanged)
+    window.addEventListener("storage", onStorage)
+    document.addEventListener("visibilitychange", onVisible)
+    window.addEventListener("focus", onShiftChanged)
+    return () => {
+      window.removeEventListener(POS_SHIFT_EVENT, onShiftChanged)
+      window.removeEventListener("storage", onStorage)
+      document.removeEventListener("visibilitychange", onVisible)
+      window.removeEventListener("focus", onShiftChanged)
+    }
+  }, [refreshShiftAccess])
+
+  React.useEffect(() => {
     void flushPosOutbox()
+    // Multi-kasir: tarik qty Item Master dari Nest agar stok antar perangkat konsisten.
+    void (async () => {
+      try {
+        const { hydrateBusinessCollection } = await import("@/lib/business-collections")
+        await hydrateBusinessCollection("inventory")
+        window.dispatchEvent(new Event("starter:inventory-updated"))
+      } catch {
+        /* best-effort */
+      }
+    })()
   }, [])
 
   React.useEffect(() => {
@@ -722,7 +806,14 @@ export function PosPage() {
         setUnitPickProduct(null)
       },
       focusDiscount: () => {
-        document.getElementById("pos-discount")?.focus()
+        if (cart.length === 0) {
+          toast.message(tx("Cart is empty", "Keranjang kosong"))
+          return
+        }
+        openCheckout()
+        window.setTimeout(() => {
+          document.getElementById("pos-discount")?.focus()
+        }, 50)
       },
     })
     // Intentional: bind stable window listener; handlers close over latest state.
@@ -786,17 +877,25 @@ export function PosPage() {
           if (item.sellPrice > 0) return true
           return item.conversions.some((c) => (c.sellPrice ?? 0) > 0)
         })
-        .map((item) => ({
-          id: item.id,
-          name: item.name,
-          category: item.category,
-          price: item.sellPrice,
-          sku: item.sku,
-          stock: item.quantity,
-          unit: item.unit,
-          conversions: item.conversions,
-          image: item.imageUrl || undefined,
-        })),
+        .map((item) => {
+          const sellPrice = Number(item.sellPrice)
+          const quantity = Number(item.quantity)
+          const price = Number.isFinite(sellPrice) ? Math.max(0, sellPrice) : 0
+          const stock = Number.isFinite(quantity) ? quantity : 0
+          return {
+            id: item.id,
+            name: item.name,
+            category: item.category,
+            price,
+            sellPrice: price,
+            sku: item.sku,
+            stock,
+            quantity: stock,
+            unit: item.unit,
+            conversions: item.conversions,
+            image: item.imageUrl || undefined,
+          }
+        }),
     [inventoryItems],
   )
 
@@ -952,9 +1051,9 @@ export function PosPage() {
     Math.max(0, subtotal - discountAmount),
   )
   const totalDiscount = discountAmount + redeemValue
-  const taxableSubtotal = Math.max(0, subtotal - totalDiscount)
+  const taxableSubtotal = roundCurrency(Math.max(0, subtotal - totalDiscount), currencySettings)
   const tax = computeTax(taxableSubtotal, taxSettings)
-  const total = taxableSubtotal + tax
+  const total = roundCurrency(taxableSubtotal + tax, currencySettings)
   const pointsEarnedPreview = selectedMember
     ? pointsEarnedFor(total, memberTier(selectedMember))
     : 0
@@ -992,14 +1091,48 @@ export function PosPage() {
     }
   }
 
+  function requireOwnedShift(): PosShiftRecord | null {
+    const access = resolveShiftAccess(actor.username)
+    if (access.foreign) {
+      setForeignShift(access.foreign)
+      setShift(null)
+      toast.error(
+        `Shift ${access.foreign.id} masih milik ${access.foreign.cashierName}. Tidak bisa dioperasikan oleh akun lain.`,
+      )
+      return null
+    }
+    if (!access.owned) {
+      if (shift && !isShiftOwner(shift, actor.username)) {
+        setShift(null)
+        toast.error("Shift aktif bukan milik Anda.")
+      }
+      return null
+    }
+    if (!shift || shift.id !== access.owned.id) setShift(access.owned)
+    return access.owned
+  }
+
   function ensureShift(): PosShiftRecord | null {
-    if (shift) return shift
+    const access = resolveShiftAccess(actor.username)
+    if (access.foreign) {
+      setForeignShift(access.foreign)
+      setShift(null)
+      toast.error(
+        `Shift ${access.foreign.id} masih milik ${access.foreign.cashierName}. Tutup atau ambil alih dulu.`,
+      )
+      return null
+    }
+    if (access.owned) {
+      if (!shift || shift.id !== access.owned.id) setShift(access.owned)
+      return access.owned
+    }
     if (policy.shiftMode === "manual") {
       toast.error("Buka shift terlebih dahulu sebelum bertransaksi.")
       return null
     }
     const opened = createShiftRecord(actor.username, actor.name, policy.defaultOpeningCash, policy.shiftMode === "virtual-daily")
     setShift(opened)
+    setForeignShift(null)
     pushShiftOpenToMaster({
       id: opened.id,
       registerCode: getRegisterCode(),
@@ -1018,25 +1151,40 @@ export function PosPage() {
   }
 
   async function openShift() {
-    const operator = operators.find((o) => o.username === openCashier)
-    if (!operator) {
-      toast.error("Pilih kasir dari daftar akun.")
+    const access = resolveShiftAccess(actor.username)
+    if (access.foreign) {
+      setForeignShift(access.foreign)
+      toast.error(
+        `Masih ada shift aktif milik ${access.foreign.cashierName} (${access.foreign.id}). Tutup atau ambil alih terlebih dahulu.`,
+      )
       return
     }
+    if (access.owned) {
+      setShift(access.owned)
+      toast.message("Anda sudah punya shift aktif.")
+      return
+    }
+    const selectedUsername = openCashier || actor.username
+    if (selectedUsername !== actor.username) {
+      toast.error(
+        "Shift hanya boleh dibuka atas nama akun yang sedang login. Minta kasir tersebut login sendiri.",
+      )
+      return
+    }
+    const operator =
+      operators.find((o) => o.username === actor.username) ?? {
+        username: actor.username,
+        name: actor.name || sessionUser.name || actor.username,
+        role: actor.role ?? "cashier",
+      }
     const openingCash = openingCashInput.trim() === "" ? Number.NaN : Number(openingCashInput)
     if (policy.requireOpeningCash && !Number.isFinite(openingCash)) {
       toast.error("Modal awal wajib diisi sesuai kebijakan POS.")
       return
     }
-    if (operator.username !== actor.username) {
-      const okPin = await verifyPosPin(operator.username, openPin)
-      if (!okPin) {
-        toast.error("PIN kasir terpilih tidak valid.")
-        return
-      }
-    }
     const opened = createShiftRecord(operator.username, operator.name, Number.isFinite(openingCash) ? openingCash : policy.defaultOpeningCash, false)
     setShift(opened)
+    setForeignShift(null)
     pushShiftOpenToMaster({
       id: opened.id,
       registerCode: getRegisterCode(),
@@ -1044,7 +1192,6 @@ export function PosPage() {
       cashierName: opened.cashierName,
       openingCash: opened.openingCash,
     })
-    setOpenPin("")
     recordAudit({
       action: "create",
       module: "Point of Sale",
@@ -1056,14 +1203,80 @@ export function PosPage() {
   }
 
   async function unlockShift() {
-    if (!shift) return
-    const okPin = await verifyPosPin(shift.cashierUsername, lockPin)
+    const owned = requireOwnedShift()
+    if (!owned) return
+    const okPin = await verifyPosPin(owned.cashierUsername, lockPin)
     if (!okPin) {
       toast.error("PIN kasir pemilik shift tidak valid.")
       return
     }
     setLockPin("")
     setLocked(false)
+  }
+
+  async function forceCloseForeignShift() {
+    if (!foreignShift) return
+    if (!isPrivilegedRole(actor.role)) {
+      toast.error("Hanya supervisor/manager/owner yang dapat menutup shift kasir lain.")
+      return
+    }
+    if (takeoverPin.trim().length < 4) {
+      toast.error("Masukkan PIN pemilik shift atau PIN supervisor Anda.")
+      return
+    }
+    const okOwner = await verifyPosPin(foreignShift.cashierUsername, takeoverPin)
+    const okSelf = await verifyPosPin(actor.username, takeoverPin)
+    if (!okOwner && !okSelf) {
+      toast.error("PIN tidak valid. Gunakan PIN pemilik shift atau PIN akun supervisor Anda.")
+      return
+    }
+    const expected = expectedShiftCash(foreignShift, movements)
+    appendShiftHistory({
+      ...foreignShift,
+      closedAt: new Date().toISOString(),
+      countedCash: null,
+      expectedCash: expected,
+      variance: null,
+      closedBy: actor.username,
+    })
+    // Owner PIN → tutup atas nama pemilik (bukan forceClose). Supervisor PIN → forceClose + pin ke Nest.
+    if (okSelf) {
+      pushShiftCloseToMaster({
+        shiftId: foreignShift.id,
+        countedCash: null,
+        expectedCash: expected,
+        variance: null,
+        closedByUsername: actor.username,
+        forceClose: true,
+        forceClosePin: takeoverPin,
+      })
+    } else {
+      pushShiftCloseToMaster({
+        shiftId: foreignShift.id,
+        countedCash: null,
+        expectedCash: expected,
+        variance: null,
+        closedByUsername: foreignShift.cashierUsername,
+        forceClose: false,
+      })
+    }
+    recordAudit({
+      action: "status-change",
+      module: "Point of Sale",
+      entity: `Shift ${foreignShift.id}`,
+      details: `Shift milik ${foreignShift.cashierName} ditutup paksa oleh ${actor.name} (${actor.username}). Verifikasi: ${okSelf ? "PIN supervisor" : "PIN pemilik"}.`,
+      metadata: {
+        shiftId: foreignShift.id,
+        foreignCashier: foreignShift.cashierUsername,
+        forcedClose: true,
+        verifiedAs: okSelf ? "supervisor-pin" : "owner-pin",
+      },
+    })
+    saveActiveShift(null)
+    setForeignShift(null)
+    setTakeoverPin("")
+    setLocked(false)
+    toast.success(`Shift ${foreignShift.id} milik ${foreignShift.cashierName} ditutup`)
   }
 
   function guardAction(input: {
@@ -1091,7 +1304,12 @@ export function PosPage() {
       return
     }
     if (requirement === "allow") {
-      input.execute({ reason: "", approverUsername: null, approvalSource: "allow" })
+      input.execute({
+        reason: "",
+        approverUsername: null,
+        approvalSource: "allow",
+        approvalId: null,
+      })
       return
     }
     const approvers = operators.filter((o) =>
@@ -1107,6 +1325,7 @@ export function PosPage() {
     if (!pendingAction) return
     let approver: string | null = null
     let approvalSource: ApprovalSource = "self"
+    let approvalId: string | null = null
     if (pendingAction.requirement === "supervisor" || pendingAction.requirement === "owner") {
       if (pinAttempts >= 5) {
         toast.error("Terlalu banyak PIN salah. Tunggu dan coba lagi.")
@@ -1134,6 +1353,7 @@ export function PosPage() {
         })
         if (master.status === "master") {
           approvalSource = "master"
+          approvalId = master.approvalId
         } else if (master.status === "rejected") {
           setPinAttempts((n) => n + 1)
           toast.error("Master menolak approval. Periksa PIN/role penyetuju di master.")
@@ -1160,7 +1380,12 @@ export function PosPage() {
       }
     }
     setPinAttempts(0)
-    pendingAction.execute({ reason: actionReason, approverUsername: approver, approvalSource })
+    pendingAction.execute({
+      reason: actionReason,
+      approverUsername: approver,
+      approvalSource,
+      approvalId,
+    })
     setPendingAction(null)
     setApproverPin("")
   }
@@ -1373,7 +1598,8 @@ export function PosPage() {
       )
     }
     if (matched > 0) {
-      persistInventory(next)
+      // Lokal saja — Nest submitSale/updateSaleStatus yang menulis SoT qty.
+      persistInventoryLocal(next)
       setInventoryItems(next)
     }
     return matched
@@ -1400,7 +1626,7 @@ export function PosPage() {
             prev ? { ...prev, cashSalesTotal: Math.max(0, prev.cashSalesTotal - sale.total) } : prev,
           )
         }
-        pushSaleStatusToMaster(sale.id, status)
+        pushSaleStatusToMaster(sale.id, status, ctx.approvalId ?? undefined)
         if (sale.memberId) {
           const reversed = reverseSaleFromMember(loadMembers(), sale.memberId, {
             total: sale.total,
@@ -1594,7 +1820,8 @@ export function PosPage() {
   }
 
   function submitCashMovement() {
-    if (!shift || !cashMoveKind) return
+    const owned = requireOwnedShift()
+    if (!owned || !cashMoveKind) return
     const amount = Number(cashMoveAmount)
     if (!Number.isFinite(amount) || amount <= 0) {
       toast.error("Nominal pergerakan kas harus lebih dari 0.")
@@ -1606,7 +1833,7 @@ export function PosPage() {
     }
     const movement: PosCashMovement = {
       id: `CASH-${Date.now().toString(36).toUpperCase()}`,
-      shiftId: shift.id,
+      shiftId: owned.id,
       kind: cashMoveKind,
       amount,
       reason: cashMoveReason.trim(),
@@ -1618,7 +1845,7 @@ export function PosPage() {
       action: "create",
       module: "Point of Sale",
       entity: `Pergerakan kas ${movement.id}`,
-      details: `${cashMoveKind === "cash-in" ? "Kas masuk" : "Kas keluar"} ${amount} pada shift ${shift.id}. Alasan: ${movement.reason}.`,
+      details: `${cashMoveKind === "cash-in" ? "Kas masuk" : "Kas keluar"} ${amount} pada shift ${owned.id}. Alasan: ${movement.reason}.`,
       metadata: { movementId: movement.id, kind: cashMoveKind, amount },
     })
     setCashMoveKind(null)
@@ -1628,7 +1855,8 @@ export function PosPage() {
   }
 
   async function closeShift() {
-    if (!shift) return
+    const owned = requireOwnedShift()
+    if (!owned) return
     if (cart.length > 0) {
       toast.error("Kosongkan atau simpan cart aktif sebelum tutup shift.")
       return
@@ -1654,44 +1882,51 @@ export function PosPage() {
       }
     }
     appendShiftHistory({
-      ...shift,
+      ...owned,
       closedAt: new Date().toISOString(),
       countedCash,
       expectedCash,
       variance: closeVariance,
       closedBy: actor.username,
     })
-    pushShiftCloseToMaster({ shiftId: shift.id, countedCash, expectedCash, variance: closeVariance })
+    pushShiftCloseToMaster({
+      shiftId: owned.id,
+      countedCash,
+      expectedCash,
+      variance: closeVariance,
+      closedByUsername: actor.username,
+      forceClose: false,
+    })
     recordAudit({
       action: "status-change",
       module: "Point of Sale",
-      entity: `Shift ${shift.id}`,
+      entity: `Shift ${owned.id}`,
       details: `Shift ditutup. Ekspektasi kas ${expectedCash}, hitungan ${countedCash ?? "-"}, selisih ${closeVariance ?? "-"}. Alasan: ${closeReason}${closeNeedsApproval ? ` · Disetujui ${closeApprover}` : ""}.`,
-      metadata: { shiftId: shift.id, expectedCash, countedCash, variance: closeVariance },
+      metadata: { shiftId: owned.id, expectedCash, countedCash, variance: closeVariance },
     })
     if (printShiftReport) {
-      const totals = cashMovementTotals(movements, shift.id)
+      const totals = cashMovementTotals(movements, owned.id)
       try {
         await printJob(
           {
             kind: "shift-report",
-            documentNo: shift.id,
+            documentNo: owned.id,
             storeName: loadCompanyInfo().name,
             headerLines: ["Laporan Tutup Shift (Z-Report)"],
             metaLines: [
-              { label: "Kasir", value: shift.cashierName },
-              { label: "Dibuka", value: new Date(shift.openedAt).toLocaleString() },
-              { label: "Transaksi", value: String(shift.transactionCount) },
-              { label: "Modal awal", value: String(shift.openingCash) },
+              { label: "Kasir", value: owned.cashierName },
+              { label: "Dibuka", value: new Date(owned.openedAt).toLocaleString() },
+              { label: "Transaksi", value: String(owned.transactionCount) },
+              { label: "Modal awal", value: String(owned.openingCash) },
               { label: "Kas masuk", value: String(totals.cashIn) },
               { label: "Kas keluar", value: String(totals.cashOut) },
               { label: "Ekspektasi", value: String(expectedCash) },
               { label: "Hitungan", value: String(countedCash ?? "-") },
               { label: "Selisih", value: String(closeVariance ?? "-") },
             ],
-            lines: [{ name: "Penjualan tunai", qty: shift.transactionCount, unitPrice: 0, lineTotal: shift.cashSalesTotal }],
+            lines: [{ name: "Penjualan tunai", qty: owned.transactionCount, unitPrice: 0, lineTotal: owned.cashSalesTotal }],
             totalLabel: "Penjualan tunai",
-            total: shift.cashSalesTotal,
+            total: owned.cashSalesTotal,
           },
           "receipt",
         )
@@ -1699,7 +1934,9 @@ export function PosPage() {
         toast.message("Laporan shift gagal dicetak, tetapi shift sudah tertutup dan tercatat.")
       }
     }
+    saveActiveShift(null)
     setShift(null)
+    setForeignShift(null)
     setCloseOpen(false)
     setCountedCashInput("")
     setClosePin("")
@@ -1722,18 +1959,19 @@ export function PosPage() {
     }
     const sellUnit = unit || product.unit
     const reserved = reservedBaseForProduct(productId, sellUnit)
-    const maxQty = maxQtyInUnit(product, sellUnit, reserved)
+    const onHand = maxQtyInUnit(product, sellUnit, reserved)
     const existing = cart.find(
       (line) => line.productId === productId && line.unit === sellUnit,
     )
-    if ((existing?.quantity ?? 0) >= maxQty) {
-      toast.error(
+    const nextQty = (existing?.quantity ?? 0) + 1
+    // Soft warning saja — jual tetap boleh saat stok 0/kurang (GR belakangan).
+    if (nextQty > onHand) {
+      toast.message(
         tx(
-          `${product.name} is out of stock for this sale.`,
-          `${product.name} stok tidak cukup untuk penjualan ini.`,
+          `${product.name}: stock ${onHand} ${sellUnit} (sale will go negative until GR).`,
+          `${product.name}: stok ${onHand} ${sellUnit} (penjualan bisa minus sampai GR diinput).`,
         ),
       )
-      return false
     }
 
     setCart((prev) => {
@@ -1741,7 +1979,6 @@ export function PosPage() {
         (item) => item.productId === productId && item.unit === sellUnit,
       )
       if (line) {
-        if (line.quantity >= maxQty) return prev
         return prev.map((item) =>
           item.productId === productId && item.unit === sellUnit
             ? { ...item, quantity: item.quantity + 1 }
@@ -1771,8 +2008,12 @@ export function PosPage() {
       return false
     }
     if (product.stock <= 0) {
-      toast.error(`${product.name} is out of stock.`)
-      return false
+      toast.message(
+        tx(
+          `${product.name}: stock ${product.stock} (sale allowed; GR later).`,
+          `${product.name}: stok ${product.stock} (tetap bisa dijual; input GR belakangan).`,
+        ),
+      )
     }
     // Scanner selalu menambah satuan dasar (SKU biasanya untuk unit dasar).
     const added = addToCart(product.id, product.unit)
@@ -1836,15 +2077,14 @@ export function PosPage() {
       return
     }
     const reserved = reservedBaseForProduct(productId, sellUnit)
-    const maxQty = maxQtyInUnit(product, sellUnit, reserved)
-    if (nextQuantity > maxQty) {
-      toast.error(
+    const onHand = maxQtyInUnit(product, sellUnit, reserved)
+    if (nextQuantity > onHand) {
+      toast.message(
         tx(
-          `Only ${maxQty} ${sellUnit} in stock.`,
-          `Hanya ${maxQty} ${sellUnit} stok tersedia.`,
+          `Stock on hand ${onHand} ${sellUnit}; selling beyond stock is allowed.`,
+          `Stok on-hand ${onHand} ${sellUnit}; jual melebihi stok diizinkan.`,
         ),
       )
-      return
     }
     setCart((prev) =>
       prev.map((line) =>
@@ -1864,17 +2104,16 @@ export function PosPage() {
     )
     if (!source) return
     const reserved = reservedBaseForProduct(productId, fromUnit)
-    const maxQty = maxQtyInUnit(product, toUnit, reserved)
-    if (maxQty <= 0) {
-      toast.error(
+    const onHand = maxQtyInUnit(product, toUnit, reserved)
+    const nextQty = source.quantity
+    if (nextQty > onHand) {
+      toast.message(
         tx(
-          `Not enough stock for ${toUnit}.`,
-          `Stok tidak cukup untuk satuan ${toUnit}.`,
+          `Stock on hand ${onHand} ${toUnit}; converting anyway.`,
+          `Stok on-hand ${onHand} ${toUnit}; konversi tetap dilanjutkan.`,
         ),
       )
-      return
     }
-    const nextQty = Math.min(source.quantity, maxQty)
     setCart((prev) => {
       const withoutSource = prev.filter(
         (l) => !(l.productId === productId && l.unit === fromUnit),
@@ -1883,7 +2122,7 @@ export function PosPage() {
         (l) => l.productId === productId && l.unit === toUnit,
       )
       if (existingTarget) {
-        const merged = Math.min(existingTarget.quantity + nextQty, maxQty)
+        const merged = existingTarget.quantity + nextQty
         return withoutSource.map((l) =>
           l.productId === productId && l.unit === toUnit
             ? { ...l, quantity: merged, unitPrice: undefined }
@@ -1950,6 +2189,11 @@ export function PosPage() {
       toast.error(tx("Enter a payment reference number.", "Isi nomor referensi pembayaran."))
       return
     }
+    const ownedShift = ensureShift()
+    if (!ownedShift || !isShiftOwner(ownedShift, actor.username)) {
+      toast.error("Penjualan hanya diizinkan pada shift milik akun yang login.")
+      return
+    }
 
     const refSuffix =
       requiresReference && referenceFilled
@@ -1960,9 +2204,9 @@ export function PosPage() {
       id: `sale-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
       saleNo: allocateSaleNo(registerCode),
       registerCode,
-      shiftId: shift?.id ?? null,
-      cashierUsername: shift?.cashierUsername ?? actor.username,
-      cashierName: shift?.cashierName ?? actor.name,
+      shiftId: ownedShift.id,
+      cashierUsername: ownedShift.cashierUsername,
+      cashierName: ownedShift.cashierName,
       completedAt: new Date().toISOString(),
       lines: cartDetails.map((l) => ({
         productId: l.productId,
@@ -2031,21 +2275,17 @@ export function PosPage() {
     toast.success(
       `${tx("Sale completed", "Penjualan selesai")} · ${sale.saleNo} · ${formatMoney(total, currencySettings)}${refSuffix}`,
     )
-    setShift((prev) =>
-      prev
-        ? {
-            ...prev,
-            transactionCount: prev.transactionCount + 1,
-            cashSalesTotal: prev.cashSalesTotal + (paymentMethod === "cash" ? total : 0),
-          }
-        : prev,
-    )
+    setShift({
+      ...ownedShift,
+      transactionCount: ownedShift.transactionCount + 1,
+      cashSalesTotal: ownedShift.cashSalesTotal + (paymentMethod === "cash" ? total : 0),
+    })
     recordAudit({
       action: "create",
       module: "Point of Sale",
       entity: `Penjualan POS ${sale.saleNo}`,
       details: `Penjualan selesai via ${paymentMethod} sebesar ${total}. Stok terpotong untuk ${deducted} baris yang cocok dengan Item Master.${sale.promoName ? ` Promo ${sale.promoName} (-${promoDiscount}).` : ""}${sale.memberName ? ` Member ${sale.memberName}: +${earnedPoints} poin${redeemPoints ? `, tukar ${redeemPoints} poin` : ""}.` : ""}`,
-      metadata: { shiftId: shift?.id, saleNo: sale.saleNo, total, paymentMethod, stockDeductedLines: deducted, promoId: sale.promoId, promoCode: sale.promoCode, memberId: sale.memberId, pointsEarned: earnedPoints, pointsRedeemed: redeemPoints },
+      metadata: { shiftId: ownedShift.id, saleNo: sale.saleNo, total, paymentMethod, stockDeductedLines: deducted, promoId: sale.promoId, promoCode: sale.promoCode, memberId: sale.memberId, pointsEarned: earnedPoints, pointsRedeemed: redeemPoints },
     })
     setCart([])
     setDiscountInput("")
@@ -2058,625 +2298,571 @@ export function PosPage() {
     if (printReceipt) await printSaleReceipt(sale)
   }
 
-  return (
-    <ShellMainContent className="flex flex-1 flex-col gap-4 py-4 md:gap-6 md:py-6">
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
-        <div>
-          <h2 className="text-lg font-semibold tracking-tight">
-            Kasir: {cashierName}
-          </h2>
-          <p className="text-sm text-muted-foreground">
-            {shift
-              ? `Shift ${shift.id}${shift.virtual ? " (virtual)" : ""} dibuka ${formatShiftOpenedAt(shift.openedAt)} · ${shift.transactionCount} transaksi · Modal ${formatMoney(shift.openingCash, currencySettings)} · Ekspektasi kas ${formatMoney(expectedCash, currencySettings)}`
-              : policy.shiftMode === "manual"
-                ? "Belum ada shift aktif — buka shift untuk mulai bertransaksi"
-                : "Shift akan dibuka otomatis pada transaksi pertama"}
-          </p>
-          {shift ? (
-            <div className="mt-2 flex flex-wrap gap-2">
-              <Button type="button" size="sm" variant="outline" onClick={() => setHeldOpen(true)}>
-                <PauseIcon /> Nota Simpan ({activeHeldBills.length})
-              </Button>
-              <Button type="button" size="sm" variant="outline" onClick={() => setLocked(true)}>
-                <LockIcon /> Kunci
-              </Button>
-              <Button type="button" size="sm" variant="outline" onClick={() => setCashMoveKind("cash-in")}>
-                Kas Masuk
-              </Button>
-              <Button type="button" size="sm" variant="outline" onClick={() => setCashMoveKind("cash-out")}>
-                Kas Keluar
-              </Button>
-              <Button type="button" size="sm" variant="outline" onClick={() => setHistoryOpen(true)}>
-                Riwayat
-              </Button>
-              <Button type="button" size="sm" variant="outline" onClick={() => setCloseOpen(true)}>
-                Tutup Shift
-              </Button>
-              <Button type="button" size="sm" variant="outline" onClick={() => setShortcutsHelpOpen(true)} title="F1">
-                <KeyboardIcon /> {tx("Shortcuts", "Pintasan")}
-              </Button>
+  const cartDescription =
+    itemCount === 0
+      ? tx("Tap a product to start", "Ketuk produk untuk mulai")
+      : `${itemCount} item${itemCount === 1 ? "" : "s"} ${tx("in cart", "di keranjang")}`
+
+  function renderCartLines() {
+    if (cartDetails.length === 0) {
+      return (
+        <div className="rounded-lg border border-dashed px-3 py-10 text-center text-sm text-muted-foreground">
+          {tx("Cart is empty", "Keranjang kosong")}
+        </div>
+      )
+    }
+    return (
+      <ul className="flex flex-col gap-3">
+        {cartDetails.map((line) => (
+          <li
+            key={cartLineKey(line.productId, line.unit)}
+            className="flex items-start justify-between gap-3"
+          >
+            <div className="flex min-w-0 flex-1 items-start gap-3">
+              <ProductAvatar
+                product={line.product}
+                className="size-10"
+                fallbackClassName="text-xs"
+              />
+              <div className="min-w-0">
+                <p className="truncate font-medium">
+                  {line.product.name}
+                  {promoLineIds.has(line.productId) ? (
+                    <Badge variant="secondary" className="ml-1.5 align-middle">Promo</Badge>
+                  ) : null}
+                </p>
+                {sellableUnits(line.product).length > 1 ? (
+                  <Select
+                    value={line.unit}
+                    onValueChange={(nextUnit) =>
+                      changeCartLineUnit(line.productId, line.unit, nextUnit)
+                    }
+                  >
+                    <SelectTrigger
+                      size="sm"
+                      className="mt-1 h-7 w-auto min-w-20 gap-1 px-2 text-xs"
+                    >
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {sellableUnits(line.product).map((u) => (
+                        <SelectItem key={u} value={u}>
+                          {unitLabel(u)}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                ) : (
+                  <p className="text-xs text-muted-foreground">
+                    {unitLabel(line.unit)}
+                  </p>
+                )}
+                <button
+                  type="button"
+                  className="text-left text-xs text-muted-foreground tabular-nums underline-offset-2 hover:underline"
+                  title="Override harga (perlu persetujuan sesuai kebijakan)"
+                  onClick={() =>
+                    setOverrideLine({
+                      productId: line.productId,
+                      unit: line.unit,
+                      name: `${line.product.name} (${unitLabel(line.unit)})`,
+                      value: String(line.unitPrice),
+                    })
+                  }
+                >
+                  {formatMoney(line.unitPrice, currencySettings)} / {unitLabel(line.unit)}
+                  {line.unitPrice !== line.catalogPrice ? " · override" : ""}
+                </button>
+              </div>
+            </div>
+            <div className="flex flex-col items-end gap-2">
+              <div className="flex items-center gap-1">
+                <Button
+                  type="button"
+                  size="icon-xs"
+                  variant="outline"
+                  onClick={() =>
+                    updateQuantity(line.productId, line.unit, line.quantity - 1)
+                  }
+                  aria-label={`Decrease ${line.product.name}`}
+                >
+                  <MinusIcon />
+                </Button>
+                <span className="min-w-7 text-center text-sm tabular-nums">
+                  {line.quantity}
+                </span>
+                <Button
+                  type="button"
+                  size="icon-xs"
+                  variant="outline"
+                  onClick={() =>
+                    updateQuantity(line.productId, line.unit, line.quantity + 1)
+                  }
+                  aria-label={`Increase ${line.product.name}`}
+                >
+                  <PlusIcon />
+                </Button>
+                <Button
+                  type="button"
+                  size="icon-xs"
+                  variant="ghost"
+                  className="text-destructive hover:text-destructive"
+                  onClick={() => updateQuantity(line.productId, line.unit, 0)}
+                  aria-label={`Remove ${line.product.name}`}
+                >
+                  <Trash2Icon />
+                </Button>
+              </div>
+              <span className="text-sm font-medium tabular-nums">
+                {formatMoney(line.lineTotal, currencySettings)}
+              </span>
+            </div>
+          </li>
+        ))}
+      </ul>
+    )
+  }
+
+  function renderCartFooter() {
+    return (
+      <>
+        <div className="space-y-1.5 text-sm">
+          <div className="flex justify-between">
+            <span className="text-muted-foreground">Subtotal</span>
+            <span className="tabular-nums">
+              {formatMoney(subtotal, currencySettings)}
+            </span>
+          </div>
+          {promoDiscount > 0 && activePromo ? (
+            <div className="flex justify-between">
+              <span className="text-muted-foreground">
+                Promo {activePromo.promo.name}
+                {activePromo.promo.code ? ` (${activePromo.promo.code})` : ""}
+              </span>
+              <span className="tabular-nums">−{formatMoney(promoDiscount, currencySettings)}</span>
+            </div>
+          ) : discountAmount > 0 ? (
+            <div className="flex justify-between">
+              <span className="text-muted-foreground">Diskon {approvedDiscountPercent}%</span>
+              <span className="tabular-nums">−{formatMoney(discountAmount, currencySettings)}</span>
+            </div>
+          ) : null}
+          {redeemValue > 0 ? (
+            <div className="flex justify-between">
+              <span className="text-muted-foreground">Tukar poin ({redeemPoints.toLocaleString()})</span>
+              <span className="tabular-nums">−{formatMoney(redeemValue, currencySettings)}</span>
+            </div>
+          ) : null}
+          {taxSettings.enabled ? (
+            <div className="flex justify-between">
+              <span className="text-muted-foreground">
+                {formatTaxLineLabel(taxSettings)}
+              </span>
+              <span className="tabular-nums">
+                {formatMoney(tax, currencySettings)}
+              </span>
+            </div>
+          ) : null}
+          <div className="flex justify-between text-base font-semibold">
+            <span>Total</span>
+            <span className="tabular-nums">
+              {formatMoney(total, currencySettings)}
+            </span>
+          </div>
+          {selectedMember || promoDiscount > 0 || discountAmount > 0 ? (
+            <div className="flex flex-wrap gap-1.5 pt-1">
+              {selectedMember ? (
+                <Badge variant="secondary" className="max-w-full truncate">
+                  {selectedMember.name}
+                </Badge>
+              ) : null}
+              {promoDiscount > 0 && activePromo ? (
+                <Badge variant="outline">
+                  Promo {activePromo.promo.code || activePromo.promo.name}
+                </Badge>
+              ) : discountAmount > 0 ? (
+                <Badge variant="outline">Diskon {approvedDiscountPercent}%</Badge>
+              ) : null}
             </div>
           ) : (
-            <div className="mt-2">
-              <Button type="button" size="sm" variant="outline" onClick={() => setShortcutsHelpOpen(true)} title="F1">
-                <KeyboardIcon /> {tx("Shortcuts", "Pintasan")} (F1)
-              </Button>
+            <p className="text-muted-foreground text-xs">
+              {tx(
+                "Member, promo & discount are set when you pay.",
+                "Member, promo & diskon diatur saat Bayar.",
+              )}
+            </p>
+          )}
+        </div>
+        <div className="grid gap-2">
+          <Button
+            type="button"
+            className="w-full"
+            disabled={cartDetails.length === 0}
+            onClick={openCheckout}
+          >
+            {tx("Charge", "Bayar")} {formatMoney(total, currencySettings)}
+          </Button>
+          <div className="grid grid-cols-2 gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              className="w-full"
+              disabled={cart.length === 0}
+              onClick={holdCurrentCart}
+            >
+              <PauseIcon data-icon="inline-start" />
+              {tx("Hold", "Simpan Nota")}
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              className="w-full"
+              disabled={cart.length === 0}
+              onClick={clearCart}
+            >
+              {tx("Clear cart", "Kosongkan")}
+            </Button>
+          </div>
+        </div>
+      </>
+    )
+  }
+
+  return (
+    <ShellMainContent className="flex max-w-[1600px] min-h-0 flex-1 flex-col py-4 md:py-6">
+      {/* Desktop: 2 kolom — kiri header+produk, kanan cart stretch di atas footer (tidak overlap) */}
+      <div className="flex min-h-0 flex-1 flex-col gap-4 lg:flex-row lg:items-stretch lg:gap-6">
+        <div className="flex min-w-0 flex-1 flex-col gap-4 md:gap-6">
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-lg font-semibold tracking-tight">
+                  Kasir: {shift ? cashierName : sessionUser.name.trim() || actor.name || "—"}
+                </h2>
+                {foreignShift ? (
+                  <Badge variant="destructive" className="gap-1">
+                    <UserRoundIcon className="size-3" />
+                    Shift {foreignShift.cashierName} aktif di perangkat ini
+                  </Badge>
+                ) : null}
+                {outboxPending > 0 ? (
+                  <Badge variant="secondary" className="tabular-nums">
+                    Sync tertunda: {outboxPending}
+                  </Badge>
+                ) : null}
+              </div>
+              <p className="text-sm text-muted-foreground">
+                {foreignShift
+                  ? `Perangkat ini masih punya shift terbuka milik ${foreignShift.cashierName} (${foreignShift.id}). Akun Anda tidak dapat bertransaksi sampai shift itu ditutup.`
+                  : shift
+                  ? `Shift ${shift.id}${shift.virtual ? " (virtual)" : ""} dibuka ${formatShiftOpenedAt(shift.openedAt)} · ${shift.transactionCount} transaksi · Modal ${formatMoney(shift.openingCash, currencySettings)} · Ekspektasi kas ${formatMoney(expectedCash, currencySettings)}`
+                  : policy.shiftMode === "manual"
+                    ? "Belum ada shift aktif di perangkat ini — buka shift untuk mulai bertransaksi"
+                    : "Shift akan dibuka otomatis pada transaksi pertama"}
+              </p>
+              <div className="mt-2 flex flex-wrap gap-2">
+                {shift && !foreignShift ? (
+                  <>
+                    <Button type="button" size="sm" variant="outline" onClick={() => setHeldOpen(true)}>
+                      <PauseIcon /> Nota Simpan ({activeHeldBills.length})
+                    </Button>
+                    <Button type="button" size="sm" variant="outline" onClick={() => setLocked(true)}>
+                      <LockIcon /> Kunci
+                    </Button>
+                    <Button type="button" size="sm" variant="outline" onClick={() => setCashMoveKind("cash-in")}>
+                      Kas Masuk
+                    </Button>
+                    <Button type="button" size="sm" variant="outline" onClick={() => setCashMoveKind("cash-out")}>
+                      Kas Keluar
+                    </Button>
+                    <Button type="button" size="sm" variant="outline" onClick={() => setHistoryOpen(true)}>
+                      Riwayat
+                    </Button>
+                    <Button type="button" size="sm" variant="outline" onClick={() => setCloseOpen(true)}>
+                      Tutup Shift
+                    </Button>
+                  </>
+                ) : null}
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => setShortcutsHelpOpen(true)}
+                  title="F1"
+                >
+                  <KeyboardIcon /> {tx("Shortcuts", "Pintasan")} (F1)
+                </Button>
+              </div>
+            </div>
+            <Sheet open={cartOpen} onOpenChange={setCartOpen}>
+              <SheetTrigger asChild>
+                <Button
+                  ref={setCartButtonEl}
+                  type="button"
+                  variant="outline"
+                  className="relative shrink-0 lg:hidden"
+                >
+                  <ShoppingCartIcon />
+                  Cart
+                  {itemCount > 0 ? (
+                    <Badge className="ms-1 tabular-nums">{itemCount}</Badge>
+                  ) : null}
+                </Button>
+              </SheetTrigger>
+              <SheetContent
+                side="right"
+                className="flex h-full w-full flex-col gap-0 p-0 sm:max-w-md lg:hidden"
+              >
+                <SheetHeader className="shrink-0 border-b p-4 pr-12 text-start">
+                  <SheetTitle>{tx("Current sale", "Penjualan saat ini")}</SheetTitle>
+                  <SheetDescription>{cartDescription}</SheetDescription>
+                </SheetHeader>
+                <div className="min-h-0 flex-1 overflow-y-auto p-4">{renderCartLines()}</div>
+                <SheetFooter className="mt-auto shrink-0 gap-3 border-t p-4 sm:flex-col">
+                  {renderCartFooter()}
+                </SheetFooter>
+              </SheetContent>
+            </Sheet>
+          </div>
+
+          {foreignShift ? (
+            <Card className="border-amber-500/50 bg-amber-500/5">
+              <CardHeader className="gap-3">
+                <div className="flex flex-wrap items-start gap-2">
+                  <InfoIcon className="mt-0.5 size-5 shrink-0 text-amber-700 dark:text-amber-400" />
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <CardTitle className="text-base">
+                      Shift aktif milik user lain di perangkat ini
+                    </CardTitle>
+                    <CardDescription>
+                      Jangan buka shift baru. Transaksi, kas masuk/keluar, dan tutup shift hanya untuk
+                      pemilik shift — kecuali supervisor menutup paksa dengan PIN.
+                    </CardDescription>
+                  </div>
+                </div>
+              </CardHeader>
+              <CardContent className="grid gap-4">
+                <dl className="grid gap-2 text-sm sm:grid-cols-2">
+                  <div>
+                    <dt className="text-muted-foreground">Kasir pemilik</dt>
+                    <dd className="font-medium">
+                      {foreignShift.cashierName}{" "}
+                      <span className="text-muted-foreground">({foreignShift.cashierUsername})</span>
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="text-muted-foreground">Shift ID</dt>
+                    <dd className="font-mono text-xs sm:text-sm">{foreignShift.id}</dd>
+                  </div>
+                  <div>
+                    <dt className="text-muted-foreground">Dibuka</dt>
+                    <dd>{formatShiftOpenedAt(foreignShift.openedAt)}</dd>
+                  </div>
+                  <div>
+                    <dt className="text-muted-foreground">Ringkasan</dt>
+                    <dd>
+                      {foreignShift.transactionCount} transaksi · Modal{" "}
+                      {formatMoney(foreignShift.openingCash, currencySettings)} · Ekspektasi{" "}
+                      {formatMoney(expectedShiftCash(foreignShift, movements), currencySettings)}
+                    </dd>
+                  </div>
+                </dl>
+                {isPrivilegedRole(actor.role) ? (
+                  <div className="grid gap-3 border-t pt-3 sm:grid-cols-[1fr_auto] sm:items-end">
+                    <div className="grid gap-2">
+                      <Label htmlFor="pos-takeover-pin">
+                        PIN pemilik shift atau PIN supervisor (tutup paksa)
+                      </Label>
+                      <Input
+                        id="pos-takeover-pin"
+                        inputMode="numeric"
+                        maxLength={6}
+                        value={takeoverPin}
+                        onChange={(e) => setTakeoverPin(e.target.value.replace(/\D/g, ""))}
+                        placeholder="••••••"
+                      />
+                    </div>
+                    <Button type="button" variant="destructive" onClick={() => void forceCloseForeignShift()}>
+                      Tutup Shift Kasir Lain
+                    </Button>
+                  </div>
+                ) : (
+                  <p className="border-t pt-3 text-sm text-muted-foreground">
+                    Minta {foreignShift.cashierName} login kembali untuk menutup shift, atau hubungi supervisor.
+                  </p>
+                )}
+              </CardContent>
+            </Card>
+          ) : null}
+
+          {!shift && !foreignShift && policy.shiftMode === "manual" ? (
+            <Card>
+              <CardHeader>
+                <CardTitle>Buka Shift Kasir</CardTitle>
+                <CardDescription>
+                  Shift hanya atas nama akun yang sedang login. Kebijakan: preset {policy.preset}.
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="grid gap-3 sm:grid-cols-[1fr_12rem_auto] sm:items-end">
+                <div className="grid gap-2">
+                  <Label htmlFor="pos-open-cashier">Kasir</Label>
+                  <Select value={openCashier || actor.username} onValueChange={setOpenCashier} disabled>
+                    <SelectTrigger id="pos-open-cashier"><SelectValue placeholder={actor.name} /></SelectTrigger>
+                    <SelectContent>
+                      {(operators.some((op) => op.username === actor.username)
+                        ? operators.filter((op) => op.username === actor.username)
+                        : [
+                            {
+                              username: actor.username,
+                              name: actor.name || sessionUser.name || actor.username,
+                              role: actor.role ?? "—",
+                            },
+                          ]
+                      ).map((op) => (
+                          <SelectItem key={op.username} value={op.username}>
+                            {op.name} ({op.role})
+                          </SelectItem>
+                        ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="grid gap-2">
+                  <Label htmlFor="pos-opening-cash">Modal awal{policy.requireOpeningCash ? " (wajib)" : " (opsional)"}</Label>
+                  <Input id="pos-opening-cash" type="number" min={0} value={openingCashInput} onChange={(e) => setOpeningCashInput(e.target.value)} placeholder="0" />
+                </div>
+                <Button type="button" onClick={() => void openShift()}>
+                  <PlayIcon /> Buka Shift
+                </Button>
+              </CardContent>
+            </Card>
+          ) : null}
+
+          {shift && locked ? (
+            <Card>
+              <CardHeader>
+                <CardTitle>Shift Terkunci</CardTitle>
+                <CardDescription>Shift {shift.id} milik {shift.cashierName}. Masukkan PIN kasir untuk melanjutkan.</CardDescription>
+              </CardHeader>
+              <CardContent className="flex max-w-md gap-2">
+                <Input inputMode="numeric" maxLength={6} value={lockPin} onChange={(e) => setLockPin(e.target.value.replace(/\D/g, ""))} placeholder="PIN kasir" />
+                <Button type="button" onClick={() => void unlockShift()}>Buka Kunci</Button>
+              </CardContent>
+            </Card>
+          ) : null}
+
+          <div className="flex flex-wrap items-center gap-2">
+            <Select
+              value={category}
+              onValueChange={(value) => setCategory(value as ProductCategory)}
+            >
+              <SelectTrigger
+                className="w-[8.5rem] shrink-0"
+                aria-label="Filter by category"
+              >
+                <SelectValue placeholder="Category" />
+              </SelectTrigger>
+              <SelectContent>
+                {CATEGORIES.map((item) => (
+                  <SelectItem key={item.value} value={item.value}>
+                    {tx(item.label, { All: "Semua", Beverages: "Minuman", Food: "Makanan", Merch: "Merchandise", Supplies: "Perlengkapan", Equipment: "Peralatan" }[item.label] ?? item.label)}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <div className="relative min-w-0 flex-1 basis-40">
+              <SearchIcon className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
+              <Input
+                ref={searchInputRef}
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+                onKeyDown={handleSearchKeyDown}
+                placeholder={tx("Search products or SKU…", "Cari produk atau SKU…")}
+                className="ps-8"
+              />
+            </div>
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button
+                  type="button"
+                  size="icon"
+                  variant="outline"
+                  className="shrink-0"
+                  aria-label="Scan barcode"
+                  title="Scan barcode"
+                  onClick={() => setScannerOpen(true)}
+                >
+                  <ScanBarcodeIcon />
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent>Scan barcode</TooltipContent>
+            </Tooltip>
+          </div>
+
+          {products.length === 0 ? (
+            <Card>
+              <CardHeader>
+                <CardTitle>{tx("No products found", "Produk tidak ditemukan")}</CardTitle>
+                <CardDescription>
+                  {tx("Try another search or category filter.", "Coba kata kunci atau filter kategori lain.")}
+                </CardDescription>
+              </CardHeader>
+            </Card>
+          ) : (
+            <div
+              className="grid gap-3"
+              style={{
+                gridTemplateColumns: "repeat(auto-fill, minmax(10rem, 1fr))",
+              }}
+            >
+              {products.map((product) => (
+                <Card
+                  key={product.id}
+                  size="sm"
+                  className="cursor-pointer gap-0 overflow-hidden bg-card pt-0 transition-colors hover:bg-muted/40"
+                  onClick={() => addToCart(product.id)}
+                >
+                  <ProductMedia product={product} />
+                  <CardHeader className="gap-1.5 pt-3">
+                    <CardTitle className="line-clamp-2 text-sm leading-snug">
+                      {product.name}
+                    </CardTitle>
+                    <CardDescription className="font-mono text-xs">
+                      {product.sku}
+                      {product.conversions.length > 0
+                        ? ` · ${unitLabel(product.unit)}+`
+                        : ` · ${unitLabel(product.unit)}`}
+                    </CardDescription>
+                  </CardHeader>
+                  <CardFooter className="flex items-center justify-between border-t-0 bg-transparent py-2.5">
+                    <span className="text-sm font-semibold tabular-nums">
+                      {formatMoney(product.price, currencySettings)}
+                      <span className="text-muted-foreground text-[10px] font-normal">
+                        /{unitLabel(product.unit)}
+                      </span>
+                    </span>
+                    <span className="text-[11px] text-muted-foreground">
+                      {product.stock} {unitLabel(product.unit)}
+                    </span>
+                  </CardFooter>
+                </Card>
+              ))}
             </div>
           )}
         </div>
-        <Sheet open={cartOpen} onOpenChange={setCartOpen}>
-          <SheetTrigger asChild>
-            <Button
-              ref={setCartButtonEl}
-              type="button"
-              variant="outline"
-              className="relative"
-            >
-              <ShoppingCartIcon />
-              Cart
-              {itemCount > 0 ? (
-                <Badge className="ms-1 tabular-nums">{itemCount}</Badge>
-              ) : null}
-            </Button>
-          </SheetTrigger>
-          <SheetContent
-            side="right"
-            className="flex h-full w-full flex-col gap-0 p-0 sm:max-w-md"
-          >
-            <SheetHeader className="shrink-0 border-b p-4 pr-12 text-start">
-              <SheetTitle>Current sale</SheetTitle>
-              <SheetDescription>
-                {itemCount === 0
-                  ? "Tap a product to start"
-                  : `${itemCount} item${itemCount === 1 ? "" : "s"} in cart`}
-              </SheetDescription>
-            </SheetHeader>
 
-            <div className="min-h-0 flex-1 overflow-y-auto p-4">
-              {cartDetails.length === 0 ? (
-                <div className="rounded-lg border border-dashed px-3 py-10 text-center text-sm text-muted-foreground">
-                  Cart is empty
-                </div>
-              ) : (
-                <ul className="flex flex-col gap-3">
-                  {cartDetails.map((line) => (
-                    <li
-                      key={cartLineKey(line.productId, line.unit)}
-                      className="flex items-start justify-between gap-3"
-                    >
-                      <div className="flex min-w-0 flex-1 items-start gap-3">
-                        <ProductAvatar
-                          product={line.product}
-                          className="size-10"
-                          fallbackClassName="text-xs"
-                        />
-                        <div className="min-w-0">
-                          <p className="truncate font-medium">
-                            {line.product.name}
-                            {promoLineIds.has(line.productId) ? (
-                              <Badge variant="secondary" className="ml-1.5 align-middle">Promo</Badge>
-                            ) : null}
-                          </p>
-                          {sellableUnits(line.product).length > 1 ? (
-                            <Select
-                              value={line.unit}
-                              onValueChange={(nextUnit) =>
-                                changeCartLineUnit(
-                                  line.productId,
-                                  line.unit,
-                                  nextUnit,
-                                )
-                              }
-                            >
-                              <SelectTrigger
-                                size="sm"
-                                className="mt-1 h-7 w-auto min-w-20 gap-1 px-2 text-xs"
-                              >
-                                <SelectValue />
-                              </SelectTrigger>
-                              <SelectContent>
-                                {sellableUnits(line.product).map((u) => (
-                                  <SelectItem key={u} value={u}>
-                                    {unitLabel(u)}
-                                  </SelectItem>
-                                ))}
-                              </SelectContent>
-                            </Select>
-                          ) : (
-                            <p className="text-xs text-muted-foreground">
-                              {unitLabel(line.unit)}
-                            </p>
-                          )}
-                          <button
-                            type="button"
-                            className="text-left text-xs text-muted-foreground tabular-nums underline-offset-2 hover:underline"
-                            title="Override harga (perlu persetujuan sesuai kebijakan)"
-                            onClick={() =>
-                              setOverrideLine({
-                                productId: line.productId,
-                                unit: line.unit,
-                                name: `${line.product.name} (${unitLabel(line.unit)})`,
-                                value: String(line.unitPrice),
-                              })
-                            }
-                          >
-                            {formatMoney(line.unitPrice, currencySettings)} / {unitLabel(line.unit)}
-                            {line.unitPrice !== line.catalogPrice ? " · override" : ""}
-                          </button>
-                        </div>
-                      </div>
-                      <div className="flex flex-col items-end gap-2">
-                        <div className="flex items-center gap-1">
-                          <Button
-                            type="button"
-                            size="icon-xs"
-                            variant="outline"
-                            onClick={() =>
-                              updateQuantity(
-                                line.productId,
-                                line.unit,
-                                line.quantity - 1,
-                              )
-                            }
-                            aria-label={`Decrease ${line.product.name}`}
-                          >
-                            <MinusIcon />
-                          </Button>
-                          <span className="min-w-7 text-center text-sm tabular-nums">
-                            {line.quantity}
-                          </span>
-                          <Button
-                            type="button"
-                            size="icon-xs"
-                            variant="outline"
-                            onClick={() =>
-                              updateQuantity(
-                                line.productId,
-                                line.unit,
-                                line.quantity + 1,
-                              )
-                            }
-                            aria-label={`Increase ${line.product.name}`}
-                          >
-                            <PlusIcon />
-                          </Button>
-                          <Button
-                            type="button"
-                            size="icon-xs"
-                            variant="ghost"
-                            className="text-destructive hover:text-destructive"
-                            onClick={() =>
-                              updateQuantity(line.productId, line.unit, 0)
-                            }
-                            aria-label={`Remove ${line.product.name}`}
-                          >
-                            <Trash2Icon />
-                          </Button>
-                        </div>
-                        <span className="text-sm font-medium tabular-nums">
-                          {formatMoney(line.lineTotal, currencySettings)}
-                        </span>
-                      </div>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </div>
-
-            <SheetFooter className="mt-auto shrink-0 gap-4 border-t p-4 sm:flex-col">
-              <div className="space-y-1.5 text-sm">
-                <div className="flex justify-between">
-                  <span className="text-muted-foreground">Subtotal</span>
-                  <span className="tabular-nums">
-                    {formatMoney(subtotal, currencySettings)}
-                  </span>
-                </div>
-                {promoDiscount > 0 && activePromo ? (
-                  <div className="flex justify-between">
-                    <span className="text-muted-foreground">
-                      Promo {activePromo.promo.name}
-                      {activePromo.promo.code ? ` (${activePromo.promo.code})` : ""}
-                    </span>
-                    <span className="tabular-nums">−{formatMoney(promoDiscount, currencySettings)}</span>
-                  </div>
-                ) : discountAmount > 0 ? (
-                  <div className="flex justify-between">
-                    <span className="text-muted-foreground">Diskon {approvedDiscountPercent}%</span>
-                    <span className="tabular-nums">−{formatMoney(discountAmount, currencySettings)}</span>
-                  </div>
-                ) : null}
-                {redeemValue > 0 ? (
-                  <div className="flex justify-between">
-                    <span className="text-muted-foreground">Tukar poin ({redeemPoints.toLocaleString()})</span>
-                    <span className="tabular-nums">−{formatMoney(redeemValue, currencySettings)}</span>
-                  </div>
-                ) : null}
-                {taxSettings.enabled ? (
-                  <div className="flex justify-between">
-                    <span className="text-muted-foreground">
-                      {formatTaxLineLabel(taxSettings)}
-                    </span>
-                    <span className="tabular-nums">
-                      {formatMoney(tax, currencySettings)}
-                    </span>
-                  </div>
-                ) : null}
-                <div className="flex justify-between text-base font-semibold">
-                  <span>Total</span>
-                  <span className="tabular-nums">
-                    {formatMoney(total, currencySettings)}
-                  </span>
-                </div>
-              </div>
-              <div className="grid gap-2 rounded-lg border p-3">
-                <div className="flex items-center justify-between gap-2">
-                  <Label>Member</Label>
-                  {selectedMember ? (
-                    <Button type="button" size="sm" variant="ghost" onClick={clearMember}>
-                      Lepas
-                    </Button>
-                  ) : (
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="ghost"
-                      onClick={() => {
-                        setQuickMemberName("")
-                        setQuickMemberPhone(memberQuery)
-                        setQuickMemberOpen(true)
-                      }}
-                    >
-                      + Member Baru
-                    </Button>
-                  )}
-                </div>
-                {selectedMember ? (
-                  <div className="text-sm">
-                    <p className="font-medium">
-                      {selectedMember.name}{" "}
-                      <Badge variant="secondary">{tierLabel(memberTier(selectedMember))}</Badge>
-                    </p>
-                    <p className="text-xs text-muted-foreground tabular-nums">
-                      {selectedMember.code} · {selectedMember.points.toLocaleString()} poin · transaksi ini +{pointsEarnedPreview} poin
-                    </p>
-                    <div className="mt-2 flex items-end gap-2">
-                      <div className="grid flex-1 gap-1">
-                        <Label htmlFor="pos-redeem-points">Tukar poin (100 = {formatMoney(1, currencySettings)})</Label>
-                        <Input
-                          id="pos-redeem-points"
-                          type="number"
-                          min={0}
-                          max={selectedMember.points}
-                          step={1}
-                          value={redeemPointsInput}
-                          onChange={(e) => setRedeemPointsInput(e.target.value)}
-                          placeholder="0"
-                        />
-                      </div>
-                      <Button
-                        type="button"
-                        variant="outline"
-                        onClick={() => setRedeemPointsInput(String(selectedMember.points))}
-                      >
-                        Maks
-                      </Button>
-                    </div>
-                  </div>
-                ) : (
-                  <div className="grid gap-1.5">
-                    <Input
-                      value={memberQuery}
-                      onChange={(e) => setMemberQuery(e.target.value)}
-                      placeholder="Cari nama / kode / no. telepon member…"
-                      aria-label="Cari member"
-                    />
-                    {memberQuery.trim() ? (
-                      <div className="grid gap-1">
-                        {searchMembers(members, memberQuery)
-                          .filter((member) => member.status === "active")
-                          .slice(0, 5)
-                          .map((member) => (
-                            <button
-                              key={member.id}
-                              type="button"
-                              className="flex items-center justify-between rounded-md border px-2.5 py-1.5 text-left text-sm hover:bg-muted/50"
-                              onClick={() => selectMember(member)}
-                            >
-                              <span className="min-w-0 truncate">
-                                {member.name}{" "}
-                                <span className="text-xs text-muted-foreground">{member.phone}</span>
-                              </span>
-                              <Badge variant="secondary">{tierLabel(memberTier(member))}</Badge>
-                            </button>
-                          ))}
-                        {searchMembers(members, memberQuery).filter((m) => m.status === "active").length === 0 ? (
-                          <p className="text-xs text-muted-foreground">
-                            Member tidak ditemukan — gunakan + Member Baru untuk mendaftarkan.
-                          </p>
-                        ) : null}
-                      </div>
-                    ) : null}
-                  </div>
-                )}
-              </div>
-              <div className="grid gap-2">
-                <div className="flex items-end gap-2">
-                  <div className="grid flex-1 gap-1">
-                    <Label htmlFor="pos-promo-code">Kode promo</Label>
-                    <Input
-                      id="pos-promo-code"
-                      value={promoCodeInput}
-                      onChange={(e) => setPromoCodeInput(e.target.value.toUpperCase())}
-                      placeholder="HEMAT10"
-                      className="font-mono"
-                    />
-                  </div>
-                  <Button type="button" variant="outline" disabled={!promoCodeInput.trim() || cartDetails.length === 0} onClick={applyPromoCode}>
-                    Pakai
-                  </Button>
-                  {appliedPromoId ? (
-                    <Button type="button" variant="ghost" onClick={removeAppliedPromo}>
-                      Hapus
-                    </Button>
-                  ) : null}
-                </div>
-                {promoMessage ? (
-                  <p className={promoMessage.ok ? "text-xs text-emerald-600 dark:text-emerald-400" : "text-xs text-destructive"}>
-                    {promoMessage.text}
-                  </p>
-                ) : activePromo?.eligible && !appliedPromoId ? (
-                  <p className="text-xs text-emerald-600 dark:text-emerald-400">
-                    Promo otomatis: {activePromo.promo.name} −{formatMoney(activePromo.discount, currencySettings)}
-                  </p>
-                ) : null}
-                {promoDiscount > 0 ? (
-                  <p className="text-xs text-muted-foreground">
-                    Promo aktif menggantikan diskon manual pada transaksi ini.
-                  </p>
-                ) : null}
-                {promoOffers.map((offer) => {
-                  const reward = catalog.find((item) => item.id === offer.promo.redeemItemId)
-                  if (!reward) return null
-                  return (
-                    <div
-                      key={offer.promo.id}
-                      className="flex items-center justify-between gap-2 rounded-lg border border-dashed border-emerald-600/40 bg-emerald-500/5 px-2.5 py-2"
-                    >
-                      <p className="min-w-0 text-xs">
-                        <span className="font-medium">
-                          {offer.promo.kind === "free-gift" ? "Hadiah gratis" : "Tebus murah"}:
-                        </span>{" "}
-                        {offer.promo.name} — tambahkan {reward.name}
-                        {offer.promo.kind === "redeem-cheap"
-                          ? ` seharga ${formatMoney(offer.promo.value, currencySettings)}`
-                          : ""}
-                      </p>
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        className="shrink-0"
-                        onClick={() => {
-                          addToCart(offer.promo.redeemItemId)
-                          setAppliedPromoId(offer.promo.id)
-                          toast.success(`${reward.name} ditambahkan — promo diterapkan`)
-                        }}
-                      >
-                        Tambah
-                      </Button>
-                    </div>
-                  )
-                })}
-              </div>
-              <div className="flex items-end gap-2">
-                <div className="grid flex-1 gap-1">
-                  <Label htmlFor="pos-discount">Diskon manual (%)</Label>
-                  <Input
-                    id="pos-discount"
-                    type="number"
-                    min={0}
-                    max={100}
-                    value={discountInput}
-                    onChange={(e) => setDiscountInput(e.target.value)}
-                    placeholder="0"
-                    disabled={promoDiscount > 0}
-                  />
-                </div>
-                <Button type="button" variant="outline" disabled={cartDetails.length === 0 || promoDiscount > 0} onClick={applyDiscount}>
-                  Terapkan
-                </Button>
-              </div>
-              {promoDiscount === 0 && discountAmount > 0 ? (
-                <p className="text-xs text-muted-foreground tabular-nums">
-                  Diskon {approvedDiscountPercent}%: −{formatMoney(discountAmount, currencySettings)}
-                </p>
-              ) : discountPending ? (
-                <p className="text-xs text-amber-600 dark:text-amber-400">
-                  Diskon belum diterapkan — tekan Terapkan sebelum checkout.
-                </p>
-              ) : null}
-              <div className="flex flex-col gap-2">
-                <Button
-                  type="button"
-                  className="w-full"
-                  disabled={cartDetails.length === 0}
-                  onClick={openCheckout}
-                >
-                  {tx("Charge", "Bayar")} {formatMoney(total, currencySettings)}
-                </Button>
-                <Button
-                  type="button"
-                  variant="outline"
-                  className="w-full"
-                  disabled={cart.length === 0}
-                  onClick={holdCurrentCart}
-                >
-                  <PauseIcon /> Simpan Nota
-                </Button>
-                <Button
-                  type="button"
-                  variant="outline"
-                  className="w-full"
-                  disabled={cart.length === 0}
-                  onClick={clearCart}
-                >
-                  Clear cart
-                </Button>
-              </div>
-            </SheetFooter>
-          </SheetContent>
-        </Sheet>
-      </div>
-
-      {!shift && policy.shiftMode === "manual" ? (
-        <Card>
-          <CardHeader>
-            <CardTitle>Buka Shift Kasir</CardTitle>
-            <CardDescription>
-              Pilih akun kasir (bukan nama bebas) dan modal awal uang laci. Kebijakan: preset {policy.preset}.
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="grid gap-3 sm:grid-cols-[1fr_12rem_12rem_auto] sm:items-end">
-            <div className="grid gap-2">
-              <Label htmlFor="pos-open-cashier">Kasir</Label>
-              <Select value={openCashier} onValueChange={setOpenCashier}>
-                <SelectTrigger id="pos-open-cashier"><SelectValue /></SelectTrigger>
-                <SelectContent>
-                  {operators.map((op) => (
-                    <SelectItem key={op.username} value={op.username}>
-                      {op.name} ({op.role})
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-            <div className="grid gap-2">
-              <Label htmlFor="pos-opening-cash">Modal awal{policy.requireOpeningCash ? " (wajib)" : " (opsional)"}</Label>
-              <Input id="pos-opening-cash" type="number" min={0} value={openingCashInput} onChange={(e) => setOpeningCashInput(e.target.value)} placeholder="0" />
-            </div>
-            <div className="grid gap-2">
-              <Label htmlFor="pos-open-pin">PIN kasir (jika membuka untuk orang lain)</Label>
-              <Input id="pos-open-pin" inputMode="numeric" maxLength={6} value={openPin} onChange={(e) => setOpenPin(e.target.value.replace(/\D/g, ""))} placeholder="••••••" />
-            </div>
-            <Button type="button" onClick={() => void openShift()}>
-              <PlayIcon /> Buka Shift
-            </Button>
-          </CardContent>
-        </Card>
-      ) : null}
-
-      {shift && locked ? (
-        <Card>
-          <CardHeader>
-            <CardTitle>Shift Terkunci</CardTitle>
-            <CardDescription>Shift {shift.id} milik {shift.cashierName}. Masukkan PIN kasir untuk melanjutkan.</CardDescription>
-          </CardHeader>
-          <CardContent className="flex max-w-md gap-2">
-            <Input inputMode="numeric" maxLength={6} value={lockPin} onChange={(e) => setLockPin(e.target.value.replace(/\D/g, ""))} placeholder="PIN kasir" />
-            <Button type="button" onClick={() => void unlockShift()}>Buka Kunci</Button>
-          </CardContent>
-        </Card>
-      ) : null}
-
-      <div className="flex min-w-0 flex-col gap-4">
-        <div className="flex flex-wrap items-center gap-2">
-          <Select
-            value={category}
-            onValueChange={(value) => setCategory(value as ProductCategory)}
-          >
-            <SelectTrigger
-              className="w-[8.5rem] shrink-0"
-              aria-label="Filter by category"
-            >
-              <SelectValue placeholder="Category" />
-            </SelectTrigger>
-            <SelectContent>
-              {CATEGORIES.map((item) => (
-                <SelectItem key={item.value} value={item.value}>
-                  {tx(item.label, { All: "Semua", Beverages: "Minuman", Food: "Makanan", Merch: "Merchandise", Supplies: "Perlengkapan", Equipment: "Peralatan" }[item.label] ?? item.label)}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-          <div className="relative min-w-0 flex-1 basis-40">
-            <SearchIcon className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
-            <Input
-              ref={searchInputRef}
-              value={query}
-              onChange={(event) => setQuery(event.target.value)}
-              onKeyDown={handleSearchKeyDown}
-              placeholder={tx("Search products or SKU…", "Cari produk atau SKU…")}
-              className="ps-8"
-            />
+        <aside
+          className="bg-card text-card-foreground hidden w-full shrink-0 flex-col overflow-hidden rounded-xl border shadow-sm lg:flex lg:min-h-0 lg:w-[22rem] lg:self-stretch xl:w-[24rem]"
+          aria-label={tx("Current sale", "Penjualan saat ini")}
+        >
+          <div className="shrink-0 border-b p-4">
+            <h3 className="font-semibold leading-none tracking-tight">
+              {tx("Current sale", "Penjualan saat ini")}
+            </h3>
+            <p className="text-muted-foreground mt-1.5 text-sm">{cartDescription}</p>
           </div>
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Button
-                type="button"
-                size="icon"
-                variant="outline"
-                className="shrink-0"
-                aria-label="Scan barcode"
-                title="Scan barcode"
-                onClick={() => setScannerOpen(true)}
-              >
-                <ScanBarcodeIcon />
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent>Scan barcode</TooltipContent>
-          </Tooltip>
-        </div>
-
-        {products.length === 0 ? (
-          <Card>
-            <CardHeader>
-              <CardTitle>{tx("No products found", "Produk tidak ditemukan")}</CardTitle>
-              <CardDescription>
-                {tx("Try another search or category filter.", "Coba kata kunci atau filter kategori lain.")}
-              </CardDescription>
-            </CardHeader>
-          </Card>
-        ) : (
-          <div
-            className="grid gap-3"
-            style={{
-              gridTemplateColumns: "repeat(auto-fill, minmax(10rem, 1fr))",
-            }}
-          >
-            {products.map((product) => (
-              <Card
-                key={product.id}
-                size="sm"
-                className="cursor-pointer gap-0 overflow-hidden bg-card pt-0 transition-colors hover:bg-muted/40"
-                onClick={() => addToCart(product.id)}
-              >
-                <ProductMedia product={product} />
-                <CardHeader className="gap-1.5 pt-3">
-                  <CardTitle className="line-clamp-2 text-sm leading-snug">
-                    {product.name}
-                  </CardTitle>
-                  <CardDescription className="font-mono text-xs">
-                    {product.sku}
-                    {product.conversions.length > 0
-                      ? ` · ${unitLabel(product.unit)}+`
-                      : ` · ${unitLabel(product.unit)}`}
-                  </CardDescription>
-                </CardHeader>
-                <CardFooter className="flex items-center justify-between border-t-0 bg-transparent py-2.5">
-                  <span className="text-sm font-semibold tabular-nums">
-                    {formatMoney(product.price, currencySettings)}
-                    <span className="text-muted-foreground text-[10px] font-normal">
-                      /{unitLabel(product.unit)}
-                    </span>
-                  </span>
-                  <span className="text-[11px] text-muted-foreground">
-                    {product.stock} {unitLabel(product.unit)}
-                  </span>
-                </CardFooter>
-              </Card>
-            ))}
-          </div>
-        )}
+          <div className="min-h-0 flex-1 overflow-y-auto p-4">{renderCartLines()}</div>
+          <div className="mt-auto shrink-0 space-y-3 border-t p-4">{renderCartFooter()}</div>
+        </aside>
       </div>
 
       <BarcodeScannerDialog
@@ -2686,8 +2872,8 @@ export function PosPage() {
       />
 
       <Dialog open={checkoutOpen} onOpenChange={setCheckoutOpen}>
-        <DialogContent className="sm:max-w-md">
-          <DialogHeader>
+        <DialogContent className="flex max-h-[90vh] flex-col gap-0 overflow-hidden p-0 sm:max-w-lg">
+          <DialogHeader className="shrink-0 border-b px-6 py-4 text-start">
             <DialogTitle>{tx("Complete sale", "Selesaikan Penjualan")}</DialogTitle>
             <DialogDescription>
               {tx("Confirm payment for", "Konfirmasi pembayaran untuk")} {itemCount} item
@@ -2696,7 +2882,197 @@ export function PosPage() {
             </DialogDescription>
           </DialogHeader>
 
-          <div className="grid gap-4">
+          <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-6 py-4">
+            <div className="grid gap-2 rounded-lg border p-3">
+              <div className="flex items-center justify-between gap-2">
+                <Label>Member</Label>
+                {selectedMember ? (
+                  <Button type="button" size="sm" variant="ghost" onClick={clearMember}>
+                    Lepas
+                  </Button>
+                ) : (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => {
+                      setQuickMemberName("")
+                      setQuickMemberPhone(memberQuery)
+                      setQuickMemberOpen(true)
+                    }}
+                  >
+                    + Member Baru
+                  </Button>
+                )}
+              </div>
+              {selectedMember ? (
+                <div className="text-sm">
+                  <p className="font-medium">
+                    {selectedMember.name}{" "}
+                    <Badge variant="secondary">{tierLabel(memberTier(selectedMember))}</Badge>
+                  </p>
+                  <p className="text-xs text-muted-foreground tabular-nums">
+                    {selectedMember.code} · {selectedMember.points.toLocaleString()} poin · transaksi ini +{pointsEarnedPreview} poin
+                  </p>
+                  <div className="mt-2 flex items-end gap-2">
+                    <div className="grid flex-1 gap-1">
+                      <Label htmlFor="pos-redeem-points">Tukar poin (100 = {formatMoney(1, currencySettings)})</Label>
+                      <Input
+                        id="pos-redeem-points"
+                        type="number"
+                        min={0}
+                        max={selectedMember.points}
+                        step={1}
+                        value={redeemPointsInput}
+                        onChange={(e) => setRedeemPointsInput(e.target.value)}
+                        placeholder="0"
+                      />
+                    </div>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      onClick={() => setRedeemPointsInput(String(selectedMember.points))}
+                    >
+                      Maks
+                    </Button>
+                  </div>
+                </div>
+              ) : (
+                <div className="grid gap-1.5">
+                  <Input
+                    value={memberQuery}
+                    onChange={(e) => setMemberQuery(e.target.value)}
+                    placeholder="Cari nama / kode / no. telepon member…"
+                    aria-label="Cari member"
+                  />
+                  {memberQuery.trim() ? (
+                    <div className="grid gap-1">
+                      {searchMembers(members, memberQuery)
+                        .filter((member) => member.status === "active")
+                        .slice(0, 5)
+                        .map((member) => (
+                          <button
+                            key={member.id}
+                            type="button"
+                            className="flex items-center justify-between rounded-md border px-2.5 py-1.5 text-left text-sm hover:bg-muted/50"
+                            onClick={() => selectMember(member)}
+                          >
+                            <span className="min-w-0 truncate">
+                              {member.name}{" "}
+                              <span className="text-xs text-muted-foreground">{member.phone}</span>
+                            </span>
+                            <Badge variant="secondary">{tierLabel(memberTier(member))}</Badge>
+                          </button>
+                        ))}
+                      {searchMembers(members, memberQuery).filter((m) => m.status === "active").length === 0 ? (
+                        <p className="text-xs text-muted-foreground">
+                          Member tidak ditemukan — gunakan + Member Baru untuk mendaftarkan.
+                        </p>
+                      ) : null}
+                    </div>
+                  ) : null}
+                </div>
+              )}
+            </div>
+
+            <div className="grid gap-2">
+              <div className="flex items-end gap-2">
+                <div className="grid flex-1 gap-1">
+                  <Label htmlFor="pos-promo-code">Kode promo</Label>
+                  <Input
+                    id="pos-promo-code"
+                    value={promoCodeInput}
+                    onChange={(e) => setPromoCodeInput(e.target.value.toUpperCase())}
+                    placeholder="HEMAT10"
+                    className="font-mono"
+                  />
+                </div>
+                <Button type="button" variant="outline" disabled={!promoCodeInput.trim() || cartDetails.length === 0} onClick={applyPromoCode}>
+                  Pakai
+                </Button>
+                {appliedPromoId ? (
+                  <Button type="button" variant="ghost" onClick={removeAppliedPromo}>
+                    Hapus
+                  </Button>
+                ) : null}
+              </div>
+              {promoMessage ? (
+                <p className={promoMessage.ok ? "text-xs text-emerald-600 dark:text-emerald-400" : "text-xs text-destructive"}>
+                  {promoMessage.text}
+                </p>
+              ) : activePromo?.eligible && !appliedPromoId ? (
+                <p className="text-xs text-emerald-600 dark:text-emerald-400">
+                  Promo otomatis: {activePromo.promo.name} −{formatMoney(activePromo.discount, currencySettings)}
+                </p>
+              ) : null}
+              {promoDiscount > 0 ? (
+                <p className="text-xs text-muted-foreground">
+                  Promo aktif menggantikan diskon manual pada transaksi ini.
+                </p>
+              ) : null}
+              {promoOffers.map((offer) => {
+                const reward = catalog.find((item) => item.id === offer.promo.redeemItemId)
+                if (!reward) return null
+                return (
+                  <div
+                    key={offer.promo.id}
+                    className="flex items-center justify-between gap-2 rounded-lg border border-dashed border-emerald-600/40 bg-emerald-500/5 px-2.5 py-2"
+                  >
+                    <p className="min-w-0 text-xs">
+                      <span className="font-medium">
+                        {offer.promo.kind === "free-gift" ? "Hadiah gratis" : "Tebus murah"}:
+                      </span>{" "}
+                      {offer.promo.name} — tambahkan {reward.name}
+                      {offer.promo.kind === "redeem-cheap"
+                        ? ` seharga ${formatMoney(offer.promo.value, currencySettings)}`
+                        : ""}
+                    </p>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className="shrink-0"
+                      onClick={() => {
+                        addToCart(offer.promo.redeemItemId)
+                        setAppliedPromoId(offer.promo.id)
+                        toast.success(`${reward.name} ditambahkan — promo diterapkan`)
+                      }}
+                    >
+                      Tambah
+                    </Button>
+                  </div>
+                )
+              })}
+            </div>
+
+            <div className="flex items-end gap-2">
+              <div className="grid flex-1 gap-1">
+                <Label htmlFor="pos-discount">Diskon manual (%)</Label>
+                <Input
+                  id="pos-discount"
+                  type="number"
+                  min={0}
+                  max={100}
+                  value={discountInput}
+                  onChange={(e) => setDiscountInput(e.target.value)}
+                  placeholder="0"
+                  disabled={promoDiscount > 0}
+                />
+              </div>
+              <Button type="button" variant="outline" disabled={cartDetails.length === 0 || promoDiscount > 0} onClick={applyDiscount}>
+                Terapkan
+              </Button>
+            </div>
+            {promoDiscount === 0 && discountAmount > 0 ? (
+              <p className="text-xs text-muted-foreground tabular-nums">
+                Diskon {approvedDiscountPercent}%: −{formatMoney(discountAmount, currencySettings)}
+              </p>
+            ) : discountPending ? (
+              <p className="text-xs text-amber-600 dark:text-amber-400">
+                Diskon belum diterapkan — tekan Terapkan sebelum checkout.
+              </p>
+            ) : null}
+
             <div className="grid gap-2">
               <Label id="payment-method-label">{tx("Payment method", "Metode pembayaran")}</Label>
               <div
@@ -2784,33 +3160,6 @@ export function PosPage() {
               </div>
             ) : null}
 
-            {selectedMember || activePromo?.eligible ? (
-              <div className="grid gap-1 rounded-lg border px-3 py-2 text-sm">
-                {activePromo?.eligible ? (
-                  <div className="flex justify-between">
-                    <span className="text-muted-foreground">Promo {activePromo.promo.name}</span>
-                    <span className="tabular-nums">−{formatMoney(promoDiscount, currencySettings)}</span>
-                  </div>
-                ) : null}
-                {selectedMember ? (
-                  <>
-                    <div className="flex justify-between">
-                      <span className="text-muted-foreground">
-                        Member {selectedMember.name} ({tierLabel(memberTier(selectedMember))})
-                      </span>
-                      <span className="tabular-nums">+{pointsEarnedPreview} poin</span>
-                    </div>
-                    {redeemPoints > 0 ? (
-                      <div className="flex justify-between">
-                        <span className="text-muted-foreground">Tukar poin</span>
-                        <span className="tabular-nums">−{redeemPoints.toLocaleString()} poin</span>
-                      </div>
-                    ) : null}
-                  </>
-                ) : null}
-              </div>
-            ) : null}
-
             <div className="rounded-lg bg-muted/50 px-3 py-2 text-sm">
               <div className="flex justify-between font-medium">
                 <span>{tx("Amount due", "Total bayar")}</span>
@@ -2818,6 +3167,23 @@ export function PosPage() {
                   {formatMoney(total, currencySettings)}
                 </span>
               </div>
+              {promoDiscount > 0 && activePromo ? (
+                <div className="text-muted-foreground mt-1 flex justify-between text-xs">
+                  <span>Promo {activePromo.promo.name}</span>
+                  <span className="tabular-nums">−{formatMoney(promoDiscount, currencySettings)}</span>
+                </div>
+              ) : discountAmount > 0 ? (
+                <div className="text-muted-foreground mt-1 flex justify-between text-xs">
+                  <span>Diskon {approvedDiscountPercent}%</span>
+                  <span className="tabular-nums">−{formatMoney(discountAmount, currencySettings)}</span>
+                </div>
+              ) : null}
+              {redeemValue > 0 ? (
+                <div className="text-muted-foreground mt-1 flex justify-between text-xs">
+                  <span>Tukar poin</span>
+                  <span className="tabular-nums">−{formatMoney(redeemValue, currencySettings)}</span>
+                </div>
+              ) : null}
             </div>
 
             <div className="flex items-center justify-between gap-4">
@@ -2831,7 +3197,7 @@ export function PosPage() {
             </div>
           </div>
 
-          <DialogFooter>
+          <DialogFooter className="shrink-0 border-t px-6 py-4 sm:justify-end">
             <Button
               type="button"
               variant="outline"
@@ -3138,7 +3504,7 @@ export function PosPage() {
             {unitPickProduct
               ? sellableUnits(unitPickProduct).map((unit) => {
                   const price = priceForUnit(unitPickProduct, unit)
-                  const maxQty = maxQtyInUnit(
+                  const onHand = maxQtyInUnit(
                     unitPickProduct,
                     unit,
                     reservedBaseForProduct(unitPickProduct.id),
@@ -3149,7 +3515,7 @@ export function PosPage() {
                       type="button"
                       variant="outline"
                       className="h-auto justify-between px-3 py-2"
-                      disabled={maxQty <= 0 || price <= 0}
+                      disabled={price <= 0}
                       onClick={() => {
                         const productId = unitPickProduct.id
                         setUnitPickProduct(null)
@@ -3158,7 +3524,7 @@ export function PosPage() {
                     >
                       <span className="font-medium">{unitLabel(unit)}</span>
                       <span className="text-muted-foreground text-xs tabular-nums">
-                        {formatMoney(price, currencySettings)} · max {maxQty}
+                        {formatMoney(price, currencySettings)} · stok {onHand}
                       </span>
                     </Button>
                   )
@@ -3202,7 +3568,7 @@ export function PosPage() {
         {showFloatingCartBanner ? (
           <motion.div
             key="pos-floating-cart-banner"
-            className="pointer-events-none fixed inset-x-0 bottom-4 z-50 flex justify-center px-4 lg:px-6"
+            className="pointer-events-none fixed inset-x-0 bottom-4 z-50 flex justify-center px-4 lg:hidden"
             initial={reducedMotion ? false : { opacity: 0, y: 20 }}
             animate={{ opacity: 1, y: 0 }}
             exit={reducedMotion ? { opacity: 0 } : { opacity: 0, y: 12 }}

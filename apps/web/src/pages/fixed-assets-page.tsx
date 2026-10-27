@@ -809,7 +809,7 @@ export function FixedAssetsPage() {
           cell: ({ row }) => (
             <span className="tabular-nums">{row.original.lines.length}</span>
           ),
-          sortingFn: (a, b) =>
+          sortFn: (a, b) =>
             a.original.lines.length - b.original.lines.length,
         }),
         runColumnHelper.accessor("totalAmount", {

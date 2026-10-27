@@ -1,6 +1,7 @@
 import type { BaseEntity, SyncChange, SyncPullResponse, SyncPushResponse } from "@starter/contracts"
 import { newEntityId } from "@starter/core"
 import type { MemoryRepository } from "./memory-repository.ts"
+import { getSafeFetch } from "./safe-fetch.ts"
 
 /** Antrean perubahan lokal yang belum terkirim ke master (store-and-forward). */
 export class MemoryOutbox {
@@ -29,7 +30,7 @@ export async function pairDevice(
   code: string,
   name: string,
 ): Promise<{ deviceId: string; token: string }> {
-  const res = await fetch(`${baseUrl.replace(/\/+$/, "")}/devices/pair`, {
+  const res = await getSafeFetch()(`${baseUrl.replace(/\/+$/, "")}/devices/pair`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ code, name }),
@@ -90,7 +91,7 @@ export class SyncEngine<T extends BaseEntity> {
     const pending = this.outbox.peek()
     let pushed = 0
     if (pending.length) {
-      const res = await fetch(`${this.baseUrl}/sync/push`, {
+      const res = await getSafeFetch()(`${this.baseUrl}/sync/push`, {
         method: "POST",
         headers: this.headers(),
         body: JSON.stringify({ deviceId: this.deviceId, changes: pending }),
@@ -102,7 +103,7 @@ export class SyncEngine<T extends BaseEntity> {
     }
 
     // PULL
-    const pullRes = await fetch(
+    const pullRes = await getSafeFetch()(
       `${this.baseUrl}/sync/pull?sinceCursor=${encodeURIComponent(this.cursor)}`,
       { headers: this.headers() },
     )
