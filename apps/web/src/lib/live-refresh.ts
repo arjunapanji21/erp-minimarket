@@ -7,7 +7,12 @@
  * dan saat POS dibuka. Cursor disimpan per alamat master; master yang
  * dipulihkan dari backup (cursor mundur) → hydrate penuh lalu mulai lagi.
  */
-import { applyRemoteCollectionChanges, hydrateBusinessCollection } from "@/lib/business-collections"
+import {
+  adoptIncrementalHydration,
+  applyRemoteCollectionChanges,
+  hasHydrationBase,
+  hydrateBusinessCollection,
+} from "@/lib/business-collections"
 import type { RemoteChange } from "@/lib/collection-sync-plan"
 import { resolveKitApiBaseUrl } from "@/lib/kit-data-client"
 import { ensureLanDeviceToken, loadLanDeviceToken } from "@/lib/lan-role-store"
@@ -27,6 +32,9 @@ export const LIVE_COLLECTIONS = [
 ] as const
 
 const CURSOR_KEY = "starter.sync.live-cursor"
+const FULL_AT_KEY = "starter.sync.live-full-at"
+/** Jaring pengaman: hydrate penuh koleksi live paling lambat tiap 12 jam. */
+const FULL_EVERY_MS = 12 * 60 * 60_000
 const INTERVAL_MS = 30_000
 const MAX_PAGES = 10
 const PAGE_LIMIT = 1000
@@ -74,35 +82,73 @@ async function getJson<T>(url: string): Promise<T> {
   }
 }
 
+function markFull(): void {
+  try {
+    localStorage.setItem(FULL_AT_KEY, String(Date.now()))
+  } catch {
+    /* ignore */
+  }
+}
+
+function lastFullAt(): number {
+  try {
+    return Number(localStorage.getItem(FULL_AT_KEY)) || 0
+  } catch {
+    return 0
+  }
+}
+
 async function fullResync(api: string): Promise<void> {
   // Cursor diambil SEBELUM hydrate: perubahan selama hydrate ikut di poll berikutnya.
   const { cursor } = await getJson<{ cursor: string }>(`${api}/sync/cursor`)
   for (const collection of LIVE_COLLECTIONS) await hydrateBusinessCollection(collection)
   saveCursor(api, cursor)
+  markFull()
 }
+
+export type BootSyncPlan = { mode: "incremental" } | { mode: "full"; primed: string | null }
 
 /**
- * Boot: ambil cursor SEBELUM hydrate penuh, simpan setelah hydrate selesai —
- * perangkat baru tidak perlu mengunduh 20k item dua kali.
+ * Boot: bila perangkat sudah punya cursor + data penuh < 12 jam, cukup tarik
+ * perubahan (katalog 20k item tidak diunduh ulang tiap buka aplikasi). Selain
+ * itu hydrate penuh dengan cursor yang diambil sebelum hydrate.
  */
-let verifiedApi: string | null = null
-
-export async function primeLiveCursor(): Promise<string | null> {
+export async function planBootSync(): Promise<BootSyncPlan> {
   const api = resolveKitApiBaseUrl()
-  if (!api || loadCursor(api)) return null
+  if (!api) return { mode: "full", primed: null }
+  let latest: string | null = null
   try {
-    return (await getJson<{ cursor: string }>(`${api}/sync/cursor`)).cursor
+    latest = (await getJson<{ cursor: string }>(`${api}/sync/cursor`)).cursor
   } catch {
-    return null
+    return { mode: "full", primed: null }
   }
+  const stored = loadCursor(api)
+  const fresh = Date.now() - lastFullAt() < FULL_EVERY_MS
+  if (stored && fresh && Number(latest) >= Number(stored)) {
+    verifiedApi = api
+    return { mode: "incremental" }
+  }
+  return { mode: "full", primed: latest }
 }
 
-export function commitPrimedLiveCursor(cursor: string | null): void {
-  const api = resolveKitApiBaseUrl()
-  if (!api || !cursor || loadCursor(api)) return
-  saveCursor(api, cursor)
-  verifiedApi = api
+/** Boot inkremental: tarik perubahan lalu tandai koleksi live sudah segar. */
+export function runIncrementalBootSync(): Promise<boolean> {
+  const ready = LIVE_COLLECTIONS.filter((c) => hasHydrationBase(c))
+  const run = refreshLiveCollections().then((n) => n >= 0)
+  adoptIncrementalHydration(ready, run)
+  return run
 }
+
+/** Setelah hydrate penuh saat boot: simpan cursor yang diambil sebelum hydrate. */
+export function commitFullBootSync(primed: string | null): void {
+  const api = resolveKitApiBaseUrl()
+  if (!api || !primed) return
+  saveCursor(api, primed)
+  verifiedApi = api
+  markFull()
+}
+
+let verifiedApi: string | null = null
 
 let running: Promise<number> | null = null
 

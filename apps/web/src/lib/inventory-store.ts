@@ -584,9 +584,17 @@ function normalizeItem(
   }
 }
 
+/**
+ * Cache parse terakhir: katalog 20k item ≈ 8 MB JSON; dashboard/POS memanggil
+ * loadInventory berkali-kali per render. Selama string tersimpan sama, pakai
+ * hasil normalisasi yang sama (array baru, objek item tidak boleh dimutasi).
+ */
+let parsedCache: { raw: string; items: InventoryItem[] } | null = null
+
 export function loadInventory(): InventoryItem[] {
   try {
     const raw = localStorage.getItem(INVENTORY_STORAGE_KEY)
+    if (raw && parsedCache && parsedCache.raw === raw) return [...parsedCache.items]
     if (!raw) {
       if (isSeedBlank()) return []
       const seed = createSeedInventory()
@@ -618,7 +626,8 @@ export function loadInventory(): InventoryItem[] {
       for (const conversion of item.conversions) unitCodes.add(conversion.unit)
     }
     ensureUnitsExist([...unitCodes])
-    return items
+    parsedCache = { raw, items }
+    return [...items]
   } catch {
     if (isSeedBlank()) return []
     const seed = createSeedInventory()

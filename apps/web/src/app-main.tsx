@@ -73,9 +73,15 @@ async function boot() {
     if (slave) setLanStatus('connecting')
     const reachable = await probeMaster(1500)
     if (reachable) {
-      const { primeLiveCursor, commitPrimedLiveCursor } = await import('@/lib/live-refresh')
-      const primed = await primeLiveCursor()
-      hydrate = hydrateFromMaster().then(() => commitPrimedLiveCursor(primed))
+      const live = await import('@/lib/live-refresh')
+      const plan = await live.planBootSync()
+      if (plan.mode === 'incremental') {
+        // Katalog/promo/member: hanya baris berubah; koleksi lain hydrate seperti biasa.
+        void live.runIncrementalBootSync()
+        hydrate = hydrateFromMaster()
+      } else {
+        hydrate = hydrateFromMaster().then(() => live.commitFullBootSync(plan.primed))
+      }
       await Promise.race([hydrate, sleep(hasLocalCache() ? 2500 : 6000)])
     }
   }

@@ -771,6 +771,27 @@ async function runLimited(bindings: CollectionBinding[], fn: (b: CollectionBindi
   await Promise.all(workers)
 }
 
+/** Sudah pernah hydrate penuh di perangkat ini (basis + cache lokal ada)? */
+export function hasHydrationBase(collection: string): boolean {
+  const binding = ALL_COLLECTION_BINDINGS.find((b) => b.collection === collection)
+  return Boolean(binding && loadBase(collection) && localCacheNonEmpty(binding.storageKey))
+}
+
+/**
+ * Boot inkremental: koleksi ini sudah disegarkan lewat sync/pull (hanya baris
+ * berubah) — jangan unduh ulang penuh di sesi ini.
+ */
+export function adoptIncrementalHydration(collections: string[], run: Promise<boolean>): void {
+  for (const collection of collections) {
+    if (sessionHydrate.has(collection)) continue
+    const tracked = run.catch(() => false)
+    sessionHydrate.set(collection, tracked)
+    void tracked.then((ok) => {
+      if (!ok && sessionHydrate.get(collection) === tracked) sessionHydrate.delete(collection)
+    })
+  }
+}
+
 /** Hydrate koleksi milik modul tertentu (sekali per sesi). */
 export async function hydrateModules(moduleIds: Iterable<string>): Promise<void> {
   if (!hydrationEnabled) return
