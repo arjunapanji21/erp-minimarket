@@ -774,6 +774,59 @@ async function main() {
       { c2: c2.body?.expectedCash, rx: rx.body?.return?.amount, c3: c3.body?.expectedCash },
     );
 
+    console.log("Kas keluar: batas wajar & PIN di atas ambang, ditegakkan server (E08)");
+    await call("POST", "/pos/shifts/open", master, { id: "shift-e08", registerCode: "RT", cashierUsername: "kasir1", cashierName: "Kasir 1", openingCash: 100000 });
+    const settings0 = await call("GET", "/pos/settings", master);
+    check("default ambang PIN kas keluar 500.000 & batas 10 jt", settings0.body?.cashOutApprovalThreshold === 500000 && settings0.body?.cashMovementMax === 10000000, settings0.body);
+    const huge = await call("POST", "/pos/shifts/shift-e08/cash-movements", master, { id: "mv-e08-huge", kind: "cash-out", amount: 50_000_000, reason: "uji", actorUsername: "kasir1" });
+    check("kas keluar Rp 50 jt ditolak (melebihi batas wajar) walau dari PC master", huge.status === 422, huge);
+    const hugeIn = await call("POST", "/pos/shifts/shift-e08/cash-movements", master, { id: "mv-e08-hugein", kind: "cash-in", amount: 50_000_000, reason: "uji", actorUsername: "kasir1" });
+    check("kas masuk Rp 50 jt juga ditolak (batas wajar)", hugeIn.status === 422, hugeIn.status);
+    const overDrawer = await call("POST", "/pos/shifts/shift-e08/cash-movements", master, { id: "mv-e08-over", kind: "cash-out", amount: 150000, reason: "uji", actorUsername: "kasir1" });
+    check("kas keluar melebihi isi laci (150rb > 100rb) ditolak", overDrawer.status === 422, overDrawer);
+    await call("POST", "/pos/shifts/shift-e08/cash-movements", master, { id: "mv-e08-in", kind: "cash-in", amount: 2_000_000, reason: "Tambah modal", actorUsername: "kasir1" });
+    const noPin = await call("POST", "/pos/shifts/shift-e08/cash-movements", master, { id: "mv-e08-big", kind: "cash-out", amount: 600000, reason: "Setor bank", actorUsername: "kasir1" });
+    check("kas keluar 600rb tanpa PIN ditolak 403 (tanpa bypass PC master)", noPin.status === 403, noPin);
+    const cashierAppr = await call("POST", "/pos/approvals/verify", master, { action: "cashOut", targetId: "mv-e08-big", approverUsername: "kasir1", pin: "1111", requestedByUsername: "kasir1" });
+    check("kasir tidak bisa mengotorisasi kas keluar", cashierAppr.status === 401 || cashierAppr.status === 403, cashierAppr.status);
+    const spvAppr = await call("POST", "/pos/approvals/verify", master, { action: "cashOut", targetId: "mv-e08-big", approverUsername: "spv", pin: "9999", requestedByUsername: "kasir1" });
+    const wrongMv = await call("POST", "/pos/shifts/shift-e08/cash-movements", master, { id: "mv-e08-other", kind: "cash-out", amount: 600000, reason: "Setor bank", approvalId: spvAppr.body?.approvalId });
+    check("approval kas keluar terikat ke movement-nya", wrongMv.status === 400, wrongMv.status);
+    const withPin = await call("POST", "/pos/shifts/shift-e08/cash-movements", master, { id: "mv-e08-big", kind: "cash-out", amount: 600000, reason: "Setor bank", actorUsername: "kasir1", approvalId: spvAppr.body?.approvalId });
+    check("kas keluar 600rb dengan PIN supervisor diterima + tercatat penyetuju", withPin.status === 201 && withPin.body.approverUsername === "spv", withPin.body);
+    const reuseCash = await call("POST", "/pos/shifts/shift-e08/cash-movements", master, { id: "mv-e08-big2", kind: "cash-out", amount: 600000, reason: "x", approvalId: spvAppr.body?.approvalId });
+    check("approval kas keluar sekali pakai", reuseCash.status === 409 || reuseCash.status === 400, reuseCash.status);
+    const selfSpv = await call("POST", "/pos/approvals/verify", master, { action: "cashOut", targetId: "mv-e08-self", approverUsername: "spv", pin: "9999", requestedByUsername: "spv" });
+    const selfMv = await call("POST", "/pos/shifts/shift-e08/cash-movements", master, { id: "mv-e08-self", kind: "cash-out", amount: 550000, reason: "Bayar supplier", actorUsername: "spv", approvalId: selfSpv.body?.approvalId });
+    check("supervisor boleh mengotorisasi kas keluarnya sendiri dengan PIN", selfSpv.status === 201 && selfMv.status === 201, { a: selfSpv.status, m: selfMv.status });
+    const small = await call("POST", "/pos/shifts/shift-e08/cash-movements", master, { id: "mv-e08-small", kind: "cash-out", amount: 400000, reason: "Beli galon", actorUsername: "kasir1" });
+    check("kas keluar ≤ ambang tanpa PIN tetap bisa", small.status === 201, small);
+    const slaveSet = await call("PUT", "/pos/settings", slave1, { cashOutApprovalThreshold: 0 });
+    check("ambang hanya bisa diubah dari PC master", slaveSet.status === 403, slaveSet.status);
+    const setLow = await call("PUT", "/pos/settings", master, { cashOutApprovalThreshold: 100000 });
+    const lowNoPin = await call("POST", "/pos/shifts/shift-e08/cash-movements", master, { id: "mv-e08-low", kind: "cash-out", amount: 150000, reason: "x", actorUsername: "kasir1" });
+    check("ambang bisa dikonfigurasi (100rb → kas keluar 150rb wajib PIN)", setLow.body?.cashOutApprovalThreshold === 100000 && lowNoPin.status === 403, { set: setLow.body, s: lowNoPin.status });
+    await call("PUT", "/pos/settings", master, { cashOutApprovalThreshold: 500000 });
+
+    console.log("Ekspektasi kas memperhitungkan retur/refund tunai (E12)");
+    await call("POST", "/pos/sales", master, sale({ register: "RT", shiftId: "shift-e08", no: "9101", lines: [line("ret-a", 2, 3500)], extra: { id: "sale-9101" } }));
+    await call("POST", "/pos/sales", master, sale({ register: "RT", shiftId: "shift-e08", no: "9102", lines: [line("ret-a", 4, 3500)], extra: { id: "sale-9102", paymentMethod: "card" } }));
+    await call("POST", "/pos/sales", master, sale({ register: "RT", shiftId: "shift-e08", no: "9103", lines: [line("ret-a", 2, 3500)], extra: { id: "sale-9103", paymentMethod: "qris" } }));
+    const retCash = await call("POST", "/pos/sales/sale-9101/returns", master, { id: "ret-e12-1", lines: [{ lineIndex: 0, quantity: 1 }], refundShiftId: "shift-e08" });
+    const retCardCash = await call("POST", "/pos/sales/sale-9102/returns", master, { id: "ret-e12-2", lines: [{ lineIndex: 0, quantity: 1 }], refundShiftId: "shift-e08", refundMethod: "cash" });
+    const retCardOrig = await call("POST", "/pos/sales/sale-9102/returns", master, { id: "ret-e12-3", lines: [{ lineIndex: 0, quantity: 1 }], refundShiftId: "shift-e08" });
+    check("retur nota kartu: metode refund tercatat (cash vs original)", retCash.body?.return?.refundMethod === "cash" && retCardCash.body?.return?.refundMethod === "cash" && retCardOrig.body?.return?.refundMethod === "original", [retCash.body?.return?.refundMethod, retCardCash.body?.return?.refundMethod, retCardOrig.body?.return?.refundMethod]);
+    // Refund penuh nota QRIS yang dibayar TUNAI dari laci tidak mengubah laci (metode asal) — default.
+    await call("POST", "/pos/sales/sale-9103/status", master, { status: "refunded", refundShiftId: "shift-e08" });
+    const e12Close = await call("POST", "/pos/shifts/shift-e08/close", master, { countedCash: 0, closedByUsername: "kasir1" });
+    // 100.000 + 7.000 (tunai 9101) + 2.000.000 − 600.000 − 550.000 − 400.000 − 3.500 (retur tunai) − 3.500 (retur kartu dibayar tunai)
+    const e12Expected = 100000 + 7000 + 2000000 - 600000 - 550000 - 400000 - 3500 - 3500;
+    check(
+      "expectedCash = modal + tunai + kas masuk − kas keluar − retur/refund tunai",
+      e12Close.status === 201 && e12Close.body.expectedCash === e12Expected,
+      { got: e12Close.body?.expectedCash, want: e12Expected, body: e12Close.body },
+    );
+
     console.log("Harga berubah di master saat cache slave basi (Retest 5)");
     await call("POST", "/pos/shifts/open", slave1, { id: "shift-teh", registerCode: reg1, cashierUsername: "kasir1", cashierName: "Kasir 1", openingCash: 0 });
     await call("POST", "/collections/inventory", master, { id: "teh", name: "Teh", sku: "TEH", unit: "pcs", quantity: 100, sellPrice: 5000, conversions: [{ unit: "dus", factorToBase: 24, sellPrice: 110000 }], status: "in_stock" });

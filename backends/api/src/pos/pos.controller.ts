@@ -68,7 +68,16 @@ export class PosController {
   recordCashMovement(
     @Req() request: AuthedRequest,
     @Param("id") id: string,
-    @Body() body: { id?: string; kind?: string; amount?: number; reason?: string; actorUsername?: string; at?: string },
+    @Body()
+    body: {
+      id?: string;
+      kind?: string;
+      amount?: number;
+      reason?: string;
+      actorUsername?: string;
+      at?: string;
+      approvalId?: string;
+    },
   ) {
     return this.pos.recordCashMovement(requestDevice(request), id, body ?? {});
   }
@@ -128,6 +137,7 @@ export class PosController {
       approvalId?: string;
       refundShiftId?: string;
       cashierUsername?: string;
+      refundMethod?: string;
     },
   ) {
     return this.pos.returnSaleLines(requestDevice(request), id, body ?? {});
@@ -178,7 +188,13 @@ export class PosController {
   @Put("settings")
   updateSettings(
     @Req() request: AuthedRequest,
-    @Body() body: { allowNegativeStock?: boolean; currencyFractionDigits?: number },
+    @Body()
+    body: {
+      allowNegativeStock?: boolean;
+      currencyFractionDigits?: number;
+      cashOutApprovalThreshold?: number;
+      cashMovementMax?: number;
+    },
   ) {
     return this.pos.updateSettings(requestDevice(request), body ?? {});
   }

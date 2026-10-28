@@ -60,7 +60,30 @@ const LATE_APPROVAL_MAX_AGE_MS = 12 * 60 * 60_000;
 /** Approval void/refund/force-close yang dikirim lewat outbox. */
 const ACTION_APPROVAL_MAX_AGE_MS = 15 * 60_000;
 
-type ServerSettings = { allowNegativeStock: boolean; currencyFractionDigits: number };
+type ServerSettings = {
+  allowNegativeStock: boolean;
+  currencyFractionDigits: number;
+  /** Kas keluar di atas nominal ini wajib PIN supervisor/owner diverifikasi master (E08). */
+  cashOutApprovalThreshold: number;
+  /** Batas wajar satu pergerakan kas (masuk/keluar) — di atas ini ditolak (E08). */
+  cashMovementMax: number;
+};
+
+/** Default E08 (Rupiah): kas keluar > Rp 500.000 butuh PIN; satu pergerakan maks Rp 10 jt. */
+export const DEFAULT_CASH_OUT_APPROVAL_THRESHOLD = 500_000;
+export const DEFAULT_CASH_MOVEMENT_MAX = 10_000_000;
+
+/** Refund dibayar tunai? Dokumen lama tanpa refundMethod mengikuti metode bayar nota. */
+function isCashRefund(refundMethod: unknown, paidCash: boolean): boolean {
+  if (refundMethod === "cash") return true;
+  if (refundMethod === "original") return paidCash;
+  return paidCash;
+}
+
+function positiveOr(value: unknown, fallback: number): number {
+  const n = Number(value);
+  return Number.isFinite(n) && n >= 0 ? n : fallback;
+}
 
 function hashPin(pin: string, salt: string): string {
   return scryptSync(pin, salt, 32).toString("hex");
@@ -146,6 +169,8 @@ export class PosService {
     return {
       allowNegativeStock: row.allowNegativeStock === true || envNeg,
       currencyFractionDigits: Number.isFinite(digits) ? Math.max(0, Math.min(4, digits)) : 0,
+      cashOutApprovalThreshold: positiveOr(row.cashOutApprovalThreshold, DEFAULT_CASH_OUT_APPROVAL_THRESHOLD),
+      cashMovementMax: positiveOr(row.cashMovementMax, DEFAULT_CASH_MOVEMENT_MAX) || DEFAULT_CASH_MOVEMENT_MAX,
     };
   }
 
@@ -238,7 +263,9 @@ export class PosService {
       throw new BadRequestException("action dan targetId wajib");
     }
     if (!requester) throw new BadRequestException("requestedByUsername wajib");
-    if (approverName === requester) {
+    // Kas keluar: supervisor/owner boleh mengotorisasi kas keluarnya sendiri
+    // dengan PIN-nya (PIN = otorisasi). Aksi lain tetap tanpa self-approval (B10).
+    if (approverName === requester && input.action !== "cashOut") {
       throw new ForbiddenException("Tidak boleh menyetujui aksi sendiri — minta supervisor lain");
     }
     const approver = await this.db.get(USERS, approverName);
@@ -397,24 +424,24 @@ export class PosService {
     let cashSales = 0;
     let cashRefunds = 0;
     for (const sale of sales) {
-      if (sale.deletedAt || String(sale.paymentMethod ?? "cash") !== "cash") continue;
+      if (sale.deletedAt) continue;
       const total = Number(sale.total ?? 0) || 0;
+      const paidCash = String(sale.paymentMethod ?? "cash") === "cash";
       // Nota yang diretur per baris tetap dihitung penuh sebagai penjualan;
       // uang retur dikurangkan lewat dokumen pos_returns di bawah (B24).
       const viaReturns = sale.returnMode === "lines";
-      if (sale.shiftId === id && (sale.status === "completed" || viaReturns)) cashSales += total;
-      // Refund penjualan shift lain yang dibayar dari laci shift ini.
-      if (
-        !viaReturns &&
-        sale.shiftId !== id &&
-        sale.refundedInShiftId === id &&
-        (sale.status === "refunded" || sale.status === "voided")
-      ) {
-        cashRefunds += total;
+      if (paidCash && sale.shiftId === id && (sale.status === "completed" || viaReturns)) cashSales += total;
+      // Refund/void penuh yang dibayar TUNAI dari laci shift ini (E12).
+      if (!viaReturns && sale.refundedInShiftId === id && (sale.status === "refunded" || sale.status === "voided")) {
+        const refundCash = isCashRefund(sale.refundMethod, paidCash);
+        // Penjualan tunai shift ini yang di-void sudah tidak dihitung di cashSales.
+        if (refundCash && !(paidCash && sale.shiftId === id)) cashRefunds += total;
       }
     }
     for (const ret of await this.db.find(RETURNS, { shiftId: id })) {
-      if (String(ret.paymentMethod ?? "cash") === "cash") cashRefunds += Number(ret.amount ?? 0) || 0;
+      if (ret.deletedAt) continue;
+      const paidCash = String(ret.paymentMethod ?? "cash") === "cash";
+      if (isCashRefund(ret.refundMethod, paidCash)) cashRefunds += Number(ret.amount ?? 0) || 0;
     }
     let cashIn = 0;
     let cashOut = 0;
@@ -440,7 +467,15 @@ export class PosService {
   async recordCashMovement(
     device: AuthedDevice,
     shiftId: string,
-    input: { id?: string; kind?: string; amount?: number; reason?: string; actorUsername?: string; at?: string },
+    input: {
+      id?: string;
+      kind?: string;
+      amount?: number;
+      reason?: string;
+      actorUsername?: string;
+      at?: string;
+      approvalId?: string;
+    },
   ): Promise<EntityRow> {
     return this.exclusive(async () => {
       const id = String(input?.id ?? "").trim();
@@ -464,14 +499,43 @@ export class PosService {
       if (device.role !== "master" && shift.deviceId && shift.deviceId !== device.id) {
         throw new ForbiddenException("Shift milik perangkat lain");
       }
-      const digits = (await this.settings()).currencyFractionDigits;
+      const settings = await this.settings();
+      const digits = settings.currencyFractionDigits;
+      const rounded = roundTo(amount, digits);
+      // E08: batas wajar + kas keluar tidak boleh melebihi isi laci + PIN di atas ambang.
+      if (rounded > settings.cashMovementMax) {
+        throw new UnprocessableEntityException(
+          `Nominal ${rounded} melebihi batas satu pergerakan kas (${settings.cashMovementMax}). Pecah/setor lewat prosedur bank atau ubah batas di PC master.`,
+        );
+      }
+      let approverUsername: string | null = null;
+      if (kind === "cash-out") {
+        const drawer = await this.serverExpectedCash(shift);
+        if (rounded > drawer.expectedCash + 1e-9) {
+          throw new UnprocessableEntityException(
+            `Kas keluar ${rounded} melebihi perkiraan isi laci (${roundTo(drawer.expectedCash, digits)})`,
+          );
+        }
+        if (rounded > settings.cashOutApprovalThreshold) {
+          if (!input.approvalId) {
+            throw new ForbiddenException(
+              `Kas keluar di atas ${settings.cashOutApprovalThreshold} wajib PIN supervisor/owner (diverifikasi master)`,
+            );
+          }
+          // Tanpa bypass PC master: approval wajib ada, sekali pakai, untuk movement ini.
+          const approval = await this.consumeApproval(input.approvalId, ["cashOut"], id, ACTION_APPROVAL_MAX_AGE_MS);
+          approverUsername = String(approval.approverUsername ?? "") || null;
+        }
+      }
       const movement: EntityRow = {
         id,
         shiftId,
         registerCode: shift.registerCode ?? null,
         kind,
-        amount: roundTo(amount, digits),
+        amount: rounded,
         reason: reason.slice(0, 200),
+        approvalId: approverUsername ? input.approvalId : null,
+        approverUsername,
         actorUsername: norm(input.actorUsername) || String(shift.cashierUsername ?? ""),
         at: typeof input.at === "string" ? input.at : new Date().toISOString(),
         deviceId: device.id,
@@ -1181,6 +1245,8 @@ export class PosService {
       approvalId?: string;
       refundShiftId?: string;
       cashierUsername?: string;
+      /** "cash" = dibayar tunai dari laci; "original" = kembali ke kartu/QR asal (E12). */
+      refundMethod?: string;
     },
   ): Promise<{ sale: EntityRow; return: EntityRow }> {
     return this.exclusive(async () => {
@@ -1282,6 +1348,9 @@ export class PosService {
         saleShiftId: sale.shiftId ?? null,
         shiftId: refundShiftId,
         paymentMethod: String(sale.paymentMethod ?? "cash"),
+        // Nota tunai selalu dikembalikan tunai; nota non-tunai default ke metode asal.
+        refundMethod:
+          String(sale.paymentMethod ?? "cash") === "cash" || input.refundMethod === "cash" ? "cash" : "original",
         lines: docLines,
         amount,
         reason: String(input.reason ?? ""),
@@ -1351,7 +1420,12 @@ export class PosService {
 
   async updateSettings(
     device: AuthedDevice,
-    patch: { allowNegativeStock?: boolean; currencyFractionDigits?: number },
+    patch: {
+      allowNegativeStock?: boolean;
+      currencyFractionDigits?: number;
+      cashOutApprovalThreshold?: number;
+      cashMovementMax?: number;
+    },
   ): Promise<ServerSettings> {
     if (device.role !== "master") {
       throw new ForbiddenException("Pengaturan server POS hanya bisa diubah dari PC master");
@@ -1367,6 +1441,12 @@ export class PosService {
         : {}),
       ...(Number.isFinite(Number(patch.currencyFractionDigits))
         ? { currencyFractionDigits: Math.max(0, Math.min(4, Number(patch.currencyFractionDigits))) }
+        : {}),
+      ...(Number.isFinite(Number(patch.cashOutApprovalThreshold)) && Number(patch.cashOutApprovalThreshold) >= 0
+        ? { cashOutApprovalThreshold: Number(patch.cashOutApprovalThreshold) }
+        : {}),
+      ...(Number.isFinite(Number(patch.cashMovementMax)) && Number(patch.cashMovementMax) > 0
+        ? { cashMovementMax: Number(patch.cashMovementMax) }
         : {}),
       version: Number(existing.version ?? 1) + 1,
       updatedAt: new Date().toISOString(),

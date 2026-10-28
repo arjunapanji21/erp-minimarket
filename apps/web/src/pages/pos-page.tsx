@@ -164,7 +164,10 @@ import {
   verifyApprovalOnMaster,
   fetchPosSalesPage,
   pushSaleReturnToMaster,
+  loadCachedCashLimits,
+  refreshCashLimits,
 } from "@/lib/pos-master-sync"
+import { drawerBreakdown, evaluateCashMovement, refundIsCash, type RefundMethod } from "@/lib/pos-cash-rules"
 import { isFullyReturned, memberReturnEffect, planSaleReturn, remainingReturnable } from "@/lib/pos-returns"
 import { buildCatalogIndex, findByCode, searchCatalog } from "@/lib/pos-catalog-index"
 import { flushCriticalStorage } from "@/lib/big-storage"
@@ -366,7 +369,8 @@ function saveCart(lines: CartLine[]) {
 type ApprovalSource = "master" | "offline-local" | "local" | "self" | "allow"
 
 type PendingPosAction = {
-  kind: PosActionKind
+  /** "cashOut" = kas keluar di atas ambang (E08) — selalu PIN yang diverifikasi master. */
+  kind: PosActionKind | "cashOut"
   title: string
   targetId: string
   amount: number
@@ -617,6 +621,17 @@ export function PosPage() {
   const [heldBills, setHeldBills] = React.useState<PosHeldBill[]>(() => loadHeldBills())
   const [heldOpen, setHeldOpen] = React.useState(false)
   const [pendingAction, setPendingAction] = React.useState<PendingPosAction | null>(null)
+  const [cashLimits, setCashLimits] = React.useState(() => loadCachedCashLimits())
+  const [returnRefundMethod, setReturnRefundMethod] = React.useState<RefundMethod>("original")
+  React.useEffect(() => {
+    let alive = true
+    void refreshCashLimits().then((limits) => {
+      if (alive) setCashLimits(limits)
+    })
+    return () => {
+      alive = false
+    }
+  }, [])
   const [actionReason, setActionReason] = React.useState<string>(REASON_OPTIONS[0])
   const [approverUsername, setApproverUsername] = React.useState("")
   const [approverPin, setApproverPin] = React.useState("")
@@ -1411,7 +1426,8 @@ export function PosPage() {
         return
       }
       approver = operator.username
-      if (operator.username === actor.username) {
+      // Kas keluar: supervisor/owner boleh mengotorisasi miliknya sendiri dengan PIN (E08).
+      if (operator.username === actor.username && pendingAction.kind !== "cashOut") {
         toast.error("Tidak boleh menyetujui aksi sendiri — minta supervisor lain.")
         return
       }
@@ -1423,6 +1439,7 @@ export function PosPage() {
           pin: approverPin,
           requestedByUsername: actor.username,
           reason: actionReason,
+          requireServer: pendingAction.kind === "cashOut",
         })
         if (master.status === "master") {
           approvalSource = "master"
@@ -1430,6 +1447,9 @@ export function PosPage() {
         } else if (master.status === "rejected") {
           setPinAttempts((n) => n + 1)
           toast.error("Master menolak approval. Periksa PIN/role penyetuju di master.")
+          return
+        } else if (pendingAction.kind === "cashOut") {
+          toast.error("Kas keluar di atas ambang wajib PIN yang diverifikasi master — master tidak terjangkau.")
           return
         } else if (isLanSlaveDevice() && pendingAction.kind === "refundSale" && !pendingAction.offlineAllowed) {
           toast.error(
@@ -1729,7 +1749,7 @@ export function PosPage() {
         // penjualan shift sebelumnya (B24).
         if (sale.paymentMethod === "cash" && shift) {
           setShift((prev) =>
-            prev ? { ...prev, cashSalesTotal: prev.cashSalesTotal - sale.total } : prev,
+            prev ? { ...prev, cashRefundTotal: (prev.cashRefundTotal ?? 0) + sale.total } : prev,
           )
         }
         pushSaleStatusToMaster(
@@ -1790,6 +1810,7 @@ export function PosPage() {
     setReturnTarget(sale)
     setReturnQty({})
     setReturnReason("")
+    setReturnRefundMethod(sale.paymentMethod === "cash" ? "cash" : "original")
   }
 
   function submitSaleReturn() {
@@ -1828,9 +1849,10 @@ export function PosPage() {
           return updated
         })
         setOlderSales((prev) => prev.map((s) => (s.id === sale.id ? updatedSale : s)))
-        // Uang retur keluar dari laci shift aktif (B24).
-        if (sale.paymentMethod === "cash" && shift) {
-          setShift((prev) => (prev ? { ...prev, cashSalesTotal: prev.cashSalesTotal - plan.amount } : prev))
+        // Uang retur tunai keluar dari laci shift aktif (B24/E12); non-tunai bisa kembali ke kartu/QR.
+        const refundMethod: RefundMethod = refundIsCash(sale.paymentMethod, returnRefundMethod) ? "cash" : "original"
+        if (refundMethod === "cash" && shift) {
+          setShift((prev) => (prev ? { ...prev, cashRefundTotal: (prev.cashRefundTotal ?? 0) + plan.amount } : prev))
         }
         pushSaleReturnToMaster(sale.id, {
           id: returnId,
@@ -1839,6 +1861,7 @@ export function PosPage() {
           ...(ctx.approvalId ? { approvalId: ctx.approvalId } : {}),
           ...(shift?.id ? { refundShiftId: shift.id } : {}),
           cashierUsername: shift?.cashierUsername ?? actor.username,
+          refundMethod,
         })
         if (sale.memberId) {
           // Retur sebagian: poin diperoleh dibalik proporsional; penuh: semua + poin ditukar.
@@ -2046,12 +2069,19 @@ export function PosPage() {
     const owned = requireOwnedShift()
     if (!owned || !cashMoveKind) return
     const amount = Number(cashMoveAmount)
-    if (!Number.isFinite(amount) || amount <= 0) {
-      toast.error("Nominal pergerakan kas harus lebih dari 0.")
-      return
-    }
     if (!cashMoveReason.trim()) {
       toast.error("Alasan pergerakan kas wajib diisi.")
+      return
+    }
+    // E08: batas wajar, tidak melebihi isi laci, PIN di atas ambang (master menegakkan hal yang sama).
+    const check = evaluateCashMovement({
+      kind: cashMoveKind,
+      amount,
+      drawerCash: expectedShiftCash(owned, movements),
+      limits: cashLimits,
+    })
+    if (!check.ok) {
+      toast.error(check.error)
       return
     }
     const movement: PosCashMovement = {
@@ -2063,14 +2093,37 @@ export function PosPage() {
       actorUsername: actor.username,
       at: new Date().toISOString(),
     }
+    if (check.needsApproval) {
+      const approvers = operators.filter((o) => isPrivilegedRole(o.role))
+      setApproverUsername(
+        approvers.find((o) => o.username === actor.username)?.username ?? approvers[0]?.username ?? "",
+      )
+      setApproverPin("")
+      setActionReason(REASON_OPTIONS[0])
+      setCashMoveKind(null)
+      setPendingAction({
+        kind: "cashOut",
+        title: `Kas keluar ${movement.id} (di atas ${formatMoney(cashLimits.cashOutApprovalThreshold, currencySettings)})`,
+        targetId: movement.id,
+        amount,
+        requirement: "supervisor",
+        execute: (ctx) => commitCashMovement(owned.id, { ...movement, ...(ctx.approvalId ? { approvalId: ctx.approvalId } : {}) }, ctx.approverUsername),
+      })
+      return
+    }
+    commitCashMovement(owned.id, movement, null)
+  }
+
+  function commitCashMovement(shiftId: string, movement: PosCashMovement & { approvalId?: string }, approver: string | null) {
+    const { kind, amount } = movement
     setMovements(appendCashMovement(movement))
     if (posMasterEnabled()) pushCashMovementToMaster(movement)
     recordAudit({
       action: "create",
       module: "Point of Sale",
       entity: `Pergerakan kas ${movement.id}`,
-      details: `${cashMoveKind === "cash-in" ? "Kas masuk" : "Kas keluar"} ${amount} pada shift ${owned.id}. Alasan: ${movement.reason}.`,
-      metadata: { movementId: movement.id, kind: cashMoveKind, amount },
+      details: `${kind === "cash-in" ? "Kas masuk" : "Kas keluar"} ${amount} pada shift ${shiftId}. Alasan: ${movement.reason}.${approver ? ` Disetujui ${approver}.` : ""}`,
+      metadata: { movementId: movement.id, kind, amount, approverUsername: approver },
     })
     setCashMoveKind(null)
     setCashMoveAmount("")
@@ -3569,7 +3622,10 @@ export function PosPage() {
           <DialogHeader>
             <DialogTitle>Tutup Shift</DialogTitle>
             <DialogDescription>
-              Modal awal {shift ? formatMoney(shift.openingCash, currencySettings) : "-"} + penjualan tunai {shift ? formatMoney(shift.cashSalesTotal, currencySettings) : "-"} = ekspektasi kas {formatMoney(expectedCash, currencySettings)}.
+              {shift ? (() => {
+                const b = drawerBreakdown(shift, movements)
+                return `Modal awal ${formatMoney(b.openingCash, currencySettings)} + penjualan tunai ${formatMoney(b.cashSales, currencySettings)} − retur/refund tunai ${formatMoney(b.cashRefunds, currencySettings)} + kas masuk ${formatMoney(b.cashIn, currencySettings)} − kas keluar ${formatMoney(b.cashOut, currencySettings)} = ekspektasi kas ${formatMoney(expectedCash, currencySettings)}.`
+              })() : `Ekspektasi kas ${formatMoney(expectedCash, currencySettings)}.`}
             </DialogDescription>
           </DialogHeader>
           <div className="grid gap-3">
@@ -3725,9 +3781,30 @@ export function PosPage() {
             <DialogTitle>Retur Barang {returnTarget?.saleNo}</DialogTitle>
             <DialogDescription>
               Isi qty yang dikembalikan per baris (maks. sisa yang belum diretur). Uang retur dihitung proporsional
-              termasuk diskon & pajak nota, dibayar dari laci shift aktif.
+              termasuk diskon & pajak nota.{" "}
+              {returnTarget?.paymentMethod === "cash"
+                ? "Nota tunai: uang dibayar dari laci shift aktif."
+                : "Pilih cara pengembalian uang di bawah."}
             </DialogDescription>
           </DialogHeader>
+          {returnTarget && returnTarget.paymentMethod !== "cash" ? (
+            <div className="grid gap-1.5 rounded-lg border p-2" data-testid="pos-return-refund-method">
+              <Label>Pengembalian uang (nota {returnTarget.paymentMethod})</Label>
+              <div className="flex flex-wrap gap-1.5">
+                <Button type="button" size="sm" variant={returnRefundMethod === "original" ? "default" : "outline"} onClick={() => setReturnRefundMethod("original")}>
+                  Ke metode asal (di luar laci)
+                </Button>
+                <Button type="button" size="sm" variant={returnRefundMethod === "cash" ? "default" : "outline"} onClick={() => setReturnRefundMethod("cash")}>
+                  Tunai dari laci
+                </Button>
+              </div>
+              <p className="text-xs text-muted-foreground">
+                {returnRefundMethod === "cash"
+                  ? "Uang keluar dari laci shift aktif dan mengurangi ekspektasi kas tutup shift."
+                  : "Laci tidak berubah; proses pengembalian di mesin EDC/QR."}
+              </p>
+            </div>
+          ) : null}
           {returnTarget ? (
             <div className="grid max-h-[50vh] gap-2 overflow-y-auto">
               {returnTarget.lines.map((line, idx) => {
@@ -3786,7 +3863,13 @@ export function PosPage() {
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
             <DialogTitle>{cashMoveKind === "cash-in" ? "Kas Masuk" : "Kas Keluar"}</DialogTitle>
-            <DialogDescription>Pergerakan kas di luar penjualan — tercatat di audit dan memengaruhi ekspektasi kas tutup shift.</DialogDescription>
+            <DialogDescription>
+              Pergerakan kas di luar penjualan — tercatat di audit dan memengaruhi ekspektasi kas tutup shift. Maks{" "}
+              {formatMoney(cashLimits.cashMovementMax, currencySettings)} per transaksi
+              {cashMoveKind === "cash-out"
+                ? `; kas keluar di atas ${formatMoney(cashLimits.cashOutApprovalThreshold, currencySettings)} wajib PIN supervisor/owner.`
+                : "."}
+            </DialogDescription>
           </DialogHeader>
           <div className="grid gap-3">
             <div className="grid gap-2">

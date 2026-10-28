@@ -12,6 +12,7 @@ import {
 } from "@/lib/lan-role-store"
 import { getLanStatus, LAN_RECONNECTED_EVENT, probeMaster, setLanStatus } from "@/lib/lan-status"
 import { lanUserSessionHeaders } from "@/lib/lan-user-session"
+import { normalizeCashLimits, type CashLimits } from "@/lib/pos-cash-rules"
 
 /**
  * Dorongan data POS ke NestJS+SQLite (master lokal atau master jarak jauh).
@@ -49,11 +50,12 @@ type OutboxItem =
         approvalId?: string
         refundShiftId?: string
         cashierUsername?: string
+        refundMethod?: "cash" | "original"
       }
     }
   | {
       kind: "cash-movement"
-      movement: { id: string; shiftId: string; kind: "cash-in" | "cash-out"; amount: number; reason: string; actorUsername: string; at: string }
+      movement: { id: string; shiftId: string; kind: "cash-in" | "cash-out"; amount: number; reason: string; actorUsername: string; at: string; approvalId?: string }
     }
   | { kind: "shift-open"; shift: { id: string; registerCode: string; cashierUsername: string; cashierName: string; openingCash: number } }
   | {
@@ -413,9 +415,12 @@ export async function verifyApprovalOnMaster(input: {
   pin: string
   requestedByUsername: string
   reason?: string
+  /** Wajib approval server walau di PC master (mis. kas keluar besar, E08). */
+  requireServer?: boolean
 }): Promise<MasterApprovalResult> {
+  const { requireServer, ...payload } = input
   // Approval jarak jauh hanya relevan untuk slave; master verifikasi lokal.
-  if (!isLanSlaveDevice() && resolveLanDeviceRole() === "master") {
+  if (!requireServer && !isLanSlaveDevice() && resolveLanDeviceRole() === "master") {
     return { status: "disabled" }
   }
   const base = apiUrl()
@@ -425,7 +430,7 @@ export async function verifyApprovalOnMaster(input: {
     res = await fetch(`${base}/pos/approvals/verify`, {
       method: "POST",
       headers: await authHeaders(),
-      body: JSON.stringify(input),
+      body: JSON.stringify(payload),
     })
   } catch {
     return { status: "unreachable" }
@@ -549,4 +554,36 @@ export function requeuePosDeadLetters(): number {
   saveDeadLetters([])
   void flushPosOutbox()
   return items.length
+}
+
+
+const CASH_LIMITS_KEY = "starter.pos.cash-limits"
+
+/** Batas kas (E08) dari master; cache lokal → default bila belum pernah terbaca. */
+export function loadCachedCashLimits(): CashLimits {
+  try {
+    const raw = localStorage.getItem(CASH_LIMITS_KEY)
+    if (raw) return normalizeCashLimits(JSON.parse(raw))
+  } catch {
+    /* ignore */
+  }
+  return normalizeCashLimits(null)
+}
+
+export async function refreshCashLimits(): Promise<CashLimits> {
+  const base = apiUrl()
+  if (!base) return loadCachedCashLimits()
+  try {
+    const res = await fetch(`${base}/pos/settings`, { headers: await authHeaders() })
+    if (!res.ok) return loadCachedCashLimits()
+    const limits = normalizeCashLimits(await res.json())
+    try {
+      localStorage.setItem(CASH_LIMITS_KEY, JSON.stringify(limits))
+    } catch {
+      /* ignore */
+    }
+    return limits
+  } catch {
+    return loadCachedCashLimits()
+  }
 }
