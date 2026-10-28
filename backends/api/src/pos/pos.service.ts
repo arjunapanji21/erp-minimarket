@@ -1,3 +1,4 @@
+import { businessDate } from "../business-day";
 import {
   BadRequestException,
   ConflictException,
@@ -1288,6 +1289,7 @@ export class PosService {
           after: nextQty,
           unit: String(line.baseUnit ?? fresh.unit ?? "pcs"),
           refNumber: String(sale.saleNo ?? id),
+          at: typeof sale.completedAt === "string" ? sale.completedAt : undefined,
           notes: `Penjualan POS ${String(sale.saleNo ?? id)} (${String(sale.cashierUsername ?? "-")})`,
         });
       }
@@ -1379,6 +1381,8 @@ export class PosService {
       unit: string;
       refNumber: string;
       notes: string;
+      /** Waktu kejadian (mis. completedAt penjualan offline) untuk tanggal bisnis. */
+      at?: string;
     },
   ): Promise<void> {
     if (await this.db.get(STOCK_MOVEMENTS, input.id)) return;
@@ -1388,7 +1392,7 @@ export class PosService {
       ...baseFields(deviceId),
       id: input.id,
       _kind: "movement",
-      date: now.slice(0, 10),
+      date: businessDate(input.at ?? now),
       type: input.type,
       itemId: String(input.item.id),
       sku: String(input.item.sku ?? ""),
@@ -1438,7 +1442,7 @@ export class PosService {
         ...baseFields(deviceId),
         id,
         _kind: "movement",
-        date: now.slice(0, 10),
+        date: businessDate(now),
         type: "opening_balance",
         itemId,
         sku: String(item.sku ?? ""),

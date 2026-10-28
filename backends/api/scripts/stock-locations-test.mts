@@ -66,6 +66,11 @@ async function masterToken(): Promise<string> {
 const ids = (rows: any[]) => (Array.isArray(rows) ? rows.map((r) => r.id).sort() : rows);
 
 async function main() {
+  // R9-10: hari bisnis WIB untuk mutasi buatan server.
+  const { businessDate } = await import(new URL("../dist/business-day.js", import.meta.url).href);
+  check("businessDate: 17.30Z = 00.30 WIB hari berikutnya", businessDate("2026-10-28T17:30:00.000Z") === "2026-10-29");
+  check("businessDate: 16.59Z masih hari yang sama (23.59 WIB)", businessDate("2026-10-28T16:59:00.000Z") === "2026-10-28");
+
   const dir = mkdtempSync(join(tmpdir(), "kit-loc-"));
   try {
     // 1) Instalasi baru.
@@ -133,6 +138,8 @@ async function main() {
     const moves = await call("GET", "/collections/stock_movements", token);
     const opening = (moves.body ?? []).filter((m: any) => m.type === "opening_balance");
     check("item baru qty 25: tercatat 1 mutasi saldo awal qty 25", created.status === 201 && opening.length === 1 && opening[0].itemId === "itm-ob" && Number(opening[0].quantity) === 25, opening);
+    const wibToday = new Date(Date.now() + 7 * 3600_000).toISOString().slice(0, 10);
+    check("tanggal mutasi saldo awal = hari bisnis WIB (bukan UTC)", opening[0]?.date === wibToday, { date: opening[0]?.date, wibToday });
     const item = await call("GET", "/collections/inventory/itm-ob", token);
     check("saldo awal tidak menggandakan qty (tetap 25)", Number(item.body?.quantity) === 25, item.body?.quantity);
     // Baris saldo awal kembali lewat sync klien → tidak diterapkan sebagai delta.
