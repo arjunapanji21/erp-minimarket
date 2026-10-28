@@ -28,16 +28,27 @@ export function LanDevicesCard() {
 
   const refresh = useCallback(async () => {
     try {
+      const next = await listLanDevices()
       setError(null)
-      setDevices(await listLanDevices())
+      setDevices(next)
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
     }
   }, [])
 
   useEffect(() => {
-    void refresh()
-  }, [refresh])
+    let alive = true
+    listLanDevices()
+      .then((next) => {
+        if (alive) setDevices(next)
+      })
+      .catch((e: unknown) => {
+        if (alive) setError(e instanceof Error ? e.message : String(e))
+      })
+    return () => {
+      alive = false
+    }
+  }, [])
 
   async function revoke(device: LanDeviceInfo) {
     if (!canManage) return
