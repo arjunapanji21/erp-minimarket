@@ -1,6 +1,17 @@
 import { isSeedBlank } from "@/lib/seed-profile"
 import { syncStorageKeyToNest } from "@/lib/business-collections"
 import { businessDate } from "@/lib/business-day"
+import {
+  DEFAULT_LOYALTY_CONFIG,
+  loyaltyPointsEarned,
+  loyaltyRedeemValue,
+  loyaltyTierConfig,
+  loyaltyTierForSpend,
+  normalizeLoyaltyConfig,
+  type LoyaltyConfig,
+  type LoyaltyTier,
+  type MemberTier,
+} from "@/lib/loyalty-rules"
 /**
  * Member loyalty POS (lokal): member berbasis nomor telepon dengan tier
  * otomatis dari total belanja seumur member, saldo poin, dan riwayat
@@ -11,49 +22,63 @@ import { businessDate } from "@/lib/business-day"
 export const MEMBER_STORAGE_KEY = "starter.pos.members"
 export const MEMBER_UPDATED_EVENT = "starter:members-updated"
 
-export type MemberTier = "bronze" | "silver" | "gold" | "platinum"
+
+export { DEFAULT_LOYALTY_CONFIG, normalizeLoyaltyConfig, type LoyaltyConfig, type LoyaltyTier, type MemberTier }
 export type MemberStatus = "active" | "inactive"
 
-/** Nilai tukar poin saat ditukar menjadi potongan: 100 poin = 1 satuan uang. */
-export const POINTS_REDEEM_VALUE = 0.01
+/**
+ * Aturan loyalti (E07) dalam Rupiah — dapat diatur owner di halaman Member,
+ * tersinkron ke semua kasir (koleksi `loyalty_config`, hanya ditulis master).
+ * Default minimarket: belanja Rp 10.000 = 1 poin, 1 poin = Rp 100 saat ditukar
+ * (setara ~1% kembali), tier dari total belanja seumur member.
+ */
+export const LOYALTY_STORAGE_KEY = "starter.pos.loyalty"
+export const LOYALTY_UPDATED_EVENT = "loyalty-config-changed"
 
-export const MEMBER_TIERS: {
-  value: MemberTier
-  label: string
-  /** Total belanja seumur member minimum untuk tier ini. */
-  minLifetimeSpend: number
-  /** Pengali poin yang diperoleh per transaksi. */
-  earnMultiplier: number
-}[] = [
-  { value: "bronze", label: "Bronze", minLifetimeSpend: 0, earnMultiplier: 1 },
-  { value: "silver", label: "Silver", minLifetimeSpend: 500, earnMultiplier: 1.5 },
-  { value: "gold", label: "Gold", minLifetimeSpend: 2000, earnMultiplier: 2 },
-  { value: "platinum", label: "Platinum", minLifetimeSpend: 10000, earnMultiplier: 3 },
-]
-
-export function tierForSpend(lifetimeSpend: number): MemberTier {
-  let tier: MemberTier = "bronze"
-  for (const entry of MEMBER_TIERS) {
-    if (lifetimeSpend >= entry.minLifetimeSpend) tier = entry.value
+export function loadLoyaltyConfig(): LoyaltyConfig {
+  try {
+    const raw = typeof localStorage === "undefined" ? null : localStorage.getItem(LOYALTY_STORAGE_KEY)
+    return normalizeLoyaltyConfig(raw ? JSON.parse(raw) : null)
+  } catch {
+    return normalizeLoyaltyConfig(null)
   }
-  return tier
 }
 
-export function tierConfig(tier: MemberTier) {
-  return MEMBER_TIERS.find((entry) => entry.value === tier) ?? MEMBER_TIERS[0]
+export function saveLoyaltyConfig(config: LoyaltyConfig): LoyaltyConfig {
+  const next = normalizeLoyaltyConfig(config)
+  localStorage.setItem(LOYALTY_STORAGE_KEY, JSON.stringify(next))
+  try {
+    window.dispatchEvent(new Event(LOYALTY_UPDATED_EVENT))
+  } catch {
+    /* non-browser */
+  }
+  syncStorageKeyToNest(LOYALTY_STORAGE_KEY, next)
+  return next
+}
+
+/** Tier default (untuk tampilan); gunakan `loadLoyaltyConfig().tiers` untuk nilai aktif. */
+export const MEMBER_TIERS = DEFAULT_LOYALTY_CONFIG.tiers
+
+export function tierForSpend(lifetimeSpend: number, config: LoyaltyConfig = loadLoyaltyConfig()): MemberTier {
+  return loyaltyTierForSpend(lifetimeSpend, config)
+}
+
+export function tierConfig(tier: MemberTier, config: LoyaltyConfig = loadLoyaltyConfig()): LoyaltyTier {
+  return loyaltyTierConfig(tier, config)
 }
 
 export function tierLabel(tier: MemberTier): string {
   return tierConfig(tier).label
 }
 
-/** Poin diperoleh: 1 poin per 1 satuan uang, dikali pengali tier, dibulatkan ke bawah. */
-export function pointsEarnedFor(amount: number, tier: MemberTier): number {
-  return Math.floor(Math.max(0, amount) * tierConfig(tier).earnMultiplier)
+/** Poin diperoleh: floor(belanja / Rp per poin × pengali tier). */
+export function pointsEarnedFor(amount: number, tier: MemberTier, config: LoyaltyConfig = loadLoyaltyConfig()): number {
+  return loyaltyPointsEarned(amount, tier, config)
 }
 
-export function pointsRedeemValue(points: number): number {
-  return Math.round(Math.max(0, Math.floor(points)) * POINTS_REDEEM_VALUE * 100) / 100
+/** Nilai potongan (Rp, dibulatkan) untuk sejumlah poin. */
+export function pointsRedeemValue(points: number, config: LoyaltyConfig = loadLoyaltyConfig()): number {
+  return loyaltyRedeemValue(points, config)
 }
 
 export type Member = {

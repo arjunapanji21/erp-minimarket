@@ -213,6 +213,9 @@ async function main() {
     check("slave tidak bisa menulis auth_accounts", slaveWriteAcc.status === 403, slaveWriteAcc);
     const slaveDelAcc = await call("DELETE", "/collections/auth_accounts/acc-owner", slave1);
     check("slave tidak bisa menghapus auth_accounts", slaveDelAcc.status === 403, slaveDelAcc);
+    // E07: aturan loyalti hanya dari master.
+    const loySlave = await call("POST", "/collections/loyalty_config", slave1, { id: "loyalty", pointValue: 100000 }, BASE, ownerLogin.body?.sessionToken);
+    check("slave tidak bisa mengubah aturan loyalti (E07)", loySlave.status === 403, loySlave);
     // E05: modul toko hanya diatur dari PC master (slave mengikuti), meski sesi owner di slave.
     const modSlave = await call("POST", "/collections/erp_modules", slave1, { id: "modules", procurement: false }, BASE, ownerLogin.body?.sessionToken);
     check("slave tidak bisa mengubah modul toko (E05)", modSlave.status === 403, modSlave);

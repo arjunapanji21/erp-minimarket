@@ -4,6 +4,7 @@ import * as React from "react"
 import { CrownIcon, PencilIcon, PlusIcon, SearchIcon, Trash2Icon } from "lucide-react"
 import { toast } from "sonner"
 import { ShellMainContent } from "@/components/shell-main-content"
+import { LoyaltySettingsCard } from "@/components/loyalty-settings-card"
 import { Badge } from "@starter/ui/badge"
 import { Button } from "@starter/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@starter/ui/card"
@@ -40,7 +41,6 @@ import {
   adjustMemberPoints,
   createMember,
   loadMembers,
-  MEMBER_TIERS,
   memberTier,
   persistMembers,
   tierConfig,
@@ -179,7 +179,7 @@ export function MembersPage() {
         <div>
           <h2 className="text-lg font-semibold tracking-tight">{tx("Members", "Member")}</h2>
           <p className="text-sm text-muted-foreground">
-            Program loyalitas pelanggan ritel: tier otomatis dari total belanja, poin diperoleh di setiap transaksi POS dan dapat ditukar menjadi potongan (100 poin = {formatMoney(1, currencySettings)}).
+            Program loyalitas pelanggan ritel: tier otomatis dari total belanja, poin diperoleh di setiap transaksi POS dan dapat ditukar menjadi potongan sesuai aturan di bawah.
           </p>
         </div>
         <Button type="button" onClick={openCreate}>
@@ -205,16 +205,7 @@ export function MembersPage() {
         ))}
       </div>
 
-      <Card size="sm">
-        <CardContent className="flex flex-wrap gap-x-6 gap-y-1 py-1 text-xs text-muted-foreground">
-          {MEMBER_TIERS.map((tier) => (
-            <span key={tier.value}>
-              <span className="font-medium text-foreground">{tier.label}</span>: belanja ≥{" "}
-              {formatMoney(tier.minLifetimeSpend, currencySettings)} · poin ×{tier.earnMultiplier}
-            </span>
-          ))}
-        </CardContent>
-      </Card>
+      <LoyaltySettingsCard onChange={() => setMembers(loadMembers())} />
 
       <div className="relative max-w-sm">
         <SearchIcon className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />

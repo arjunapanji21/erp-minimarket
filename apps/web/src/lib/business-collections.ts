@@ -81,6 +81,23 @@ export const ACTIVE_COLLECTION_BINDINGS: CollectionBinding[] = [
     },
   },
   arrayBinding("roles", "starter.roles"),
+  /** Aturan loyalti member (E07) — Rupiah; ditulis dari master, slave mengikuti. */
+  {
+    collection: "loyalty_config",
+    storageKey: "starter.pos.loyalty",
+    shape: "raw",
+    toRows: (c) => {
+      const row = (c && typeof c === "object" ? c : {}) as Record<string, unknown>
+      return [{ id: "loyalty", ...row }]
+    },
+    fromRows: (rows) => {
+      const row = rows[0]
+      if (!row) return null
+      const rest = stripBase(row)
+      delete rest.id
+      return rest
+    },
+  },
   /** Modul aktif (E05) — pengaturan toko, ditulis dari PC master; slave mengikuti. */
   {
     collection: "erp_modules",
@@ -584,6 +601,7 @@ const HYDRATE_EVENTS: Record<string, string> = {
   "starter.settings.audit-logs": "audit-log-updated",
   "starter.license.master-status": "starter:license",
   "starter.erp.modules": "erp-modules-changed",
+  "starter.pos.loyalty": "loyalty-config-changed",
 }
 
 function localCacheNonEmpty(storageKey: string): boolean {
