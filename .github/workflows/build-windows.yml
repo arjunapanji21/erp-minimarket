@@ -134,11 +134,12 @@ jobs:
           kill $PID || true
           echo "Bundled Node menjalankan API OK"
 
-      - name: Upload NSIS / MSI artifacts
+      # MSI (WiX) tidak dibangun: WiX gagal mem-parse '&' pada productName
+      # ("POS & Back Office") -> CNDL0104. Installer resmi = NSIS.
+      - name: Upload NSIS artifact
         uses: actions/upload-artifact@v4
         with:
           name: lunakeras-erp-windows
           path: |
             apps/web/src-tauri/target/release/bundle/nsis/*.exe
-            apps/web/src-tauri/target/release/bundle/msi/*.msi
           if-no-files-found: error
