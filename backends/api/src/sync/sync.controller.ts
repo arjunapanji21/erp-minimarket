@@ -1,5 +1,5 @@
 import { Body, Controller, Get, Post, Query, Req, UseGuards } from "@nestjs/common";
-import { DeviceAuthGuard, requestDevice, type AuthedRequest } from "../devices/device-auth.guard";
+import { DeviceAuthGuard, requestDevice, requestUser, type AuthedRequest } from "../devices/device-auth.guard";
 import { SyncService } from "./sync.service";
 
 @Controller("sync")
@@ -12,7 +12,7 @@ export class SyncController {
     @Req() request: AuthedRequest,
     @Body() body: { deviceId?: string; changes?: Parameters<SyncService["push"]>[1] },
   ) {
-    return this.sync.push(requestDevice(request), body.changes ?? []);
+    return this.sync.push(requestDevice(request), body.changes ?? [], requestUser(request));
   }
 
   @Get("pull")
@@ -22,7 +22,7 @@ export class SyncController {
     @Query("limit") limit?: string,
     @Query("entities") entities?: string,
   ) {
-    return this.sync.pull(request.device?.id ?? "anonymous", sinceCursor, limit, entities);
+    return this.sync.pull(requestDevice(request), sinceCursor, limit, entities, requestUser(request));
   }
 
   @Get("cursor")

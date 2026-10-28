@@ -18,6 +18,8 @@ export type ErpClientOptions = Partial<ClientConfig> & {
   apiBaseUrl?: string
   /** Token perangkat hasil pairing (header x-device-token) untuk mode LAN. */
   deviceToken?: string
+  /** Header tambahan per request Http (mis. sesi pengguna `x-user-session`). */
+  extraHeaders?: () => Record<string, string>
   seedByCollection?: Record<string, BaseEntity[]>
 }
 
@@ -32,6 +34,7 @@ export class ErpClient {
   readonly capabilities: BackendCapabilities
   private readonly apiBaseUrl?: string
   private readonly deviceToken?: string
+  private readonly extraHeaders?: () => Record<string, string>
   private readonly seedByCollection: Record<string, BaseEntity[]>
   private collections = new Map<string, Repository<BaseEntity, EntityInput<BaseEntity>, EntityInput<BaseEntity>>>()
 
@@ -44,6 +47,7 @@ export class ErpClient {
     }
     this.apiBaseUrl = options?.apiBaseUrl
     this.deviceToken = options?.deviceToken
+    this.extraHeaders = options?.extraHeaders
     this.seedByCollection = options?.seedByCollection ?? {}
     if (this.config.backend === "http" && !this.apiBaseUrl) {
       throw new Error('Backend "http" membutuhkan apiBaseUrl (alamat @starter/api).')
@@ -75,6 +79,7 @@ export class ErpClient {
         name,
         getSafeFetch(),
         this.deviceToken,
+        this.extraHeaders,
       ) as unknown as Repository<
         BaseEntity,
         EntityInput<BaseEntity>,

@@ -68,6 +68,8 @@ export interface DataStore {
     excludeDeviceId?: string,
     limit?: number,
     collections?: string[],
+    /** Koleksi yang tidak boleh dikirim ke perangkat ini (ACL, E14). */
+    excludeCollections?: string[],
   ): Promise<{ rows: ChangeRow[]; nextCursor: number; hasMore: boolean }>;
   /** seq terakhir sync_log (tanpa memuat seluruh log). */
   latestCursor(): Promise<number>;
@@ -314,7 +316,13 @@ class SqliteStore implements DataStore {
     return Boolean(this.db.prepare("SELECT change_id FROM sync_log WHERE change_id = ?").get(changeId));
   }
 
-  async changesSince(cursor: number, excludeDeviceId?: string, limit = 1000, collections?: string[]) {
+  async changesSince(
+    cursor: number,
+    excludeDeviceId?: string,
+    limit = 1000,
+    collections?: string[],
+    excludeCollections?: string[],
+  ) {
     // Halaman terbatas (B31): limit+1 untuk mendeteksi hasMore. Tanpa origin
     // filter, perangkat sendiri juga menerima (dipakai master). Dibatasi ke seq
     // terakhir saat ini agar cursor bisa maju melewati baris yang tersaring
@@ -330,6 +338,10 @@ class SqliteStore implements DataStore {
     if (collections?.length) {
       where.push(`collection IN (${collections.map(() => "?").join(",")})`);
       params.push(...collections);
+    }
+    if (excludeCollections?.length) {
+      where.push(`collection NOT IN (${excludeCollections.map(() => "?").join(",")})`);
+      params.push(...excludeCollections);
     }
     params.push(take);
     const rows = this.db
@@ -458,7 +470,13 @@ class PostgresStore implements DataStore {
     return rows.length > 0;
   }
 
-  async changesSince(cursor: number, excludeDeviceId?: string, limit = 1000, collections?: string[]) {
+  async changesSince(
+    cursor: number,
+    excludeDeviceId?: string,
+    limit = 1000,
+    collections?: string[],
+    excludeCollections?: string[],
+  ) {
     const take = Math.max(1, Math.min(5000, Math.floor(limit))) + 1;
     const latest = await this.latestCursor();
     const where: string[] = ["seq > $1", "seq <= $2"];
@@ -470,6 +488,10 @@ class PostgresStore implements DataStore {
     if (collections?.length) {
       params.push(collections);
       where.push(`collection = ANY($${params.length})`);
+    }
+    if (excludeCollections?.length) {
+      params.push(excludeCollections);
+      where.push(`NOT (collection = ANY($${params.length}))`);
     }
     params.push(take);
     const { rows } = await this.pool.query(

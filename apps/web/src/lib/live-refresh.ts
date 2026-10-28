@@ -17,6 +17,7 @@ import type { RemoteChange } from "@/lib/collection-sync-plan"
 import { resolveKitApiBaseUrl } from "@/lib/kit-data-client"
 import { ensureLanDeviceToken, loadLanDeviceToken } from "@/lib/lan-role-store"
 import { getLanStatus, LAN_RECONNECTED_EVENT } from "@/lib/lan-status"
+import { lanUserSessionHeaders } from "@/lib/lan-user-session"
 
 export const LIVE_COLLECTIONS = [
   "inventory",
@@ -67,7 +68,7 @@ function saveCursor(api: string, cursor: string): void {
 
 async function headers(): Promise<Record<string, string>> {
   const token = (await ensureLanDeviceToken()) ?? loadLanDeviceToken()
-  return token ? { "x-device-token": token } : {}
+  return token ? { "x-device-token": token, ...lanUserSessionHeaders() } : {}
 }
 
 async function getJson<T>(url: string): Promise<T> {

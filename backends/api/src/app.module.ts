@@ -12,6 +12,7 @@ import { PosController } from "./pos/pos.controller";
 import { PosService } from "./pos/pos.service";
 import { AuthController } from "./auth/auth.controller";
 import { AdminController } from "./admin/admin.controller";
+import { UserSessionsService } from "./auth/user-sessions.service";
 
 @Controller()
 class SystemController {
@@ -42,6 +43,7 @@ class SystemController {
     DeviceAuthGuard,
     SyncService,
     PosService,
+    UserSessionsService,
   ],
 })
 export class AppModule {}

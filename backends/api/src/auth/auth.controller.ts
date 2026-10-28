@@ -5,13 +5,15 @@ import {
   HttpStatus,
   Inject,
   Post,
+  Req,
   UnauthorizedException,
   UseGuards,
 } from "@nestjs/common";
 import { pbkdf2, timingSafeEqual } from "node:crypto";
 import { promisify } from "node:util";
 import { DATA_STORE, type DataStore } from "../database";
-import { DeviceAuthGuard } from "../devices/device-auth.guard";
+import { DeviceAuthGuard, requestDevice, type AuthedRequest } from "../devices/device-auth.guard";
+import { UserSessionsService } from "./user-sessions.service";
 
 const pbkdf2Async = promisify(pbkdf2);
 const MAX_FAILS = 5;
@@ -27,10 +29,21 @@ const LOCK_MS = 60_000;
 export class AuthController {
   private readonly fails = new Map<string, { count: number; lockedUntil: number }>();
 
-  constructor(@Inject(DATA_STORE) private readonly db: DataStore) {}
+  constructor(
+    @Inject(DATA_STORE) private readonly db: DataStore,
+    private readonly sessions: UserSessionsService,
+  ) {}
+
+  /** Akhiri sesi pengguna perangkat ini (logout). */
+  @Post("logout")
+  async logout(@Req() request: AuthedRequest) {
+    const header = request.headers["x-user-session"];
+    await this.sessions.revoke(Array.isArray(header) ? header[0] : header);
+    return { ok: true };
+  }
 
   @Post("verify")
-  async verify(@Body() body: { login?: string; password?: string }) {
+  async verify(@Req() request: AuthedRequest, @Body() body: { login?: string; password?: string }) {
     const login = String(body?.login ?? "").trim().toLowerCase();
     const password = String(body?.password ?? "");
     if (!login || !password) throw new UnauthorizedException("Login atau kata sandi kosong");
@@ -59,7 +72,11 @@ export class AuthController {
       throw new UnauthorizedException("Username/email atau kata sandi salah");
     }
     this.fails.delete(login);
+    // E14: sesi terikat perangkat → server tahu role pengguna untuk ACL data induk.
+    const session = await this.sessions.issue(requestDevice(request).id, account);
     return {
+      sessionToken: session.token,
+      sessionExpiresAt: session.expiresAt,
       id: account.id,
       email: account.email,
       username: account.username ?? null,

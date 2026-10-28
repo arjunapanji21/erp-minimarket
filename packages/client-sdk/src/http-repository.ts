@@ -21,17 +21,21 @@ export class HttpRepository<T extends BaseEntity>
   private readonly collection: string
   private readonly fetchFn: typeof fetch
   private readonly deviceToken?: string
+  private readonly extraHeaders?: () => Record<string, string>
 
   constructor(
     baseUrl: string,
     collection: string,
     fetchFn: typeof fetch = getSafeFetch(),
     deviceToken?: string,
+    /** Header tambahan per request (mis. `x-user-session` pengguna yang login). */
+    extraHeaders?: () => Record<string, string>,
   ) {
     this.baseUrl = baseUrl
     this.collection = collection
     this.fetchFn = fetchFn
     this.deviceToken = deviceToken
+    this.extraHeaders = extraHeaders
   }
 
   private url(path = ""): string {
@@ -44,6 +48,7 @@ export class HttpRepository<T extends BaseEntity>
       headers: {
         "content-type": "application/json",
         ...(this.deviceToken ? { "x-device-token": this.deviceToken } : {}),
+        ...(this.extraHeaders?.() ?? {}),
         ...(init?.headers ?? {}),
       },
     })

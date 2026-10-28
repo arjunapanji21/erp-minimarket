@@ -16,6 +16,11 @@ import {
   type AppendOnlyPolicy,
   type RemoteChange,
 } from "@/lib/collection-sync-plan"
+import { isLanSlaveDevice } from "@/lib/lan-role-store"
+import { hasManagerLanSession } from "@/lib/lan-user-session"
+
+/** Koleksi yang di PC kasir hanya dibuka master untuk sesi owner/admin/manager (E14). */
+const MANAGER_READ_COLLECTIONS = new Set(["auth_accounts", "audit_logs"])
 
 export type CollectionBinding = {
   collection: string
@@ -603,6 +608,10 @@ export async function hydrateBusinessCollection(collection: string): Promise<boo
 async function hydrateBusinessCollectionDetailed(collection: string): Promise<HydrateOutcome> {
   const binding = ALL_COLLECTION_BINDINGS.find((b) => b.collection === collection)
   if (!binding) return "skipped"
+  // E14: akun & audit log hanya dibuka master untuk owner/admin/manager di PC kasir.
+  if (MANAGER_READ_COLLECTIONS.has(binding.collection) && isLanSlaveDevice() && !hasManagerLanSession()) {
+    return "skipped"
+  }
   const previousBase = loadBase(binding.collection)
   const fetched = await hydrateCollection(binding.collection, { limit: binding.hydrateLimit })
   if (fetched === null) return "failed"

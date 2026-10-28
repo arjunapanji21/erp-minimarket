@@ -323,7 +323,21 @@ async function verifyPasswordOnMaster(login: string, password: string): Promise<
     } finally {
       clearTimeout(timer)
     }
-    if (res.ok) return { status: "ok", profile: (await res.json()) as Record<string, unknown> }
+    if (res.ok) {
+      const profile = (await res.json()) as Record<string, unknown>
+      // E14: token sesi master (terikat perangkat) — bukan bagian profil akun.
+      const { sessionToken, sessionExpiresAt, ...rest } = profile
+      if (typeof sessionToken === "string" && sessionToken) {
+        const { saveLanUserSession } = await import("@/lib/lan-user-session")
+        saveLanUserSession({
+          token: sessionToken,
+          email: String(rest.email ?? login),
+          role: String(rest.role ?? "cashier"),
+          expiresAt: typeof sessionExpiresAt === "string" ? sessionExpiresAt : undefined,
+        })
+      }
+      return { status: "ok", profile: rest }
+    }
     if (res.status === 401 || res.status === 429) return { status: "rejected" }
     return { status: "unreachable" }
   } catch {

@@ -30,12 +30,20 @@ function check(name: string, cond: boolean, detail?: unknown) {
 }
 
 type Res = { status: number; body: any };
-async function call(method: string, path: string, token?: string | null, body?: unknown, base = BASE): Promise<Res> {
+async function call(
+  method: string,
+  path: string,
+  token?: string | null,
+  body?: unknown,
+  base = BASE,
+  userSession?: string | null,
+): Promise<Res> {
   const res = await fetch(`${base}${path}`, {
     method,
     headers: {
       "content-type": "application/json",
       ...(token ? { "x-device-token": token } : {}),
+      ...(userSession ? { "x-user-session": userSession } : {}),
     },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
@@ -192,7 +200,8 @@ async function main() {
       hash,
     });
     check("master menulis auth_accounts", acc.status === 201, acc);
-    const slaveSecrets = await call("GET", "/collections/auth_accounts?includeSecrets=true", slave1);
+    const ownerLogin = await call("POST", "/auth/verify", slave1, { login: "owner", password: "rahasia123" });
+    const slaveSecrets = await call("GET", "/collections/auth_accounts?includeSecrets=true", slave1, undefined, BASE, ownerLogin.body?.sessionToken);
     check(
       "slave tidak menerima hash/salt walau includeSecrets=true",
       slaveSecrets.status === 200 && slaveSecrets.body.every((r: any) => !("hash" in r) && !("salt" in r)),
@@ -210,6 +219,8 @@ async function main() {
     check("pos_sales tidak bisa ditulis lewat REST generik", posWrite.status === 403, posWrite);
     const verifyOk = await call("POST", "/auth/verify", slave1, { login: "owner", password: "rahasia123" });
     check("login slave diverifikasi master", verifyOk.status === 201 && verifyOk.body.role === "superadmin" && !("hash" in verifyOk.body), verifyOk);
+    check("login slave mendapat token sesi pengguna", typeof verifyOk.body?.sessionToken === "string" && verifyOk.body.sessionToken.length >= 32, verifyOk.body);
+    const ownerSession1 = verifyOk.body?.sessionToken as string;
     const verifyBad = await call("POST", "/auth/verify", slave1, { login: "owner@toko.id", password: "salah" });
     check("kata sandi salah ditolak master", verifyBad.status === 401, verifyBad);
 
@@ -250,7 +261,7 @@ async function main() {
           changedAt: new Date().toISOString(),
         },
       ],
-    });
+    }, BASE, ownerSession1);
     const after = await call("GET", "/collections/inventory/mie", master);
     check(
       "sync push parsial di-merge (harga/qty/konversi tetap)",
@@ -272,6 +283,77 @@ async function main() {
       ],
     });
     check("sync push slave ke auth_accounts ditolak", pushAcc.body?.rejected?.length === 1, pushAcc.body);
+
+    console.log("Otorisasi role di PC kasir (E14)");
+    const kSalt = randomBytes(16).toString("hex");
+    const kHash = pbkdf2Sync("kasir12345", Buffer.from(kSalt, "utf8"), 100_000, 32, "sha256").toString("hex");
+    await call("POST", "/collections/auth_accounts", master, {
+      id: "acc-kasir", email: "kasir@toko.id", username: "kasirweb", name: "Kasir Web", role: "cashier", salt: kSalt, hash: kHash,
+    });
+    await call("POST", "/collections/audit_logs", master, { id: "audit-1", action: "update", module: "Inventory", entity: "Mie", details: "harga" });
+    const cashierLogin = await call("POST", "/auth/verify", slave1, { login: "kasirweb", password: "kasir12345" });
+    const cashierSession = cashierLogin.body?.sessionToken as string;
+    check("login kasir di slave mendapat sesi (role cashier)", cashierLogin.status === 201 && cashierLogin.body.role === "cashier" && Boolean(cashierSession), cashierLogin.body);
+    const mieNow = await call("GET", "/collections/inventory/mie", master);
+    for (const [label, sess] of [["tanpa sesi", null], ["sesi kasir", cashierSession]] as const) {
+      const price = await call("PUT", "/collections/inventory/mie", slave1, { sellPrice: 1 }, BASE, sess);
+      check(`token kasir (${label}) tidak bisa mengubah harga → 403`, price.status === 403, price);
+      const promo = await call("POST", "/collections/promos", slave1, { id: `promo-x-${label}`, name: "99%", value: 99 }, BASE, sess);
+      check(`token kasir (${label}) tidak bisa membuat promo → 403`, promo.status === 403, promo);
+      const promoSync = await call("POST", "/sync/push", slave1, {
+        changes: [{ changeId: `c-promo-${label}`, entity: "promos", entityId: "p-sync", operation: "insert", payload: { value: 99 }, version: 1, originDeviceId: "x", changedAt: new Date().toISOString() }],
+      }, BASE, sess);
+      check(`token kasir (${label}) tidak bisa menulis promo lewat sync → ditolak`, promoSync.body?.rejected?.length === 1 && promoSync.body.acceptedChangeIds.length === 0, promoSync.body);
+      const stockSync = await call("POST", "/collections/stock_movements", slave1, { id: `mov-kasir-${label}`, _kind: "movement", type: "adjustment", itemId: "mie", quantity: 50 }, BASE, sess);
+      check(`token kasir (${label}) tidak bisa menyesuaikan stok → 403`, stockSync.status === 403, stockSync);
+      const users = await call("GET", "/collections/auth_accounts", slave1, undefined, BASE, sess);
+      check(`token kasir (${label}) tidak bisa membaca daftar user → 403`, users.status === 403, users);
+      const oneUser = await call("GET", "/collections/auth_accounts/acc-owner", slave1, undefined, BASE, sess);
+      check(`token kasir (${label}) tidak bisa membaca satu akun → 403`, oneUser.status === 403, oneUser);
+      const audit = await call("GET", "/collections/audit_logs", slave1, undefined, BASE, sess);
+      check(`token kasir (${label}) tidak bisa membaca audit log → 403`, audit.status === 403, audit);
+    }
+    const mieAfter = await call("GET", "/collections/inventory/mie", master);
+    check("harga & qty Item Master tidak berubah oleh token kasir", mieAfter.body.sellPrice === mieNow.body.sellPrice && mieAfter.body.quantity === mieNow.body.quantity, mieAfter.body);
+    const pulled = await call("GET", "/sync/pull?sinceCursor=0&limit=5000", slave1);
+    const leaked = (pulled.body?.changes ?? []).filter((c: any) => c.entity === "auth_accounts" || c.entity === "audit_logs");
+    check("sync pull kasir tidak membawa akun & audit log", pulled.status === 200 && leaked.length === 0, leaked.slice(0, 2));
+    const member = await call("POST", "/collections/members", slave1, { id: "mem-1", name: "Budi", phone: "0812" });
+    check("alur kasir: daftar member tetap bisa", member.status === 201, member);
+    const memberUpd = await call("PUT", "/collections/members/mem-1", slave1, { points: 10 });
+    check("alur kasir: update poin member tetap bisa", memberUpd.status === 200, memberUpd);
+    const auditAdd = await call("POST", "/collections/audit_logs", slave1, { id: "audit-k1", action: "sale", module: "POS", entity: "TRX", details: "jual" });
+    check("alur kasir: menambah audit log tetap bisa", auditAdd.status === 201, auditAdd);
+    const auditResend = await call("POST", "/collections/audit_logs", slave1, { id: "audit-1", action: "hapus jejak", details: "x" });
+    const audit1 = await call("GET", "/collections/audit_logs/audit-1", master);
+    check("kirim ulang id audit lama dari slave tidak menimpa isinya", auditResend.status === 201 && audit1.body.details === "harga", { auditResend, audit1: audit1.body });
+    const auditEdit = await call("PUT", "/collections/audit_logs/audit-1", slave1, { details: "x" }, BASE, ownerSession1);
+    check("audit log tidak bisa diubah dari slave (bahkan manager) → 403", auditEdit.status === 403, auditEdit);
+    const mgrPrice = await call("PUT", "/collections/inventory/teh", slave1, { sellPrice: 5500 }, BASE, ownerSession1);
+    check("owner/manager login di slave tetap bisa ubah harga", mgrPrice.status === 200 && mgrPrice.body.sellPrice === 5500, mgrPrice);
+    await call("PUT", "/collections/inventory/teh", master, { sellPrice: 5000 });
+    const mgrAudit = await call("GET", "/collections/audit_logs", slave1, undefined, BASE, ownerSession1);
+    check("owner/manager login di slave bisa membaca audit log", mgrAudit.status === 200 && Array.isArray(mgrAudit.body), mgrAudit.status);
+    const stolen = await call("PUT", "/collections/inventory/teh", slave2, { sellPrice: 1 }, BASE, ownerSession1);
+    check("sesi manager dari slave-1 tidak berlaku di slave-2", stolen.status === 403, stolen);
+    const forgedSess = await call("PUT", "/collections/inventory/teh", slave1, { sellPrice: 1 }, BASE, "palsu-" + "x".repeat(40));
+    check("token sesi palsu ditolak (level kasir)", forgedSess.status === 403, forgedSess);
+    const masterStillWrites = await call("PUT", "/collections/inventory/teh", master, { name: "Teh Botol" });
+    check("PC master tetap bisa menulis data induk", masterStillWrites.status === 200, masterStillWrites);
+    // Sesi manager kedua → logout → tidak berlaku lagi.
+    const v2 = await call("POST", "/auth/verify", slave1, { login: "owner", password: "rahasia123" });
+    const s2tok = v2.body?.sessionToken as string;
+    await call("POST", "/auth/logout", slave1, {}, BASE, s2tok);
+    const afterLogout = await call("PUT", "/collections/inventory/teh", slave1, { sellPrice: 1 }, BASE, s2tok);
+    check("sesi yang sudah logout tidak bisa dipakai", afterLogout.status === 403, afterLogout);
+    // Role diturunkan di master → sesi lama langsung kehilangan hak manager.
+    const v3 = await call("POST", "/auth/verify", slave1, { login: "owner", password: "rahasia123" });
+    await call("PUT", "/collections/auth_accounts/acc-owner", master, { role: "cashier" });
+    const demoted = await call("PUT", "/collections/inventory/teh", slave1, { sellPrice: 1 }, BASE, v3.body?.sessionToken);
+    check("role diturunkan → sesi lama tidak lagi bisa ubah harga", demoted.status === 403, demoted);
+    await call("PUT", "/collections/auth_accounts/acc-owner", master, { role: "superadmin" });
+    const sess = await call("GET", "/collections/_user_sessions", master);
+    check("koleksi sesi internal tertutup", sess.status === 403, sess);
 
     console.log("Mutasi stok back office → qty master (E06)");
     await call("POST", "/collections/inventory", master, {

@@ -5,6 +5,7 @@
  */
 import { resolveKitApiBaseUrl } from "@/lib/kit-data-client"
 import { ensureLanDeviceToken, loadLanDeviceToken } from "@/lib/lan-role-store"
+import { lanUserSessionHeaders } from "@/lib/lan-user-session"
 
 export const HISTORY_PAGE_SIZE = 500
 
@@ -21,7 +22,7 @@ export async function fetchCollectionPage(
     const token = (await ensureLanDeviceToken()) ?? loadLanDeviceToken()
     const res = await fetch(
       `${base}/collections/${encodeURIComponent(collection)}?limit=${limit}&offset=${input.offset}&order=desc`,
-      { headers: token ? { "x-device-token": token } : {} },
+      { headers: token ? { "x-device-token": token, ...lanUserSessionHeaders() } : {} },
     )
     if (!res.ok) return null
     const rows = (await res.json()) as Array<Record<string, unknown>>

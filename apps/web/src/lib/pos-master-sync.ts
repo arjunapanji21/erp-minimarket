@@ -11,6 +11,7 @@ import {
   resolveLanDeviceRole,
 } from "@/lib/lan-role-store"
 import { getLanStatus, LAN_RECONNECTED_EVENT, probeMaster, setLanStatus } from "@/lib/lan-status"
+import { lanUserSessionHeaders } from "@/lib/lan-user-session"
 
 /**
  * Dorongan data POS ke NestJS+SQLite (master lokal atau master jarak jauh).
@@ -150,6 +151,7 @@ async function authHeaders(): Promise<Record<string, string>> {
   const headers: Record<string, string> = { "content-type": "application/json" }
   const token = (await ensureLanDeviceToken()) ?? loadLanDeviceToken()
   if (token) headers["x-device-token"] = token
+  Object.assign(headers, lanUserSessionHeaders())
   return headers
 }
 

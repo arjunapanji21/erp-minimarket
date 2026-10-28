@@ -32,6 +32,8 @@ export function setSession(user: SessionUser) {
 
 export function clearSession() {
   localStorage.removeItem(AUTH_KEY)
+  // E14: cabut token sesi master milik pengguna ini (PC kasir/slave).
+  void import('@/lib/lan-user-session').then((m) => m.endLanUserSession()).catch(() => undefined)
   try {
     sessionStorage.removeItem(SHELL_ENTRANCE_KEY)
   } catch {

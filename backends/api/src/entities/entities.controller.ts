@@ -16,10 +16,11 @@ import {
   assertCollectionReadable,
   assertCollectionDeletable,
   assertCollectionWritable,
+  isAppendOnlyForSlave,
   isSoftDeletePayload,
   mayReadSecrets,
 } from "../access/collection-policy";
-import { DeviceAuthGuard, requestDevice, type AuthedRequest } from "../devices/device-auth.guard";
+import { DeviceAuthGuard, requestDevice, requestUser, type AuthedRequest } from "../devices/device-auth.guard";
 import { EntitiesService } from "./entities.service";
 
 /**
@@ -37,13 +38,21 @@ export class EntitiesController {
   constructor(private readonly entities: EntitiesService) {}
 
   @Post(":name")
-  create(
+  async create(
     @Req() request: AuthedRequest,
     @Param("name") name: string,
     @Body() body: Record<string, unknown>,
   ) {
     const device = requestDevice(request);
-    assertCollectionWritable(name, device);
+    const user = requestUser(request);
+    const clientId = typeof body?.id === "string" ? body.id.trim() : "";
+    const existing = clientId ? await this.entities.getById(name, clientId) : null;
+    // POST dengan id yang sudah ada = overwrite → diperlakukan sebagai update (E14).
+    if (existing && device.role !== "master" && isAppendOnlyForSlave(name)) {
+      assertCollectionWritable(name, device, user, "insert");
+      return existing; // log append-only: kirim ulang baris lama = no-op (idempoten)
+    }
+    assertCollectionWritable(name, device, user, existing ? "update" : "insert");
     return this.entities.create(name, body, device.id);
   }
 
@@ -59,7 +68,7 @@ export class EntitiesController {
     @Query("order") order?: string,
     @Query("includeSecrets") includeSecrets?: string,
   ) {
-    assertCollectionReadable(name);
+    assertCollectionReadable(name, requestDevice(request), requestUser(request));
     const paged = Boolean(limit);
     const rows = await this.entities.list(name, {
       search,
@@ -84,7 +93,7 @@ export class EntitiesController {
     @Param("id") id: string,
     @Query("includeSecrets") includeSecrets?: string,
   ) {
-    assertCollectionReadable(name);
+    assertCollectionReadable(name, requestDevice(request), requestUser(request));
     const entity = await this.entities.getById(name, id, {
       includeSecrets: mayReadSecrets(requestDevice(request), includeSecrets === "true"),
     });
@@ -100,8 +109,9 @@ export class EntitiesController {
     @Body() body: Record<string, unknown>,
   ) {
     const device = requestDevice(request);
-    assertCollectionWritable(name, device);
-    if (isSoftDeletePayload(body)) assertCollectionDeletable(name, device);
+    const user = requestUser(request);
+    assertCollectionWritable(name, device, user, "update");
+    if (isSoftDeletePayload(body)) assertCollectionDeletable(name, device, user);
     const result = await this.entities.update(name, id, body, device.id);
     if (!result) throw new NotFoundException("Entity not found");
     return result;
@@ -114,7 +124,7 @@ export class EntitiesController {
     @Param("id") id: string,
   ) {
     const device = requestDevice(request);
-    assertCollectionDeletable(name, device);
+    assertCollectionDeletable(name, device, requestUser(request));
     const result = await this.entities.remove(name, id, device.id);
     if (!result) throw new NotFoundException("Entity not found");
     return result;

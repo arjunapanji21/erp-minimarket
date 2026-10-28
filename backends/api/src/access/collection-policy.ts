@@ -1,5 +1,6 @@
 import { ForbiddenException } from "@nestjs/common";
 import type { AuthedDevice } from "../devices/device-auth.guard";
+import { isManagerUser, type AuthedUser } from "../auth/user-sessions.service";
 
 /**
  * ACL per koleksi untuk REST generik `/collections` dan `/sync` (B06/B11/B20).
@@ -48,13 +49,67 @@ export function stripSecretFields<T extends Record<string, unknown>>(row: T): T 
   return out as T;
 }
 
-export function assertCollectionReadable(name: string): void {
+/**
+ * E14 — PC kasir (slave) tanpa sesi owner/admin/manager hanya boleh menulis
+ * koleksi operasional kasir berikut (allow-list; koleksi baru = tertutup).
+ * Data induk (inventory/harga, promo, voucher, stok, pembelian, keuangan,
+ * HR, outlet, approval) wajib dari PC master atau sesi manager+ di slave.
+ */
+const SLAVE_CASHIER_WRITABLE = new Set([
+  "members",
+  "customers",
+  "sales_orders",
+  "delivery_orders",
+  "quotations",
+  "leads",
+  "notifications",
+  "messages",
+  "reminders",
+  "attendance",
+  "timesheets",
+  "audit_logs",
+]);
+
+/** Data sensitif: dari slave hanya bisa dibaca dengan sesi manager+ (akun, jejak audit, gaji). */
+const SLAVE_MANAGER_READ_ONLY = new Set(["auth_accounts", "users", "audit_logs", "payroll"]);
+
+/** Log append-only: slave hanya boleh menambah baris, tidak mengubah/menghapus. */
+const SLAVE_APPEND_ONLY = new Set(["audit_logs"]);
+
+export type WriteOperation = "insert" | "update" | "delete";
+
+export function isAppendOnlyForSlave(name: string): boolean {
+  return SLAVE_APPEND_ONLY.has(name);
+}
+
+/** Boleh dibaca perangkat/pengguna ini? (dipakai juga untuk menyaring /sync/pull). */
+export function mayReadCollection(name: string, device: AuthedDevice, user?: AuthedUser | null): boolean {
+  if (isReservedCollection(name)) return false;
+  if (device.role === "master") return true;
+  return !SLAVE_MANAGER_READ_ONLY.has(name) || isManagerUser(user);
+}
+
+/** Koleksi yang disembunyikan dari /sync/pull untuk perangkat/pengguna ini. */
+export function hiddenCollectionsFor(device: AuthedDevice, user?: AuthedUser | null): string[] {
+  if (device.role === "master" || isManagerUser(user)) return [];
+  return [...SLAVE_MANAGER_READ_ONLY];
+}
+
+export function assertCollectionReadable(name: string, device: AuthedDevice, user?: AuthedUser | null): void {
   if (isReservedCollection(name)) {
     throw new ForbiddenException(`Koleksi ${name} internal server`);
   }
+  if (!mayReadCollection(name, device, user)) {
+    throw new ForbiddenException(`Data ${name} hanya bisa dibuka oleh owner/admin/manager`);
+  }
 }
 
-export function assertCollectionWritable(name: string, device: AuthedDevice): void {
+export function assertCollectionWritable(
+  name: string,
+  device: AuthedDevice,
+  user?: AuthedUser | null,
+  operation: WriteOperation = "update",
+): void {
   if (isReservedCollection(name)) {
     throw new ForbiddenException(`Koleksi ${name} internal server`);
   }
@@ -64,6 +119,15 @@ export function assertCollectionWritable(name: string, device: AuthedDevice): vo
   if (MASTER_WRITE_ONLY.has(name) && device.role !== "master") {
     throw new ForbiddenException(`Koleksi ${name} hanya bisa diubah dari PC master`);
   }
+  if (device.role === "master") return;
+  if (SLAVE_APPEND_ONLY.has(name) && operation !== "insert") {
+    throw new ForbiddenException(`Data ${name} hanya bisa ditambah, tidak bisa diubah/dihapus`);
+  }
+  if (!SLAVE_CASHIER_WRITABLE.has(name) && !isManagerUser(user)) {
+    throw new ForbiddenException(
+      `Data ${name} hanya bisa diubah oleh owner/admin/manager (login ulang di perangkat ini atau gunakan PC master)`,
+    );
+  }
 }
 
 /**
@@ -72,8 +136,8 @@ export function assertCollectionWritable(name: string, device: AuthedDevice): vo
  */
 const MASTER_DELETE_ONLY = new Set(["inventory"]);
 
-export function assertCollectionDeletable(name: string, device: AuthedDevice): void {
-  assertCollectionWritable(name, device);
+export function assertCollectionDeletable(name: string, device: AuthedDevice, user?: AuthedUser | null): void {
+  assertCollectionWritable(name, device, user, "delete");
   if (MASTER_DELETE_ONLY.has(name) && device.role !== "master") {
     throw new ForbiddenException(`Data ${name} hanya bisa dihapus dari PC master`);
   }

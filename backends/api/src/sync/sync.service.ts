@@ -4,10 +4,13 @@ import {
   assertCollectionWritable,
   isSoftDeletePayload,
   collectionHasSecrets,
+  hiddenCollectionsFor,
   isReservedCollection,
+  mayReadCollection,
   stripSecretFields,
 } from "../access/collection-policy";
 import type { AuthedDevice } from "../devices/device-auth.guard";
+import type { AuthedUser } from "../auth/user-sessions.service";
 import { DATA_STORE, type DataStore } from "../database";
 import { withPriceHistory } from "../pos/pos-rules";
 import { PosService } from "../pos/pos.service";
@@ -31,7 +34,7 @@ export class SyncService {
     private readonly pos: PosService,
   ) {}
 
-  async push(device: AuthedDevice, changes: SyncChange[]) {
+  async push(device: AuthedDevice, changes: SyncChange[], user: AuthedUser | null = null) {
     const deviceId = device.id;
     const accepted: string[] = [];
     const rejected: { changeId: string; reason: string }[] = [];
@@ -42,10 +45,19 @@ export class SyncService {
         accepted.push(change.changeId);
         continue;
       }
+      const entityName = String(change.entity ?? "");
+      if (isReservedCollection(entityName) || !/^[a-z0-9_]{1,64}$/.test(entityName)) {
+        rejected.push({ changeId: change.changeId, reason: `Koleksi ${entityName} internal server` });
+        continue;
+      }
+      const existing = (await this.db.get(change.entity, change.entityId)) as
+        | (Record<string, unknown> & { version: number })
+        | null;
       try {
-        assertCollectionWritable(String(change.entity ?? ""), device);
+        const op = change.operation === "delete" ? "delete" : existing ? "update" : "insert";
+        assertCollectionWritable(entityName, device, user, op);
         if (change.operation === "delete" || isSoftDeletePayload(change.payload)) {
-          assertCollectionDeletable(String(change.entity ?? ""), device);
+          assertCollectionDeletable(entityName, device, user);
         }
       } catch (error) {
         rejected.push({
@@ -54,9 +66,6 @@ export class SyncService {
         });
         continue;
       }
-      const existing = (await this.db.get(change.entity, change.entityId)) as
-        | (Record<string, unknown> & { version: number })
-        | null;
       if (existing && Number(existing.version) >= Number(change.version)) {
         rejected.push({ changeId: change.changeId, reason: "stale-version" });
         continue;
@@ -106,7 +115,14 @@ export class SyncService {
     return { acceptedChangeIds: accepted, rejected, cursor: String(nextCursor) };
   }
 
-  async pull(deviceId: string, sinceCursor?: string, limit?: string, entities?: string) {
+  async pull(
+    device: AuthedDevice,
+    sinceCursor?: string,
+    limit?: string,
+    entities?: string,
+    user: AuthedUser | null = null,
+  ) {
+    const deviceId = device.id;
     const cursor = Number(sinceCursor ?? 0) || 0;
     // Filter koleksi opsional (refresh harga/stok berkala di slave).
     const collections = (entities ?? "")
@@ -119,10 +135,12 @@ export class SyncService {
       deviceId,
       Number(limit) || 1000,
       collections.length ? collections : undefined,
+      hiddenCollectionsFor(device, user),
     );
     return {
       changes: rows
-        .filter((row) => !isReservedCollection(row.collection))
+        // E14: data sensitif (akun, audit) tidak ikut tersebar ke PC kasir tanpa sesi manager.
+        .filter((row) => !isReservedCollection(row.collection) && mayReadCollection(row.collection, device, user))
         .map((row) => ({
         changeId: row.change_id,
         entity: row.collection,
