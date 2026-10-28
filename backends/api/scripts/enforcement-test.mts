@@ -652,6 +652,19 @@ async function main() {
     check("stok negatif dimatikan master: stok tidak turun lagi (-5) + review", tehClamp.body.quantity === -5 && clamp.body.reviewRequired === true, { q: tehClamp.body.quantity });
     await call("PUT", "/pos/settings", master, { allowNegativeStock: true });
 
+    console.log("Kebijakan toko default longgar (r8)");
+    const defaults = await call("GET", "/pos/settings", slave1);
+    check(
+      "default: toleransi/ambang/batas kas unset, void/refund tanpa approval wajib, stok minus boleh",
+      defaults.status === 200 && defaults.body.cashVarianceTolerance === null && defaults.body.cashOutApprovalThreshold === null &&
+        defaults.body.cashMovementMax === null && defaults.body.blockCashOutOverDrawer === false &&
+        defaults.body.voidStrictOrigin === false && defaults.body.requireApprovalVoidRefund === false && defaults.body.allowNegativeStock === true,
+      defaults.body,
+    );
+    // Bagian berikut menguji MODE KETAT (diaktifkan owner dari master).
+    const strictOn = await call("PUT", "/pos/settings", master, { requireApprovalVoidRefund: true, voidStrictOrigin: true, cashVarianceTolerance: 5000 });
+    check("owner mengaktifkan mode ketat dari master", strictOn.status === 200 && strictOn.body.requireApprovalVoidRefund === true && strictOn.body.cashVarianceTolerance === 5000, strictOn.body);
+
     console.log("Void/refund (B13/B24)");
     const voidNoApproval = await call("POST", "/pos/sales/sale-0008/status", slave2, { status: "voided" });
     check("void tanpa approval dari slave ditolak", voidNoApproval.status === 403, voidNoApproval);
@@ -684,8 +697,8 @@ async function main() {
     check("void nota register lain ditolak walau ada PIN supervisor (E11)", crossVoid.status === 403 && /register asal/.test(crossVoid.body?.message ?? ""), crossVoid);
     const crossRefund = await call("POST", "/pos/sales/sale-0111/status", slave2, { status: "refunded", approvalId: apprX.body?.approvalId, refundShiftId: "shift-2" });
     check(
-      "refund nota register lain diizinkan dengan PIN, uang dicatat ke laci register yang membayar (E11)",
-      crossRefund.status === 201 && crossRefund.body?.refundedInShiftId === "shift-2",
+      "refund nota register lain ditolak selama shift asal masih berjalan (r8)",
+      crossRefund.status === 403 && /register asal/.test(crossRefund.body?.message ?? ""),
       crossRefund,
     );
     await call("POST", "/pos/sales", slave1, sale({ register: reg1, shiftId: "shift-1", no: "0112", lines: [line("mie", 1, 3500)], extra: { id: "sale-0112", paymentMethod: "card", tendered: 3500 } }));
@@ -731,11 +744,15 @@ async function main() {
     const closed = await call("POST", "/pos/shifts/shift-1/close", slave1, { countedCash: 103885, expectedCash: 1, variance: 0, closedByUsername: "kasir1" });
     // kas: 100000 + 3885 (0009) + 10×5000 (teh) ; 0008 di-void
     // + kas masuk 20000 − kas keluar 5000
-    const expected = 100000 + 3885 + 50000 + 20000 - 5000;
+    // + 3500 (0111 tunai: refund lintas register ditolak selama shift asal berjalan)
+    const expected = 100000 + 3885 + 50000 + 20000 - 5000 + 3500;
     check("expectedCash dihitung server", closed.status === 201 && closed.body.expectedCash === expected && closed.body.variance === 103885 - expected && closed.body.clientExpectedCash === 1, closed.body);
     const excAfterClose = await call("GET", "/pos/exceptions", master);
     const varExc = (excAfterClose.body as any[]).find((e) => e.type === "cash-variance" && e.shiftId === "shift-1");
-    check("E16: selisih kas di atas toleransi → exception cash-variance (format Rupiah)", varExc?.variance === 103885 - expected && varExc?.tolerance === 5000 && /Rp 65\.000/.test(varExc?.message ?? ""), varExc ?? excAfterClose.body);
+    check("E16: selisih kas di atas toleransi → exception cash-variance (format Rupiah)", varExc?.variance === 103885 - expected && varExc?.tolerance === 5000 && /Rp 68\.500/.test(varExc?.message ?? ""), varExc ?? excAfterClose.body);
+    const apprAfter = await call("POST", "/pos/approvals/verify", slave2, { action: "refundSale", targetId: "sale-0111", approverUsername: "spv", pin: "9999", requestedByUsername: "kasir2" });
+    const refundAfterClose = await call("POST", "/pos/sales/sale-0111/status", slave2, { status: "refunded", approvalId: apprAfter.body?.approvalId, refundShiftId: "shift-2" });
+    check("setelah shift asal ditutup, refund nota register lain diizinkan; uang dari laci register pembayar", refundAfterClose.status === 201 && refundAfterClose.body?.refundedInShiftId === "shift-2", refundAfterClose);
     const afterClose = await call("POST", "/pos/sales", slave1, sale({ register: reg1, shiftId: "shift-1", no: "3001", lines: [line("mie", 1, 3500)] }));
     check("penjualan ke shift tertutup ditolak", afterClose.status === 409, afterClose);
 
@@ -867,8 +884,9 @@ async function main() {
 
     console.log("Kas keluar: batas wajar & PIN di atas ambang, ditegakkan server (E08)");
     await call("POST", "/pos/shifts/open", master, { id: "shift-e08", registerCode: "RT", cashierUsername: "kasir1", cashierName: "Kasir 1", openingCash: 100000 });
-    const settings0 = await call("GET", "/pos/settings", master);
-    check("default ambang PIN kas keluar 500.000 & batas 10 jt", settings0.body?.cashOutApprovalThreshold === 500000 && settings0.body?.cashMovementMax === 10000000, settings0.body);
+    // Mode ketat kas (opsional): ambang PIN Rp 500.000, batas Rp 10 jt, blokir melebihi isi laci.
+    const settings0 = await call("PUT", "/pos/settings", master, { cashOutApprovalThreshold: 500000, cashMovementMax: 10000000, blockCashOutOverDrawer: true });
+    check("mode ketat kas: ambang PIN 500.000, batas 10 jt, blokir > isi laci", settings0.body?.cashOutApprovalThreshold === 500000 && settings0.body?.cashMovementMax === 10000000 && settings0.body?.blockCashOutOverDrawer === true, settings0.body);
     const huge = await call("POST", "/pos/shifts/shift-e08/cash-movements", master, { id: "mv-e08-huge", kind: "cash-out", amount: 50_000_000, reason: "uji", actorUsername: "kasir1" });
     check("kas keluar Rp 50 jt ditolak (melebihi batas wajar) walau dari PC master", huge.status === 422, huge);
     const hugeIn = await call("POST", "/pos/shifts/shift-e08/cash-movements", master, { id: "mv-e08-hugein", kind: "cash-in", amount: 50_000_000, reason: "uji", actorUsername: "kasir1" });
@@ -930,6 +948,73 @@ async function main() {
     const forged = await call("PUT", "/collections/inventory/teh", master, { priceHistory: [{ sellPrice: 1, conversions: [], until: new Date().toISOString() }] });
     const afterForge = await call("GET", "/collections/inventory/teh", master);
     check("priceHistory tidak bisa ditulis klien", forged.status === 200 && afterForge.body.priceHistory?.[0]?.sellPrice === 5000, afterForge.body.priceHistory);
+
+    console.log("Kebijakan & Keamanan Toko: longgar vs ketat (r8)");
+    const loose = await call("PUT", "/pos/settings", master, {
+      cashOutApprovalThreshold: null, cashMovementMax: null, cashVarianceTolerance: null,
+      blockCashOutOverDrawer: false, voidStrictOrigin: false, requireApprovalVoidRefund: false,
+    });
+    check("kebijakan bisa dikosongkan lagi (unset = longgar)", loose.status === 200 && loose.body.cashVarianceTolerance === null && loose.body.cashOutApprovalThreshold === null && loose.body.cashMovementMax === null && loose.body.voidStrictOrigin === false, loose.body);
+    const badPolicy = await call("PUT", "/pos/settings", master, { cashVarianceTolerance: -1 });
+    check("nilai kebijakan negatif ditolak (validasi dasar)", badPolicy.status === 400, badPolicy.status);
+    await call("POST", "/pos/sales", slave1, sale({ register: reg1, shiftId: "shift-teh", no: "0401", lines: [line("teh", 1, 5500)] }));
+    const looseRefund = await call("POST", "/pos/sales/sale-0401/status", slave1, { status: "refunded" });
+    check("longgar: refund di register asal tanpa approval diterima (tercatat)", looseRefund.status === 201 && looseRefund.body.status === "refunded", looseRefund);
+    const looseOut = await call("POST", "/pos/shifts/shift-teh/cash-movements", slave1, { id: "mv-loose-1", kind: "cash-out", amount: 600000, reason: "Bayar supplier", actorUsername: "kasir1" });
+    check("longgar: kas keluar besar tanpa PIN & melebihi isi laci diterima, ditandai overDrawer", looseOut.status === 201 && looseOut.body.overDrawer === true, looseOut.body);
+    const absurd = await call("POST", "/pos/shifts/shift-teh/cash-movements", slave1, { id: "mv-loose-2", kind: "cash-in", amount: 2_000_000_000, reason: "salah ketik", actorUsername: "kasir1" });
+    check("nominal mustahil (> Rp 1 miliar) selalu ditolak", absurd.status === 400, absurd.status);
+    await call("POST", "/pos/sales", slave1, sale({ register: reg1, shiftId: "shift-teh", no: "0402", lines: [line("teh", 1, 5500)] }));
+    const crossOpen = await call("POST", "/pos/sales/sale-0402/status", slave2, { status: "voided", refundShiftId: "shift-2" });
+    check("longgar: void dari register lain ditolak selama shift asal berjalan", crossOpen.status === 403, crossOpen.status);
+    const crossRet = await call("POST", "/pos/sales/sale-0402/returns", slave2, { id: "ret-r8-1", lines: [{ lineIndex: 0, quantity: 1 }], refundShiftId: "shift-2" });
+    check("longgar: retur dari register lain ditolak selama shift asal berjalan", crossRet.status === 403, crossRet.status);
+    const looseClose = await call("POST", "/pos/shifts/shift-teh/close", slave1, { countedCash: 0, variance: -50000, closedByUsername: "kasir1" });
+    const looseExc = await call("GET", "/pos/exceptions", master);
+    check(
+      "longgar: tutup shift dengan selisih besar tanpa PIN diterima, selisih tercatat, tanpa exception",
+      looseClose.status === 201 && typeof looseClose.body.variance === "number" &&
+        !(looseExc.body as any[]).some((e) => e.type === "cash-variance" && e.shiftId === "shift-teh"),
+      looseClose.body?.variance,
+    );
+    const crossClosed = await call("POST", "/pos/sales/sale-0402/status", slave2, { status: "voided", refundShiftId: "shift-2" });
+    check("longgar: setelah shift asal ditutup, void dari register mana pun diterima", crossClosed.status === 201 && crossClosed.body.status === "voided" && crossClosed.body.refundedInShiftId === "shift-2", crossClosed);
+
+    const strict = await call("PUT", "/pos/settings", master, { voidStrictOrigin: true, requireApprovalVoidRefund: true, cashVarianceTolerance: 5000, blockCashOutOverDrawer: true });
+    check("ketat diaktifkan", strict.body?.voidStrictOrigin === true && strict.body?.blockCashOutOverDrawer === true, strict.body);
+    await call("POST", "/pos/shifts/open", slave1, { id: "shift-strict", registerCode: reg1, cashierUsername: "kasir1", cashierName: "Kasir 1", openingCash: 10000 });
+    await call("POST", "/pos/sales", slave1, sale({ register: reg1, shiftId: "shift-strict", no: "0403", lines: [line("teh", 1, 5500)] }));
+    const strictRefund = await call("POST", "/pos/sales/sale-0403/status", slave1, { status: "refunded" });
+    check("ketat: refund tanpa approval ditolak 403", strictRefund.status === 403, strictRefund.status);
+    const strictOut = await call("POST", "/pos/shifts/shift-strict/cash-movements", slave1, { id: "mv-strict-1", kind: "cash-out", amount: 50000, reason: "x", actorUsername: "kasir1" });
+    check("ketat: kas keluar melebihi isi laci ditolak 422", strictOut.status === 422, strictOut.status);
+    const strictCloseNo = await call("POST", "/pos/shifts/shift-strict/close", slave1, { countedCash: 0, variance: -15500, closedByUsername: "kasir1" });
+    check("ketat: selisih di atas toleransi tanpa PIN ditolak 403", strictCloseNo.status === 403, strictCloseNo);
+    const vAppr = await call("POST", "/pos/approvals/verify", slave1, { action: "closeShiftVariance", targetId: "shift-strict", approverUsername: "spv", pin: "9999", requestedByUsername: "kasir1" });
+    const strictClose = await call("POST", "/pos/shifts/shift-strict/close", slave1, { countedCash: 0, variance: -15500, closedByUsername: "kasir1", varianceApprovalId: vAppr.body?.approvalId });
+    const strictExc = await call("GET", "/pos/exceptions", master);
+    check(
+      "ketat: dengan PIN supervisor diterima + exception cash-variance (Inbox)",
+      strictClose.status === 201 && (strictExc.body as any[]).some((e) => e.type === "cash-variance" && e.shiftId === "shift-strict" && e.approved === true),
+      strictClose.status,
+    );
+    const apprS = await call("POST", "/pos/approvals/verify", slave2, { action: "refundSale", targetId: "sale-0403", approverUsername: "spv", pin: "9999", requestedByUsername: "kasir2" });
+    const strictVoidClosed = await call("POST", "/pos/sales/sale-0403/status", slave2, { status: "voided", approvalId: apprS.body?.approvalId, refundShiftId: "shift-2" });
+    check("ketat: void setelah shift asal tutup ditolak (pakai Refund/Retur)", strictVoidClosed.status === 409, strictVoidClosed.status);
+    const strictRefundClosed = await call("POST", "/pos/sales/sale-0403/status", slave2, { status: "refunded", approvalId: apprS.body?.approvalId, refundShiftId: "shift-2" });
+    check("ketat: refund dengan PIN dari register lain setelah shift asal tutup diterima", strictRefundClosed.status === 201, strictRefundClosed);
+    const audits = await call("GET", "/collections/audit_logs?limit=500", master);
+    const auditRows = Array.isArray(audits.body) ? audits.body : audits.body?.items ?? audits.body?.rows ?? [];
+    check("perubahan kebijakan tercatat di audit_logs master", auditRows.some((a: any) => a.entity === "Kebijakan & Keamanan Toko" && /voidStrictOrigin/.test(a.details ?? "")), auditRows.length);
+    await call("PUT", "/pos/settings", master, { voidStrictOrigin: false, requireApprovalVoidRefund: false, cashVarianceTolerance: null, blockCashOutOverDrawer: false });
+    // Instalasi lama: baris tanpa revisi berisi seed Rp 5.000 dari klien → dibaca unset (idempoten).
+    const legacyRow = await call("PUT", "/collections/pos_server_settings/default", master, { policyRevision: 0, cashVarianceTolerance: 5000 });
+    const legacyRead = await call("GET", "/pos/settings", master);
+    const legacyRead2 = await call("GET", "/pos/settings", master);
+    check("migrasi: seed toleransi lama Rp 5.000 tanpa revisi → unset, idempoten", legacyRow.status === 200 && legacyRead.body.cashVarianceTolerance === null && legacyRead2.body.cashVarianceTolerance === null, { s: legacyRow.status, v: legacyRead.body.cashVarianceTolerance });
+    const chosen = await call("PUT", "/pos/settings", master, { cashVarianceTolerance: 5000 });
+    check("toleransi Rp 5.000 yang dipilih owner tetap dihormati", chosen.body?.cashVarianceTolerance === 5000, chosen.body);
+    await call("PUT", "/pos/settings", master, { cashVarianceTolerance: null });
 
     console.log("Pencabutan perangkat oleh master");
     const rev = await call("DELETE", `/devices/${s2.body.deviceId}`, master);

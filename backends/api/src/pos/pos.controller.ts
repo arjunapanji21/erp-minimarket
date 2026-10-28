@@ -200,17 +200,7 @@ export class PosController {
   }
 
   @Put("settings")
-  updateSettings(
-    @Req() request: AuthedRequest,
-    @Body()
-    body: {
-      allowNegativeStock?: boolean;
-      currencyFractionDigits?: number;
-      cashOutApprovalThreshold?: number;
-      cashMovementMax?: number;
-      cashVarianceTolerance?: number;
-    },
-  ) {
-    return this.pos.updateSettings(requestDevice(request), body ?? {});
+  updateSettings(@Req() request: AuthedRequest, @Body() body: Record<string, unknown>) {
+    return this.pos.updateSettings(requestDevice(request), body ?? {}, requestUser(request));
   }
 }

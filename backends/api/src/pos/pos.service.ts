@@ -61,22 +61,35 @@ const LATE_APPROVAL_MAX_AGE_MS = 12 * 60 * 60_000;
 /** Approval void/refund/force-close yang dikirim lewat outbox. */
 const ACTION_APPROVAL_MAX_AGE_MS = 15 * 60_000;
 
+/**
+ * Kebijakan & Keamanan Toko (r8): aturan bisnis default LONGGAR (null/false) agar mudah
+ * diadopsi; owner/admin mengaktifkan mode ketat dari PC master dan server menegakkannya.
+ * Jaminan keamanan/integritas (ACL peran, token, ledger stok, audit, validasi nominal) TIDAK
+ * termasuk di sini — selalu aktif.
+ */
 type ServerSettings = {
   allowNegativeStock: boolean;
   currencyFractionDigits: number;
-  /** Kas keluar di atas nominal ini wajib PIN supervisor/owner diverifikasi master (E08). */
-  cashOutApprovalThreshold: number;
-  /** Batas wajar satu pergerakan kas (masuk/keluar) — di atas ini ditolak (E08). */
-  cashMovementMax: number;
-  /** Selisih kas tutup shift di atas ini → exception "cash-variance" (E16). */
-  cashVarianceTolerance: number;
+  /** null = tidak perlu PIN; angka = kas keluar di atas nominal ini wajib PIN supervisor (E08). */
+  cashOutApprovalThreshold: number | null;
+  /** null = tanpa batas kebijakan (tetap dibatasi HARD_MAX_CASH_MOVEMENT); angka = batas satu pergerakan. */
+  cashMovementMax: number | null;
+  /** null = selisih hanya dicatat (Z-report); angka = di atas toleransi wajib PIN + exception/Inbox (E16). */
+  cashVarianceTolerance: number | null;
+  /** false = kas keluar > isi laci hanya peringatan; true = ditolak server. */
+  blockCashOutOverDrawer: boolean;
+  /** true = void hanya di register & shift asal yang masih berjalan (setelah tutup wajib Refund/Retur). */
+  voidStrictOrigin: boolean;
+  /** true = void/refund/retur dari kasir wajib approval supervisor diverifikasi master. */
+  requireApprovalVoidRefund: boolean;
 };
 
-/** Default E08 (Rupiah): kas keluar > Rp 500.000 butuh PIN; satu pergerakan maks Rp 10 jt. */
-export const DEFAULT_CASH_OUT_APPROVAL_THRESHOLD = 500_000;
-export const DEFAULT_CASH_MOVEMENT_MAX = 10_000_000;
-/** Default toleransi selisih kas tutup shift (E16/E20): Rp 5.000. */
-export const DEFAULT_CASH_VARIANCE_TOLERANCE = 5_000;
+/** Revisi skema kebijakan: baris tanpa revisi berasal dari default ketat lama (commit sebelum r8). */
+export const STORE_POLICY_REVISION = 2;
+/** Nilai seed lama yang otomatis ditulis klien (bukan pilihan user) → dikembalikan ke unset. */
+const LEGACY_SEEDED_VARIANCE_TOLERANCE = 5_000;
+/** Validasi dasar (selalu aktif): satu pergerakan kas di atas ini mustahil untuk minimarket (salah ketik). */
+export const HARD_MAX_CASH_MOVEMENT = 1_000_000_000;
 
 /** "Rp 1.250.000" — pesan error/exception untuk pengguna (bukan angka mentah). */
 export function rupiah(value: number): string {
@@ -106,9 +119,12 @@ function isCashRefund(refundMethod: unknown, paidCash: boolean): boolean {
   return paidCash;
 }
 
-function positiveOr(value: unknown, fallback: number): number {
+/** Ambang kebijakan opsional: null/""/tidak valid = belum diatur (aturan nonaktif). */
+function optionalAmount(value: unknown, positiveOnly = false): number | null {
+  if (value === null || value === undefined || value === "") return null;
   const n = Number(value);
-  return Number.isFinite(n) && n >= 0 ? n : fallback;
+  if (!Number.isFinite(n) || n < 0 || (positiveOnly && n === 0)) return null;
+  return n;
 }
 
 function hashPin(pin: string, salt: string): string {
@@ -195,6 +211,9 @@ export class PosService {
     const row = (await this.db.get(SETTINGS, "default")) ?? {};
     const envNeg = process.env.ALLOW_NEGATIVE_STOCK === "true";
     const digits = Number(row.currencyFractionDigits);
+    // Migrasi idempoten: baris lama (tanpa revisi) yang hanya berisi seed toleransi Rp 5.000
+    // dibaca sebagai "belum diatur"; begitu owner menyimpan kebijakan, revisi ditulis.
+    const legacyRow = Number(row.policyRevision ?? 0) < STORE_POLICY_REVISION;
     return {
       // E09: barang fisik yang terjual tetap dipotong penuh (stok boleh minus) agar
       // selisih terlihat; master bisa mematikannya (stok berhenti di 0 + exception).
@@ -203,9 +222,15 @@ export class PosService {
           ? row.allowNegativeStock
           : envNeg || process.env.ALLOW_NEGATIVE_STOCK !== "false",
       currencyFractionDigits: Number.isFinite(digits) ? Math.max(0, Math.min(4, digits)) : 0,
-      cashOutApprovalThreshold: positiveOr(row.cashOutApprovalThreshold, DEFAULT_CASH_OUT_APPROVAL_THRESHOLD),
-      cashMovementMax: positiveOr(row.cashMovementMax, DEFAULT_CASH_MOVEMENT_MAX) || DEFAULT_CASH_MOVEMENT_MAX,
-      cashVarianceTolerance: positiveOr(row.cashVarianceTolerance, DEFAULT_CASH_VARIANCE_TOLERANCE),
+      cashOutApprovalThreshold: optionalAmount(row.cashOutApprovalThreshold),
+      cashMovementMax: optionalAmount(row.cashMovementMax, true),
+      cashVarianceTolerance:
+        legacyRow && Number(row.cashVarianceTolerance) === LEGACY_SEEDED_VARIANCE_TOLERANCE
+          ? null
+          : optionalAmount(row.cashVarianceTolerance),
+      blockCashOutOverDrawer: row.blockCashOutOverDrawer === true,
+      voidStrictOrigin: row.voidStrictOrigin === true,
+      requireApprovalVoidRefund: row.requireApprovalVoidRefund === true,
     };
   }
 
@@ -595,20 +620,25 @@ export class PosService {
       const digits = settings.currencyFractionDigits;
       const rounded = roundTo(amount, digits);
       // E08: batas wajar + kas keluar tidak boleh melebihi isi laci + PIN di atas ambang.
-      if (rounded > settings.cashMovementMax) {
+      if (rounded > HARD_MAX_CASH_MOVEMENT) {
+        throw new BadRequestException(`Nominal ${rupiah(rounded)} tidak wajar untuk satu pergerakan kas`);
+      }
+      if (settings.cashMovementMax !== null && rounded > settings.cashMovementMax) {
         throw new UnprocessableEntityException(
           `Nominal ${rupiah(rounded)} melebihi batas satu pergerakan kas (${rupiah(settings.cashMovementMax)}). Pecah/setor lewat prosedur bank atau ubah batas di PC master.`,
         );
       }
       let approverUsername: string | null = null;
+      let overDrawer = false;
       if (kind === "cash-out") {
         const drawer = await this.serverExpectedCash(shift);
-        if (rounded > drawer.expectedCash + 1e-9) {
+        overDrawer = rounded > drawer.expectedCash + 1e-9;
+        if (settings.blockCashOutOverDrawer && rounded > drawer.expectedCash + 1e-9) {
           throw new UnprocessableEntityException(
             `Kas keluar ${rupiah(rounded)} melebihi perkiraan isi laci (${rupiah(roundTo(drawer.expectedCash, digits))})`,
           );
         }
-        if (rounded > settings.cashOutApprovalThreshold) {
+        if (settings.cashOutApprovalThreshold !== null && rounded > settings.cashOutApprovalThreshold) {
           if (!input.approvalId) {
             throw new ForbiddenException(
               `Kas keluar di atas ${rupiah(settings.cashOutApprovalThreshold)} wajib PIN supervisor/owner (diverifikasi master)`,
@@ -628,6 +658,8 @@ export class PosService {
         reason: reason.slice(0, 200),
         approvalId: approverUsername ? input.approvalId : null,
         approverUsername,
+        // Mode longgar: kas keluar melebihi perkiraan isi laci dicatat sebagai tanda tinjau.
+        ...(overDrawer ? { overDrawer: true } : {}),
         actorUsername: norm(input.actorUsername) || String(shift.cashierUsername ?? ""),
         at: typeof input.at === "string" ? input.at : new Date().toISOString(),
         deviceId: device.id,
@@ -652,6 +684,9 @@ export class PosService {
       closedByUsername?: string;
       forceClose?: boolean;
       forceClosePin?: string;
+      /** Approval selisih kas di atas toleransi (mode ketat, E16). */
+      varianceApprovalId?: string;
+      varianceOfflineApproval?: { approverUsername?: unknown; reason?: unknown; approvedAt?: unknown } | null;
     },
   ): Promise<EntityRow> {
     return this.exclusive(async () => {
@@ -710,6 +745,30 @@ export class PosService {
         throw new BadRequestException("Kas terhitung tidak valid");
       }
       const server = await this.serverExpectedCash(shift);
+      const tolerance = (await this.settings()).cashVarianceTolerance;
+      const serverVariance = counted === null ? null : counted - server.expectedCash;
+      const clientVariance =
+        input.variance === null || input.variance === undefined ? null : Number(input.variance);
+      const over = (v: number | null) => tolerance !== null && v !== null && Math.abs(v) > tolerance + 1e-9;
+      let varianceReview: { reviewReasons: string[]; exceptions: EntityRow[] } = { reviewReasons: [], exceptions: [] };
+      if (over(serverVariance) && device.role !== "master") {
+        const closerRow = await this.db.get(USERS, closer);
+        const closerIsApprover = Boolean(closerRow && !closerRow.deletedAt && isApproverRole(closerRow.role));
+        if (!closerIsApprover) {
+          // Ditegakkan bila klien sendiri melihat selisih di atas toleransi (UI wajib minta PIN).
+          // Bila hanya angka server yang melewati toleransi (beda perhitungan), shift tetap ditutup
+          // agar tidak tertahan di antrean, tetapi ditandai "tanpa approval" di exception.
+          varianceReview = await this.resolveActionApproval(device, {
+            approvalId: input.varianceApprovalId,
+            offlineApproval: input.varianceOfflineApproval,
+            actions: ["closeShiftVariance", "closeShift"],
+            targetId: id,
+            allowOffline: true,
+            required: over(clientVariance),
+            forbiddenMessage: `Selisih kas di atas toleransi ${rupiah(tolerance ?? 0)} wajib PIN supervisor/manager (diverifikasi master)`,
+          });
+        }
+      }
       const now = new Date().toISOString();
       const closed: EntityRow = {
         ...shift,
@@ -736,8 +795,9 @@ export class PosService {
       };
       await this.save(SHIFTS, closed, "update", device.id);
       const variance = closed.variance as number | null;
-      const tolerance = (await this.settings()).cashVarianceTolerance;
-      if (variance !== null && Math.abs(variance) > tolerance) {
+      for (const exc of varianceReview.exceptions) await this.save(EXCEPTIONS, exc, "insert", device.id);
+      // Toleransi belum diatur (default) → selisih cukup tercatat di shift/Z-report, tanpa exception.
+      if (tolerance !== null && variance !== null && Math.abs(variance) > tolerance) {
         // E16: selisih besar wajib muncul di Pengecualian POS / Inbox Persetujuan.
         await this.save(
           EXCEPTIONS,
@@ -751,6 +811,7 @@ export class PosService {
             countedCash: counted,
             variance,
             tolerance,
+            approved: Boolean(input.varianceApprovalId || input.varianceOfflineApproval || varianceReview.reviewReasons.length),
             message: `Selisih kas ${rupiah(variance)} (toleransi ${rupiah(tolerance)}) saat tutup shift ${String(shift.registerCode ?? id)}`,
           }),
           "insert",
@@ -856,6 +917,29 @@ export class PosService {
    *   sama seperti diskon manual offline. Tidak lagi berakhir di antrean gagal.
    * Mengembalikan alasan review (kosong = approval master normal).
    */
+  /**
+   * Selama shift asal masih berjalan, koreksi nota (void/refund/retur) hanya dari register asal
+   * agar laci & Z-report kasir itu konsisten. Setelah shift asal ditutup → boleh dari register mana pun.
+   */
+  private async assertOriginRegisterWhileOpen(
+    device: AuthedDevice,
+    sale: EntityRow,
+    label: string,
+  ): Promise<EntityRow | null> {
+    const origin = typeof sale.shiftId === "string" ? await this.db.get(SHIFTS, sale.shiftId) : null;
+    if (
+      origin?.status === "open" &&
+      device.role !== "master" &&
+      sale.deviceId &&
+      sale.deviceId !== device.id
+    ) {
+      throw new ForbiddenException(
+        `${label} nota ${String(sale.saleNo ?? "")} hanya di register asal (${String(sale.registerCode ?? "-")}) selama shift asal masih berjalan — bisa dari register mana pun setelah shift itu ditutup`,
+      );
+    }
+    return origin ?? null;
+  }
+
   private async resolveActionApproval(
     device: AuthedDevice,
     input: {
@@ -865,8 +949,13 @@ export class PosService {
       targetId: string;
       allowOffline: boolean;
       forbiddenMessage: string;
+      /** false = kebijakan tidak mewajibkan approval (mode longgar); approval yang dikirim tetap diverifikasi. */
+      required?: boolean;
     },
   ): Promise<{ reviewReasons: string[]; exceptions: EntityRow[] }> {
+    if (input.required === false && !input.approvalId && !input.offlineApproval) {
+      return { reviewReasons: [], exceptions: [] };
+    }
     if (input.approvalId) {
       try {
         await this.consumeApproval(input.approvalId, input.actions, input.targetId, ACTION_APPROVAL_MAX_AGE_MS);
@@ -1374,18 +1463,12 @@ export class PosService {
           "Nota ini sudah diretur sebagian — retur sisa baris lewat menu Retur (bukan refund/void penuh)",
         );
       }
-      if (status === "voided") {
-        // E11: void = koreksi di register & shift asal selama shift masih berjalan.
-        // Nota register lain / shift yang sudah tutup → Refund/Retur (uang dari laci aktif).
-        const origin = typeof sale.shiftId === "string" ? await this.db.get(SHIFTS, sale.shiftId) : null;
-        if (!origin || origin.status !== "open") {
-          throw new ConflictException("Void hanya untuk nota pada shift yang masih berjalan — gunakan Refund/Retur");
-        }
-        if (device.role !== "master" && sale.deviceId && sale.deviceId !== device.id) {
-          throw new ForbiddenException(
-            `Void hanya di register asal (${String(sale.registerCode ?? "-")}) — gunakan Refund/Retur di register ini`,
-          );
-        }
+      const policy = await this.settings();
+      // r8: selama shift asal berjalan, void/refund hanya dari register asal (selalu).
+      const origin = await this.assertOriginRegisterWhileOpen(device, sale, status === "voided" ? "Void" : "Refund");
+      if (status === "voided" && policy.voidStrictOrigin && (!origin || origin.status !== "open")) {
+        // Mode ketat (E11): void hanya untuk nota pada shift asal yang masih berjalan.
+        throw new ConflictException("Void hanya untuk nota pada shift yang masih berjalan — gunakan Refund/Retur");
       }
       const review = await this.resolveActionApproval(device, {
         approvalId,
@@ -1393,6 +1476,7 @@ export class PosService {
         actions: ["refundSale", "voidSale"],
         targetId: id,
         allowOffline: status === "voided",
+        required: policy.requireApprovalVoidRefund,
         forbiddenMessage: "Void/refund dari perangkat kasir wajib approval supervisor yang diverifikasi master",
       });
       // Refund dari shift lain dicatat ke laci shift aktif (B24).
@@ -1518,11 +1602,14 @@ export class PosService {
           );
         }
       }
+      const policy = await this.settings();
+      await this.assertOriginRegisterWhileOpen(device, sale, "Retur");
       const review = await this.resolveActionApproval(device, {
         approvalId: input.approvalId,
         actions: ["refundSale", "returnSale"],
         targetId: saleId,
         allowOffline: false,
+        required: policy.requireApprovalVoidRefund,
         forbiddenMessage: "Retur dari perangkat kasir wajib approval supervisor yang diverifikasi master",
       });
       // Laci yang membayar: shift tujuan (aktif) atau shift asal bila masih terbuka.
@@ -1664,42 +1751,74 @@ export class PosService {
 
   async updateSettings(
     device: AuthedDevice,
-    patch: {
-      allowNegativeStock?: boolean;
-      currencyFractionDigits?: number;
-      cashOutApprovalThreshold?: number;
-      cashMovementMax?: number;
-      cashVarianceTolerance?: number;
-    },
+    patch: Record<string, unknown>,
+    sessionUser: AuthedUser | null = null,
   ): Promise<ServerSettings> {
     if (device.role !== "master") {
       throw new ForbiddenException("Pengaturan server POS hanya bisa diubah dari PC master");
+    }
+    // Kebijakan & Keamanan Toko: hanya owner/admin (sesi di PC master bila dikirim).
+    if (sessionUser && !["owner", "superadmin", "admin"].includes(String(sessionUser.role))) {
+      throw new ForbiddenException("Kebijakan toko hanya bisa diubah oleh owner/admin");
     }
     const existing = (await this.db.get(SETTINGS, "default")) ?? {
       ...baseFields(device.id),
       id: "default",
     };
-    const next: EntityRow = {
-      ...existing,
-      ...(typeof patch.allowNegativeStock === "boolean"
-        ? { allowNegativeStock: patch.allowNegativeStock }
-        : {}),
-      ...(Number.isFinite(Number(patch.currencyFractionDigits))
-        ? { currencyFractionDigits: Math.max(0, Math.min(4, Number(patch.currencyFractionDigits))) }
-        : {}),
-      ...(Number.isFinite(Number(patch.cashOutApprovalThreshold)) && Number(patch.cashOutApprovalThreshold) >= 0
-        ? { cashOutApprovalThreshold: Number(patch.cashOutApprovalThreshold) }
-        : {}),
-      ...(Number.isFinite(Number(patch.cashMovementMax)) && Number(patch.cashMovementMax) > 0
-        ? { cashMovementMax: Number(patch.cashMovementMax) }
-        : {}),
-      ...(Number.isFinite(Number(patch.cashVarianceTolerance)) && Number(patch.cashVarianceTolerance) >= 0
-        ? { cashVarianceTolerance: Number(patch.cashVarianceTolerance) }
-        : {}),
-      version: Number(existing.version ?? 1) + 1,
-      updatedAt: new Date().toISOString(),
-    };
+    const before = await this.settings();
+    const next: EntityRow = { ...existing };
+    // Nilai lama hasil seed (sebelum r8) dibawa sebagai nilai efektif saat ini, bukan nilai mentah.
+    next.cashVarianceTolerance = before.cashVarianceTolerance;
+    const amountKeys = ["cashOutApprovalThreshold", "cashMovementMax", "cashVarianceTolerance"] as const;
+    for (const key of amountKeys) {
+      if (!(key in patch)) continue;
+      const raw = patch[key];
+      if (raw === null || raw === "") {
+        next[key] = null; // kosong = aturan nonaktif
+        continue;
+      }
+      const n = Number(raw);
+      if (!Number.isFinite(n) || n < 0 || (key === "cashMovementMax" && n === 0) || n > HARD_MAX_CASH_MOVEMENT) {
+        throw new BadRequestException(`Nilai ${key} tidak valid`);
+      }
+      next[key] = n;
+    }
+    for (const key of ["allowNegativeStock", "blockCashOutOverDrawer", "voidStrictOrigin", "requireApprovalVoidRefund"] as const) {
+      if (typeof patch[key] === "boolean") next[key] = patch[key];
+    }
+    if (Number.isFinite(Number(patch.currencyFractionDigits))) {
+      next.currencyFractionDigits = Math.max(0, Math.min(4, Number(patch.currencyFractionDigits)));
+    }
+    next.policyRevision = STORE_POLICY_REVISION;
+    next.version = Number(existing.version ?? 1) + 1;
+    next.updatedAt = new Date().toISOString();
     await this.save(SETTINGS, next, "update", device.id);
-    return this.settings();
+    const after = await this.settings();
+    const changed = (Object.keys(after) as Array<keyof ServerSettings>).filter((k) => after[k] !== before[k]);
+    if (changed.length > 0) {
+      // Jejak audit server (append-only) untuk setiap perubahan kebijakan.
+      const actor = sessionUser ? await this.db.get("auth_accounts", sessionUser.accountId) : null;
+      await this.save(
+        "audit_logs",
+        {
+          ...baseFields(device.id),
+          id: `audit-policy-${randomUUID()}`,
+          at: new Date().toISOString(),
+          actor: {
+            name: String(actor?.name ?? "PC master"),
+            email: String(actor?.email ?? ""),
+            role: String(sessionUser?.role ?? "master"),
+          },
+          action: "settings-change",
+          module: "Settings",
+          entity: "Kebijakan & Keamanan Toko",
+          details: `Kebijakan toko diubah: ${changed.map((k) => `${k} ${JSON.stringify(before[k])} → ${JSON.stringify(after[k])}`).join("; ")}`,
+          metadata: { before, after },
+        },
+        "insert",
+        device.id,
+      );
+    }
+    return after;
   }
 }
