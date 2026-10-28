@@ -652,6 +652,22 @@ async function main() {
     const reuseAppr = await call("POST", "/pos/sales/sale-0009/status", slave1, { status: "voided", approvalId: appr.body.approvalId });
     check("approval sekali pakai", reuseAppr.status === 409 || reuseAppr.status === 400, reuseAppr);
 
+    console.log("Void/refund lintas register (E11)");
+    await call("POST", "/pos/sales", slave1, sale({ register: reg1, shiftId: "shift-1", no: "0111", lines: [line("mie", 1, 3500)], extra: { id: "sale-0111" } }));
+    const apprX = await call("POST", "/pos/approvals/verify", slave2, { action: "refundSale", targetId: "sale-0111", approverUsername: "spv", pin: "9999", requestedByUsername: "kasir2" });
+    const crossVoid = await call("POST", "/pos/sales/sale-0111/status", slave2, { status: "voided", approvalId: apprX.body?.approvalId });
+    check("void nota register lain ditolak walau ada PIN supervisor (E11)", crossVoid.status === 403 && /register asal/.test(crossVoid.body?.message ?? ""), crossVoid);
+    const crossRefund = await call("POST", "/pos/sales/sale-0111/status", slave2, { status: "refunded", approvalId: apprX.body?.approvalId, refundShiftId: "shift-2" });
+    check(
+      "refund nota register lain diizinkan dengan PIN, uang dicatat ke laci register yang membayar (E11)",
+      crossRefund.status === 201 && crossRefund.body?.refundedInShiftId === "shift-2",
+      crossRefund,
+    );
+    await call("POST", "/pos/sales", slave1, sale({ register: reg1, shiftId: "shift-1", no: "0112", lines: [line("mie", 1, 3500)], extra: { id: "sale-0112", paymentMethod: "card", tendered: 3500 } }));
+    const apprY = await call("POST", "/pos/approvals/verify", slave2, { action: "refundSale", targetId: "sale-0112", approverUsername: "spv", pin: "9999", requestedByUsername: "kasir2" });
+    const stealDrawer = await call("POST", "/pos/sales/sale-0112/status", slave2, { status: "refunded", approvalId: apprY.body?.approvalId, refundShiftId: "shift-1" });
+    check("refund tidak bisa memakai laci (shift) perangkat lain", stealDrawer.status === 403, stealDrawer);
+
     console.log("Void saat master tak terjangkau (approval PIN lokal)");
     await call("POST", "/pos/sales", slave1, sale({ register: reg1, shiftId: "shift-1", no: "0077", lines: [line("mie", 1, 3500)], extra: { id: "sale-0077" } }));
     const offBad = await call("POST", "/pos/sales/sale-0077/status", slave1, { status: "voided", offlineApproval: { approverUsername: "kasir1", reason: "x" } });

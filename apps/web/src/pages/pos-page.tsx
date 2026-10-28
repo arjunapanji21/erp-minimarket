@@ -1777,6 +1777,10 @@ export function PosPage() {
   }
 
   function changeSaleStatus(sale: PosSaleRecord, status: "refunded" | "voided") {
+    if (status === "voided" && (!shift || sale.shiftId !== shift.id || sale.registerCode !== getRegisterCode())) {
+      toast.error("Void hanya untuk nota shift berjalan di register ini. Gunakan Refund/Retur.")
+      return
+    }
     guardAction({
       kind: "refundSale",
       targetId: sale.id,
@@ -3812,9 +3816,12 @@ export function PosPage() {
                       <Button type="button" size="sm" variant="ghost" onClick={() => changeSaleStatus(sale, "refunded")}>
                         Refund
                       </Button>
-                      <Button type="button" size="sm" variant="ghost" className="text-destructive" onClick={() => changeSaleStatus(sale, "voided")}>
-                        Void
-                      </Button>
+                      {/* E11: void hanya untuk nota shift berjalan di register ini. */}
+                      {shift && sale.shiftId === shift.id && sale.registerCode === getRegisterCode() ? (
+                        <Button type="button" size="sm" variant="ghost" className="text-destructive" onClick={() => changeSaleStatus(sale, "voided")}>
+                          Void
+                        </Button>
+                      ) : null}
                     </>
                   ) : null}
                 </div>

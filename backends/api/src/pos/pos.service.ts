@@ -1201,6 +1201,19 @@ export class PosService {
           "Nota ini sudah diretur sebagian — retur sisa baris lewat menu Retur (bukan refund/void penuh)",
         );
       }
+      if (status === "voided") {
+        // E11: void = koreksi di register & shift asal selama shift masih berjalan.
+        // Nota register lain / shift yang sudah tutup → Refund/Retur (uang dari laci aktif).
+        const origin = typeof sale.shiftId === "string" ? await this.db.get(SHIFTS, sale.shiftId) : null;
+        if (!origin || origin.status !== "open") {
+          throw new ConflictException("Void hanya untuk nota pada shift yang masih berjalan — gunakan Refund/Retur");
+        }
+        if (device.role !== "master" && sale.deviceId && sale.deviceId !== device.id) {
+          throw new ForbiddenException(
+            `Void hanya di register asal (${String(sale.registerCode ?? "-")}) — gunakan Refund/Retur di register ini`,
+          );
+        }
+      }
       const review = await this.resolveActionApproval(device, {
         approvalId,
         offlineApproval,
