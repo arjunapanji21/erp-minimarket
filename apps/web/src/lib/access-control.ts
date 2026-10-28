@@ -47,6 +47,7 @@ const SETTINGS_TAB_PERMISSION: Record<
   modules: "settings:user-management",
   approvals: "settings:settings-home",
   audit: "settings:settings-home",
+  "store-policy": "settings:settings-home",
   "pos-security": "settings:settings-home",
   "pos-exceptions": "settings:settings-home",
   lan: "settings:settings-home",

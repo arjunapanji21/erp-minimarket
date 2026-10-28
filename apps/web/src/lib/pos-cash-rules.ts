@@ -44,6 +44,17 @@ export const DEFAULT_STORE_POLICY: StorePolicy = {
 }
 export const DEFAULT_CASH_LIMITS: CashLimits = DEFAULT_STORE_POLICY
 
+/** Contoh nilai saat owner menekan "Aktifkan semua mode ketat". */
+export const STRICT_STORE_POLICY: StorePolicy = {
+  cashOutApprovalThreshold: 500_000,
+  cashMovementMax: 10_000_000,
+  cashVarianceTolerance: 5_000,
+  blockCashOutOverDrawer: true,
+  voidStrictOrigin: true,
+  requireApprovalVoidRefund: true,
+  allowNegativeStock: false,
+}
+
 /** Selisih kas perlu PIN supervisor? Hanya bila toleransi diatur dan selisih melewatinya. */
 export function varianceNeedsApproval(variance: number | null, policy: Pick<StorePolicy, "cashVarianceTolerance">): boolean {
   if (variance === null || !Number.isFinite(variance)) return false

@@ -52,7 +52,7 @@ function amountOf(entry: AuditEntry): number {
 export function PosExceptionsPanel() {
   const currency = loadCurrencySettings()
   // r8: toleransi selisih kas = kebijakan toko (master); kosong → selisih hanya di Z-report.
-  const tolerance = loadCachedStorePolicy().cashVarianceTolerance
+  const [tolerance] = useState(() => loadCachedStorePolicy().cashVarianceTolerance)
   const [reviews, setReviews] = useState<Record<string, ReviewStatus>>(loadReviews)
   const [showAll, setShowAll] = useState(false)
 

@@ -23,6 +23,7 @@ import {
   RulerIcon,
   LayoutGridIcon,
   ShieldCheckIcon,
+  ShieldIcon,
   StoreIcon,
   TriangleAlertIcon,
 } from "lucide-react";
@@ -96,6 +97,7 @@ import { ApprovalWorkflowsPanel } from "@/components/approval-workflows-panel";
 import { AuditLogsPanel } from "@/components/audit-logs-panel";
 import { PrintSettingsPanel } from "@/components/print-settings-panel";
 import { PosSecuritySettingsPanel } from "@/components/pos-security-settings-panel";
+import { StorePolicySettingsPanel } from "@/components/store-policy-settings-panel";
 import { PosExceptionsPanel } from "@/components/pos-exceptions-panel";
 import { UnitMasterSettingsPanel } from "@/components/unit-master-settings-panel";
 import { AttendanceGeofenceSettingsPanel } from "@/components/hr/attendance-geofence-settings-panel";
@@ -120,6 +122,7 @@ type SettingsTab =
   | "notifications"
   | "tax-currency"
   | "license"
+  | "store-policy"
   | "pos-security"
   | "pos-exceptions"
   | "units"
@@ -144,6 +147,7 @@ const SETTINGS_TABS: SettingsTab[] = [
   "users",
   "approvals",
   "audit",
+  "store-policy",
   "pos-security",
   "pos-exceptions",
   "lan",
@@ -255,6 +259,7 @@ function buildSettingsNavGroups(billingEnabled: boolean): {
         { id: "users", label: "Users & Roles", icon: <UserCogIcon /> },
         { id: "approvals", label: "Approval Workflows", icon: <WorkflowIcon /> },
         { id: "audit", label: "Audit Logs", icon: <FileTextIcon /> },
+        { id: "store-policy", label: "Store Policy & Security", icon: <ShieldIcon /> },
         { id: "pos-security", label: "POS Security", icon: <ShieldCheckIcon /> },
         {
           id: "pos-exceptions",
@@ -1756,6 +1761,8 @@ export function SettingsPage() {
               ) : null}
             </div>
           ) : null}
+
+          {tab === "store-policy" ? <StorePolicySettingsPanel /> : null}
 
           {tab === "pos-security" ? <PosSecuritySettingsPanel /> : null}
 
