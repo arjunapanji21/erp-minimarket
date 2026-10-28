@@ -4,6 +4,8 @@ import {
   HttpStatus,
   Inject,
   Injectable,
+  Logger,
+  type OnModuleInit,
   UnauthorizedException,
 } from "@nestjs/common";
 import { createHash, randomBytes, randomInt, randomUUID, timingSafeEqual } from "node:crypto";
@@ -41,11 +43,57 @@ function safeEqual(a: string, b: string): boolean {
 }
 
 @Injectable()
-export class DevicesService {
+export class DevicesService implements OnModuleInit {
+  private readonly logger = new Logger("DevicesService");
   private readonly throttles = new Map<string, PairThrottle>();
   private readonly pairingCodes = new Map<string, { expiresAt: number; createdBy: string }>();
 
   constructor(@Inject(DATA_STORE) private readonly db: DataStore) {}
+
+  /** Migrasi idempoten saat start: bersihkan token master dobel (data lama). */
+  async onModuleInit(): Promise<void> {
+    try {
+      const revoked = await this.dedupeMasterTokens();
+      if (revoked > 0) this.logger.log(`Token master lama dicabut: ${revoked} (sisa 1 token master aktif)`);
+    } catch (error) {
+      this.logger.warn(`Gagal merapikan token master: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+
+  /** Perangkat aktif + metanya, terbaru dulu. */
+  private async activeDevicesWithMeta(): Promise<{ id: string; createdAt: string; role: DeviceRole; meta: EntityRow | null }[]> {
+    const devices = (await this.db.listDevices()).filter((d) => !d.revoked_at);
+    const metas = await this.db.all(DEVICE_META);
+    const byId = new Map(metas.map((m) => [String(m.id), m]));
+    return devices
+      .map((d) => {
+        const meta = byId.get(d.id) ?? null;
+        return { id: d.id, createdAt: String(d.created_at ?? ""), role: (meta?.role === "master" ? "master" : "slave") as DeviceRole, meta };
+      })
+      .sort((a, b) => (a.createdAt < b.createdAt ? 1 : a.createdAt > b.createdAt ? -1 : 0));
+  }
+
+  /**
+   * Hanya satu token master aktif: yang terbaru dipertahankan, sisanya dicabut
+   * dan kode register (K1) dipindahkan ke token yang tersisa. Aman diulang.
+   */
+  async dedupeMasterTokens(): Promise<number> {
+    const masters = (await this.activeDevicesWithMeta()).filter((d) => d.role === "master");
+    if (masters.length <= 1) return 0;
+    const [keep, ...stale] = masters;
+    const keepRegister =
+      (typeof keep.meta?.registerCode === "string" && keep.meta.registerCode) ||
+      stale.map((d) => d.meta?.registerCode).find((c): c is string => typeof c === "string" && c.length > 0) ||
+      null;
+    for (const device of stale) {
+      await this.db.revokeDevice(device.id);
+      await this.setMeta(device.id, { registerCode: null, replacedBy: keep.id });
+    }
+    if (keepRegister && keep.meta?.registerCode !== keepRegister) {
+      await this.setMeta(keep.id, { registerCode: keepRegister });
+    }
+    return stale.length;
+  }
 
   /** Token wajib hanya bila REQUIRE_DEVICE_TOKEN=true (mode LAN master). */
   get tokenRequired(): boolean {
@@ -216,9 +264,10 @@ export class DevicesService {
       this.recordPairFailure(remoteAddress);
       throw new UnauthorizedException("Kode pairing salah atau sudah kedaluwarsa");
     }
-    const devices = await this.db.listDevices();
-    const active = devices.filter((d) => !d.revoked_at);
-    if (role === "slave" && active.length >= this.maxDevices()) {
+    const active = await this.activeDevicesWithMeta();
+    // Kuota hanya untuk slave; token master tidak ikut dihitung.
+    const activeSlaves = active.filter((d) => d.role === "slave");
+    if (role === "slave" && activeSlaves.length >= this.maxDevices()) {
       throw new HttpException(
         `Batas perangkat tercapai (maks ${this.maxDevices()}). Cabut perangkat lama di master.`,
         HttpStatus.FORBIDDEN,
@@ -227,8 +276,18 @@ export class DevicesService {
     const deviceId = randomUUID();
     const token = randomBytes(32).toString("hex");
     const deviceName = (name || "Perangkat").slice(0, 60);
+    // Pairing master idempoten: token baru MENGGANTIKAN token master lama
+    // (hanya satu yang aktif) dan mewarisi kode register-nya (K1).
+    const previousMasters = role === "master" ? active.filter((d) => d.role === "master") : [];
+    const inheritedRegister = previousMasters
+      .map((d) => d.meta?.registerCode)
+      .find((c): c is string => typeof c === "string" && c.length > 0);
+    for (const old of previousMasters) {
+      await this.db.revokeDevice(old.id);
+      await this.setMeta(old.id, { registerCode: null, replacedBy: deviceId });
+    }
     await this.db.addDevice(deviceId, deviceName, hashToken(token));
-    const registerCode = await this.allocateRegisterCode(role, registerHint);
+    const registerCode = inheritedRegister ?? (await this.allocateRegisterCode(role, registerHint));
     await this.setMeta(deviceId, { role, registerCode, name: deviceName });
     const state = this.throttleFor(remoteAddress);
     state.level = 0;
@@ -266,15 +325,20 @@ export class DevicesService {
     }));
   }
 
-  /** Cabut perangkat (hanya dipanggil dari master). Token master tidak bisa dicabut lewat API (B12). */
+  /**
+   * Cabut perangkat (hanya dari PC master, oleh owner/manager — dicek di controller).
+   * Token master milik pemanggil tidak bisa dicabut (B12); token master lain
+   * (sisa pairing lama) boleh dicabut.
+   */
   async revoke(id: string, requesterId: string): Promise<boolean> {
-    const meta = await this.getMeta(id);
-    if (meta?.role === "master") {
-      throw new ForbiddenException("Token master tidak bisa dicabut lewat API");
-    }
     if (id === requesterId) {
       throw new ForbiddenException("Perangkat tidak bisa mencabut dirinya sendiri");
     }
-    return this.db.revokeDevice(id);
+    const target = (await this.db.listDevices()).find((d) => d.id === id);
+    if (!target) return false;
+    if (target.revoked_at) return true; // idempoten
+    const ok = await this.db.revokeDevice(id);
+    if (ok) await this.setMeta(id, { registerCode: null });
+    return ok;
   }
 }

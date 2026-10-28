@@ -144,7 +144,7 @@ async function main() {
     console.log("Pairing & perangkat (B12/B17)");
     const m = await call("POST", "/devices/pair", null, { code: MASTER_CODE, name: "Master" });
     check("master pair via loopback dengan kode master", m.status === 201 && m.body.role === "master", m);
-    const master = m.body.token as string;
+    let master = m.body.token as string;
     check("master mendapat register K1", m.body.registerCode === "K1", m.body);
     if (LAN_BASE) {
       const viaLan = await call("POST", "/devices/pair", null, { code: MASTER_CODE, name: "X" }, LAN_BASE);
@@ -294,6 +294,48 @@ async function main() {
     const cashierLogin = await call("POST", "/auth/verify", slave1, { login: "kasirweb", password: "kasir12345" });
     const cashierSession = cashierLogin.body?.sessionToken as string;
     check("login kasir di slave mendapat sesi (role cashier)", cashierLogin.status === 201 && cashierLogin.body.role === "cashier" && Boolean(cashierSession), cashierLogin.body);
+
+    console.log("Token master idempoten, kuota slave & pencabutan perangkat");
+    const oldMasterToken = master;
+    let rePair: Res = m;
+    for (let i = 0; i < 10; i++) {
+      rePair = await call("POST", "/devices/pair", null, { code: MASTER_CODE, name: "Master" });
+    }
+    check("pairing master berulang tetap sukses & register tetap K1", rePair.status === 201 && rePair.body.role === "master" && rePair.body.registerCode === "K1", rePair.body);
+    master = rePair.body.token as string;
+    const oldMasterMe = await call("GET", "/devices/me", oldMasterToken);
+    check("token master lama digantikan (401)", oldMasterMe.status === 401, oldMasterMe.status);
+    const devs = await call("GET", "/devices", master);
+    const activeMasters = (devs.body ?? []).filter((d: any) => d.role === "master" && !d.revoked_at);
+    check("hanya satu token master aktif", devs.status === 200 && activeMasters.length === 1 && activeMasters[0].id === rePair.body.deviceId, activeMasters);
+    const activeSlaveCount = (devs.body ?? []).filter((d: any) => d.role === "slave" && !d.revoked_at).length;
+    const extra: string[] = [];
+    for (let i = activeSlaveCount; i < 8; i++) {
+      const c = await call("POST", "/devices/pairing-codes", master);
+      const p = await call("POST", "/devices/pair", null, { code: c.body.code, name: `Kasir Q${i}` });
+      if (p.status === 201) extra.push(p.body.deviceId);
+    }
+    check("8 slave bisa dipasangkan walau master pernah pairing 11x (master tidak dihitung kuota)", extra.length === 8 - activeSlaveCount, { activeSlaveCount, extra: extra.length });
+    const overCode = await call("POST", "/devices/pairing-codes", master);
+    const overPair = await call("POST", "/devices/pair", null, { code: overCode.body.code, name: "Kasir Lebih" });
+    check("slave ke-9 ditolak kuota (403)", overPair.status === 403, overPair);
+    const masterCashierLogin = await call("POST", "/auth/verify", master, { login: "kasirweb", password: "kasir12345" });
+    const masterCashierSess = masterCashierLogin.body?.sessionToken as string;
+    const cashierRevoke = await call("DELETE", `/devices/${extra[0]}`, master, undefined, BASE, masterCashierSess);
+    check("kasir (sesi cashier) tidak bisa mencabut perangkat → 403", cashierRevoke.status === 403, cashierRevoke);
+    const slaveOwnerRevoke = await call("DELETE", `/devices/${extra[0]}`, slave1, undefined, BASE, ownerSession1);
+    check("pencabutan dari slave ditolak walau owner → 403", slaveOwnerRevoke.status === 403, slaveOwnerRevoke);
+    const masterOwnerLogin = await call("POST", "/auth/verify", master, { login: "owner", password: "rahasia123" });
+    const okRevoke = await call("DELETE", `/devices/${extra[0]}`, master, undefined, BASE, masterOwnerLogin.body?.sessionToken);
+    check("owner di master mencabut slave", okRevoke.status === 200 && okRevoke.body.revoked === true, okRevoke);
+    const againRevoke = await call("DELETE", `/devices/${extra[0]}`, master);
+    check("cabut ulang idempoten (200)", againRevoke.status === 200, againRevoke);
+    const staleOld = await call("DELETE", `/devices/${m.body.deviceId}`, master);
+    check("token master lama (sudah diganti) bisa 'dicabut' idempoten", staleOld.status === 200, staleOld);
+    const freedCode = await call("POST", "/devices/pairing-codes", master);
+    const freed = await call("POST", "/devices/pair", null, { code: freedCode.body.code, name: "Kasir Pengganti" });
+    check("setelah dicabut, slave baru bisa dipasangkan", freed.status === 201 && freed.body.role === "slave", freed);
+    for (const id of [...extra.slice(1), freed.body?.deviceId].filter(Boolean)) await call("DELETE", `/devices/${id}`, master);
     const mieNow = await call("GET", "/collections/inventory/mie", master);
     for (const [label, sess] of [["tanpa sesi", null], ["sesi kasir", cashierSession]] as const) {
       const price = await call("PUT", "/collections/inventory/mie", slave1, { sellPrice: 1 }, BASE, sess);

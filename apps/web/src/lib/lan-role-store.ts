@@ -374,3 +374,39 @@ export async function ensureLanDeviceToken(): Promise<string | null> {
     return null
   }
 }
+
+
+export type LanDeviceInfo = {
+  id: string
+  name: string
+  created_at: string
+  revoked_at: string | null
+  role: "master" | "slave"
+  registerCode: string | null
+}
+
+async function masterDeviceRequest(path: string, init: RequestInit = {}): Promise<Response> {
+  const base = resolveLanApiBaseUrl()
+  if (!base) throw new Error("URL API master tidak tersedia")
+  const token = await ensureLanDeviceToken()
+  if (!token) throw new Error("PC ini belum terpasang ke sidecar master")
+  const { getSafeFetch } = await import("@starter/client-sdk")
+  const { lanUserSessionHeaders } = await import("@/lib/lan-user-session")
+  return getSafeFetch()(`${base}${path}`, {
+    ...init,
+    headers: { "content-type": "application/json", "x-device-token": token, ...lanUserSessionHeaders() },
+  })
+}
+
+/** Master: daftar perangkat terpasang (aktif & dicabut). */
+export async function listLanDevices(): Promise<LanDeviceInfo[]> {
+  const res = await masterDeviceRequest("/devices")
+  if (!res.ok) throw new Error(await readErrorMessage(res, `Gagal memuat perangkat (HTTP ${res.status})`))
+  return (await res.json()) as LanDeviceInfo[]
+}
+
+/** Master (owner/manager): cabut token perangkat — perangkat itu harus pairing ulang. */
+export async function revokeLanDevice(id: string): Promise<void> {
+  const res = await masterDeviceRequest(`/devices/${encodeURIComponent(id)}`, { method: "DELETE" })
+  if (!res.ok) throw new Error(await readErrorMessage(res, `Gagal mencabut perangkat (HTTP ${res.status})`))
+}

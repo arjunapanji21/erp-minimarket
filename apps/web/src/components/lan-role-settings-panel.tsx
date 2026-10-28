@@ -7,6 +7,7 @@ import { Button } from "@starter/ui/button"
 import { Input } from "@starter/ui/input"
 import { Label } from "@starter/ui/label"
 import { useTx } from "@/lib/i18n"
+import { LanDevicesCard } from "@/components/lan-devices-card"
 import { resetKitDataClient } from "@/lib/kit-data-client"
 import {
   LAN_ROLE_EVENT,
@@ -363,6 +364,7 @@ export function LanRoleSettingsPanel() {
               )}
             </p>
           </div>
+          <LanDevicesCard />
         </div>
       ) : (
         <div className="grid gap-3 rounded-lg border p-3">

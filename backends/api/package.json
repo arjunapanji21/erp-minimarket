@@ -9,7 +9,7 @@
     "start": "node dist/main.js",
     "dev": "tsc -p tsconfig.build.json && node dist/main.js",
     "typecheck": "tsc --noEmit",
-    "test": "tsc -p tsconfig.build.json && node scripts/enforcement-test.mts"
+    "test": "tsc -p tsconfig.build.json && node scripts/enforcement-test.mts && node scripts/device-migration-test.mts"
   },
   "dependencies": {
     "@nestjs/common": "^11.1.6",

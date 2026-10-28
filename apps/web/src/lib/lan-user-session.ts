@@ -59,10 +59,14 @@ export function lanUserSessionHeaders(): Record<string, string> {
   return session ? { [LAN_USER_SESSION_HEADER]: session.token } : {}
 }
 
+/** Nama role termasuk owner/admin/manager? */
+export function isManagerRoleName(role: string | null | undefined): boolean {
+  return MANAGER_ROLES.has(role?.trim().toLowerCase().replace(/\s+/g, "-") ?? "")
+}
+
 /** Sesi aktif ber-role owner/admin/manager (boleh baca akun/audit di slave). */
 export function hasManagerLanSession(): boolean {
-  const role = activeLanUserSession()?.role?.trim().toLowerCase().replace(/\s+/g, "-") ?? ""
-  return MANAGER_ROLES.has(role)
+  return isManagerRoleName(activeLanUserSession()?.role)
 }
 
 /** Logout: hapus token lokal lalu cabut di master (best-effort). */
