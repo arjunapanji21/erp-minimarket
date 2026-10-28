@@ -135,7 +135,7 @@ export function BarcodeScannerDialog({
         // see / edit / retry the exact code that was read.
         setManualCode(code)
         setStatusText(
-          `Code "${code}" was not recognized. Try again or enter a code manually.`,
+          `Kode "${code}" tidak dikenali. Coba lagi atau ketik kode secara manual.`,
         )
       }
     },
@@ -150,7 +150,7 @@ export function BarcodeScannerDialog({
 
     let cancelled = false
     setStatus("starting")
-    setStatusText("Starting camera…")
+    setStatusText("Menyalakan kamera…")
     setManualCode("")
     lastFiredRef.current = { code: "", at: 0 }
 
@@ -160,7 +160,7 @@ export function BarcodeScannerDialog({
     if (!detectorSupported) {
       setStatus("manual-only")
       setStatusText(
-        "Live barcode detection isn't supported in this browser. Use the camera preview only as a guide, or type / paste the code below (USB scanners work too).",
+        "Deteksi barcode langsung tidak didukung di perangkat ini. Gunakan pratinjau kamera sebagai panduan saja, atau ketik / tempel kode di bawah (scanner USB juga bisa).",
       )
       // Fallback mode: manual entry is the primary path — focus it.
       window.setTimeout(() => manualInputRef.current?.focus(), 50)
@@ -175,7 +175,7 @@ export function BarcodeScannerDialog({
         if (!cancelled) {
           setStatus("error")
           setStatusText(
-            "Camera isn't available here — camera access needs HTTPS or localhost. You can still type or paste a code below (USB scanners work too).",
+            "Kamera tidak tersedia di sini — akses kamera butuh HTTPS atau localhost. Anda tetap bisa mengetik atau menempel kode di bawah (scanner USB juga bisa).",
           )
           window.setTimeout(() => manualInputRef.current?.focus(), 50)
         }
@@ -192,7 +192,7 @@ export function BarcodeScannerDialog({
         if (!cancelled) {
           setStatus("error")
           setStatusText(
-            "Camera permission was denied or no camera was found. Check the browser permission, or type / paste a code below.",
+            "Izin kamera ditolak atau kamera tidak ditemukan. Periksa izin kamera, atau ketik / tempel kode di bawah.",
           )
           window.setTimeout(() => manualInputRef.current?.focus(), 50)
         }
@@ -237,7 +237,7 @@ export function BarcodeScannerDialog({
       if (!detectorSupported || !Detector) return
       if (!cancelled) {
         setStatus("scanning")
-        setStatusText("Point the camera at a barcode…")
+        setStatusText("Arahkan kamera ke barcode…")
       }
 
       let detector: BarcodeDetectorInstance
@@ -256,7 +256,7 @@ export function BarcodeScannerDialog({
         if (!cancelled) {
           setStatus("manual-only")
           setStatusText(
-            "Live barcode detection couldn't start in this browser. Type or paste the code below (USB scanners work too).",
+            "Deteksi barcode langsung gagal dimulai di perangkat ini. Ketik atau tempel kode di bawah (scanner USB juga bisa).",
           )
           window.setTimeout(() => manualInputRef.current?.focus(), 50)
         }
@@ -326,8 +326,7 @@ export function BarcodeScannerDialog({
             Scan barcode
           </DialogTitle>
           <DialogDescription>
-            Scan a product barcode to add it to the cart, or enter the code
-            manually.
+            Pindai barcode produk untuk menambahkannya ke keranjang, atau ketik kodenya.
           </DialogDescription>
         </DialogHeader>
 
@@ -339,7 +338,7 @@ export function BarcodeScannerDialog({
               playsInline
               muted
               autoPlay
-              aria-label="Camera preview for barcode scanning"
+              aria-label="Pratinjau kamera untuk pemindaian barcode"
             />
             {status !== "error" ? (
               <div
@@ -357,7 +356,7 @@ export function BarcodeScannerDialog({
             ) : (
               <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 text-white/80">
                 <CameraOffIcon className="size-8" />
-                <span className="text-xs">Camera unavailable</span>
+                <span className="text-xs">Kamera tidak tersedia</span>
               </div>
             )}
             {torchSupported ? (
@@ -367,7 +366,7 @@ export function BarcodeScannerDialog({
                 variant="secondary"
                 className="absolute right-2 bottom-2"
                 onClick={() => void toggleTorch()}
-                aria-label={torchOn ? "Turn flash off" : "Turn flash on"}
+                aria-label={torchOn ? "Matikan lampu kilat" : "Nyalakan lampu kilat"}
                 aria-pressed={torchOn}
               >
                 {torchOn ? <FlashlightOffIcon /> : <FlashlightIcon />}
@@ -389,7 +388,7 @@ export function BarcodeScannerDialog({
           </p>
 
           <form onSubmit={submitManual} className="grid gap-2">
-            <Label htmlFor="barcode-manual-code">Enter code manually</Label>
+            <Label htmlFor="barcode-manual-code">Ketik kode manual</Label>
             <div className="flex gap-2">
               <Input
                 id="barcode-manual-code"
@@ -406,12 +405,11 @@ export function BarcodeScannerDialog({
                 type="submit"
                 disabled={!manualCode.trim()}
               >
-                Add
+                Tambah
               </Button>
             </div>
             <p className="text-xs text-muted-foreground">
-              Tip: a USB barcode scanner types the code and presses Enter —
-              it works in this field too.
+              Tips: scanner barcode USB mengetik kode lalu menekan Enter — juga berfungsi di kolom ini.
             </p>
           </form>
         </div>
@@ -422,7 +420,7 @@ export function BarcodeScannerDialog({
             variant="outline"
             onClick={() => onOpenChange(false)}
           >
-            Cancel
+            Batal
           </Button>
         </DialogFooter>
       </DialogContent>

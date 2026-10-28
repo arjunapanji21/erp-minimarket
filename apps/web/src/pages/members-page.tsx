@@ -223,7 +223,7 @@ export function MembersPage() {
             <TableHeader>
               <TableRow>
                 <TableHead className="ps-4">Member</TableHead>
-                <TableHead>Tier</TableHead>
+                <TableHead>Tingkat</TableHead>
                 <TableHead>Poin</TableHead>
                 <TableHead>Total Belanja</TableHead>
                 <TableHead>Kunjungan</TableHead>
@@ -349,7 +349,7 @@ export function MembersPage() {
             <div className="grid gap-4">
               <div className="grid grid-cols-2 gap-3 text-sm sm:grid-cols-4">
                 <div>
-                  <p className="text-xs text-muted-foreground">Tier</p>
+                  <p className="text-xs text-muted-foreground">Tingkat</p>
                   <p className="font-medium">{tierConfig(memberTier(detail)).label} (×{tierConfig(memberTier(detail)).earnMultiplier} poin)</p>
                 </div>
                 <div>

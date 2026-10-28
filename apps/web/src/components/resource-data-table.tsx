@@ -112,7 +112,7 @@ export function ResourceDragHandle({ id }: { id: UniqueIdentifier }) {
       className="size-7 text-muted-foreground hover:bg-transparent"
     >
       <GripVerticalIcon className="size-3 text-muted-foreground" />
-      <span className="sr-only">Drag to reorder</span>
+      <span className="sr-only">Seret untuk mengurutkan</span>
     </Button>
   )
 }
@@ -240,7 +240,7 @@ export function resourceSelectColumn<TData extends RowData>() {
         <Checkbox
           checked={row.getIsSelected()}
           onCheckedChange={(value) => row.toggleSelected(!!value)}
-          aria-label="Select row"
+          aria-label="Pilih baris"
         />
       </div>
     ),
@@ -323,7 +323,7 @@ export function ResourceDataTable<
   enableDrag = false,
   columnsMenuLabel = "View",
   getRowId = (row) => String(row.id),
-  batchEntityName = "row",
+  batchEntityName = "baris",
   onBatchDelete,
   renderBatchActions,
 }: {
@@ -506,7 +506,7 @@ export function ResourceDataTable<
                         colSpan={columns.length}
                         className="h-24 text-center"
                       >
-                        No results.
+                        Tidak ada hasil.
                       </TableCell>
                     </TableRow>
                   )}
@@ -539,7 +539,7 @@ export function ResourceDataTable<
                       colSpan={columns.length}
                       className="h-24 text-center"
                     >
-                      No results.
+                      Tidak ada hasil.
                     </TableCell>
                   </TableRow>
                 )}

@@ -422,7 +422,7 @@ export function CashBankPage() {
         accounts: [account, ...store.accounts],
       })
       setSelectedAccountId(account.id)
-      toast.success("Account added")
+      toast.success("Akun ditambahkan")
     }
 
     setSheetOpen(false)
@@ -439,7 +439,7 @@ export function CashBankPage() {
     if (selectedAccountId === id) {
       setSelectedAccountId(result.accounts[0]?.id ?? null)
     }
-    toast.success("Account removed")
+    toast.success("Akun dihapus")
   }
 
   function onBulkDeleteAccounts(ids: string[]) {
@@ -454,7 +454,7 @@ export function CashBankPage() {
       setSelectedAccountId(next.accounts[0]?.id ?? null)
     }
     toast.success(
-      `Removed ${ids.length} account${ids.length > 1 ? "s" : ""}`,
+      `${ids.length} akun dihapus`,
     )
   }
 
@@ -464,7 +464,7 @@ export function CashBankPage() {
 
     const amount = Number(movementForm.amount)
     if (!Number.isFinite(amount) || amount <= 0) {
-      toast.error("Enter a valid amount")
+      toast.error("Masukkan nominal yang valid")
       return
     }
 
@@ -502,9 +502,9 @@ export function CashBankPage() {
     setMovementMode(null)
     toast.success(
       movementMode === "deposit"
-        ? "Deposit recorded"
+        ? "Setoran dicatat"
         : movementMode === "withdrawal"
-          ? "Withdrawal recorded"
+          ? "Penarikan dicatat"
           : "Transfer recorded",
     )
   }
@@ -516,7 +516,7 @@ export function CashBankPage() {
         ...resourceBaseColumns<CashBankAccount>(),
         accountColumnHelper.accessor("name", {
           header: ({ column }) => (
-            <ResourceColumnHeader column={column} title="Account" />
+            <ResourceColumnHeader column={column} title="Akun" />
           ),
           cell: ({ row }) => (
             <button
@@ -538,13 +538,13 @@ export function CashBankPage() {
         }),
         accountColumnHelper.accessor("type", {
           header: ({ column }) => (
-            <ResourceColumnHeader column={column} title="Type" />
+            <ResourceColumnHeader column={column} title="Jenis" />
           ),
           cell: ({ row }) => <TypeBadge type={row.original.type} />,
         }),
         accountColumnHelper.accessor("currency", {
           header: ({ column }) => (
-            <ResourceColumnHeader column={column} title="Currency" />
+            <ResourceColumnHeader column={column} title="Mata uang" />
           ),
           cell: ({ row }) => (
             <span className="font-mono text-sm text-muted-foreground">
@@ -554,7 +554,7 @@ export function CashBankPage() {
         }),
         accountColumnHelper.accessor("balance", {
           header: ({ column }) => (
-            <ResourceColumnHeader column={column} title="Balance" />
+            <ResourceColumnHeader column={column} title="Saldo" />
           ),
           cell: ({ row }) => (
             <span className="tabular-nums font-medium">
@@ -583,7 +583,7 @@ export function CashBankPage() {
                   onClick={(event) => event.stopPropagation()}
                 >
                   <EllipsisVerticalIcon />
-                  <span className="sr-only">Open menu</span>
+                  <span className="sr-only">Buka menu</span>
                 </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end" className="w-44">
@@ -592,7 +592,7 @@ export function CashBankPage() {
                     selectAccount(row.original.id, { switchToMovements: true })
                   }
                 >
-                  View movements
+                  Lihat mutasi
                 </DropdownMenuItem>
                 <DropdownMenuItem onClick={() => openEdit(row.original)}>
                   Edit
@@ -600,12 +600,12 @@ export function CashBankPage() {
                 <DropdownMenuItem
                   onClick={() => rowActions.openMovement("deposit", row.original.id)}
                 >
-                  Deposit
+                  Setor
                 </DropdownMenuItem>
                 <DropdownMenuItem
                   onClick={() => rowActions.openMovement("withdrawal", row.original.id)}
                 >
-                  Withdraw
+                  Tarik
                 </DropdownMenuItem>
                 <DropdownMenuItem
                   onClick={() => rowActions.openMovement("transfer", row.original.id)}
@@ -617,7 +617,7 @@ export function CashBankPage() {
                   variant="destructive"
                   onClick={() => rowActions.onDeleteAccount(row.original.id)}
                 >
-                  Delete
+                  Hapus
                 </DropdownMenuItem>
               </DropdownMenuContent>
             </DropdownMenu>
@@ -632,7 +632,7 @@ export function CashBankPage() {
       movementColumnHelper.columns([
         movementColumnHelper.accessor("date", {
           header: ({ column }) => (
-            <ResourceColumnHeader column={column} title="Date" />
+            <ResourceColumnHeader column={column} title="Tanggal" />
           ),
           cell: ({ row }) => (
             <span className="tabular-nums text-muted-foreground">
@@ -642,20 +642,20 @@ export function CashBankPage() {
         }),
         movementColumnHelper.accessor("accountId", {
           header: ({ column }) => (
-            <ResourceColumnHeader column={column} title="Account" />
+            <ResourceColumnHeader column={column} title="Akun" />
           ),
           cell: ({ row }) => {
             const account = accountById.get(row.original.accountId)
             return (
               <span className="font-medium">
-                {account?.name ?? "Unknown account"}
+                {account?.name ?? "Akun tidak dikenal"}
               </span>
             )
           },
         }),
         movementColumnHelper.accessor("type", {
           header: ({ column }) => (
-            <ResourceColumnHeader column={column} title="Type" />
+            <ResourceColumnHeader column={column} title="Jenis" />
           ),
           cell: ({ row }) => {
             const inbound = isInboundMovement(row.original.type)
@@ -691,7 +691,7 @@ export function CashBankPage() {
         }),
         movementColumnHelper.accessor("amount", {
           header: ({ column }) => (
-            <ResourceColumnHeader column={column} title="Amount" />
+            <ResourceColumnHeader column={column} title="Nominal" />
           ),
           cell: ({ row }) => {
             const account = accountById.get(row.original.accountId)
@@ -735,7 +735,7 @@ export function CashBankPage() {
           <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
             <div>
               <h2 className="text-lg font-semibold tracking-tight">
-                Cash & Bank
+                Kas &amp; Bank
               </h2>
               <p className="text-sm text-muted-foreground">
                 Liquidity accounts, deposits, withdrawals, and transfers —
@@ -749,7 +749,7 @@ export function CashBankPage() {
                 onClick={() => openMovement("deposit")}
               >
                 <ArrowDownLeftIcon />
-                Deposit
+                Setor
               </Button>
               <Button
                 variant="outline"
@@ -757,7 +757,7 @@ export function CashBankPage() {
                 onClick={() => openMovement("withdrawal")}
               >
                 <ArrowUpRightIcon />
-                Withdraw
+                Tarik
               </Button>
               <Button
                 variant="outline"
@@ -769,7 +769,7 @@ export function CashBankPage() {
               </Button>
               <Button size="sm" onClick={openCreate}>
                 <PlusIcon />
-                Add account
+                Tambah akun
               </Button>
             </div>
           </div>
@@ -779,7 +779,7 @@ export function CashBankPage() {
               <CardHeader className="pb-2">
                 <CardDescription className="flex items-center gap-1.5">
                   <BanknoteIcon className="size-3.5" />
-                  Total cash
+                  Total kas
                 </CardDescription>
                 <CardTitle className="text-2xl tabular-nums">
                   {formatMoney(liquidity.cashTotal, {
@@ -790,7 +790,7 @@ export function CashBankPage() {
               </CardHeader>
               <CardContent>
                 <Badge variant="secondary">
-                  Active cash · {liquidity.currency}
+                  Kas aktif · {liquidity.currency}
                 </Badge>
               </CardContent>
             </Card>
@@ -809,7 +809,7 @@ export function CashBankPage() {
               </CardHeader>
               <CardContent>
                 <Badge variant="outline">
-                  Active bank · {liquidity.currency}
+                  Bank aktif · {liquidity.currency}
                 </Badge>
               </CardContent>
             </Card>
@@ -817,7 +817,7 @@ export function CashBankPage() {
               <CardHeader className="pb-2">
                 <CardDescription className="flex items-center gap-1.5">
                   <WalletIcon className="size-3.5" />
-                  Combined liquidity
+                  Total likuiditas
                 </CardDescription>
                 <CardTitle className="text-2xl tabular-nums">
                   {formatMoney(liquidity.combinedTotal, {
@@ -828,7 +828,7 @@ export function CashBankPage() {
               </CardHeader>
               <CardContent>
                 <Badge variant="secondary">
-                  {liquidity.activeAccounts} active
+                  {liquidity.activeAccounts} aktif
                   {liquidity.otherCurrencyCount > 0
                     ? ` · ${liquidity.otherCurrencyCount} other FX`
                     : ""}
@@ -876,7 +876,7 @@ export function CashBankPage() {
           {selectedAccount ? (
             <div className="flex flex-wrap items-center gap-2 rounded-lg border bg-muted/30 px-3 py-2">
               <span className="text-sm text-muted-foreground">
-                Selected:
+                Dipilih:
               </span>
               <span className="text-sm font-medium">
                 {selectedAccount.name}
@@ -895,7 +895,7 @@ export function CashBankPage() {
                   disabled={selectedAccount.status === "closed"}
                 >
                   <ArrowDownLeftIcon />
-                  Deposit
+                  Setor
                 </Button>
                 <Button
                   size="sm"
@@ -906,7 +906,7 @@ export function CashBankPage() {
                   disabled={selectedAccount.status === "closed"}
                 >
                   <ArrowUpRightIcon />
-                  Withdraw
+                  Tarik
                 </Button>
                 <Button
                   size="sm"
@@ -929,7 +929,7 @@ export function CashBankPage() {
                   variant="ghost"
                   onClick={() => selectAccount(null)}
                 >
-                  Clear
+                  Bersihkan
                 </Button>
               </div>
             </div>
@@ -945,7 +945,7 @@ export function CashBankPage() {
               className="w-full justify-start"
             >
               <TabsTrigger value="accounts">
-                Accounts
+                Akun
                 <Badge
                   variant="secondary"
                   className="ms-1 h-5 px-1.5 text-[10px]"
@@ -954,7 +954,7 @@ export function CashBankPage() {
                 </Badge>
               </TabsTrigger>
               <TabsTrigger value="movements">
-                Movements
+                Mutasi
                 <Badge
                   variant="secondary"
                   className="ms-1 h-5 px-1.5 text-[10px]"
@@ -968,10 +968,10 @@ export function CashBankPage() {
               <div className="flex flex-col gap-3">
                 <div>
                   <h3 className="text-base font-semibold tracking-tight">
-                    Accounts
+                    Akun
                   </h3>
                   <p className="text-sm text-muted-foreground">
-                    Cash drawers and bank accounts with balances by currency.
+                    Laci kas dan rekening bank beserta saldo per mata uang.
                   </p>
                 </div>
                 <ResourceDataTable
@@ -979,15 +979,15 @@ export function CashBankPage() {
                   columns={accountColumns}
                   searchValue={query}
                   onSearchChange={setQuery}
-                  searchPlaceholder="Search name, bank, currency…"
-                  batchEntityName="account"
+                  searchPlaceholder="Cari nama, bank, mata uang…"
+                  batchEntityName="akun"
                   onBatchDelete={onBulkDeleteAccounts}
-                  addLabel="Add account"
+                  addLabel="Tambah akun"
                   onAddClick={openCreate}
                   filterSlot={
                     <div className="flex flex-wrap items-center gap-2">
                       <DataTableFacetedFilter
-                        title="Type"
+                        title="Jenis"
                         options={CASH_BANK_ACCOUNT_TYPES}
                         value={typeFilters}
                         onValueChange={setTypeFilters}
@@ -1014,12 +1014,12 @@ export function CashBankPage() {
                 <div className="flex flex-col gap-1 sm:flex-row sm:items-end sm:justify-between">
                   <div>
                     <h3 className="text-base font-semibold tracking-tight">
-                      Recent movements
+                      Mutasi terbaru
                     </h3>
                     <p className="text-sm text-muted-foreground">
                       {selectedAccount
-                        ? `Ledger for ${selectedAccount.name}.`
-                        : "All account activity."}
+                        ? `Buku untuk ${selectedAccount.name}.`
+                        : "Semua aktivitas akun."}
                     </p>
                   </div>
                   {selectedAccountId ? (
@@ -1028,7 +1028,7 @@ export function CashBankPage() {
                       size="sm"
                       onClick={() => selectAccount(null)}
                     >
-                      Show all accounts
+                      Tampilkan semua akun
                     </Button>
                   ) : null}
                 </div>
@@ -1037,7 +1037,7 @@ export function CashBankPage() {
                   columns={movementColumns}
                   searchValue={movementQuery}
                   onSearchChange={setMovementQuery}
-                  searchPlaceholder="Search memo or type…"
+                  searchPlaceholder="Cari memo atau jenis…"
                   getRowId={(row) => row.id}
                 />
               </div>
@@ -1049,16 +1049,16 @@ export function CashBankPage() {
       <CreateSheet
         open={sheetOpen}
         onOpenChange={onSheetOpenChange}
-        title={editingId ? "Edit account" : "New account"}
+        title={editingId ? "Ubah akun" : "Akun baru"}
         description={
           editingId
             ? "Update account details. Balance changes via deposit, withdraw, or transfer."
-            : "Add a cash drawer or bank account to the local ledger."
+            : "Tambah laci kas atau rekening bank ke buku kas."
         }
         footer={
           <CreateSheetSubmit form="cash-bank-account-form">
             <PlusIcon />
-            {editingId ? "Save changes" : "Add account"}
+            {editingId ? "Simpan perubahan" : "Tambah akun"}
           </CreateSheetSubmit>
         }
       >
@@ -1068,19 +1068,19 @@ export function CashBankPage() {
           onSubmit={onSaveAccount}
         >
           <div className="grid gap-2">
-            <Label htmlFor="cba-name">Name</Label>
+            <Label htmlFor="cba-name">Nama</Label>
             <Input
               id="cba-name"
               value={form.name}
               onChange={(e) =>
                 setForm((prev) => ({ ...prev, name: e.target.value }))
               }
-              placeholder="e.g. Chase Operating"
+              placeholder="mis. Rekening Operasional BCA"
             />
           </div>
           <div className="grid grid-cols-2 gap-3">
             <div className="grid gap-2">
-              <Label>Type</Label>
+              <Label>Jenis</Label>
               <Select
                 value={form.type}
                 onValueChange={(value) =>
@@ -1091,7 +1091,7 @@ export function CashBankPage() {
                 }
               >
                 <SelectTrigger className="w-full">
-                  <SelectValue placeholder="Type" />
+                  <SelectValue placeholder="Jenis" />
                 </SelectTrigger>
                 <SelectContent>
                   {CASH_BANK_ACCOUNT_TYPES.map((type) => (
@@ -1103,7 +1103,7 @@ export function CashBankPage() {
               </Select>
             </div>
             <div className="grid gap-2">
-              <Label>Currency</Label>
+              <Label>Mata uang</Label>
               <Select
                 value={form.currency}
                 onValueChange={(value) =>
@@ -1114,7 +1114,7 @@ export function CashBankPage() {
                 }
               >
                 <SelectTrigger className="w-full">
-                  <SelectValue placeholder="Currency" />
+                  <SelectValue placeholder="Mata uang" />
                 </SelectTrigger>
                 <SelectContent>
                   {CURRENCY_OPTIONS.map((option) => (
@@ -1128,7 +1128,7 @@ export function CashBankPage() {
           </div>
           {!editingId ? (
             <div className="grid gap-2">
-              <Label htmlFor="cba-balance">Opening balance</Label>
+              <Label htmlFor="cba-balance">Saldo awal</Label>
               <Input
                 id="cba-balance"
                 type="number"
@@ -1166,7 +1166,7 @@ export function CashBankPage() {
             </Select>
           </div>
           <div className="grid gap-2">
-            <Label htmlFor="cba-institution">Institution</Label>
+            <Label htmlFor="cba-institution">Bank / lembaga</Label>
             <Input
               id="cba-institution"
               value={form.institution}
@@ -1176,11 +1176,11 @@ export function CashBankPage() {
                   institution: e.target.value,
                 }))
               }
-              placeholder="e.g. Chase Bank"
+              placeholder="mis. Bank BCA"
             />
           </div>
           <div className="grid gap-2">
-            <Label htmlFor="cba-ref">Account reference</Label>
+            <Label htmlFor="cba-ref">Nomor rekening / referensi</Label>
             <Input
               id="cba-ref"
               value={form.accountRef}
@@ -1206,21 +1206,21 @@ export function CashBankPage() {
           <DialogHeader>
             <DialogTitle>
               {movementMode === "deposit"
-                ? "Record deposit"
+                ? "Catat setoran"
                 : movementMode === "withdrawal"
-                  ? "Record withdrawal"
+                  ? "Catat penarikan"
                   : "Record transfer"}
             </DialogTitle>
             <DialogDescription>
               {movementMode === "transfer"
-                ? "Move funds between two accounts in the same currency."
-                : "Updates the account balance and appends a ledger movement."}
+                ? "Pindahkan dana antar dua akun dengan mata uang yang sama."
+                : "Memperbarui saldo akun dan menambah baris mutasi."}
             </DialogDescription>
           </DialogHeader>
           <form className="grid gap-4" onSubmit={onConfirmMovement}>
             <div className="grid gap-2">
               <Label>
-                {movementMode === "transfer" ? "From account" : "Account"}
+                {movementMode === "transfer" ? "Dari akun" : "Akun"}
               </Label>
               <Select
                 value={movementForm.accountId}
@@ -1234,7 +1234,7 @@ export function CashBankPage() {
                 }
               >
                 <SelectTrigger className="w-full">
-                  <SelectValue placeholder="Select account" />
+                  <SelectValue placeholder="Pilih akun" />
                 </SelectTrigger>
                 <SelectContent>
                   {store.accounts
@@ -1249,7 +1249,7 @@ export function CashBankPage() {
             </div>
             {movementMode === "transfer" ? (
               <div className="grid gap-2">
-                <Label>To account</Label>
+                <Label>Ke akun</Label>
                 <Select
                   value={movementForm.toAccountId}
                   onValueChange={(value) =>
@@ -1260,7 +1260,7 @@ export function CashBankPage() {
                   }
                 >
                   <SelectTrigger className="w-full">
-                    <SelectValue placeholder="Select destination" />
+                    <SelectValue placeholder="Pilih tujuan" />
                   </SelectTrigger>
                   <SelectContent>
                     {transferableAccounts.map((account) => (
@@ -1274,7 +1274,7 @@ export function CashBankPage() {
             ) : null}
             <div className="grid grid-cols-2 gap-3">
               <div className="grid gap-2">
-                <Label htmlFor="cbm-amount">Amount</Label>
+                <Label htmlFor="cbm-amount">Nominal</Label>
                 <Input
                   id="cbm-amount"
                   type="number"
@@ -1292,7 +1292,7 @@ export function CashBankPage() {
                 />
               </div>
               <div className="grid gap-2">
-                <Label htmlFor="cbm-date">Date</Label>
+                <Label htmlFor="cbm-date">Tanggal</Label>
                 <Input
                   id="cbm-date"
                   type="date"
@@ -1317,7 +1317,7 @@ export function CashBankPage() {
                     memo: e.target.value,
                   }))
                 }
-                placeholder="Optional note"
+                placeholder="Catatan opsional"
                 rows={3}
               />
             </div>
@@ -1327,13 +1327,13 @@ export function CashBankPage() {
                 variant="outline"
                 onClick={() => setMovementMode(null)}
               >
-                Cancel
+                Batal
               </Button>
               <Button type="submit">
                 {movementMode === "deposit"
-                  ? "Deposit"
+                  ? "Setor"
                   : movementMode === "withdrawal"
-                    ? "Withdraw"
+                    ? "Tarik"
                     : "Transfer"}
               </Button>
             </DialogFooter>

@@ -80,8 +80,8 @@ export const FA_ASSET_STATUSES: {
   label: string
   value: FaAssetStatus
 }[] = [
-  { label: "Active", value: "active" },
-  { label: "Disposed", value: "disposed" },
+  { label: "Aktif", value: "active" },
+  { label: "Dilepas", value: "disposed" },
 ]
 
 export function assetStatusLabel(status: FaAssetStatus): string {
@@ -518,7 +518,7 @@ export function addFaCategory(
       (category) => category.name.toLowerCase() === name.toLowerCase(),
     )
   ) {
-    return { error: "Category already exists" }
+    return { error: "Kategori sudah ada" }
   }
   const category: FaCategory = {
     id: createCategoryId(),
@@ -542,7 +542,7 @@ export function updateFaCategory(
   patch: Partial<Pick<FaCategory, "name" | "defaultUsefulLifeMonths">>,
 ): FaStore | { error: string } {
   const existing = store.categories.find((item) => item.id === id)
-  if (!existing) return { error: "Category not found" }
+  if (!existing) return { error: "Kategori tidak ditemukan" }
   const name = (patch.name?.trim() || existing.name).trim()
   if (
     store.categories.some(
@@ -550,7 +550,7 @@ export function updateFaCategory(
         category.id !== id && category.name.toLowerCase() === name.toLowerCase(),
     )
   ) {
-    return { error: "Category already exists" }
+    return { error: "Kategori sudah ada" }
   }
   return {
     ...store,
@@ -576,10 +576,10 @@ export function deleteFaCategory(
   id: string,
 ): FaStore | { error: string } {
   if (!store.categories.some((item) => item.id === id)) {
-    return { error: "Category not found" }
+    return { error: "Kategori tidak ditemukan" }
   }
   if (store.assets.some((asset) => asset.categoryId === id)) {
-    return { error: "Category is used by assets" }
+    return { error: "Kategori dipakai oleh aset" }
   }
   return {
     ...store,
@@ -607,21 +607,21 @@ export function upsertFaAsset(
   if (!code) return { error: "Asset code is required" }
   if (!name) return { error: "Asset name is required" }
   if (!store.categories.some((category) => category.id === input.categoryId)) {
-    return { error: "Select a valid category" }
+    return { error: "Pilih kategori yang valid" }
   }
 
   const acquisitionCost = Math.max(
     0,
     money(Number(input.acquisitionCost) || 0, currency),
   )
-  if (acquisitionCost <= 0) return { error: "Acquisition cost must be positive" }
+  if (acquisitionCost <= 0) return { error: "Harga perolehan harus positif" }
 
   const salvageValue = Math.max(
     0,
     money(Number(input.salvageValue) || 0, currency),
   )
   if (salvageValue > acquisitionCost) {
-    return { error: "Salvage value cannot exceed acquisition cost" }
+    return { error: "Nilai sisa tidak boleh melebihi harga perolehan" }
   }
 
   const usefulLifeMonths = Math.max(
@@ -629,7 +629,7 @@ export function upsertFaAsset(
     Math.floor(Number(input.usefulLifeMonths) || 0),
   )
   if (!Number.isFinite(usefulLifeMonths) || usefulLifeMonths < 1) {
-    return { error: "Useful life must be at least 1 month" }
+    return { error: "Umur manfaat minimal 1 bulan" }
   }
 
   const acquisitionDate = input.acquisitionDate.slice(0, 10)
@@ -637,16 +637,16 @@ export function upsertFaAsset(
 
   if (input.id) {
     const existing = store.assets.find((item) => item.id === input.id)
-    if (!existing) return { error: "Asset not found" }
+    if (!existing) return { error: "Aset tidak ditemukan" }
     if (existing.status === "disposed") {
-      return { error: "Disposed assets cannot be edited" }
+      return { error: "Aset yang sudah dilepas tidak bisa diubah" }
     }
     if (
       store.assets.some(
         (asset) => asset.id !== input.id && asset.code === code,
       )
     ) {
-      return { error: "Asset code already exists" }
+      return { error: "Kode aset sudah ada" }
     }
     // Keep accum unless cost dropped below it.
     const accumDepreciation = Math.min(
@@ -676,7 +676,7 @@ export function upsertFaAsset(
   }
 
   if (store.assets.some((asset) => asset.code === code)) {
-    return { error: "Asset code already exists" }
+    return { error: "Kode aset sudah ada" }
   }
 
   const asset: FaAsset = {
@@ -706,15 +706,15 @@ export function deleteFaAsset(
   id: string,
 ): FaStore | { error: string } {
   const existing = store.assets.find((item) => item.id === id)
-  if (!existing) return { error: "Asset not found" }
+  if (!existing) return { error: "Aset tidak ditemukan" }
   const usedInRuns = store.depreciationRuns.some((run) =>
     run.lines.some((line) => line.assetId === id),
   )
   if (usedInRuns) {
-    return { error: "Asset has depreciation history — dispose instead" }
+    return { error: "Aset punya riwayat penyusutan — lepaskan saja" }
   }
   if (existing.accumDepreciation > 0) {
-    return { error: "Asset has accumulated depreciation — dispose instead" }
+    return { error: "Aset punya akumulasi penyusutan — lepaskan saja" }
   }
   return {
     ...store,
@@ -733,9 +733,9 @@ export function disposeFaAsset(
 ): FaStore | { error: string } {
   const currency = loadCurrencySettings().code
   const existing = store.assets.find((item) => item.id === input.id)
-  if (!existing) return { error: "Asset not found" }
+  if (!existing) return { error: "Aset tidak ditemukan" }
   if (existing.status === "disposed") {
-    return { error: "Asset is already disposed" }
+    return { error: "Aset sudah dilepas" }
   }
   const disposedAt = (input.disposedAt || today()).slice(0, 10)
   const disposalProceeds = Math.max(
@@ -769,7 +769,7 @@ export function previewDepreciationRun(
     return { error: "Period must be YYYY-MM" }
   }
   if (store.depreciationRuns.some((run) => run.period === normalized)) {
-    return { error: `Depreciation already recorded for ${normalized}` }
+    return { error: `Penyusutan sudah dicatat untuk ${normalized}` }
   }
 
   const lines: FaDepreciationLine[] = []
@@ -784,7 +784,7 @@ export function previewDepreciationRun(
   }
 
   if (lines.length === 0) {
-    return { error: "No depreciable assets for this period" }
+    return { error: "Tidak ada aset yang bisa disusutkan di periode ini" }
   }
 
   const totalAmount = money(
@@ -837,12 +837,12 @@ export function deleteDepreciationRun(
 ): FaStore | { error: string } {
   const currency = loadCurrencySettings().code
   const existing = store.depreciationRuns.find((run) => run.id === id)
-  if (!existing) return { error: "Depreciation run not found" }
+  if (!existing) return { error: "Proses penyusutan tidak ditemukan" }
 
   // Only allow deleting the newest run for each asset impact (must be latest overall).
   const newest = sortRunsNewestFirst(store.depreciationRuns)[0]
   if (!newest || newest.id !== id) {
-    return { error: "Only the most recent depreciation run can be reversed" }
+    return { error: "Hanya proses penyusutan terakhir yang bisa dibatalkan" }
   }
 
   const amountByAsset = new Map(

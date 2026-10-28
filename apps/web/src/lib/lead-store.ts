@@ -63,28 +63,28 @@ export type LeadSummary = {
 }
 
 export const LEAD_STAGES: { label: string; value: LeadStage; probability: number }[] = [
-  { label: "New", value: "new", probability: 10 },
-  { label: "Contacted", value: "contacted", probability: 25 },
-  { label: "Qualified", value: "qualified", probability: 50 },
+  { label: "Baru", value: "new", probability: 10 },
+  { label: "Dihubungi", value: "contacted", probability: 25 },
+  { label: "Terkualifikasi", value: "qualified", probability: 50 },
   { label: "Proposal", value: "proposal", probability: 70 },
-  { label: "Negotiation", value: "negotiation", probability: 85 },
-  { label: "Won", value: "won", probability: 100 },
-  { label: "Lost", value: "lost", probability: 0 },
+  { label: "Negosiasi", value: "negotiation", probability: 85 },
+  { label: "Menang", value: "won", probability: 100 },
+  { label: "Kalah", value: "lost", probability: 0 },
 ]
 
 export const LEAD_SOURCES: { label: string; value: LeadSource }[] = [
   { label: "Website", value: "website" },
-  { label: "Referral", value: "referral" },
-  { label: "Social Media", value: "social-media" },
-  { label: "Walk-in", value: "walk-in" },
-  { label: "Ads", value: "ads" },
-  { label: "Other", value: "other" },
+  { label: "Rujukan", value: "referral" },
+  { label: "Media Sosial", value: "social-media" },
+  { label: "Datang langsung", value: "walk-in" },
+  { label: "Iklan", value: "ads" },
+  { label: "Lainnya", value: "other" },
 ]
 
 export const LEAD_TEMPERATURES: { label: string; value: LeadTemperature }[] = [
-  { label: "Hot", value: "hot" },
-  { label: "Warm", value: "warm" },
-  { label: "Cold", value: "cold" },
+  { label: "Panas", value: "hot" },
+  { label: "Hangat", value: "warm" },
+  { label: "Dingin", value: "cold" },
 ]
 
 export const LEAD_OWNERS = [
@@ -561,7 +561,7 @@ export function updateLead(
   input: LeadInput,
 ): LeadStore | { error: string } {
   const existing = store.leads.find((item) => item.id === id)
-  if (!existing) return { error: "Lead not found" }
+  if (!existing) return { error: "Prospek tidak ditemukan" }
   const error = validateInput(input)
   if (error) return { error }
   return {
@@ -578,7 +578,7 @@ export function deleteLead(
   id: string,
 ): LeadStore | { error: string } {
   if (!store.leads.some((item) => item.id === id))
-    return { error: "Lead not found" }
+    return { error: "Prospek tidak ditemukan" }
   return { leads: store.leads.filter((item) => item.id !== id) }
 }
 
@@ -589,10 +589,10 @@ export function setLeadStage(
   lostReason?: string,
 ): LeadStore | { error: string } {
   const existing = store.leads.find((item) => item.id === id)
-  if (!existing) return { error: "Lead not found" }
+  if (!existing) return { error: "Prospek tidak ditemukan" }
   if (existing.stage === stage) return store
   if (stage === "lost" && !(lostReason || existing.lostReason || "").trim())
-    return { error: "Lost reason is required when marking a lead as lost" }
+    return { error: "Alasan kalah wajib diisi saat menandai prospek kalah" }
   return {
     leads: store.leads.map((item) =>
       item.id === id

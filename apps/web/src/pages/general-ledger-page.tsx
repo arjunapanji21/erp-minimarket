@@ -432,7 +432,7 @@ export function GeneralLedgerPage() {
 
   function openEditJournal(journal: GlJournalEntry) {
     if (journal.status === "posted") {
-      toast.error("Posted entries cannot be edited")
+      toast.error("Jurnal terposting tidak bisa diubah")
       return
     }
     setEditingJournalId(journal.id)
@@ -477,7 +477,7 @@ export function GeneralLedgerPage() {
         return
       }
       commitStore(result)
-      toast.success("Account added")
+      toast.success("Akun ditambahkan")
     }
     setAccountSheetOpen(false)
     resetAccountForm()
@@ -503,7 +503,7 @@ export function GeneralLedgerPage() {
       deleted += 1
     }
     if (deleted === 0) {
-      toast.error("No accounts could be deleted (in use or missing)")
+      toast.error("Tidak ada akun yang bisa dihapus (dipakai atau tidak ditemukan)")
       return
     }
     commitStore(next)
@@ -532,7 +532,7 @@ export function GeneralLedgerPage() {
     }
     commitStore(result)
     toast.success(
-      editingJournalId ? "Journal entry updated" : "Journal entry created",
+      editingJournalId ? "Journal entry updated" : "Jurnal dibuat",
     )
     setJournalSheetOpen(false)
     resetJournalForm()
@@ -545,7 +545,7 @@ export function GeneralLedgerPage() {
       return
     }
     commitStore(result)
-    toast.success("Journal entry posted")
+    toast.success("Jurnal diposting")
   }
 
   function onDeleteJournal(id: string) {
@@ -606,7 +606,7 @@ export function GeneralLedgerPage() {
         ...resourceBaseColumns<GlAccountRow>(),
         accountColumnHelper.accessor("code", {
           header: ({ column }) => (
-            <ResourceColumnHeader column={column} title="Code" />
+            <ResourceColumnHeader column={column} title="Kode" />
           ),
           cell: ({ row }) => (
             <span className="font-medium tabular-nums">{row.original.code}</span>
@@ -615,7 +615,7 @@ export function GeneralLedgerPage() {
         }),
         accountColumnHelper.accessor("name", {
           header: ({ column }) => (
-            <ResourceColumnHeader column={column} title="Account" />
+            <ResourceColumnHeader column={column} title="Akun" />
           ),
           cell: ({ row }) => (
             <button
@@ -629,13 +629,13 @@ export function GeneralLedgerPage() {
         }),
         accountColumnHelper.accessor("type", {
           header: ({ column }) => (
-            <ResourceColumnHeader column={column} title="Type" />
+            <ResourceColumnHeader column={column} title="Jenis" />
           ),
           cell: ({ row }) => <AccountTypeBadge type={row.original.type} />,
         }),
         accountColumnHelper.accessor("balance", {
           header: ({ column }) => (
-            <ResourceColumnHeader column={column} title="Balance" />
+            <ResourceColumnHeader column={column} title="Saldo" />
           ),
           cell: ({ row }) => (
             <span className="tabular-nums font-medium">
@@ -663,7 +663,7 @@ export function GeneralLedgerPage() {
                   onClick={(event) => event.stopPropagation()}
                 >
                   <EllipsisVerticalIcon />
-                  <span className="sr-only">Open menu</span>
+                  <span className="sr-only">Buka menu</span>
                 </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end" className="w-40">
@@ -677,7 +677,7 @@ export function GeneralLedgerPage() {
                   variant="destructive"
                   onClick={() => rowActions2.onDeleteAccount(row.original.id)}
                 >
-                  Delete
+                  Hapus
                 </DropdownMenuItem>
               </DropdownMenuContent>
             </DropdownMenu>
@@ -694,7 +694,7 @@ export function GeneralLedgerPage() {
         ...resourceBaseColumns<GlJournalEntry>(),
         journalColumnHelper.accessor("date", {
           header: ({ column }) => (
-            <ResourceColumnHeader column={column} title="Date" />
+            <ResourceColumnHeader column={column} title="Tanggal" />
           ),
           cell: ({ row }) => (
             <span className="tabular-nums text-muted-foreground">
@@ -704,7 +704,7 @@ export function GeneralLedgerPage() {
         }),
         journalColumnHelper.accessor("number", {
           header: ({ column }) => (
-            <ResourceColumnHeader column={column} title="Number" />
+            <ResourceColumnHeader column={column} title="Nomor" />
           ),
           cell: ({ row }) => (
             <button
@@ -734,7 +734,7 @@ export function GeneralLedgerPage() {
         journalColumnHelper.display({
           id: "lines",
           header: ({ column }) => (
-            <ResourceColumnHeader column={column} title="Lines" />
+            <ResourceColumnHeader column={column} title="Baris" />
           ),
           cell: ({ row }) => {
             const totals = journalLineTotals(row.original.lines)
@@ -778,7 +778,7 @@ export function GeneralLedgerPage() {
                   onClick={(event) => event.stopPropagation()}
                 >
                   <EllipsisVerticalIcon />
-                  <span className="sr-only">Open menu</span>
+                  <span className="sr-only">Buka menu</span>
                 </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end" className="w-44">
@@ -793,19 +793,19 @@ export function GeneralLedgerPage() {
                       onClick={() => rowActions.onPostJournal(row.original.id)}
                     >
                       <SendIcon className="size-3.5" />
-                      Post entry
+                      Posting jurnal
                     </DropdownMenuItem>
                     <DropdownMenuSeparator />
                     <DropdownMenuItem
                       variant="destructive"
                       onClick={() => rowActions.onDeleteJournal(row.original.id)}
                     >
-                      Delete
+                      Hapus
                     </DropdownMenuItem>
                   </>
                 ) : (
                   <DropdownMenuItem disabled>
-                    Posted — read only
+                    Terposting — hanya-baca
                   </DropdownMenuItem>
                 )}
               </DropdownMenuContent>
@@ -821,7 +821,7 @@ export function GeneralLedgerPage() {
       trialColumnHelper.columns([
         trialColumnHelper.accessor("code", {
           header: ({ column }) => (
-            <ResourceColumnHeader column={column} title="Code" />
+            <ResourceColumnHeader column={column} title="Kode" />
           ),
           cell: ({ row }) => (
             <span className="font-medium tabular-nums">{row.original.code}</span>
@@ -830,7 +830,7 @@ export function GeneralLedgerPage() {
         }),
         trialColumnHelper.accessor("name", {
           header: ({ column }) => (
-            <ResourceColumnHeader column={column} title="Account" />
+            <ResourceColumnHeader column={column} title="Akun" />
           ),
           cell: ({ row }) => (
             <span className="font-medium">{row.original.name}</span>
@@ -838,7 +838,7 @@ export function GeneralLedgerPage() {
         }),
         trialColumnHelper.accessor("type", {
           header: ({ column }) => (
-            <ResourceColumnHeader column={column} title="Type" />
+            <ResourceColumnHeader column={column} title="Jenis" />
           ),
           cell: ({ row }) => <AccountTypeBadge type={row.original.type} />,
         }),
@@ -856,7 +856,7 @@ export function GeneralLedgerPage() {
         }),
         trialColumnHelper.accessor("credit", {
           header: ({ column }) => (
-            <ResourceColumnHeader column={column} title="Credit" />
+            <ResourceColumnHeader column={column} title="Kredit" />
           ),
           cell: ({ row }) => (
             <span className="tabular-nums">
@@ -877,7 +877,7 @@ export function GeneralLedgerPage() {
           <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
             <div>
               <h2 className="text-lg font-semibold tracking-tight">
-                General Ledger
+                Buku Besar
               </h2>
               <p className="text-sm text-muted-foreground">
                 Chart of accounts, journal entries, and trial balance — stored
@@ -891,11 +891,11 @@ export function GeneralLedgerPage() {
                 onClick={() => openCreateAccount()}
               >
                 <BookOpenIcon />
-                Add account
+                Tambah akun
               </Button>
               <Button size="sm" onClick={() => openCreateJournal()}>
                 <PlusIcon />
-                New journal entry
+                Jurnal baru
               </Button>
             </div>
           </div>
@@ -905,7 +905,7 @@ export function GeneralLedgerPage() {
               <CardHeader className="pb-2">
                 <CardDescription className="flex items-center gap-1.5">
                   <WalletIcon className="size-3.5" />
-                  Total assets
+                  Total aset
                 </CardDescription>
                 <CardTitle className="text-2xl tabular-nums">
                   {formatMoney(summary.totalAssets, {
@@ -916,7 +916,7 @@ export function GeneralLedgerPage() {
               </CardHeader>
               <CardContent>
                 <Badge variant="secondary">
-                  {summary.accountCount} accounts · {summary.currency}
+                  {summary.accountCount} akun · {summary.currency}
                 </Badge>
               </CardContent>
             </Card>
@@ -934,14 +934,14 @@ export function GeneralLedgerPage() {
                 </CardTitle>
               </CardHeader>
               <CardContent>
-                <Badge variant="outline">Credit balances</Badge>
+                <Badge variant="outline">Saldo kredit</Badge>
               </CardContent>
             </Card>
             <Card>
               <CardHeader className="pb-2">
                 <CardDescription className="flex items-center gap-1.5">
                   <BookOpenIcon className="size-3.5" />
-                  Equity
+                  Ekuitas
                 </CardDescription>
                 <CardTitle className="text-2xl tabular-nums">
                   {formatMoney(summary.totalEquity, {
@@ -952,7 +952,7 @@ export function GeneralLedgerPage() {
               </CardHeader>
               <CardContent>
                 <Badge variant="outline">
-                  {summary.postedJournalCount} posted ·{" "}
+                  {summary.postedJournalCount} terposting ·{" "}
                   {summary.draftJournalCount} draft
                 </Badge>
               </CardContent>
@@ -961,7 +961,7 @@ export function GeneralLedgerPage() {
               <CardHeader className="pb-2">
                 <CardDescription className="flex items-center gap-1.5">
                   <ScaleIcon className="size-3.5" />
-                  Trial balance
+                  Neraca saldo
                 </CardDescription>
                 <CardTitle
                   className={cn(
@@ -971,7 +971,7 @@ export function GeneralLedgerPage() {
                       : "text-destructive",
                   )}
                 >
-                  {summary.isBalanced ? "In balance" : "Out of balance"}
+                  {summary.isBalanced ? "Seimbang" : "Tidak seimbang"}
                 </CardTitle>
               </CardHeader>
               <CardContent>
@@ -1005,7 +1005,7 @@ export function GeneralLedgerPage() {
           >
             <TabsList variant="line" className="w-full justify-start">
               <TabsTrigger value="accounts">
-                Chart of Accounts
+                Bagan Akun
                 <Badge
                   variant="secondary"
                   className="ms-1 h-5 px-1.5 text-[10px]"
@@ -1023,7 +1023,7 @@ export function GeneralLedgerPage() {
                 </Badge>
               </TabsTrigger>
               <TabsTrigger value="trial">
-                Trial Balance
+                Neraca Saldo
                 <Badge
                   variant="secondary"
                   className="ms-1 h-5 px-1.5 text-[10px]"
@@ -1037,7 +1037,7 @@ export function GeneralLedgerPage() {
               <div className="flex flex-col gap-3">
                 <div>
                   <h3 className="text-base font-semibold tracking-tight">
-                    Chart of Accounts
+                    Bagan Akun
                   </h3>
                   <p className="text-sm text-muted-foreground">
                     Account balances from posted journal entries in workspace
@@ -1049,15 +1049,15 @@ export function GeneralLedgerPage() {
                   columns={accountColumns}
                   searchValue={accountQuery}
                   onSearchChange={setAccountQuery}
-                  searchPlaceholder="Search code, name, type…"
-                  batchEntityName="account"
+                  searchPlaceholder="Cari kode, nama, jenis…"
+                  batchEntityName="akun"
                   onBatchDelete={onBulkDeleteAccounts}
-                  addLabel="Add account"
+                  addLabel="Tambah akun"
                   onAddClick={openCreateAccount}
                   filterSlot={
                     <div className="flex flex-wrap items-center gap-2">
                       <DataTableFacetedFilter
-                        title="Type"
+                        title="Jenis"
                         options={GL_ACCOUNT_TYPES}
                         value={accountTypeFilters}
                         onValueChange={setAccountTypeFilters}
@@ -1092,8 +1092,7 @@ export function GeneralLedgerPage() {
                     Journal Entries
                   </h3>
                   <p className="text-sm text-muted-foreground">
-                    Balanced debit/credit lines. Post drafts to update account
-                    balances.
+                    Baris debit/kredit seimbang. Posting draf untuk memperbarui saldo akun.
                   </p>
                 </div>
                 <ResourceDataTable
@@ -1101,10 +1100,10 @@ export function GeneralLedgerPage() {
                   columns={journalColumns}
                   searchValue={journalQuery}
                   onSearchChange={setJournalQuery}
-                  searchPlaceholder="Search number, memo, account…"
-                  batchEntityName="journal entry"
+                  searchPlaceholder="Cari nomor, memo, akun…"
+                  batchEntityName="jurnal"
                   onBatchDelete={onBulkDeleteJournals}
-                  addLabel="New journal entry"
+                  addLabel="Jurnal baru"
                   onAddClick={openCreateJournal}
                   filterSlot={
                     <div className="flex flex-wrap items-center gap-2">
@@ -1134,11 +1133,10 @@ export function GeneralLedgerPage() {
                 <div className="flex flex-col gap-1 sm:flex-row sm:items-end sm:justify-between">
                   <div>
                     <h3 className="text-base font-semibold tracking-tight">
-                      Trial Balance
+                      Neraca Saldo
                     </h3>
                     <p className="text-sm text-muted-foreground">
-                      Read-only view of posted account nets. Debits should equal
-                      credits.
+                      Tampilan hanya-baca saldo bersih akun terposting. Total debit harus sama dengan kredit.
                     </p>
                   </div>
                   <Badge
@@ -1149,7 +1147,7 @@ export function GeneralLedgerPage() {
                         : "border-destructive/30 text-destructive"
                     }
                   >
-                    {summary.isBalanced ? "Balanced" : "Out of balance"}
+                    {summary.isBalanced ? "Seimbang" : "Tidak seimbang"}
                   </Badge>
                 </div>
                 <ResourceDataTable
@@ -1157,7 +1155,7 @@ export function GeneralLedgerPage() {
                   columns={trialColumns}
                   searchValue={trialQuery}
                   onSearchChange={setTrialQuery}
-                  searchPlaceholder="Search code, name…"
+                  searchPlaceholder="Cari kode, nama…"
                 />
                 <div className="flex flex-wrap items-center justify-end gap-4 rounded-lg border bg-muted/30 px-3 py-2 text-sm">
                   <span className="tabular-nums">
@@ -1170,7 +1168,7 @@ export function GeneralLedgerPage() {
                     </span>
                   </span>
                   <span className="tabular-nums">
-                    Total credit{" "}
+                    Total kredit{" "}
                     <span className="font-medium">
                       {formatMoney(summary.totalCredits, {
                         code: summary.currency,
@@ -1188,12 +1186,12 @@ export function GeneralLedgerPage() {
       <CreateSheet
         open={accountSheetOpen}
         onOpenChange={onAccountSheetOpenChange}
-        title={editingAccountId ? "Edit account" : "New account"}
-        description="Chart of accounts entry. Balances come from posted journals."
+        title={editingAccountId ? "Ubah akun" : "Akun baru"}
+        description="Entri bagan akun. Saldo berasal dari jurnal terposting."
         footer={
           <CreateSheetSubmit form="gl-account-form">
             <PlusIcon />
-            {editingAccountId ? "Save changes" : "Add account"}
+            {editingAccountId ? "Simpan perubahan" : "Tambah akun"}
           </CreateSheetSubmit>
         }
       >
@@ -1204,7 +1202,7 @@ export function GeneralLedgerPage() {
         >
           <div className="grid grid-cols-2 gap-3">
             <div className="grid gap-2">
-              <Label htmlFor="gl-account-code">Code</Label>
+              <Label htmlFor="gl-account-code">Kode</Label>
               <Input
                 id="gl-account-code"
                 value={accountForm.code}
@@ -1215,7 +1213,7 @@ export function GeneralLedgerPage() {
               />
             </div>
             <div className="grid gap-2">
-              <Label>Type</Label>
+              <Label>Jenis</Label>
               <Select
                 value={accountForm.type}
                 onValueChange={(value) =>
@@ -1226,7 +1224,7 @@ export function GeneralLedgerPage() {
                 }
               >
                 <SelectTrigger className="w-full">
-                  <SelectValue placeholder="Type" />
+                  <SelectValue placeholder="Jenis" />
                 </SelectTrigger>
                 <SelectContent>
                   {GL_ACCOUNT_TYPES.map((type) => (
@@ -1239,7 +1237,7 @@ export function GeneralLedgerPage() {
             </div>
           </div>
           <div className="grid gap-2">
-            <Label htmlFor="gl-account-name">Name</Label>
+            <Label htmlFor="gl-account-name">Nama</Label>
             <Input
               id="gl-account-name"
               value={accountForm.name}
@@ -1278,12 +1276,12 @@ export function GeneralLedgerPage() {
       <CreateSheet
         open={journalSheetOpen}
         onOpenChange={onJournalSheetOpenChange}
-        title={editingJournalId ? "Edit journal entry" : "New journal entry"}
-        description="Debits must equal credits. Save as draft or post immediately."
+        title={editingJournalId ? "Ubah jurnal" : "Jurnal baru"}
+        description="Debit harus sama dengan kredit. Simpan sebagai draf atau langsung posting."
         footer={
           <CreateSheetSubmit form="gl-journal-form">
             <PlusIcon />
-            {editingJournalId ? "Save changes" : "Create entry"}
+            {editingJournalId ? "Simpan perubahan" : "Buat jurnal"}
           </CreateSheetSubmit>
         }
       >
@@ -1294,7 +1292,7 @@ export function GeneralLedgerPage() {
         >
           <div className="grid grid-cols-2 gap-3">
             <div className="grid gap-2">
-              <Label htmlFor="gl-je-number">Number</Label>
+              <Label htmlFor="gl-je-number">Nomor</Label>
               <Input
                 id="gl-je-number"
                 value={journalForm.number}
@@ -1308,7 +1306,7 @@ export function GeneralLedgerPage() {
               />
             </div>
             <div className="grid gap-2">
-              <Label htmlFor="gl-je-date">Date</Label>
+              <Label htmlFor="gl-je-date">Tanggal</Label>
               <Input
                 id="gl-je-date"
                 type="date"
@@ -1353,14 +1351,14 @@ export function GeneralLedgerPage() {
               onChange={(e) =>
                 setJournalForm((prev) => ({ ...prev, memo: e.target.value }))
               }
-              placeholder="Optional description"
+              placeholder="Keterangan opsional"
               rows={2}
             />
           </div>
 
           <div className="grid gap-3">
             <div className="flex items-center justify-between">
-              <Label>Lines</Label>
+              <Label>Baris</Label>
               <Button
                 type="button"
                 variant="outline"
@@ -1373,7 +1371,7 @@ export function GeneralLedgerPage() {
                 }
               >
                 <PlusIcon />
-                Add line
+                Tambah baris
               </Button>
             </div>
             {journalForm.lines.map((line, index) => (
@@ -1383,7 +1381,7 @@ export function GeneralLedgerPage() {
               >
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-xs font-medium text-muted-foreground">
-                    Line {index + 1}
+                    Baris {index + 1}
                   </span>
                   {journalForm.lines.length > 2 ? (
                     <Button
@@ -1401,12 +1399,12 @@ export function GeneralLedgerPage() {
                       }
                     >
                       <Trash2Icon className="size-3.5" />
-                      <span className="sr-only">Remove line</span>
+                      <span className="sr-only">Hapus baris</span>
                     </Button>
                   ) : null}
                 </div>
                 <div className="grid gap-2">
-                  <Label className="sr-only">Account</Label>
+                  <Label className="sr-only">Akun</Label>
                   <Select
                     value={line.accountId}
                     onValueChange={(value) =>
@@ -1414,7 +1412,7 @@ export function GeneralLedgerPage() {
                     }
                   >
                     <SelectTrigger className="w-full">
-                      <SelectValue placeholder="Select account" />
+                      <SelectValue placeholder="Pilih akun" />
                     </SelectTrigger>
                     <SelectContent>
                       {(activeAccounts.length > 0
@@ -1444,7 +1442,7 @@ export function GeneralLedgerPage() {
                     />
                   </div>
                   <div className="grid gap-1.5">
-                    <Label className="text-xs">Credit</Label>
+                    <Label className="text-xs">Kredit</Label>
                     <Input
                       type="number"
                       min={0}
@@ -1469,7 +1467,7 @@ export function GeneralLedgerPage() {
               )}
             >
               <div className="flex justify-between tabular-nums">
-                <span className="text-muted-foreground">Debits</span>
+                <span className="text-muted-foreground">Debit</span>
                 <span>
                   {formatGlMoney(
                     journalFormTotals.debit,
@@ -1478,7 +1476,7 @@ export function GeneralLedgerPage() {
                 </span>
               </div>
               <div className="flex justify-between tabular-nums">
-                <span className="text-muted-foreground">Credits</span>
+                <span className="text-muted-foreground">Kredit</span>
                 <span>
                   {formatGlMoney(
                     journalFormTotals.credit,
@@ -1488,7 +1486,7 @@ export function GeneralLedgerPage() {
               </div>
               {Math.abs(journalFormTotals.diff) >= 0.000_001 ? (
                 <p className="mt-1 text-xs text-amber-700 dark:text-amber-400">
-                  Difference{" "}
+                  Selisih{" "}
                   {formatGlMoney(
                     Math.abs(journalFormTotals.diff),
                     currencySettings.code,
@@ -1496,7 +1494,7 @@ export function GeneralLedgerPage() {
                 </p>
               ) : (
                 <p className="mt-1 text-xs text-emerald-700 dark:text-emerald-400">
-                  Entry is balanced
+                  Jurnal seimbang
                 </p>
               )}
             </div>

@@ -79,28 +79,27 @@ export function NotificationsPage() {
   function onMarkAllRead() {
     markAllNotificationsRead()
     refresh()
-    toast.success("All notifications marked as read")
+    toast.success("Semua notifikasi ditandai sudah dibaca")
   }
 
   return (
     <ShellMainContent className="flex flex-1 flex-col gap-6 py-4 md:gap-8 md:py-6">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
         <div>
-          <h2 className="text-lg font-semibold tracking-tight">Notifications</h2>
+          <h2 className="text-lg font-semibold tracking-tight">Notifikasi</h2>
           <p className="text-sm text-muted-foreground">
-            Real alerts from this workspace (approvals, license, system). Empty
-            until something happens — no demo data.
+            Notifikasi nyata dari toko ini (persetujuan, lisensi, sistem). Kosong sampai ada kejadian — tanpa data demo.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <Badge variant="secondary" className="w-fit">
             <BellIcon className="size-3.5" />
-            {unreadCount} unread
+            {unreadCount} belum dibaca
           </Badge>
           <Button variant="outline" size="sm" asChild>
             <Link to="/settings?tab=notifications">
               <Settings2Icon />
-              Preferences
+              Preferensi
             </Link>
           </Button>
           <Button
@@ -110,7 +109,7 @@ export function NotificationsPage() {
             onClick={onMarkAllRead}
           >
             <CheckCheckIcon />
-            Mark all read
+            Tandai semua dibaca
           </Button>
         </div>
       </div>
@@ -122,7 +121,7 @@ export function NotificationsPage() {
         <TabsList>
           <TabsTrigger value="all">Semua</TabsTrigger>
           <TabsTrigger value="unread">
-            {unreadCount > 0 ? `Unread (${unreadCount})` : "Unread"}
+            {unreadCount > 0 ? `Belum dibaca (${unreadCount})` : "Belum dibaca"}
           </TabsTrigger>
         </TabsList>
       </Tabs>
@@ -132,13 +131,13 @@ export function NotificationsPage() {
           <BellIcon className="size-8 text-muted-foreground/60" />
           <p className="text-sm font-medium">
             {filter === "unread"
-              ? "You’re all caught up"
-              : "No notifications yet"}
+              ? "Semua sudah dibaca"
+              : "Belum ada notifikasi"}
           </p>
           <p className="max-w-sm text-sm text-muted-foreground">
             {filter === "unread"
-              ? "There are no unread alerts. Switch to All to review earlier ones."
-              : "Approval actions, license changes, and other system events will appear here."}
+              ? "Tidak ada peringatan yang belum dibaca. Pilih Semua untuk melihat yang sebelumnya."
+              : "Aksi persetujuan, perubahan lisensi, dan kejadian sistem lain akan tampil di sini."}
           </p>
         </div>
       ) : (
@@ -180,11 +179,11 @@ export function NotificationsPage() {
                   onClick={() => onMarkRead(item.id)}
                 >
                   <CheckIcon />
-                  Mark as read
+                  Tandai dibaca
                 </Button>
               ) : (
                 <span className="shrink-0 self-start text-xs text-muted-foreground sm:pt-1">
-                  Read
+                  Dibaca
                 </span>
               )}
             </li>

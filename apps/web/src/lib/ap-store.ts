@@ -81,8 +81,8 @@ export const AP_VENDOR_STATUSES: {
   label: string
   value: ApVendorStatus
 }[] = [
-  { label: "Active", value: "active" },
-  { label: "Inactive", value: "inactive" },
+  { label: "Aktif", value: "active" },
+  { label: "Nonaktif", value: "inactive" },
 ]
 
 export const AP_BILL_STATUSES: {
@@ -90,20 +90,20 @@ export const AP_BILL_STATUSES: {
   value: ApBillStatus
 }[] = [
   { label: "Draft", value: "draft" },
-  { label: "Received", value: "received" },
-  { label: "Partial", value: "partial" },
+  { label: "Diterima", value: "received" },
+  { label: "Sebagian", value: "partial" },
   { label: "Paid", value: "paid" },
-  { label: "Overdue", value: "overdue" },
+  { label: "Lewat jatuh tempo", value: "overdue" },
 ]
 
 export const AP_AGING_BUCKETS: {
   label: string
   value: ApAgingBucket
 }[] = [
-  { label: "Current", value: "current" },
-  { label: "1–30 days", value: "1-30" },
-  { label: "31–60 days", value: "31-60" },
-  { label: "61+ days", value: "61+" },
+  { label: "Belum jatuh tempo", value: "current" },
+  { label: "1–30 hari", value: "1-30" },
+  { label: "31–60 hari", value: "31-60" },
+  { label: "61+ hari", value: "61+" },
 ]
 
 /** Bills due within this many days count as “due soon”. */
@@ -587,7 +587,7 @@ export function updateApVendor(
   patch: Partial<Pick<ApVendor, "name" | "email" | "company" | "status">>,
 ): ApStore | { error: string } {
   if (!store.vendors.some((item) => item.id === id)) {
-    return { error: "Vendor not found" }
+    return { error: "Pemasok tidak ditemukan" }
   }
   return {
     ...store,
@@ -629,7 +629,7 @@ export function updateApBill(
   >,
 ): ApStore | { error: string } {
   const existing = store.bills.find((item) => item.id === id)
-  if (!existing) return { error: "Bill not found" }
+  if (!existing) return { error: "Tagihan tidak ditemukan" }
 
   const currency = isCurrencyCode(patch.currency)
     ? patch.currency
@@ -696,7 +696,7 @@ export function deleteApBill(
   id: string,
 ): ApStore | { error: string } {
   if (!store.bills.some((item) => item.id === id)) {
-    return { error: "Bill not found" }
+    return { error: "Tagihan tidak ditemukan" }
   }
   return {
     ...store,
@@ -710,7 +710,7 @@ export function deleteApVendor(
   id: string,
 ): ApStore | { error: string } {
   if (!store.vendors.some((item) => item.id === id)) {
-    return { error: "Vendor not found" }
+    return { error: "Pemasok tidak ditemukan" }
   }
   const billIds = new Set(
     store.bills
@@ -736,16 +736,16 @@ export function recordApPayment(
   },
 ): ApStore | { error: string } {
   const bill = store.bills.find((item) => item.id === input.billId)
-  if (!bill) return { error: "Bill not found" }
+  if (!bill) return { error: "Tagihan tidak ditemukan" }
   if (bill.status === "draft") {
-    return { error: "Mark the bill as received before recording payment" }
+    return { error: "Tandai tagihan diterima sebelum mencatat pembayaran" }
   }
   if (bill.status === "paid" || billOutstanding(bill) <= 0) {
     return { error: "Bill is already paid" }
   }
 
   const amount = Math.abs(Number(input.amount) || 0)
-  if (amount <= 0) return { error: "Amount must be greater than zero" }
+  if (amount <= 0) return { error: "Nominal harus lebih dari nol" }
 
   const rounded = roundMoney(amount, {
     code: bill.currency,
@@ -753,7 +753,7 @@ export function recordApPayment(
   })
   const outstanding = billOutstanding(bill)
   if (rounded > outstanding) {
-    return { error: "Payment exceeds outstanding balance" }
+    return { error: "Pembayaran melebihi sisa saldo" }
   }
 
   const amountPaid = roundMoney(bill.amountPaid + rounded, {

@@ -237,14 +237,14 @@ function LeadCardBody({ lead }: { lead: Lead }) {
             overdue && "font-medium text-destructive",
           )}
         >
-          {overdue ? "Overdue · " : "Close "}
+          {overdue ? "Lewat tempo ·" : "Tutup"}
           {lead.expectedClose}
         </span>
       </div>
       <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
-        <span className="truncate">{lead.owner || "Unassigned"}</span>
+        <span className="truncate">{lead.owner || "Belum ditugaskan"}</span>
         <span className="shrink-0 tabular-nums">
-          Weighted {formatMoney(weightedLeadValue(lead))}
+          Tertimbang {formatMoney(weightedLeadValue(lead))}
         </span>
       </div>
       {lead.stage === "lost" && lead.lostReason ? (
@@ -285,8 +285,8 @@ function DraggableLeadCard({
       <div className="flex items-start gap-1">
         <button
           type="button"
-          aria-label={`Drag ${lead.name}`}
-          title="Drag to another stage"
+          aria-label={`Seret ${lead.name}`}
+          title="Seret ke tahap lain"
           className="mt-0.5 shrink-0 cursor-grab touch-none text-muted-foreground hover:text-foreground active:cursor-grabbing"
           onClick={(event) => event.stopPropagation()}
           {...attributes}
@@ -349,7 +349,7 @@ function PipelineColumn({
       <p className="-mt-1 px-3 pb-2 text-xs tabular-nums text-muted-foreground">
         {formatMoney(total)}
         {stage.value !== "won" && stage.value !== "lost"
-          ? ` · weighted ${formatMoney(leads.reduce((s, l) => s + weightedLeadValue(l), 0))}`
+          ? `· tertimbang ${formatMoney(leads.reduce((s, l) => s + weightedLeadValue(l), 0))}`
           : ""}
       </p>
       <div
@@ -358,7 +358,7 @@ function PipelineColumn({
       >
         {leads.length === 0 ? (
           <p className="rounded-lg border border-dashed px-3 py-4 text-center text-xs text-muted-foreground">
-            No leads — drag a card here
+            Belum ada prospek — seret kartu ke sini
           </p>
         ) : (
           leads.map((lead) => (
@@ -557,7 +557,7 @@ export function LeadsPipelinePage() {
         return
       }
       commitStore({ leads: [created, ...store.leads] })
-      toast.success("Lead created")
+      toast.success("Prospek dibuat")
     }
     setSheetOpen(false)
     resetForm()
@@ -570,7 +570,7 @@ export function LeadsPipelinePage() {
       return
     }
     commitStore(result)
-    toast.success("Lead removed")
+    toast.success("Prospek dihapus")
   }
 
   function onBulkDelete(ids: string[]) {
@@ -584,10 +584,10 @@ export function LeadsPipelinePage() {
     }
     commitStore(next)
     if (removed === 0) {
-      toast.error("No leads could be deleted")
+      toast.error("Tidak ada prospek yang bisa dihapus")
       return
     }
-    toast.success(`Removed ${removed} lead${removed > 1 ? "s" : ""}`)
+    toast.success(`${removed} prospek dihapus`)
   }
 
   /** Move a lead to a stage. Lost goes through the sheet so a reason is captured. */
@@ -595,7 +595,7 @@ export function LeadsPipelinePage() {
     if (stage === lead.stage) return
     if (stage === "lost") {
       openEdit(lead, "lost")
-      toast.message("Add a lost reason, then save to mark this lead as lost")
+      toast.message("Isi alasan kalah, lalu simpan untuk menandai prospek ini kalah")
       return
     }
     const result = setLeadStage(store, lead.id, stage)
@@ -609,7 +609,7 @@ export function LeadsPipelinePage() {
     }
     toast.success(
       stage === "won"
-        ? `“${lead.name}” marked as won`
+        ? `“${lead.name}” ditandai menang`
         : `Moved to ${leadStageLabel(stage)}`,
     )
   }
@@ -649,16 +649,16 @@ export function LeadsPipelinePage() {
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" className="w-56">
           <DropdownMenuItem onClick={() => openEdit(lead)}>
-            Edit / View details
+            Ubah / Lihat detail
           </DropdownMenuItem>
           {next ? (
             <DropdownMenuItem onClick={() => onMoveStage(lead, next)}>
               <ArrowRightIcon className="size-3.5" />
-              Move to {leadStageLabel(next)}
+              Pindah ke {leadStageLabel(next)}
             </DropdownMenuItem>
           ) : null}
           <DropdownMenuSub>
-            <DropdownMenuSubTrigger>Move to stage</DropdownMenuSubTrigger>
+            <DropdownMenuSubTrigger>Pindah tahap</DropdownMenuSubTrigger>
             <DropdownMenuSubContent>
               {LEAD_STAGES.map((stage) => (
                 <DropdownMenuItem
@@ -678,19 +678,19 @@ export function LeadsPipelinePage() {
           {lead.stage !== "won" ? (
             <DropdownMenuItem onClick={() => onMoveStage(lead, "won")}>
               <CheckCircle2Icon className="size-3.5" />
-              Mark as Won
+              Tandai Menang
             </DropdownMenuItem>
           ) : null}
           {lead.stage !== "lost" ? (
             <DropdownMenuItem onClick={() => onMoveStage(lead, "lost")}>
               <XCircleIcon className="size-3.5" />
-              Mark as Lost
+              Tandai Kalah
             </DropdownMenuItem>
           ) : null}
           {lead.stage === "won" || lead.stage === "lost" ? (
             <DropdownMenuItem onClick={() => onMoveStage(lead, "new")}>
               <ArrowRightIcon className="size-3.5" />
-              Reopen as New
+              Buka lagi sebagai Baru
             </DropdownMenuItem>
           ) : null}
           <DropdownMenuSeparator />
@@ -698,7 +698,7 @@ export function LeadsPipelinePage() {
             variant="destructive"
             onClick={() => onDelete(lead.id)}
           >
-            Delete
+            Hapus
           </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
@@ -711,7 +711,7 @@ export function LeadsPipelinePage() {
         ...resourceBaseColumns<Lead>(),
         columnHelper.accessor("name", {
           header: ({ column }) => (
-            <ResourceColumnHeader column={column} title="Lead" />
+            <ResourceColumnHeader column={column} title="Prospek" />
           ),
           cell: ({ row }) => (
             <div className="flex min-w-44 flex-col gap-0.5">
@@ -753,7 +753,7 @@ export function LeadsPipelinePage() {
         }),
         columnHelper.accessor("source", {
           header: ({ column }) => (
-            <ResourceColumnHeader column={column} title="Source" />
+            <ResourceColumnHeader column={column} title="Sumber" />
           ),
           cell: ({ row }) => (
             <span className="text-muted-foreground">
@@ -763,13 +763,13 @@ export function LeadsPipelinePage() {
         }),
         columnHelper.accessor("stage", {
           header: ({ column }) => (
-            <ResourceColumnHeader column={column} title="Stage" />
+            <ResourceColumnHeader column={column} title="Tahap" />
           ),
           cell: ({ row }) => <StageBadge stage={row.original.stage} />,
         }),
         columnHelper.accessor("temperature", {
           header: ({ column }) => (
-            <ResourceColumnHeader column={column} title="Temperature" />
+            <ResourceColumnHeader column={column} title="Suhu" />
           ),
           cell: ({ row }) => (
             <TemperatureBadge temperature={row.original.temperature} />
@@ -785,14 +785,14 @@ export function LeadsPipelinePage() {
                 {formatMoney(row.original.estimatedValue)}
               </span>
               <span className="text-xs tabular-nums text-muted-foreground">
-                Weighted {formatMoney(weightedLeadValue(row.original))}
+                Tertimbang {formatMoney(weightedLeadValue(row.original))}
               </span>
             </div>
           ),
         }),
         columnHelper.accessor("expectedClose", {
           header: ({ column }) => (
-            <ResourceColumnHeader column={column} title="Expected Close" />
+            <ResourceColumnHeader column={column} title="Perkiraan Closing" />
           ),
           cell: ({ row }) => {
             const overdue =
@@ -806,7 +806,7 @@ export function LeadsPipelinePage() {
                 )}
               >
                 {row.original.expectedClose}
-                {overdue ? " · overdue" : ""}
+                {overdue ? "· lewat tempo" : ""}
               </span>
             )
           },
@@ -843,21 +843,21 @@ export function LeadsPipelinePage() {
   const filterSlot = (
     <div className="flex flex-wrap items-center gap-2">
       <DataTableFacetedFilter
-        title="Stage"
+        title="Tahap"
         options={LEAD_STAGES}
         value={stageFilters}
         onValueChange={setStageFilters}
         facets={stageFacets}
       />
       <DataTableFacetedFilter
-        title="Source"
+        title="Sumber"
         options={LEAD_SOURCES}
         value={sourceFilters}
         onValueChange={setSourceFilters}
         facets={sourceFacets}
       />
       <DataTableFacetedFilter
-        title="Temperature"
+        title="Suhu"
         options={LEAD_TEMPERATURES}
         value={temperatureFilters}
         onValueChange={setTemperatureFilters}
@@ -878,33 +878,33 @@ export function LeadsPipelinePage() {
 
   const summaryCards = [
     {
-      label: "Total Leads",
+      label: "Total Prospek",
       value: String(summary.totalCount),
-      hint: `${summary.openCount} open in pipeline`,
+      hint: `${summary.openCount} terbuka di pipeline`,
       icon: UsersIcon,
     },
     {
-      label: "Open Pipeline Value",
+      label: "Nilai Pipeline Terbuka",
       value: formatMoney(summary.openPipelineValue),
-      hint: "excludes won & lost deals",
+      hint: "tidak termasuk yang menang & kalah",
       icon: WalletIcon,
     },
     {
-      label: "Weighted Value",
+      label: "Nilai Tertimbang",
       value: formatMoney(summary.weightedValue),
-      hint: "value × stage probability",
+      hint: "nilai × peluang tahap",
       icon: StarIcon,
     },
     {
-      label: "Won This Month",
+      label: "Menang Bulan Ini",
       value: String(summary.wonThisMonthCount),
-      hint: `${formatMoney(summary.wonThisMonthValue)} won · ${summary.conversionRate.toFixed(0)}% of closed deals won`,
+      hint: `${formatMoney(summary.wonThisMonthValue)} menang · ${summary.conversionRate.toFixed(0)}% dari prospek selesai dimenangkan`,
       icon: TrophyIcon,
     },
     {
-      label: "Hot Leads",
+      label: "Prospek Panas",
       value: String(summary.hotCount),
-      hint: "open leads marked hot",
+      hint: "prospek terbuka bertanda panas",
       icon: CheckCircle2Icon,
     },
   ]
@@ -924,7 +924,7 @@ export function LeadsPipelinePage() {
             </div>
             <Button size="sm" onClick={openCreate}>
               <PlusIcon />
-              New lead
+              Prospek baru
             </Button>
           </div>
 
@@ -963,7 +963,7 @@ export function LeadsPipelinePage() {
                 </Badge>
               </TabsTrigger>
               <TabsTrigger value="leads">
-                Leads
+                Prospek
                 <Badge
                   variant="secondary"
                   className="ms-1 h-5 px-1.5 text-[10px]"
@@ -977,12 +977,10 @@ export function LeadsPipelinePage() {
               <div className="flex flex-col gap-3">
                 <div>
                   <h3 className="text-base font-semibold tracking-tight">
-                    Pipeline Board
+                    Papan Pipeline
                   </h3>
                   <p className="text-sm text-muted-foreground">
-                    Drag a card by its handle into another column — or use the
-                    card menu — to change stage. Won and Lost are terminal
-                    stages; dropping into Lost asks for a lost reason.
+                    Seret kartu lewat pegangannya ke kolom lain — atau pakai menu kartu — untuk mengubah tahap. Menang dan Kalah adalah tahap akhir; memindahkan ke Kalah akan meminta alasan.
                   </p>
                 </div>
                 <DndContext
@@ -1017,9 +1015,7 @@ export function LeadsPipelinePage() {
                     : null}
                 </DndContext>
                 <p className="text-xs text-muted-foreground">
-                  Stage probabilities: New 10% · Contacted 25% · Qualified
-                  50% · Proposal 70% · Negotiation 85% · Won 100% · Lost 0% —
-                  used for the weighted pipeline value.
+                  Peluang per tahap: Baru 10% · Dihubungi 25% · Terkualifikasi 50% · Proposal 70% · Negosiasi 85% · Menang 100% · Kalah 0% — dipakai untuk nilai pipeline tertimbang.
                 </p>
               </div>
             </TabsContent>
@@ -1028,11 +1024,10 @@ export function LeadsPipelinePage() {
               <div className="flex flex-col gap-3">
                 <div>
                   <h3 className="text-base font-semibold tracking-tight">
-                    Leads
+                    Prospek
                   </h3>
                   <p className="text-sm text-muted-foreground">
-                    Every lead across all stages. Open a lead to edit details,
-                    move its stage, or mark it won / lost.
+                    Semua prospek di semua tahap. Buka prospek untuk mengubah detail, memindah tahap, atau menandai menang / kalah.
                   </p>
                 </div>
                 <ResourceDataTable
@@ -1040,10 +1035,10 @@ export function LeadsPipelinePage() {
                   columns={columns}
                   searchValue={query}
                   onSearchChange={setQuery}
-                  searchPlaceholder="Search lead, company, contact, owner…"
-                  batchEntityName="lead"
+                  searchPlaceholder="Cari prospek, perusahaan, kontak, pemilik…"
+                  batchEntityName="prospek"
                   onBatchDelete={onBulkDelete}
-                  addLabel="New lead"
+                  addLabel="Prospek baru"
                   onAddClick={openCreate}
                   filterSlot={filterSlot}
                 />
@@ -1052,9 +1047,7 @@ export function LeadsPipelinePage() {
           </Tabs>
 
           <p className="text-xs text-muted-foreground">
-            Leads are stored in localStorage ({LEAD_STORAGE_KEY}). Convert to
-            Customer will arrive with the Customer Management module — for now,
-            close deals with Mark as Won.
+            Konversi ke Pelanggan dilakukan di Manajemen Pelanggan — untuk saat ini tutup prospek dengan Tandai Menang.
           </p>
         </div>
       </ShellMainContent>
@@ -1062,18 +1055,18 @@ export function LeadsPipelinePage() {
       <CreateSheet
         open={sheetOpen}
         onOpenChange={onSheetOpenChange}
-        title={editingId ? "Edit lead" : "New lead"}
-        description="Lead and deal details — stage, value, and ownership for the pipeline."
+        title={editingId ? "Ubah prospek" : "Prospek baru"}
+        description="Detail prospek — tahap, nilai, dan penanggung jawab di pipeline."
         footer={
           <CreateSheetSubmit form="lead-form">
             <PlusIcon />
-            {editingId ? "Save changes" : "Create lead"}
+            {editingId ? "Simpan perubahan" : "Buat prospek"}
           </CreateSheetSubmit>
         }
       >
         <form id="lead-form" className="grid gap-4" onSubmit={onSave}>
           <div className="grid gap-2">
-            <Label htmlFor="lead-name">Lead Name</Label>
+            <Label htmlFor="lead-name">Nama Prospek</Label>
             <Input
               id="lead-name"
               value={form.name}
@@ -1086,7 +1079,7 @@ export function LeadsPipelinePage() {
 
           <div className="grid grid-cols-2 gap-3">
             <div className="grid gap-2">
-              <Label htmlFor="lead-company">Company</Label>
+              <Label htmlFor="lead-company">Perusahaan</Label>
               <Input
                 id="lead-company"
                 value={form.company}
@@ -1097,7 +1090,7 @@ export function LeadsPipelinePage() {
               />
             </div>
             <div className="grid gap-2">
-              <Label htmlFor="lead-contact">Contact Person</Label>
+              <Label htmlFor="lead-contact">Narahubung</Label>
               <Input
                 id="lead-contact"
                 value={form.contactPerson}
@@ -1107,7 +1100,7 @@ export function LeadsPipelinePage() {
                     contactPerson: e.target.value,
                   }))
                 }
-                placeholder="Primary contact"
+                placeholder="Kontak utama"
               />
             </div>
           </div>
@@ -1122,7 +1115,7 @@ export function LeadsPipelinePage() {
                 onChange={(e) =>
                   setForm((prev) => ({ ...prev, email: e.target.value }))
                 }
-                placeholder="name@company.example"
+                placeholder="nama@perusahaan.co.id"
               />
             </div>
             <div className="grid gap-2">
@@ -1140,7 +1133,7 @@ export function LeadsPipelinePage() {
 
           <div className="grid grid-cols-2 gap-3">
             <div className="grid gap-2">
-              <Label>Source</Label>
+              <Label>Sumber</Label>
               <Select
                 value={form.source}
                 onValueChange={(value) =>
@@ -1148,7 +1141,7 @@ export function LeadsPipelinePage() {
                 }
               >
                 <SelectTrigger className="w-full">
-                  <SelectValue placeholder="Source" />
+                  <SelectValue placeholder="Sumber" />
                 </SelectTrigger>
                 <SelectContent>
                   {LEAD_SOURCES.map((option) => (
@@ -1160,7 +1153,7 @@ export function LeadsPipelinePage() {
               </Select>
             </div>
             <div className="grid gap-2">
-              <Label>Temperature</Label>
+              <Label>Suhu</Label>
               <Select
                 value={form.temperature}
                 onValueChange={(value) =>
@@ -1171,7 +1164,7 @@ export function LeadsPipelinePage() {
                 }
               >
                 <SelectTrigger className="w-full">
-                  <SelectValue placeholder="Temperature" />
+                  <SelectValue placeholder="Suhu" />
                 </SelectTrigger>
                 <SelectContent>
                   {LEAD_TEMPERATURES.map((option) => (
@@ -1186,7 +1179,7 @@ export function LeadsPipelinePage() {
 
           <div className="grid grid-cols-2 gap-3">
             <div className="grid gap-2">
-              <Label>Stage</Label>
+              <Label>Tahap</Label>
               <Select
                 value={form.stage}
                 onValueChange={(value) =>
@@ -1194,7 +1187,7 @@ export function LeadsPipelinePage() {
                 }
               >
                 <SelectTrigger className="w-full">
-                  <SelectValue placeholder="Stage" />
+                  <SelectValue placeholder="Tahap" />
                 </SelectTrigger>
                 <SelectContent>
                   {LEAD_STAGES.map((option) => (
@@ -1205,7 +1198,7 @@ export function LeadsPipelinePage() {
                 </SelectContent>
               </Select>
               <p className="text-xs text-muted-foreground">
-                {stageProbability(form.stage)}% probability · weighted{" "}
+                {stageProbability(form.stage)}% peluang · tertimbang{" "}
                 {formatMoney(
                   ((Number(form.estimatedValue) || 0) *
                     stageProbability(form.stage)) /
@@ -1235,14 +1228,14 @@ export function LeadsPipelinePage() {
 
           {form.stage === "lost" ? (
             <div className="grid gap-2">
-              <Label htmlFor="lead-lost-reason">Lost Reason</Label>
+              <Label htmlFor="lead-lost-reason">Alasan Kalah</Label>
               <Textarea
                 id="lead-lost-reason"
                 value={form.lostReason}
                 onChange={(e) =>
                   setForm((prev) => ({ ...prev, lostReason: e.target.value }))
                 }
-                placeholder="Required — why was this deal lost?"
+                placeholder="Wajib — mengapa prospek ini kalah?"
                 rows={2}
               />
             </div>
@@ -1250,7 +1243,7 @@ export function LeadsPipelinePage() {
 
           <div className="grid grid-cols-2 gap-3">
             <div className="grid gap-2">
-              <Label htmlFor="lead-close">Expected Close</Label>
+              <Label htmlFor="lead-close">Perkiraan Closing</Label>
               <Input
                 id="lead-close"
                 type="date"
@@ -1272,7 +1265,7 @@ export function LeadsPipelinePage() {
                 onChange={(e) =>
                   setForm((prev) => ({ ...prev, owner: e.target.value }))
                 }
-                placeholder="Assignee"
+                placeholder="Penanggung jawab"
               />
               <datalist id="lead-owner-options">
                 {LEAD_OWNERS.map((owner) => (
@@ -1298,10 +1291,10 @@ export function LeadsPipelinePage() {
           {editingId && editingLead ? (
             <div className="grid gap-3 rounded-lg border p-3">
               <p className="text-xs text-muted-foreground">
-                Created {editingLead.createdAt} · Updated{" "}
+                Dibuat {editingLead.createdAt} · Updated{" "}
                 {editingLead.updatedAt.slice(0, 10)}
                 {editingLead.closedAt
-                  ? ` · Closed ${editingLead.closedAt}`
+                  ? `· Ditutup ${editingLead.closedAt}`
                   : ""}
               </p>
               <div className="flex flex-wrap gap-2">
@@ -1318,7 +1311,7 @@ export function LeadsPipelinePage() {
                     }
                   >
                     <ArrowRightIcon />
-                    Move to{" "}
+                    Pindah ke{" "}
                     {leadStageLabel(nextLeadStage(form.stage) as LeadStage)}
                   </Button>
                 ) : null}
@@ -1330,7 +1323,7 @@ export function LeadsPipelinePage() {
                     onClick={() => onMoveStage(editingLead, "won")}
                   >
                     <CheckCircle2Icon />
-                    Mark as Won
+                    Tandai Menang
                   </Button>
                 ) : null}
                 {form.stage !== "lost" ? (
@@ -1343,7 +1336,7 @@ export function LeadsPipelinePage() {
                     }
                   >
                     <XCircleIcon />
-                    Mark as Lost
+                    Tandai Kalah
                   </Button>
                 ) : null}
                 {form.stage === "won" || form.stage === "lost" ? (
@@ -1353,7 +1346,7 @@ export function LeadsPipelinePage() {
                     size="sm"
                     onClick={() => onMoveStage(editingLead, "new")}
                   >
-                    Reopen as New
+                    Buka lagi sebagai Baru
                   </Button>
                 ) : null}
               </div>

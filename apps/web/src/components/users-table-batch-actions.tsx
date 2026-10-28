@@ -58,7 +58,7 @@ export function UsersTableBatchActions<TData extends RowData & { id: string }>({
     <>
       {onActivate ? (
         <BatchIconButton
-          label="Activate selected users"
+          label="Aktifkan pengguna terpilih"
           onClick={() => {
             onActivate(ids)
             clearSelection()
@@ -77,13 +77,13 @@ export function UsersTableBatchActions<TData extends RowData & { id: string }>({
               onDelete(ids)
               clearSelection()
             }}
-            aria-label="Delete selected users"
+            aria-label="Hapus pengguna terpilih"
           >
             <Trash2Icon className="size-4" />
           </Button>
         </TooltipTrigger>
         <TooltipContent>
-          Delete {count} selected user{count > 1 ? "s" : ""}
+          Hapus {count} pengguna terpilih
         </TooltipContent>
       </Tooltip>
     </>

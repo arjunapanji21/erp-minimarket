@@ -78,7 +78,7 @@ export function DataTableFacetedFilter({
                     variant="secondary"
                     className="rounded-sm px-1 font-normal"
                   >
-                    {selectedValues.size} selected
+                    {selectedValues.size} terpilih
                   </Badge>
                 ) : (
                   options
@@ -152,7 +152,7 @@ export function DataTableFacetedFilter({
                     onSelect={() => setSelectedValues(new Set())}
                     className="justify-center text-center"
                   >
-                    Clear filters
+                    Hapus filter
                   </CommandItem>
                 </CommandGroup>
               </>

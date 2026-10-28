@@ -146,7 +146,7 @@ export function HelpPage() {
     setSubject("")
     setMessage("")
     setTopic("offline")
-    toast.success("Help request saved locally")
+    toast.success("Permintaan bantuan disimpan di perangkat ini")
   }
 
   return (
@@ -160,7 +160,7 @@ export function HelpPage() {
         </div>
         <Badge variant="secondary" className="w-fit">
           <CircleHelpIcon className="size-3.5" />
-          {tickets.length} saved request{tickets.length === 1 ? "" : "s"}
+          {tickets.length} permintaan tersimpan
         </Badge>
       </div>
 
@@ -179,10 +179,10 @@ export function HelpPage() {
           <CardHeader>
             <CardTitle className="flex items-center gap-2">
               <BookOpenIcon className="size-4" />
-              Frequently asked
+              Pertanyaan umum
             </CardTitle>
             <CardDescription>
-              Quick answers for offline sync, theme, and platform apps.
+              Jawaban singkat seputar sinkron offline, tema, dan aplikasi.
             </CardDescription>
           </CardHeader>
           <CardContent className="grid gap-4">
@@ -207,48 +207,48 @@ export function HelpPage() {
             <CardHeader>
               <CardTitle className="flex items-center gap-2">
                 <LifeBuoyIcon className="size-4" />
-                Contact support
+                Hubungi dukungan
               </CardTitle>
               <CardDescription>
-                Saves a ticket to localStorage — useful for demos and QA notes.
+                Menyimpan catatan bantuan di perangkat ini untuk diteruskan ke tim dukungan.
               </CardDescription>
             </CardHeader>
             <form onSubmit={onSubmitTicket}>
               <CardContent className="grid gap-4">
                 <div className="grid gap-2">
-                  <Label>Topic</Label>
+                  <Label>Topik</Label>
                   <Select
                     value={topic}
                     onValueChange={(value) => setTopic(value as TicketTopic)}
                   >
                     <SelectTrigger className="w-full">
-                      <SelectValue placeholder="Topic" />
+                      <SelectValue placeholder="Topik" />
                     </SelectTrigger>
                     <SelectContent>
-                      <SelectItem value="sync">LAN / Sync master</SelectItem>
+                      <SelectItem value="sync">LAN / Sinkron master</SelectItem>
                       <SelectItem value="offline">Offline / SQLite</SelectItem>
                       <SelectItem value="ui">UI / Layout</SelectItem>
-                      <SelectItem value="account">Account</SelectItem>
-                      <SelectItem value="other">Other</SelectItem>
+                      <SelectItem value="account">Akun</SelectItem>
+                      <SelectItem value="other">Lainnya</SelectItem>
                     </SelectContent>
                   </Select>
                 </div>
                 <div className="grid gap-2">
-                  <Label htmlFor="help-subject">Subject</Label>
+                  <Label htmlFor="help-subject">Judul</Label>
                   <Input
                     id="help-subject"
                     value={subject}
                     onChange={(e) => setSubject(e.target.value)}
-                    placeholder="Short summary"
+                    placeholder="Ringkasan singkat"
                   />
                 </div>
                 <div className="grid gap-2">
-                  <Label htmlFor="help-message">Message</Label>
+                  <Label htmlFor="help-message">Pesan</Label>
                   <textarea
                     id="help-message"
                     value={message}
                     onChange={(e) => setMessage(e.target.value)}
-                    placeholder="What happened, and what did you expect?"
+                    placeholder="Apa yang terjadi, dan apa yang Anda harapkan?"
                     rows={5}
                     className="border-input bg-transparent placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-ring/50 dark:bg-input/30 flex w-full rounded-lg border px-2.5 py-2 text-sm outline-none focus-visible:ring-3"
                   />
@@ -257,7 +257,7 @@ export function HelpPage() {
               <CardFooter>
                 <Button type="submit" className="w-full">
                   <MessageSquareIcon />
-                  Save help request
+                  Simpan permintaan bantuan
                 </Button>
               </CardFooter>
             </form>
@@ -266,7 +266,7 @@ export function HelpPage() {
           {tickets.length > 0 ? (
             <Card>
               <CardHeader>
-                <CardTitle className="text-base">Recent requests</CardTitle>
+                <CardTitle className="text-base">Permintaan terbaru</CardTitle>
                 <CardDescription>
                   Stored only on this device via localStorage.
                 </CardDescription>

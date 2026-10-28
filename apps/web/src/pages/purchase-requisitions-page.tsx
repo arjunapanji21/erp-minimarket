@@ -354,7 +354,7 @@ export function PurchaseRequisitionsPage() {
   function onSave(event: FormEvent) {
     event.preventDefault()
     if (formReadOnly) {
-      toast.error("This PR cannot be edited")
+      toast.error("PR ini tidak bisa diubah")
       return
     }
 
@@ -404,13 +404,13 @@ export function PurchaseRequisitionsPage() {
           created.number.trim().toLowerCase(),
       )
       if (duplicate) {
-        toast.error("PR number already exists")
+        toast.error("Nomor PR sudah ada")
         return
       }
       commitStore({
         requisitions: [created, ...store.requisitions],
       })
-      toast.success("Purchase requisition created")
+      toast.success("Permintaan pembelian dibuat")
     }
 
     setSheetOpen(false)
@@ -424,7 +424,7 @@ export function PurchaseRequisitionsPage() {
       return
     }
     commitStore(result)
-    toast.success("Purchase requisition removed")
+    toast.success("Permintaan pembelian dihapus")
   }
 
   function onBulkDelete(ids: string[]) {
@@ -441,7 +441,7 @@ export function PurchaseRequisitionsPage() {
       toast.error("Tidak ada PR yang bisa dihapus")
       return
     }
-    toast.success(`Removed ${removed} PR${removed > 1 ? "s" : ""}`)
+    toast.success(`${removed} PR dihapus`)
   }
 
   function onSubmit(id: string): boolean {
@@ -473,7 +473,7 @@ export function PurchaseRequisitionsPage() {
       return false
     }
     commitStore(result)
-    toast.success("PR rejected")
+    toast.success("PR ditolak")
     return true
   }
 
@@ -483,7 +483,7 @@ export function PurchaseRequisitionsPage() {
       return
     }
     toast.message("Konversi ke PO segera hadir", {
-      description: `${requisition.number} will link to Purchase Orders when that page is ready.`,
+      description: `${requisition.number} akan tertaut ke Pesanan Pembelian setelah halaman tersebut siap.`,
     })
   }
 
@@ -554,7 +554,7 @@ export function PurchaseRequisitionsPage() {
         columnHelper.display({
           id: "lines",
           header: () => (
-            <span className="text-muted-foreground">Lines</span>
+            <span className="text-muted-foreground">Baris</span>
           ),
           cell: ({ row }) => (
             <Badge variant="secondary" className="tabular-nums">
@@ -581,23 +581,23 @@ export function PurchaseRequisitionsPage() {
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end" className="w-48">
                   <DropdownMenuItem onClick={() => openEdit(item)}>
-                    {canEditPr(item.status) ? "Edit" : "View details"}
+                    {canEditPr(item.status) ? "Edit" : "Lihat detail"}
                   </DropdownMenuItem>
                   {canSubmitPr(item.status) ? (
                     <DropdownMenuItem onClick={() => rowActions.onSubmit(item.id)}>
                       <SendIcon className="size-3.5" />
-                      Submit
+                      Ajukan
                     </DropdownMenuItem>
                   ) : null}
                   {canApproveOrRejectPr(item.status) ? (
                     <>
                       <DropdownMenuItem onClick={() => rowActions.onApprove(item.id)}>
                         <ThumbsUpIcon className="size-3.5" />
-                        Approve
+                        Setujui
                       </DropdownMenuItem>
                       <DropdownMenuItem onClick={() => rowActions.onReject(item.id)}>
                         <ThumbsDownIcon className="size-3.5" />
-                        Reject
+                        Tolak
                       </DropdownMenuItem>
                     </>
                   ) : null}
@@ -606,7 +606,7 @@ export function PurchaseRequisitionsPage() {
                     onClick={() => onConvertToPo(item)}
                   >
                     <ShoppingCartIcon className="size-3.5" />
-                    Convert to PO
+                    Jadikan PO
                   </DropdownMenuItem>
                   <DropdownMenuSeparator />
                   <DropdownMenuItem
@@ -614,7 +614,7 @@ export function PurchaseRequisitionsPage() {
                     disabled={item.status === "ordered"}
                     onClick={() => rowActions.onDelete(item.id)}
                   >
-                    Delete
+                    Hapus
                   </DropdownMenuItem>
                 </DropdownMenuContent>
               </DropdownMenu>
@@ -640,7 +640,7 @@ export function PurchaseRequisitionsPage() {
             </div>
             <Button size="sm" onClick={openCreate}>
               <PlusIcon />
-              New PR
+              PR baru
             </Button>
           </div>
 
@@ -669,7 +669,7 @@ export function PurchaseRequisitionsPage() {
               <CardHeader className="pb-2">
                 <CardDescription className="flex items-center gap-1.5">
                   <ClockIcon className="size-3.5" />
-                  Pending approval
+                  Menunggu persetujuan
                 </CardDescription>
                 <CardTitle className="text-2xl tabular-nums">
                   {summary.pendingApprovalCount}
@@ -681,7 +681,7 @@ export function PurchaseRequisitionsPage() {
                     code: summary.currency,
                     locale: currencySettings.locale,
                   })}{" "}
-                  awaiting decision
+                  menunggu keputusan
                 </p>
               </CardContent>
             </Card>
@@ -710,11 +710,10 @@ export function PurchaseRequisitionsPage() {
           <div className="flex flex-col gap-3">
             <div>
               <h3 className="text-base font-semibold tracking-tight">
-                Requisitions
+                Permintaan
               </h3>
               <p className="text-sm text-muted-foreground">
-                Open a row to view or edit line items. Amounts use workspace
-                currency settings when creating new PRs.
+                Buka baris untuk melihat atau mengubah item. Nominal memakai pengaturan mata uang toko saat membuat PR baru.
               </p>
             </div>
             <ResourceDataTable
@@ -723,9 +722,9 @@ export function PurchaseRequisitionsPage() {
               searchValue={query}
               onSearchChange={setQuery}
               searchPlaceholder="Cari PR, pemohon, departemen, barang…"
-              batchEntityName="requisition"
+              batchEntityName="PR"
               onBatchDelete={onBulkDelete}
-              addLabel="New PR"
+              addLabel="PR baru"
               onAddClick={openCreate}
               filterSlot={
                 <div className="flex flex-wrap items-center gap-2">
@@ -757,14 +756,14 @@ export function PurchaseRequisitionsPage() {
         title={
           editingId
             ? formReadOnly
-              ? "View purchase requisition"
-              : "Edit purchase requisition"
-            : "New purchase requisition"
+              ? "Lihat permintaan pembelian"
+              : "Ubah permintaan pembelian"
+            : "Permintaan pembelian baru"
         }
         description={
           formReadOnly
-            ? "Submitted and later statuses are view-only. Use row actions to approve, reject, or convert."
-            : "Header details plus estimated line items. Save as draft, then submit for approval."
+            ? "Status diajukan dan setelahnya hanya bisa dilihat. Gunakan aksi baris untuk menyetujui, menolak, atau mengonversi."
+            : "Detail header dan perkiraan item. Simpan sebagai draf, lalu ajukan untuk persetujuan."
         }
         footer={
           formReadOnly ? (
@@ -774,12 +773,12 @@ export function PurchaseRequisitionsPage() {
               className="w-full"
               onClick={() => onSheetOpenChange(false)}
             >
-              Close
+              Tutup
             </Button>
           ) : (
             <CreateSheetSubmit form="pr-form">
               <PlusIcon />
-              {editingId ? "Save changes" : "Create PR"}
+              {editingId ? "Simpan perubahan" : "Buat PR"}
             </CreateSheetSubmit>
           )
         }
@@ -787,7 +786,7 @@ export function PurchaseRequisitionsPage() {
         <form id="pr-form" className="grid gap-4" onSubmit={onSave}>
           <div className="grid grid-cols-2 gap-3">
             <div className="grid gap-2">
-              <Label htmlFor="pr-number">Number</Label>
+              <Label htmlFor="pr-number">Nomor</Label>
               <Input
                 id="pr-number"
                 value={form.number}
@@ -853,7 +852,7 @@ export function PurchaseRequisitionsPage() {
               </Select>
             </div>
             <div className="grid gap-2">
-              <Label>Currency</Label>
+              <Label>Mata uang</Label>
               <Select
                 value={form.currency}
                 onValueChange={(value) =>
@@ -865,7 +864,7 @@ export function PurchaseRequisitionsPage() {
                 disabled={formReadOnly}
               >
                 <SelectTrigger className="w-full">
-                  <SelectValue placeholder="Currency" />
+                  <SelectValue placeholder="Mata uang" />
                 </SelectTrigger>
                 <SelectContent>
                   {CURRENCY_OPTIONS.map((option) => (
@@ -895,7 +894,7 @@ export function PurchaseRequisitionsPage() {
               onChange={(e) =>
                 setForm((prev) => ({ ...prev, notes: e.target.value }))
               }
-              placeholder="Optional justification"
+              placeholder="Alasan (opsional)"
               rows={2}
               disabled={formReadOnly}
             />
@@ -917,7 +916,7 @@ export function PurchaseRequisitionsPage() {
                   }
                 >
                   <PlusIcon />
-                  Add line
+                  Tambah baris
                 </Button>
               ) : null}
             </div>
@@ -929,7 +928,7 @@ export function PurchaseRequisitionsPage() {
               >
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-xs font-medium text-muted-foreground">
-                    Line {index + 1}
+                    Baris {index + 1}
                   </span>
                   {!formReadOnly && form.lines.length > 1 ? (
                     <Button
@@ -1007,7 +1006,7 @@ export function PurchaseRequisitionsPage() {
                   </div>
                 </div>
                 <p className="text-xs tabular-nums text-muted-foreground">
-                  Line total{" "}
+                  Total baris{" "}
                   {formatPrMoney(
                     Math.max(0, Number(line.quantity) || 0) *
                       Math.max(0, Number(line.estimatedPrice) || 0),
@@ -1046,7 +1045,7 @@ export function PurchaseRequisitionsPage() {
                   }}
                 >
                   <SendIcon />
-                  Submit
+                  Ajukan
                 </Button>
               ) : null}
               {canApproveOrRejectPr(form.status) ? (
@@ -1062,7 +1061,7 @@ export function PurchaseRequisitionsPage() {
                     }}
                   >
                     <ThumbsUpIcon />
-                    Approve
+                    Setujui
                   </Button>
                   <Button
                     type="button"
@@ -1075,7 +1074,7 @@ export function PurchaseRequisitionsPage() {
                     }}
                   >
                     <ThumbsDownIcon />
-                    Reject
+                    Tolak
                   </Button>
                 </>
               ) : null}
@@ -1092,7 +1091,7 @@ export function PurchaseRequisitionsPage() {
                 }}
               >
                 <ShoppingCartIcon />
-                Convert to PO
+                Jadikan PO
               </Button>
             </div>
           ) : null}

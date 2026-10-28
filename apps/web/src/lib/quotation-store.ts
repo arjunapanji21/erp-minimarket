@@ -77,11 +77,11 @@ export type QuotationSummary = {
 
 export const QUOTATION_STATUSES: { label: string; value: QuotationStatus }[] = [
   { label: "Draft", value: "draft" },
-  { label: "Sent", value: "sent" },
-  { label: "Accepted", value: "accepted" },
-  { label: "Rejected", value: "rejected" },
+  { label: "Terkirim", value: "sent" },
+  { label: "Diterima", value: "accepted" },
+  { label: "Ditolak", value: "rejected" },
   { label: "Expired", value: "expired" },
-  { label: "Converted", value: "converted" },
+  { label: "Dikonversi", value: "converted" },
 ]
 
 export const QUOTATION_OWNERS = [
@@ -492,16 +492,16 @@ export type QuotationInput = {
 function buildFields(input: QuotationInput, currency: CurrencyCode): Omit<SalesQuotation, "id" | "status" | "updatedAt"> | { error: string } {
   const number = input.number.trim()
   if (!number) return { error: "Quotation number is required" }
-  if (!input.customerName.trim() && !input.company.trim()) return { error: "Customer name or company is required" }
+  if (!input.customerName.trim() && !input.company.trim()) return { error: "Nama pelanggan atau perusahaan wajib diisi" }
   const date = (input.date || today()).slice(0, 10)
   const validUntil = (input.validUntil || addDays(date, 14)).slice(0, 10)
-  if (validUntil < date) return { error: "Valid until must be on or after the quotation date" }
+  if (validUntil < date) return { error: "Tanggal berlaku harus sama atau setelah tanggal penawaran" }
   const lines: QuotationLine[] = []
   for (const l of input.lines) {
     const n = normalizeLine(l, currency)
     if (n) lines.push(n)
   }
-  if (lines.length === 0) return { error: "Add at least one line item" }
+  if (lines.length === 0) return { error: "Tambahkan minimal satu baris item" }
   return {
     number,
     date,
@@ -529,10 +529,10 @@ export function createQuotation(input: QuotationInput): SalesQuotation | { error
 
 export function updateQuotation(store: QuotationStore, id: string, input: QuotationInput): QuotationStore | { error: string } {
   const existing = store.quotations.find((q) => q.id === id)
-  if (!existing) return { error: "Quotation not found" }
-  if (existing.status !== "draft") return { error: "Only draft quotations can be edited — reopen it to draft first" }
+  if (!existing) return { error: "Penawaran tidak ditemukan" }
+  if (existing.status !== "draft") return { error: "Hanya penawaran draf yang bisa diubah — buka lagi ke draf terlebih dahulu" }
   const duplicate = store.quotations.some((q) => q.id !== id && q.number.trim().toLowerCase() === input.number.trim().toLowerCase())
-  if (duplicate) return { error: "Quotation number already exists" }
+  if (duplicate) return { error: "Nomor penawaran sudah ada" }
   const currency = isCurrencyCode(input.currency) ? input.currency : existing.currency
   const fields = buildFields(input, currency)
   if ("error" in fields) return fields
@@ -541,7 +541,7 @@ export function updateQuotation(store: QuotationStore, id: string, input: Quotat
 
 export function deleteQuotation(store: QuotationStore, id: string): QuotationStore | { error: string } {
   const existing = store.quotations.find((q) => q.id === id)
-  if (!existing) return { error: "Quotation not found" }
+  if (!existing) return { error: "Penawaran tidak ditemukan" }
   if (existing.status === "accepted" || existing.status === "converted") {
     return { error: `${quotationStatusLabel(existing.status)} quotations cannot be deleted` }
   }
@@ -550,18 +550,18 @@ export function deleteQuotation(store: QuotationStore, id: string): QuotationSto
 
 function setStatus(store: QuotationStore, id: string, next: QuotationStatus, allowedFrom: QuotationStatus[]): QuotationStore | { error: string } {
   const existing = store.quotations.find((q) => q.id === id)
-  if (!existing) return { error: "Quotation not found" }
+  if (!existing) return { error: "Penawaran tidak ditemukan" }
   if (!allowedFrom.includes(existing.status)) {
-    return { error: `Cannot move ${quotationStatusLabel(existing.status)} quotation to ${quotationStatusLabel(next)}` }
+    return { error: `Penawaran berstatus ${quotationStatusLabel(existing.status)} tidak bisa dipindah ke ${quotationStatusLabel(next)}` }
   }
   return { quotations: store.quotations.map((q) => (q.id === id ? { ...q, status: next, updatedAt: nowIso() } : q)) }
 }
 
 export function sendQuotation(store: QuotationStore, id: string): QuotationStore | { error: string } {
   const existing = store.quotations.find((q) => q.id === id)
-  if (!existing) return { error: "Quotation not found" }
-  if (existing.lines.length === 0) return { error: "Add at least one line item before sending" }
-  if (effectiveQuotationStatus(existing) === "expired") return { error: "Validity has passed — extend Valid until before sending" }
+  if (!existing) return { error: "Penawaran tidak ditemukan" }
+  if (existing.lines.length === 0) return { error: "Tambahkan minimal satu baris item sebelum mengirim" }
+  if (effectiveQuotationStatus(existing) === "expired") return { error: "Masa berlaku sudah lewat — perpanjang tanggal berlaku sebelum mengirim" }
   return setStatus(store, id, "sent", ["draft"])
 }
 export function acceptQuotation(store: QuotationStore, id: string): QuotationStore | { error: string } {

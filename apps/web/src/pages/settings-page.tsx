@@ -226,54 +226,54 @@ function buildSettingsNavGroups(billingEnabled: boolean): {
   const licenseLabel = billingEnabled ? "Billing & License" : "License";
   return [
     {
-      label: "Personal",
+      label: "Pribadi",
       items: [
-        { id: "profile", label: "Profile & Account", icon: <UserIcon /> },
-        { id: "notifications", label: "Notifications", icon: <BellIcon /> },
-        { id: "appearance", label: "Appearance", icon: <PaletteIcon /> },
+        { id: "profile", label: "Profil & Akun", icon: <UserIcon /> },
+        { id: "notifications", label: "Notifikasi", icon: <BellIcon /> },
+        { id: "appearance", label: "Tampilan", icon: <PaletteIcon /> },
       ],
     },
     {
-      label: "Company",
+      label: "Perusahaan",
       items: [
-        { id: "company", label: "Profile", icon: <Building2Icon /> },
-        { id: "outlets", label: "Outlets", icon: <StoreIcon /> },
+        { id: "company", label: "Profil", icon: <Building2Icon /> },
+        { id: "outlets", label: "Outlet", icon: <StoreIcon /> },
         { id: "license", label: licenseLabel, icon: <KeyRoundIcon /> },
         {
           id: "tax-currency",
-          label: "Tax & Currency",
+          label: "Pajak & Mata Uang",
           icon: <CircleDollarSignIcon />,
         },
-        { id: "units", label: "Units", icon: <RulerIcon /> },
-        { id: "modules", label: "Modules", icon: <LayoutGridIcon /> },
+        { id: "units", label: "Satuan", icon: <RulerIcon /> },
+        { id: "modules", label: "Modul", icon: <LayoutGridIcon /> },
         {
           id: "attendance-location",
-          label: "Attendance Location",
+          label: "Lokasi Absensi",
           icon: <MapPinnedIcon />,
         },
       ],
     },
     {
-      label: "System & Access",
+      label: "Sistem & Akses",
       items: [
-        { id: "users", label: "Users & Roles", icon: <UserCogIcon /> },
+        { id: "users", label: "Pengguna & Peran", icon: <UserCogIcon /> },
         { id: "approvals", label: "Approval Workflows", icon: <WorkflowIcon /> },
-        { id: "audit", label: "Audit Logs", icon: <FileTextIcon /> },
-        { id: "store-policy", label: "Store Policy & Security", icon: <ShieldIcon /> },
-        { id: "pos-security", label: "POS Security", icon: <ShieldCheckIcon /> },
+        { id: "audit", label: "Log Audit", icon: <FileTextIcon /> },
+        { id: "store-policy", label: "Kebijakan & Keamanan Toko", icon: <ShieldIcon /> },
+        { id: "pos-security", label: "Keamanan POS", icon: <ShieldCheckIcon /> },
         {
           id: "pos-exceptions",
-          label: "POS Exceptions",
+          label: "Pengecualian POS",
           icon: <TriangleAlertIcon />,
         },
       ],
     },
     {
-      label: "This Device",
+      label: "Perangkat Ini",
       items: [
-        { id: "lan", label: "LAN Role", icon: <NetworkIcon /> },
-        { id: "cloud", label: "Cloud Publish", icon: <CloudUploadIcon /> },
-        { id: "printing", label: "Printing", icon: <PrinterIcon /> },
+        { id: "lan", label: "Peran LAN", icon: <NetworkIcon /> },
+        { id: "cloud", label: "Publikasi Cloud", icon: <CloudUploadIcon /> },
+        { id: "printing", label: "Pencetakan", icon: <PrinterIcon /> },
       ],
     },
   ];
@@ -353,8 +353,8 @@ function ProfileAccountPanel({
       value={innerTab}
       onValueChange={setInnerTab}
       triggers={[
-        { value: "profile", label: "Profile" },
-        { value: "account", label: "Account" },
+        { value: "profile", label: "Profil" },
+        { value: "account", label: "Akun" },
       ]}
     >
       <TabsContent value="profile" className="min-w-0 outline-none">
@@ -382,8 +382,8 @@ function AppearancePanel({
       value={innerTab}
       onValueChange={setInnerTab}
       triggers={[
-        { value: "theme", label: "Theme" },
-        { value: "display", label: "Display" },
+        { value: "theme", label: "Tema" },
+        { value: "display", label: "Tampilan" },
       ]}
     >
       <TabsContent value="theme" className="min-w-0 outline-none">
@@ -412,8 +412,8 @@ function TaxCurrencyPanel({
       value={innerTab}
       onValueChange={setInnerTab}
       triggers={[
-        { value: "tax", label: "Tax" },
-        { value: "currency", label: "Currency" },
+        { value: "tax", label: "Pajak" },
+        { value: "currency", label: "Mata uang" },
       ]}
     >
       <TabsContent value="tax" className="min-w-0 outline-none">
@@ -843,7 +843,7 @@ export function SettingsPage() {
 
   function persistNotificationPrefs() {
     saveNotificationPrefs(notificationPrefs);
-    toast.success("Notification preferences saved");
+    toast.success("Preferensi notifikasi disimpan");
   }
 
   const accountInitials = initialsFor(name || session?.name || "User");
@@ -1061,12 +1061,12 @@ export function SettingsPage() {
                     <form className="space-y-6" onSubmit={onSaveAccount}>
                       <div className="space-y-1">
                         <p className="text-muted-foreground text-sm">
-                          Sign-in identity, security, devices, and access.
+                          Identitas masuk, keamanan, perangkat, dan akses.
                         </p>
                       </div>
 
                       <div className="grid max-w-xl gap-2">
-                        <Label htmlFor="account-email">Email login</Label>
+                        <Label htmlFor="account-email">Login email</Label>
                         <Input
                           id="account-email"
                           type="email"
@@ -1097,7 +1097,7 @@ export function SettingsPage() {
 
                       <div className="grid max-w-xl gap-2">
                         <Label htmlFor="account-current-password">
-                          Current password
+                          Kata sandi saat ini
                         </Label>
                         <PasswordInput
                           id="account-current-password"
@@ -1108,7 +1108,7 @@ export function SettingsPage() {
                       </div>
                       <div className="grid max-w-xl gap-2">
                         <Label htmlFor="account-new-password">
-                          New password
+                          Kata sandi baru
                         </Label>
                         <PasswordInput
                           id="account-new-password"
@@ -1124,7 +1124,7 @@ export function SettingsPage() {
                       </div>
                       <div className="grid max-w-xl gap-2">
                         <Label htmlFor="account-confirm-password">
-                          Confirm new password
+                          Konfirmasi kata sandi baru
                         </Label>
                         <PasswordInput
                           id="account-confirm-password"
@@ -1135,7 +1135,7 @@ export function SettingsPage() {
                       </div>
 
                       <Button type="submit" variant="outline">
-                        Update password
+                        Perbarui kata sandi
                       </Button>
                     </form>
 
@@ -1222,8 +1222,7 @@ export function SettingsPage() {
                   <div className="space-y-4">
                     <div className="space-y-1">
                       <p className="text-muted-foreground text-sm">
-                        Turn items on or off to control what&apos;s displayed in
-                        the app.
+                        Aktifkan atau matikan item untuk mengatur apa yang ditampilkan di aplikasi.
                       </p>
                     </div>
 
@@ -1233,7 +1232,7 @@ export function SettingsPage() {
                           Compact sidebar labels
                         </Label>
                         <p className="text-muted-foreground text-xs">
-                          Preference stored locally for future layout options.
+                          Preferensi disimpan di perangkat ini.
                         </p>
                       </div>
                       <Switch
@@ -1246,7 +1245,7 @@ export function SettingsPage() {
                     </div>
 
                     <Button type="button" onClick={persistPreferences}>
-                      Update display
+                      Perbarui tampilan
                     </Button>
                   </div>
                 }
@@ -1257,10 +1256,9 @@ export function SettingsPage() {
           {tab === "outlets" ? (
             <div className="space-y-6">
               <div className="space-y-1">
-                <h3 className="text-lg font-medium">Outlets</h3>
+                <h3 className="text-lg font-medium">Outlet</h3>
                 <p className="text-muted-foreground text-sm">
-                  Store and warehouse locations. Limited by license (single
-                  outlet on trial / single-outlet plans).
+                  Lokasi toko dan gudang. Dibatasi lisensi (satu outlet pada masa uji coba / paket satu outlet).
                 </p>
               </div>
               <Separator />
@@ -1358,7 +1356,7 @@ export function SettingsPage() {
                 </div>
 
                 <div className="grid max-w-xl gap-2">
-                  <Label htmlFor="company-tax-id">Tax ID / NPWP</Label>
+                  <Label htmlFor="company-tax-id">NPWP</Label>
                   <Input
                     id="company-tax-id"
                     value={companyProfile.taxId}
@@ -1430,10 +1428,9 @@ export function SettingsPage() {
           {tab === "users" ? (
             <div className="space-y-6">
               <div className="space-y-1">
-                <h3 className="text-lg font-medium">Users &amp; Roles</h3>
+                <h3 className="text-lg font-medium">Pengguna &amp; Peran</h3>
                 <p className="text-muted-foreground text-sm">
-                  Offline login accounts and roles (RBAC). Added users can sign
-                  in immediately with email and password.
+                  Akun login dan peran (RBAC). Pengguna yang ditambahkan bisa langsung masuk dengan email dan kata sandi.
                 </p>
               </div>
               <Separator />
@@ -1447,8 +1444,7 @@ export function SettingsPage() {
               <div className="space-y-1">
                 <h3 className="text-lg font-medium">Approval Workflows</h3>
                 <p className="text-muted-foreground text-sm">
-                  Configure multi-step approval chains for purchases, expenses,
-                  and sales quotations. Pending requests live in the{" "}
+                  Atur rantai persetujuan bertingkat untuk pembelian, biaya, dan penawaran penjualan. Permintaan yang menunggu ada di{" "}
                   <Link
                     to="/approval-inbox"
                     className="text-foreground underline underline-offset-4"
@@ -1480,11 +1476,10 @@ export function SettingsPage() {
             <div className="space-y-6">
               <div className="space-y-1">
                 <h3 className="text-lg font-medium">
-                  Notification preferences
+                  Preferensi notifikasi
                 </h3>
                 <p className="text-muted-foreground text-sm">
-                  Choose how you want to be notified. To read messages, open the
-                  Notifications inbox. Preferences are stored in this browser.
+                  Pilih cara Anda ingin diberi tahu. Untuk membaca pesan, buka kotak masuk Notifikasi. Preferensi disimpan di perangkat ini.
                 </p>
               </div>
               <Separator />
@@ -1494,7 +1489,7 @@ export function SettingsPage() {
                   <h4 className="text-sm font-medium">Email</h4>
                   <NotificationPrefRow
                     id="email-product"
-                    label="Product updates"
+                    label="Pembaruan produk"
                     description="Fitur baru, tips, dan catatan rilis."
                     checked={notificationPrefs.emailProduct}
                     onCheckedChange={(checked) =>
@@ -1503,7 +1498,7 @@ export function SettingsPage() {
                   />
                   <NotificationPrefRow
                     id="email-security"
-                    label="Security alerts"
+                    label="Peringatan keamanan"
                     description="Aktivitas masuk dan perubahan kata sandi."
                     checked={notificationPrefs.emailSecurity}
                     onCheckedChange={(checked) =>
@@ -1513,8 +1508,8 @@ export function SettingsPage() {
                   {billingEnabled ? (
                     <NotificationPrefRow
                       id="email-billing"
-                      label="Billing notices"
-                      description="Invoices, failed payments, and plan changes."
+                      label="Pemberitahuan tagihan"
+                      description="Tagihan, pembayaran gagal, dan perubahan paket."
                       checked={notificationPrefs.emailBilling}
                       onCheckedChange={(checked) =>
                         updateNotificationPref("emailBilling", checked)
@@ -1527,7 +1522,7 @@ export function SettingsPage() {
                   <h4 className="text-sm font-medium">Push</h4>
                   <NotificationPrefRow
                     id="push-enabled"
-                    label="Push notifications"
+                    label="Notifikasi push"
                     description="Notifikasi push browser/perangkat saat aplikasi di latar belakang."
                     checked={notificationPrefs.pushEnabled}
                     onCheckedChange={(checked) =>
@@ -1540,8 +1535,8 @@ export function SettingsPage() {
                   <h4 className="text-sm font-medium">In-app</h4>
                   <NotificationPrefRow
                     id="in-app-mentions"
-                    label="Mentions"
-                    description="When someone mentions you in tasks or comments."
+                    label="Sebutan"
+                    description="Saat seseorang menyebut Anda di tugas atau komentar."
                     checked={notificationPrefs.inAppMentions}
                     onCheckedChange={(checked) =>
                       updateNotificationPref("inAppMentions", checked)
@@ -1560,7 +1555,7 @@ export function SettingsPage() {
               </div>
 
               <Button type="button" onClick={persistNotificationPrefs}>
-                Update preferences
+                Perbarui preferensi
               </Button>
             </div>
           ) : null}
@@ -1568,10 +1563,9 @@ export function SettingsPage() {
           {tab === "tax-currency" ? (
             <div className="space-y-6">
               <div className="space-y-1">
-                <h3 className="text-lg font-medium">Tax &amp; Currency</h3>
+                <h3 className="text-lg font-medium">Pajak &amp; Mata Uang</h3>
                 <p className="text-muted-foreground text-sm">
-                  Sales tax and money formatting for Point of Sale and the rest
-                  of the app.
+                  Pajak penjualan dan format uang untuk Kasir (POS) dan seluruh aplikasi.
                 </p>
               </div>
               <Separator />
@@ -1584,17 +1578,15 @@ export function SettingsPage() {
                   <div className="space-y-6">
                     <div className="space-y-1">
                       <p className="text-muted-foreground text-sm">
-                        Configure sales tax applied in Point of Sale carts and
-                        checkout.
+                        Atur pajak penjualan yang diterapkan di keranjang dan pembayaran POS.
                       </p>
                     </div>
 
                     <div className="flex max-w-xl items-center justify-between gap-4 rounded-lg border p-3">
                       <div className="space-y-0.5">
-                        <Label htmlFor="tax-enabled">Collect tax</Label>
+                        <Label htmlFor="tax-enabled">Pungut pajak</Label>
                         <p className="text-muted-foreground text-xs">
-                          When off, POS carts show no tax and totals equal
-                          subtotal.
+                          Bila mati, keranjang POS tanpa pajak dan total sama dengan subtotal.
                         </p>
                       </div>
                       <Switch
@@ -1607,7 +1599,7 @@ export function SettingsPage() {
                     </div>
 
                     <div className="grid max-w-xl gap-2">
-                      <Label htmlFor="tax-rate">Tax rate (%)</Label>
+                      <Label htmlFor="tax-rate">Tarif pajak (%)</Label>
                       <Input
                         id="tax-rate"
                         type="number"
@@ -1626,7 +1618,7 @@ export function SettingsPage() {
                         }}
                       />
                       <p className="text-muted-foreground text-xs">
-                        Percentage applied to the cart subtotal (0–100).
+                        Persentase dari subtotal keranjang (0–100).
                       </p>
                     </div>
 
@@ -1642,13 +1634,12 @@ export function SettingsPage() {
                         placeholder="Pajak"
                       />
                       <p className="text-muted-foreground text-xs">
-                        Shown on the POS cart summary, e.g. Tax, Sales tax, or
-                        VAT.
+                        Tampil di ringkasan keranjang POS, mis. PPN atau Pajak.
                       </p>
                     </div>
 
                     <Button type="button" onClick={persistTaxSettings}>
-                      Update tax
+                      Perbarui pajak
                     </Button>
                   </div>
                 }
@@ -1656,13 +1647,12 @@ export function SettingsPage() {
                   <div className="space-y-6">
                     <div className="space-y-1">
                       <p className="text-muted-foreground text-sm">
-                        Choose how money amounts are formatted in Point of Sale
-                        and elsewhere in the app.
+                        Atur format nominal uang di Kasir (POS) dan bagian lain aplikasi.
                       </p>
                     </div>
 
                     <div className="grid max-w-xl gap-2">
-                      <Label htmlFor="currency-code">Currency</Label>
+                      <Label htmlFor="currency-code">Mata uang</Label>
                       <Select
                         value={currencySettings.code}
                         onValueChange={(value) => {
@@ -1688,13 +1678,12 @@ export function SettingsPage() {
                         </SelectContent>
                       </Select>
                       <p className="text-muted-foreground text-xs">
-                        ISO currency code used for prices, totals, and change
-                        due.
+                        Kode mata uang ISO untuk harga, total, dan kembalian.
                       </p>
                     </div>
 
                     <div className="grid max-w-xl gap-2">
-                      <Label htmlFor="currency-locale">Locale</Label>
+                      <Label htmlFor="currency-locale">Lokal</Label>
                       <Select
                         value={currencySettings.locale}
                         onValueChange={(value) =>
@@ -1721,20 +1710,19 @@ export function SettingsPage() {
                         </SelectContent>
                       </Select>
                       <p className="text-muted-foreground text-xs">
-                        Controls number grouping and symbol placement. Defaults
-                        follow the selected currency.
+                        Mengatur pemisah ribuan dan posisi simbol. Bawaan mengikuti mata uang terpilih.
                       </p>
                     </div>
 
                     <div className="max-w-xl rounded-lg border p-3">
-                      <p className="text-muted-foreground text-xs">Preview</p>
+                      <p className="text-muted-foreground text-xs">Pratinjau</p>
                       <p className="mt-1 text-lg font-medium tabular-nums">
                         {formatMoney(1234.56, currencySettings)}
                       </p>
                     </div>
 
                     <Button type="button" onClick={persistCurrencySettings}>
-                      Update currency
+                      Perbarui mata uang
                     </Button>
                   </div>
                 }

@@ -60,8 +60,8 @@ export const PR_STATUSES: {
   { label: "Draft", value: "draft" },
   { label: "Submitted", value: "submitted" },
   { label: "Approved", value: "approved" },
-  { label: "Rejected", value: "rejected" },
-  { label: "Ordered", value: "ordered" },
+  { label: "Ditolak", value: "rejected" },
+  { label: "Sudah dipesan", value: "ordered" },
 ]
 
 export const PR_DEPARTMENTS = [
@@ -475,7 +475,7 @@ export function createPurchaseRequisition(input: {
     if (normalized) lines.push(normalized)
   }
   if (lines.length === 0) {
-    return { error: "Add at least one line item" }
+    return { error: "Tambahkan minimal satu baris item" }
   }
 
   return {
@@ -513,10 +513,10 @@ export function updatePurchaseRequisition(
   },
 ): PrStore | { error: string } {
   const existing = store.requisitions.find((item) => item.id === id)
-  if (!existing) return { error: "Purchase requisition not found" }
+  if (!existing) return { error: "Permintaan pembelian tidak ditemukan" }
 
   if (existing.status !== "draft" && existing.status !== "rejected") {
-    return { error: "Only draft or rejected PRs can be edited" }
+    return { error: "Hanya PR draf atau ditolak yang bisa diubah" }
   }
 
   const number = input.number.trim()
@@ -531,7 +531,7 @@ export function updatePurchaseRequisition(
       item.id !== id &&
       item.number.trim().toLowerCase() === number.toLowerCase(),
   )
-  if (duplicate) return { error: "PR number already exists" }
+  if (duplicate) return { error: "Nomor PR sudah ada" }
 
   const currency = isCurrencyCode(input.currency)
     ? input.currency
@@ -543,7 +543,7 @@ export function updatePurchaseRequisition(
     if (normalized) lines.push(normalized)
   }
   if (lines.length === 0) {
-    return { error: "Add at least one line item" }
+    return { error: "Tambahkan minimal satu baris item" }
   }
 
   const status =
@@ -580,7 +580,7 @@ export function deletePurchaseRequisition(
   id: string,
 ): PrStore | { error: string } {
   const existing = store.requisitions.find((item) => item.id === id)
-  if (!existing) return { error: "Purchase requisition not found" }
+  if (!existing) return { error: "Permintaan pembelian tidak ditemukan" }
   if (existing.status === "ordered") {
     return { error: "Ordered PRs cannot be deleted" }
   }
@@ -596,10 +596,10 @@ function setPrStatus(
   allowedFrom: PrStatus[],
 ): PrStore | { error: string } {
   const existing = store.requisitions.find((item) => item.id === id)
-  if (!existing) return { error: "Purchase requisition not found" }
+  if (!existing) return { error: "Permintaan pembelian tidak ditemukan" }
   if (!allowedFrom.includes(existing.status)) {
     return {
-      error: `Cannot move ${prStatusLabel(existing.status)} PR to ${prStatusLabel(nextStatus)}`,
+      error: `PR berstatus ${prStatusLabel(existing.status)} tidak bisa dipindah ke ${prStatusLabel(nextStatus)}`,
     }
   }
   return {
@@ -616,9 +616,9 @@ export function submitPurchaseRequisition(
   id: string,
 ): PrStore | { error: string } {
   const existing = store.requisitions.find((item) => item.id === id)
-  if (!existing) return { error: "Purchase requisition not found" }
+  if (!existing) return { error: "Permintaan pembelian tidak ditemukan" }
   if (existing.lines.length === 0) {
-    return { error: "Add at least one line item before submitting" }
+    return { error: "Tambahkan minimal satu baris item sebelum mengajukan" }
   }
   return setPrStatus(store, id, "submitted", ["draft", "rejected"])
 }

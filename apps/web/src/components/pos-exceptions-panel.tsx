@@ -160,7 +160,7 @@ export function PosExceptionsPanel() {
   const cards = [
     { label: "Penjualan hari ini", value: `${todaySales.length} · ${formatMoney(salesTotal, currency)}` },
     { label: "Penghapusan (void/clear/discard)", value: `${deletes.length} · ${formatMoney(deletedValue, currency)}` },
-    { label: "Approval offline", value: String(offlineApprovals.length) },
+    { label: "Persetujuan offline", value: String(offlineApprovals.length) },
     { label: "Shift berselisih besar", value: String(varianceShifts.length) },
     { label: "Stok kurang saat jual", value: String(stockShortages.length) },
   ]
@@ -345,7 +345,7 @@ export function PosExceptionInboxCard() {
             <li key={e.id} className="flex flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-2">
               <span className="min-w-0 truncate">
                 <Badge variant={e.type === "cash-variance" ? "destructive" : "secondary"} className="mr-2">
-                  {e.type === "cash-variance" ? "Selisih kas" : e.type === "stock-shortage" ? "Stok kurang" : "Review"}
+                  {e.type === "cash-variance" ? "Selisih kas" : e.type === "stock-shortage" ? "Stok kurang" : "Tinjau"}
                 </Badge>
                 {exceptionText(e, currency)}
               </span>

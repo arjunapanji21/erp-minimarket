@@ -308,7 +308,7 @@ export function StockTakingPage() {
       if (generated.length === 0) { toast.info(tx("All inventory items are already in this session", "Semua item inventaris sudah ada di sesi ini")); return prev }
       toast.success(
         tx(
-          `Added ${generated.length} item${generated.length === 1 ? "" : "s"} from inventory`,
+          `${generated.length} item ditambahkan dari inventaris`,
           `${generated.length} item ditambahkan dari inventaris`,
         ),
       )
@@ -395,7 +395,7 @@ export function StockTakingPage() {
     commitStore(
       next,
       tx(
-        `Removed ${removed} session${removed > 1 ? "s" : ""}`,
+        `${removed} sesi dihapus`,
         `${removed} sesi dihapus`,
       ),
     )
@@ -424,7 +424,7 @@ export function StockTakingPage() {
     toast.success(
       totals.varianceLines > 0
         ? tx(
-            `Completed — inventory adjusted on ${totals.varianceLines} variance line${totals.varianceLines === 1 ? "" : "s"}`,
+            `Selesai — stok disesuaikan pada ${totals.varianceLines} baris selisih`,
             `Selesai — inventaris disesuaikan pada ${totals.varianceLines} baris selisih`,
           )
         : tx("Completed — counts matched system quantities", "Selesai — hitungan sesuai qty sistem"),

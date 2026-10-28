@@ -23,7 +23,7 @@ export type ThemeColor = {
 const SOLID_PRESETS: ThemeColor[] = [
   {
     id: 'blue',
-    label: 'Blue',
+    label: 'Biru',
     group: 'solid',
     primary: '#0071df',
     primaryForeground: '#fafafa',
@@ -36,7 +36,7 @@ const SOLID_PRESETS: ThemeColor[] = [
   },
   {
     id: 'indigo',
-    label: 'Indigo',
+    label: 'Nila',
     group: 'solid',
     primary: '#4d46dc',
     primaryForeground: '#fafafa',
@@ -49,7 +49,7 @@ const SOLID_PRESETS: ThemeColor[] = [
   },
   {
     id: 'violet',
-    label: 'Violet',
+    label: 'Ungu',
     group: 'solid',
     primary: '#7b3de9',
     primaryForeground: '#fafafa',
@@ -62,7 +62,7 @@ const SOLID_PRESETS: ThemeColor[] = [
   },
   {
     id: 'green',
-    label: 'Green',
+    label: 'Hijau',
     group: 'solid',
     primary: '#05893e',
     primaryForeground: '#fafafa',
@@ -75,7 +75,7 @@ const SOLID_PRESETS: ThemeColor[] = [
   },
   {
     id: 'teal',
-    label: 'Teal',
+    label: 'Toska',
     group: 'solid',
     primary: '#00877b',
     primaryForeground: '#fafafa',
@@ -88,7 +88,7 @@ const SOLID_PRESETS: ThemeColor[] = [
   },
   {
     id: 'orange',
-    label: 'Orange',
+    label: 'Oranye',
     group: 'solid',
     primary: '#e46212',
     primaryForeground: '#fafafa',
@@ -101,7 +101,7 @@ const SOLID_PRESETS: ThemeColor[] = [
   },
   {
     id: 'rose',
-    label: 'Rose',
+    label: 'Merah muda',
     group: 'solid',
     primary: '#dd3858',
     primaryForeground: '#fafafa',
@@ -114,7 +114,7 @@ const SOLID_PRESETS: ThemeColor[] = [
   },
   {
     id: 'red',
-    label: 'Red',
+    label: 'Merah',
     group: 'solid',
     primary: '#e11d2e',
     primaryForeground: '#fafafa',
@@ -127,7 +127,7 @@ const SOLID_PRESETS: ThemeColor[] = [
   },
   {
     id: 'yellow',
-    label: 'Yellow',
+    label: 'Kuning',
     group: 'solid',
     primary: '#e6b008',
     primaryForeground: '#171717',
@@ -140,7 +140,7 @@ const SOLID_PRESETS: ThemeColor[] = [
   },
   {
     id: 'zinc',
-    label: 'Zinc',
+    label: 'Abu-abu',
     group: 'solid',
     primary: '#3a3a40',
     primaryForeground: '#fafafa',

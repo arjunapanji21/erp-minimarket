@@ -691,7 +691,7 @@ export function CustomerManagementPage() {
       toast.error("Tidak ada pelanggan yang bisa dihapus")
       return
     }
-    toast.success(`Removed ${removed} customer${removed > 1 ? "s" : ""}`)
+    toast.success(`${removed} pelanggan dihapus`)
   }
 
   function onSetStatus(id: string, status: CustomerStatus): boolean {
@@ -704,7 +704,7 @@ export function CustomerManagementPage() {
     if (editingId === id) {
       setForm((prev) => ({ ...prev, status }))
     }
-    toast.success(`Customer marked as ${customerStatusLabel(status).toLowerCase()}`)
+    toast.success(`Status pelanggan diubah menjadi ${customerStatusLabel(status).toLowerCase()}`)
     return true
   }
 
@@ -713,7 +713,7 @@ export function CustomerManagementPage() {
       columnHelper.columns([
         ...resourceBaseColumns<Customer>(),
         columnHelper.accessor("code", {
-          header: ({ column }) => <ResourceColumnHeader column={column} title="Code" />,
+          header: ({ column }) => <ResourceColumnHeader column={column} title="Kode" />,
           cell: ({ row }) => (
             <span className="font-medium tabular-nums">{row.original.code}</span>
           ),
@@ -764,7 +764,7 @@ export function CustomerManagementPage() {
         }),
         columnHelper.accessor("paymentTerms", {
           header: ({ column }) => (
-            <ResourceColumnHeader column={column} title="Payment Terms" />
+            <ResourceColumnHeader column={column} title="Termin Pembayaran" />
           ),
           cell: ({ row }) => (
             <span className="tabular-nums text-muted-foreground">{row.original.paymentTerms}</span>
@@ -772,7 +772,7 @@ export function CustomerManagementPage() {
         }),
         columnHelper.accessor("creditLimit", {
           header: ({ column }) => (
-            <ResourceColumnHeader column={column} title="Credit Limit" />
+            <ResourceColumnHeader column={column} title="Batas Kredit" />
           ),
           cell: ({ row }) =>
             row.original.creditLimit > 0 ? (
@@ -789,7 +789,7 @@ export function CustomerManagementPage() {
         }),
         columnHelper.display({
           id: "tags",
-          header: ({ column }) => <ResourceColumnHeader column={column} title="Tag" />,
+          header: ({ column }) => <ResourceColumnHeader column={column} title="Label" />,
           cell: ({ row }) => {
             const tags = row.original.tags
             if (tags.length === 0) return <span className="text-muted-foreground">—</span>
@@ -835,29 +835,29 @@ export function CustomerManagementPage() {
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end" className="w-52">
                   <DropdownMenuItem onClick={() => openEdit(item)}>
-                    Edit / View details
+                    Ubah / Lihat detail
                   </DropdownMenuItem>
                   {item.status !== "active" ? (
                     <DropdownMenuItem onClick={() => onSetStatus(item.id, "active")}>
                       <CheckCircle2Icon className="size-3.5" />
-                      Activate
+                      Aktifkan
                     </DropdownMenuItem>
                   ) : null}
                   {item.status !== "inactive" ? (
                     <DropdownMenuItem onClick={() => onSetStatus(item.id, "inactive")}>
                       <ClockIcon className="size-3.5" />
-                      Deactivate
+                      Nonaktifkan
                     </DropdownMenuItem>
                   ) : null}
                   {item.status !== "blocked" ? (
                     <DropdownMenuItem onClick={() => onSetStatus(item.id, "blocked")}>
                       <BanIcon className="size-3.5" />
-                      Block
+                      Blokir
                     </DropdownMenuItem>
                   ) : null}
                   <DropdownMenuSeparator />
                   <DropdownMenuItem variant="destructive" onClick={() => onDelete(item.id)}>
-                    Delete
+                    Hapus
                   </DropdownMenuItem>
                 </DropdownMenuContent>
               </DropdownMenu>
@@ -896,7 +896,7 @@ export function CustomerManagementPage() {
           cell: ({ row }) => <StatusBadge status={row.original.status} />,
         }),
         performanceColumnHelper.accessor("quotationsCount", {
-          header: ({ column }) => <ResourceColumnHeader column={column} title="Quotations" />,
+          header: ({ column }) => <ResourceColumnHeader column={column} title="Penawaran" />,
           cell: ({ row }) => <span className="tabular-nums">{row.original.quotationsCount}</span>,
         }),
         performanceColumnHelper.accessor("ordersCount", {
@@ -933,7 +933,7 @@ export function CustomerManagementPage() {
               performanceColumnHelper.display({
                 id: "receivable",
                 header: ({ column }) => (
-                  <ResourceColumnHeader column={column} title="Receivable (AR)" />
+                  <ResourceColumnHeader column={column} title="Piutang (AR)" />
                 ),
                 cell: ({ row }) =>
                   row.original.receivable !== null && row.original.receivableCurrency ? (
@@ -992,7 +992,7 @@ export function CustomerManagementPage() {
             </div>
             <Button size="sm" onClick={openCreate}>
               <PlusIcon />
-              New customer
+              Pelanggan baru
             </Button>
           </div>
 
@@ -1001,31 +1001,31 @@ export function CustomerManagementPage() {
               <CardHeader className="pb-2">
                 <CardDescription className="flex items-center gap-1.5">
                   <Building2Icon className="size-3.5" />
-                  Total customers
+                  Total pelanggan
                 </CardDescription>
                 <CardTitle className="text-2xl tabular-nums">{summary.totalCount}</CardTitle>
               </CardHeader>
               <CardContent>
-                <p className="text-sm text-muted-foreground">in customer master</p>
+                <p className="text-sm text-muted-foreground">di master pelanggan</p>
               </CardContent>
             </Card>
             <Card>
               <CardHeader className="pb-2">
                 <CardDescription className="flex items-center gap-1.5">
                   <CheckCircle2Icon className="size-3.5" />
-                  Active customers
+                  Pelanggan aktif
                 </CardDescription>
                 <CardTitle className="text-2xl tabular-nums">{summary.activeCount}</CardTitle>
               </CardHeader>
               <CardContent>
-                <p className="text-sm text-muted-foreground">available for new orders</p>
+                <p className="text-sm text-muted-foreground">tersedia untuk pesanan baru</p>
               </CardContent>
             </Card>
             <Card>
               <CardHeader className="pb-2">
                 <CardDescription className="flex items-center gap-1.5">
                   <BanIcon className="size-3.5" />
-                  Blocked / Inactive
+                  Diblokir / Nonaktif
                 </CardDescription>
                 <CardTitle className="text-2xl tabular-nums">
                   {summary.blockedCount + summary.inactiveCount}
@@ -1033,7 +1033,7 @@ export function CustomerManagementPage() {
               </CardHeader>
               <CardContent>
                 <p className="text-sm text-muted-foreground">
-                  {summary.blockedCount} blocked · {summary.inactiveCount} inactive
+                  {summary.blockedCount} diblokir · {summary.inactiveCount} nonaktif
                 </p>
               </CardContent>
             </Card>
@@ -1041,13 +1041,13 @@ export function CustomerManagementPage() {
               <CardHeader className="pb-2">
                 <CardDescription className="flex items-center gap-1.5">
                   <ShoppingCartIcon className="size-3.5" />
-                  Customers with open orders
+                  Pelanggan dengan pesanan terbuka
                 </CardDescription>
                 <CardTitle className="text-2xl tabular-nums">{customersWithOpenOrders}</CardTitle>
               </CardHeader>
               <CardContent>
                 <p className="text-sm text-muted-foreground">
-                  {hasOrderData ? "draft, confirmed, or partial orders" : "open quotations (no orders yet)"}
+                  {hasOrderData ? "pesanan draf, dikonfirmasi, atau sebagian" : "penawaran terbuka (belum ada pesanan)"}
                 </p>
               </CardContent>
             </Card>
@@ -1056,13 +1056,13 @@ export function CustomerManagementPage() {
           <Tabs value={activeTab} onValueChange={setActiveTab} className="min-w-0 gap-4">
             <TabsList variant="line" className="w-full justify-start">
               <TabsTrigger value="customers">
-                Customers
+                Pelanggan
                 <Badge variant="secondary" className="ms-1 h-5 px-1.5 text-[10px]">
                   {filtered.length}
                 </Badge>
               </TabsTrigger>
               <TabsTrigger value="activity">
-                Activity
+                Aktivitas
                 <Badge variant="secondary" className="ms-1 h-5 px-1.5 text-[10px]">
                   {performanceRows.length}
                 </Badge>
@@ -1072,10 +1072,9 @@ export function CustomerManagementPage() {
             <TabsContent value="customers" className="min-w-0 outline-none">
               <div className="flex flex-col gap-3">
                 <div>
-                  <h3 className="text-base font-semibold tracking-tight">Customers</h3>
+                  <h3 className="text-base font-semibold tracking-tight">Pelanggan</h3>
                   <p className="text-sm text-muted-foreground">
-                    Open a customer to view contacts, credit terms, and related quotation /
-                    order activity.
+                    Buka pelanggan untuk melihat kontak, termin kredit, dan aktivitas penawaran / pesanan terkait.
                   </p>
                 </div>
                 <ResourceDataTable
@@ -1084,9 +1083,9 @@ export function CustomerManagementPage() {
                   searchValue={query}
                   onSearchChange={setQuery}
                   searchPlaceholder="Cari kode, pelanggan, kontak, kota, tag…"
-                  batchEntityName="customer"
+                  batchEntityName="pelanggan"
                   onBatchDelete={onBulkDelete}
-                  addLabel="New customer"
+                  addLabel="Pelanggan baru"
                   onAddClick={openCreate}
                   filterSlot={filterSlot}
                 />
@@ -1098,8 +1097,7 @@ export function CustomerManagementPage() {
                 <div>
                   <h3 className="text-base font-semibold tracking-tight">Aktivitas pelanggan</h3>
                   <p className="text-sm text-muted-foreground">
-                    Quotations, orders, and deliveries derived read-only by company name from
-                    Sales Quotations, Sales Orders, and Delivery Orders.
+                    Penawaran, pesanan, dan surat jalan diambil (hanya-baca) berdasarkan nama perusahaan dari Penawaran Penjualan, Pesanan Penjualan, dan Surat Jalan.
                   </p>
                 </div>
                 <ResourceDataTable
@@ -1108,9 +1106,9 @@ export function CustomerManagementPage() {
                   searchValue={query}
                   onSearchChange={setQuery}
                   searchPlaceholder="Cari kode, pelanggan, kontak, kota, tag…"
-                  batchEntityName="customer"
+                  batchEntityName="pelanggan"
                   onBatchDelete={onBulkDelete}
-                  addLabel="New customer"
+                  addLabel="Pelanggan baru"
                   onAddClick={openCreate}
                   filterSlot={filterSlot}
                 />
@@ -1123,19 +1121,19 @@ export function CustomerManagementPage() {
       <CreateSheet
         open={sheetOpen}
         onOpenChange={onSheetOpenChange}
-        title={editingId ? "Edit customer" : "New customer"}
+        title={editingId ? "Ubah pelanggan" : "Pelanggan baru"}
         description="Data induk untuk penawaran, pesanan, dan termin kredit."
         footer={
           <CreateSheetSubmit form="customer-form">
             <PlusIcon />
-            {editingId ? "Save changes" : "Create customer"}
+            {editingId ? "Simpan perubahan" : "Buat pelanggan"}
           </CreateSheetSubmit>
         }
       >
         <form id="customer-form" className="grid min-w-0 gap-4" onSubmit={onSave}>
           <div className="grid grid-cols-2 gap-3">
             <div className="grid min-w-0 gap-2">
-              <Label htmlFor="customer-code">Code</Label>
+              <Label htmlFor="customer-code">Kode</Label>
               <Input
                 id="customer-code"
                 value={form.code}
@@ -1143,7 +1141,7 @@ export function CustomerManagementPage() {
                 placeholder={nextCustomerCode(store.customers)}
               />
               <p className="truncate text-xs text-muted-foreground">
-                Leave as suggested or enter your own unique code.
+                Biarkan sesuai saran atau isi kode unik sendiri.
               </p>
             </div>
             <div className="grid min-w-0 gap-2">
@@ -1170,16 +1168,16 @@ export function CustomerManagementPage() {
 
           {!editingId ? (
             <div className="grid min-w-0 gap-2">
-              <Label>From Lead (optional)</Label>
+              <Label>Dari Prospek (opsional)</Label>
               <Select value={form.leadId} onValueChange={onLeadChange}>
                 <SelectTrigger
                   className="w-full min-w-0"
                   title={selectedLead ? selectedLead.company : undefined}
                 >
-                  <SelectValue placeholder="Won leads not yet customers" />
+                  <SelectValue placeholder="Prospek menang yang belum jadi pelanggan" />
                 </SelectTrigger>
                 <SelectContent className="max-w-[min(24rem,calc(100vw-2rem))]">
-                  <SelectItem value={NONE_LEAD}>None</SelectItem>
+                  <SelectItem value={NONE_LEAD}>Tidak ada</SelectItem>
                   {convertibleLeads.map((lead) => (
                     <SelectItem
                       key={lead.id}
@@ -1196,11 +1194,11 @@ export function CustomerManagementPage() {
                   className="truncate text-xs text-muted-foreground"
                   title={`${selectedLead.company} · ${leadStageLabel(selectedLead.stage)}`}
                 >
-                  {leadStageLabel(selectedLead.stage)} · {truncateLabel(selectedLead.company || selectedLead.name)} — prefills company &amp; contact only.
+                  {leadStageLabel(selectedLead.stage)} · {truncateLabel(selectedLead.company || selectedLead.name)} — hanya mengisi perusahaan &amp; kontak.
                 </p>
               ) : (
                 <p className="truncate text-xs text-muted-foreground">
-                  Won leads not yet customers — selecting prefills only.
+                  Prospek menang yang belum jadi pelanggan — memilih hanya mengisi otomatis.
                 </p>
               )}
             </div>
@@ -1238,7 +1236,7 @@ export function CustomerManagementPage() {
               </Select>
             </div>
             <div className="grid min-w-0 gap-2">
-              <Label>Payment Terms</Label>
+              <Label>Termin Pembayaran</Label>
               <Select
                 value={form.paymentTerms}
                 onValueChange={(value) => setForm((prev) => ({ ...prev, paymentTerms: value }))}
@@ -1259,12 +1257,12 @@ export function CustomerManagementPage() {
 
           <div className="grid grid-cols-2 gap-3">
             <div className="grid min-w-0 gap-2">
-              <Label htmlFor="customer-contact">Contact Person</Label>
+              <Label htmlFor="customer-contact">Narahubung</Label>
               <Input
                 id="customer-contact"
                 value={form.contactPerson}
                 onChange={(e) => setForm((prev) => ({ ...prev, contactPerson: e.target.value }))}
-                placeholder="Primary contact"
+                placeholder="Kontak utama"
               />
             </div>
             <div className="grid min-w-0 gap-2">
@@ -1285,7 +1283,7 @@ export function CustomerManagementPage() {
               type="email"
               value={form.email}
               onChange={(e) => setForm((prev) => ({ ...prev, email: e.target.value }))}
-              placeholder="contact@company.example"
+              placeholder="kontak@perusahaan.co.id"
             />
           </div>
 
@@ -1300,7 +1298,7 @@ export function CustomerManagementPage() {
               />
             </div>
             <div className="grid min-w-0 gap-2">
-              <Label htmlFor="customer-credit">Credit Limit</Label>
+              <Label htmlFor="customer-credit">Batas Kredit</Label>
               <Input
                 id="customer-credit"
                 type="number"
@@ -1327,7 +1325,7 @@ export function CustomerManagementPage() {
 
           <div className="grid grid-cols-2 gap-3">
             <div className="grid min-w-0 gap-2">
-              <Label htmlFor="customer-tax">Tax ID (NPWP)</Label>
+              <Label htmlFor="customer-tax">NPWP</Label>
               <Input
                 id="customer-tax"
                 value={form.taxId}
@@ -1336,7 +1334,7 @@ export function CustomerManagementPage() {
               />
             </div>
             <div className="grid min-w-0 gap-2">
-              <Label htmlFor="customer-tags">Tag</Label>
+              <Label htmlFor="customer-tags">Label</Label>
               <Input
                 id="customer-tags"
                 value={form.tags}
@@ -1361,7 +1359,7 @@ export function CustomerManagementPage() {
             <div className="grid min-w-0 gap-3 rounded-lg border p-3">
               <div className="flex items-center gap-1.5 text-sm font-medium">
                 <TruckIcon className="size-4 text-muted-foreground" />
-                Related Activity
+                Aktivitas Terkait
               </div>
               <div className="grid grid-cols-3 gap-2 text-center">
                 <div className="rounded-md bg-muted/50 px-2 py-2">
@@ -1385,17 +1383,17 @@ export function CustomerManagementPage() {
               </div>
               {editingArHint ? (
                 <p className="truncate text-xs text-muted-foreground">
-                  Receivable (AR, read-only):{" "}
+                  Piutang (AR, hanya-baca):{" "}
                   {formatQuotationMoney(editingArHint.outstanding, editingArHint.currency)} ·{" "}
-                  {editingArHint.openInvoices} open invoice
-                  {editingArHint.openInvoices === 1 ? "" : "s"}
+                  {editingArHint.openInvoices} faktur terbuka
+                  
                 </p>
               ) : null}
               {editingActivity.recentDocs.length > 0 ? (
                 <div className="grid min-w-0 gap-1">
                   <p className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
                     <UsersIcon className="size-3.5" />
-                    Recent documents
+                    Dokumen terbaru
                   </p>
                   {editingActivity.recentDocs.map((doc) => (
                     <div
@@ -1413,7 +1411,7 @@ export function CustomerManagementPage() {
                 </div>
               ) : (
                 <p className="text-xs text-muted-foreground">
-                  No quotations or orders reference this company name yet.
+                  Belum ada penawaran atau pesanan yang memakai nama perusahaan ini.
                 </p>
               )}
               <div className="flex flex-wrap gap-2 border-t pt-3">
@@ -1425,7 +1423,7 @@ export function CustomerManagementPage() {
                     onClick={() => onSetStatus(editingCustomer.id, "active")}
                   >
                     <CheckCircle2Icon />
-                    Activate
+                    Aktifkan
                   </Button>
                 ) : null}
                 {form.status !== "inactive" ? (
@@ -1436,7 +1434,7 @@ export function CustomerManagementPage() {
                     onClick={() => onSetStatus(editingCustomer.id, "inactive")}
                   >
                     <ClockIcon />
-                    Deactivate
+                    Nonaktifkan
                   </Button>
                 ) : null}
                 {form.status !== "blocked" ? (
@@ -1447,7 +1445,7 @@ export function CustomerManagementPage() {
                     onClick={() => onSetStatus(editingCustomer.id, "blocked")}
                   >
                     <BanIcon />
-                    Block
+                    Blokir
                   </Button>
                 ) : null}
               </div>

@@ -507,7 +507,7 @@ export function AuditLogsPanel() {
           </DialogHeader>
           <DialogFooter>
             <Button type="button" variant="outline" onClick={() => setClearOpen(false)}>
-              Cancel
+              Batal
             </Button>
             <Button type="button" variant="destructive" onClick={onClearLogs}>
               Kosongkan tampilan
@@ -540,7 +540,7 @@ export function AuditLogsPanel() {
               variant="outline"
               onClick={() => setPendingDeleteIds(null)}
             >
-              Cancel
+              Batal
             </Button>
             <Button
               type="button"

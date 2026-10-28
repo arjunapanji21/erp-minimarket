@@ -73,7 +73,7 @@ const KIND_ICON: Record<OutletRecord["kind"], LucideIcon> = {
 const ALL_OPTION: Outlet = {
   id: ALL_OUTLETS_ID,
   name: "All",
-  description: "All locations",
+  description: "Semua lokasi",
   logo: LayersIcon,
 }
 

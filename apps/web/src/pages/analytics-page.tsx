@@ -43,7 +43,7 @@ import { POS_SALES_UPDATED_EVENT } from "@/lib/pos-sales-store"
 
 const funnelConfig = {
   value: {
-    label: "Count",
+    label: "Jumlah",
     color: "var(--primary)",
   },
 } satisfies ChartConfig
@@ -136,7 +136,7 @@ export function AnalyticsPage() {
         }),
         channelColumnHelper.accessor("trend", {
           header: ({ column }) => (
-            <ResourceColumnHeader column={column} title="Trend" align="right" />
+            <ResourceColumnHeader column={column} title="Tren" align="right" />
           ),
           cell: ({ row }) => (
             <div className="flex justify-end">
@@ -288,7 +288,7 @@ export function AnalyticsPage() {
               searchValue={channelQuery}
               onSearchChange={setChannelQuery}
               searchPlaceholder={tx("Search method", "Cari metode")}
-              batchEntityName="method"
+              batchEntityName="metode"
             />
           </div>
         </div>

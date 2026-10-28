@@ -81,14 +81,14 @@ export function CompanyPrintHeader({ title, subtitle, className }: CompanyPrintH
           ) : null}
           {contact ? <p className="text-xs break-words text-muted-foreground">{contact}</p> : null}
           {company.taxId ? (
-            <p className="text-xs break-words text-muted-foreground">Tax ID / NPWP: {company.taxId}</p>
+            <p className="text-xs break-words text-muted-foreground">NPWP: {company.taxId}</p>
           ) : null}
         </div>
         {title ? (
           <div className="shrink-0 text-right">
             <p className="text-base leading-tight font-semibold">{title}</p>
             {subtitle ? <p className="text-xs break-words text-muted-foreground">{subtitle}</p> : null}
-            <p className="text-xs text-muted-foreground">Printed: {formatPrintedDate(printedAt)}</p>
+            <p className="text-xs text-muted-foreground">Dicetak: {formatPrintedDate(printedAt)}</p>
           </div>
         ) : null}
       </div>

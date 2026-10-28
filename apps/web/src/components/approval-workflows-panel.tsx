@@ -284,7 +284,7 @@ function ApprovalPanel({ mode }: { mode: "config" | "inbox" }) {
     })
     if ("error" in result) { toast.error(result.error); return }
     const created = result.requests[0]
-    commit(result, wf ? `Test request routed via “${wf.name}” (${wf.steps.length} step${wf.steps.length > 1 ? "s" : ""})` : "Test request created — no active workflow matched, so it was not routed")
+    commit(result, wf ? `Permintaan uji diteruskan lewat “${wf.name}” (${wf.steps.length} langkah)` : "Permintaan uji dibuat — tidak ada alur aktif yang cocok, jadi tidak diteruskan")
     if (created) {
       pushNotification({
         title: tx("Approval request", "Permintaan persetujuan"),
@@ -489,7 +489,7 @@ function ApprovalPanel({ mode }: { mode: "config" | "inbox" }) {
     <>
       {filteredWorkflows.length === 0 ? <p className="text-muted-foreground py-8 text-center text-sm">No workflows match.</p> : (
         <div className="rounded-lg border"><Table>
-          <TableHeader><TableRow><TableHead>Nama</TableHead><TableHead>Document</TableHead><TableHead>Trigger</TableHead><TableHead>Steps</TableHead><TableHead>Status</TableHead><TableHead>Diperbarui</TableHead><TableHead className="text-right">Aksi</TableHead></TableRow></TableHeader>
+          <TableHeader><TableRow><TableHead>Nama</TableHead><TableHead>Dokumen</TableHead><TableHead>Pemicu</TableHead><TableHead>Langkah</TableHead><TableHead>Status</TableHead><TableHead>Diperbarui</TableHead><TableHead className="text-right">Aksi</TableHead></TableRow></TableHeader>
           <TableBody>{filteredWorkflows.map((w) => (
             <TableRow key={w.id}>
               <TableCell className="font-medium">{w.name}<p className="text-muted-foreground text-xs font-normal">{w.steps.map((s) => approverLabel(s)).join(" → ")}</p></TableCell>
@@ -500,7 +500,7 @@ function ApprovalPanel({ mode }: { mode: "config" | "inbox" }) {
               <TableCell className="text-muted-foreground text-sm">{formatApprovalDate(w.updatedAt)}</TableCell>
               <TableCell><div className="flex justify-end gap-1">
                 <Button size="sm" variant="ghost" onClick={() => openEditWorkflow(w)}><PencilIcon /> Ubah</Button>
-                <Button size="sm" variant="ghost" onClick={() => toggleWorkflow(w)}><PowerIcon /> {w.status === "active" ? "Deactivate" : "Activate"}</Button>
+                <Button size="sm" variant="ghost" onClick={() => toggleWorkflow(w)}><PowerIcon /> {w.status === "active" ? "Nonaktifkan" : "Aktifkan"}</Button>
                 <Button
                   type="button"
                   size="sm"
@@ -535,8 +535,8 @@ function ApprovalPanel({ mode }: { mode: "config" | "inbox" }) {
       {mode === "config" ? (
         <div className="min-w-0">
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border p-3">
-            <p className="flex items-center gap-2 text-sm"><ClipboardCheckIcon className="size-4" /> Looking for pending requests? They live in the operational inbox.</p>
-            <Button size="sm" variant="outline" asChild><Link to="/approval-inbox">Open Approval{counts.pendingActionable ? ` (${counts.pendingActionable})` : ""}</Link></Button>
+            <p className="flex items-center gap-2 text-sm"><ClipboardCheckIcon className="size-4" /> Mencari permintaan yang menunggu? Semuanya ada di kotak masuk operasional.</p>
+            <Button size="sm" variant="outline" asChild><Link to="/approval-inbox">Buka Persetujuan{counts.pendingActionable ? ` (${counts.pendingActionable})` : ""}</Link></Button>
           </div>
           <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
             <p className="text-sm font-medium">Workflows <Badge variant="secondary" className="ms-1 h-5 px-1.5 text-[10px]">{store.workflows.length}</Badge></p>
@@ -667,32 +667,32 @@ function ApprovalPanel({ mode }: { mode: "config" | "inbox" }) {
       </Dialog>
 
       {/* workflow create/edit */}
-      <CreateSheet open={wfSheet} onOpenChange={setWfSheet} title={editingId ? "Edit workflow" : "New workflow"} description="Sequential steps — each step must approve before the next is asked." footer={<CreateSheetSubmit form="awf-form"><PlusIcon />{editingId ? "Save changes" : "Create workflow"}</CreateSheetSubmit>}>
+      <CreateSheet open={wfSheet} onOpenChange={setWfSheet} title={editingId ? "Edit workflow" : "New workflow"} description="Langkah berurutan — setiap langkah harus menyetujui sebelum langkah berikutnya diminta." footer={<CreateSheetSubmit form="awf-form"><PlusIcon />{editingId ? "Simpan perubahan" : "Create workflow"}</CreateSheetSubmit>}>
         <form id="awf-form" className="space-y-4" onSubmit={submitWorkflow}>
-          <div className="grid gap-2"><Label htmlFor="awf-name">Nama</Label><Input id="awf-name" value={wfName} onChange={(e) => setWfName(e.target.value)} placeholder="Purchase Approval" required /></div>
-          <div className="grid gap-2"><Label>Document type</Label>
+          <div className="grid gap-2"><Label htmlFor="awf-name">Nama</Label><Input id="awf-name" value={wfName} onChange={(e) => setWfName(e.target.value)} placeholder="Persetujuan Pembelian" required /></div>
+          <div className="grid gap-2"><Label>Jenis dokumen</Label>
             <Select value={wfDoc} onValueChange={setWfDoc}><SelectTrigger className="w-full"><SelectValue /></SelectTrigger><SelectContent>{docOptions.map((o) => <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>)}</SelectContent></Select>
-            {wfActive && anyActiveWorkflowFor(store, wfDoc as ApprovalWorkflow["documentType"], editingId ?? undefined) ? <p className="text-xs text-amber-600 dark:text-amber-400">“{anyActiveWorkflowFor(store, wfDoc as ApprovalWorkflow["documentType"], editingId ?? undefined)?.name}” is already Active for this type and will be deactivated on save.</p> : null}
+            {wfActive && anyActiveWorkflowFor(store, wfDoc as ApprovalWorkflow["documentType"], editingId ?? undefined) ? <p className="text-xs text-amber-600 dark:text-amber-400">“{anyActiveWorkflowFor(store, wfDoc as ApprovalWorkflow["documentType"], editingId ?? undefined)?.name}” sudah aktif untuk jenis ini dan akan dinonaktifkan saat disimpan.</p> : null}
           </div>
-          <div className="grid gap-2"><Label>Trigger condition</Label>
-            <Select value={wfCond} onValueChange={(v) => setWfCond(v as "always" | "min-amount")}><SelectTrigger className="w-full"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="always">Always</SelectItem><SelectItem value="min-amount">Amount ≥ threshold</SelectItem></SelectContent></Select>
+          <div className="grid gap-2"><Label>Kondisi pemicu</Label>
+            <Select value={wfCond} onValueChange={(v) => setWfCond(v as "always" | "min-amount")}><SelectTrigger className="w-full"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="always">Selalu</SelectItem><SelectItem value="min-amount">Nominal ≥ ambang</SelectItem></SelectContent></Select>
           </div>
-          {wfCond === "min-amount" ? <div className="grid gap-2"><Label htmlFor="awf-threshold">Threshold amount</Label><Input id="awf-threshold" type="number" min={0} step="0.01" value={wfThreshold} onChange={(e) => setWfThreshold(e.target.value)} placeholder="1000" /><p className="text-muted-foreground text-xs">{wfThreshold ? formatMoney(Number(wfThreshold) || 0) : ""} and above requires approval.</p></div> : null}
-          <div className="flex items-center justify-between rounded-lg border p-3"><div><Label htmlFor="awf-active">Aktif</Label><p className="text-muted-foreground text-xs">Active workflows route new approval requests for this document type.</p></div><Switch id="awf-active" checked={wfActive} onCheckedChange={setWfActive} /></div>
+          {wfCond === "min-amount" ? <div className="grid gap-2"><Label htmlFor="awf-threshold">Nominal ambang</Label><Input id="awf-threshold" type="number" min={0} step="0.01" value={wfThreshold} onChange={(e) => setWfThreshold(e.target.value)} placeholder="1000" /><p className="text-muted-foreground text-xs">{wfThreshold ? formatMoney(Number(wfThreshold) || 0) : ""} ke atas wajib persetujuan.</p></div> : null}
+          <div className="flex items-center justify-between rounded-lg border p-3"><div><Label htmlFor="awf-active">Aktif</Label><p className="text-muted-foreground text-xs">Alur aktif meneruskan permintaan persetujuan baru untuk jenis dokumen ini.</p></div><Switch id="awf-active" checked={wfActive} onCheckedChange={setWfActive} /></div>
           <Separator />
           <div className="space-y-3">
-            <div className="flex items-center justify-between"><Label>Steps (in order)</Label><Button type="button" size="sm" variant="outline" onClick={() => setSteps((p) => [...p, emptyStep()])}><PlusIcon /> Add step</Button></div>
+            <div className="flex items-center justify-between"><Label>Langkah (berurutan)</Label><Button type="button" size="sm" variant="outline" onClick={() => setSteps((p) => [...p, emptyStep()])}><PlusIcon /> Tambah langkah</Button></div>
             {steps.map((s, i) => (
               <div key={i} className="space-y-2 rounded-lg border p-3">
-                <div className="flex items-center justify-between"><span className="text-xs font-medium">Step {i + 1}</span><div className="flex gap-1">
+                <div className="flex items-center justify-between"><span className="text-xs font-medium">Langkah {i + 1}</span><div className="flex gap-1">
                   <Button type="button" size="icon" variant="ghost" className="size-7" disabled={i === 0} onClick={() => setSteps((p) => { const n = [...p]; [n[i - 1], n[i]] = [n[i]!, n[i - 1]!]; return n })}><ArrowUpIcon className="size-3.5" /></Button>
                   <Button type="button" size="icon" variant="ghost" className="size-7" disabled={i === steps.length - 1} onClick={() => setSteps((p) => { const n = [...p]; [n[i + 1], n[i]] = [n[i]!, n[i + 1]!]; return n })}><ArrowDownIcon className="size-3.5" /></Button>
                   <Button type="button" size="icon" variant="ghost" className="text-destructive size-7" disabled={steps.length === 1} onClick={() => setSteps((p) => p.filter((_, j) => j !== i))}><Trash2Icon className="size-3.5" /></Button>
                 </div></div>
-                <Input value={s.name} onChange={(e) => setSteps((p) => p.map((x, j) => j === i ? { ...x, name: e.target.value } : x))} placeholder="Manager Review" required />
+                <Input value={s.name} onChange={(e) => setSteps((p) => p.map((x, j) => j === i ? { ...x, name: e.target.value } : x))} placeholder="Tinjauan Manajer" required />
                 <div className="grid grid-cols-2 gap-2">
-                  <Select value={s.approverType} onValueChange={(v) => setSteps((p) => p.map((x, j) => j === i ? { ...x, approverType: v as ApproverType, approverId: "" } : x))}><SelectTrigger className="w-full"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="role">Peran</SelectItem><SelectItem value="user">Specific user</SelectItem></SelectContent></Select>
-                  <Select value={s.approverId || undefined} onValueChange={(v) => setSteps((p) => p.map((x, j) => j === i ? { ...x, approverId: v } : x))}><SelectTrigger className="w-full"><SelectValue placeholder={s.approverType === "role" ? "Select role" : "Select user"} /></SelectTrigger><SelectContent>{approverOptions(s.approverType).map((o) => <SelectItem key={o.id} value={o.id}>{o.name}</SelectItem>)}</SelectContent></Select>
+                  <Select value={s.approverType} onValueChange={(v) => setSteps((p) => p.map((x, j) => j === i ? { ...x, approverType: v as ApproverType, approverId: "" } : x))}><SelectTrigger className="w-full"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="role">Peran</SelectItem><SelectItem value="user">Pengguna tertentu</SelectItem></SelectContent></Select>
+                  <Select value={s.approverId || undefined} onValueChange={(v) => setSteps((p) => p.map((x, j) => j === i ? { ...x, approverId: v } : x))}><SelectTrigger className="w-full"><SelectValue placeholder={s.approverType === "role" ? "Pilih peran" : "Pilih pengguna"} /></SelectTrigger><SelectContent>{approverOptions(s.approverType).map((o) => <SelectItem key={o.id} value={o.id}>{o.name}</SelectItem>)}</SelectContent></Select>
                 </div>
               </div>
             ))}
@@ -704,10 +704,10 @@ function ApprovalPanel({ mode }: { mode: "config" | "inbox" }) {
       <CreateSheet open={simSheet} onOpenChange={setSimSheet} title={tx("New test request", "Permintaan uji")} description={tx("Routes through the active workflow for the chosen document type (steps are snapshotted).", "Melalui alur aktif untuk jenis dokumen yang dipilih (langkah disalin saat dibuat).")} footer={<CreateSheetSubmit form="sim-form"><PlayIcon /> {tx("Create & route", "Buat & arahkan")}</CreateSheetSubmit>}>
         <form id="sim-form" className="space-y-4" onSubmit={submitSimulate}>
           <div className="grid gap-2"><Label htmlFor="sim-title">Judul</Label><Input id="sim-title" value={simTitle} onChange={(e) => setSimTitle(e.target.value)} placeholder="PO-2026-042 · Office laptops" required /></div>
-          <div className="grid gap-2"><Label>Document type</Label><Select value={simDoc} onValueChange={setSimDoc}><SelectTrigger className="w-full"><SelectValue /></SelectTrigger><SelectContent>{docOptions.map((o) => <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>)}</SelectContent></Select></div>
-          <div className="grid gap-2"><Label htmlFor="sim-amount">Amount (optional)</Label><Input id="sim-amount" type="number" min={0} step="0.01" value={simAmount} onChange={(e) => setSimAmount(e.target.value)} placeholder="4800" /></div>
-          <div className="grid gap-2"><Label>Pemohon</Label><Select value={simRequester || undefined} onValueChange={setSimRequester}><SelectTrigger className="w-full"><SelectValue placeholder="Select requester" /></SelectTrigger><SelectContent>{people.map((p) => <SelectItem key={p} value={p}>{p}</SelectItem>)}</SelectContent></Select></div>
-          {(() => { const wf = activeWorkflowFor(store, simDoc as ApprovalRequest["documentType"], simAmount.trim() === "" ? undefined : Number(simAmount)); return wf ? <p className="rounded-lg border p-3 text-sm">Will route via <strong>{wf.name}</strong>: {wf.steps.map((s) => approverLabel(s)).join(" → ")}</p> : <p className="text-muted-foreground rounded-lg border p-3 text-sm">No active workflow matches this type/amount — the request will be created as “No workflow”.</p> })()}
+          <div className="grid gap-2"><Label>Jenis dokumen</Label><Select value={simDoc} onValueChange={setSimDoc}><SelectTrigger className="w-full"><SelectValue /></SelectTrigger><SelectContent>{docOptions.map((o) => <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>)}</SelectContent></Select></div>
+          <div className="grid gap-2"><Label htmlFor="sim-amount">Nominal (opsional)</Label><Input id="sim-amount" type="number" min={0} step="0.01" value={simAmount} onChange={(e) => setSimAmount(e.target.value)} placeholder="4800" /></div>
+          <div className="grid gap-2"><Label>Pemohon</Label><Select value={simRequester || undefined} onValueChange={setSimRequester}><SelectTrigger className="w-full"><SelectValue placeholder="Pilih pemohon" /></SelectTrigger><SelectContent>{people.map((p) => <SelectItem key={p} value={p}>{p}</SelectItem>)}</SelectContent></Select></div>
+          {(() => { const wf = activeWorkflowFor(store, simDoc as ApprovalRequest["documentType"], simAmount.trim() === "" ? undefined : Number(simAmount)); return wf ? <p className="rounded-lg border p-3 text-sm">Akan diteruskan lewat <strong>{wf.name}</strong>: {wf.steps.map((s) => approverLabel(s)).join(" → ")}</p> : <p className="text-muted-foreground rounded-lg border p-3 text-sm">Tidak ada alur aktif yang cocok dengan jenis/nominal ini — permintaan akan dibuat sebagai “Tanpa alur”.</p> })()}
         </form>
       </CreateSheet>
 
@@ -797,7 +797,7 @@ function ApprovalPanel({ mode }: { mode: "config" | "inbox" }) {
         onOpenChange={(o) => { if (!o) { setBatchRejectOpen(false); setBatchRejectReason("") } }}
         title={tx("Reject selected", "Tolak terpilih")}
         description={tx(
-          `Reject ${selectedPending.length} pending request${selectedPending.length === 1 ? "" : "s"} with one shared reason.`,
+          `Tolak ${selectedPending.length} permintaan yang menunggu dengan satu alasan yang sama.`,
           `Tolak ${selectedPending.length} permintaan menunggu dengan satu alasan bersama.`,
         )}
         footer={

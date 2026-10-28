@@ -34,7 +34,7 @@ export function ResourceDataTableBatchBar<TData extends RowData>({
 
   React.useEffect(() => {
     if (selectedCount <= 0) return
-    const message = `${selectedCount} ${entityName}${selectedCount > 1 ? "s" : ""} selected. Bulk actions are available.`
+    const message = `${selectedCount} ${entityName} terpilih. Aksi massal tersedia.`
     queueMicrotask(() => setAnnouncement(message))
     const timer = window.setTimeout(() => setAnnouncement(""), 3000)
     return () => window.clearTimeout(timer)
@@ -55,7 +55,7 @@ export function ResourceDataTableBatchBar<TData extends RowData>({
       </div>
       <div
         role="toolbar"
-        aria-label={`Bulk actions for ${selectedCount} selected ${entityName}${selectedCount > 1 ? "s" : ""}`}
+        aria-label={`Aksi massal untuk ${selectedCount} ${entityName} terpilih`}
         className={cn(
           "pointer-events-none fixed bottom-20 left-1/2 z-50 -translate-x-1/2 sm:bottom-24",
           className,
@@ -73,13 +73,12 @@ export function ResourceDataTableBatchBar<TData extends RowData>({
             size="icon-sm"
             className="size-8 shrink-0 rounded-full text-muted-foreground"
             onClick={clearSelection}
-            aria-label="Clear selection"
+            aria-label="Batalkan pilihan"
           >
             <XIcon className="size-4" />
           </Button>
           <Badge className="h-7 rounded-full border-transparent bg-foreground px-3 text-xs font-medium text-background hover:bg-foreground/90">
-            {selectedCount} {entityName}
-            {selectedCount > 1 ? "s" : ""} selected
+            {selectedCount} {entityName} terpilih
           </Badge>
           <Separator orientation="vertical" className="mx-1 h-6!" />
           <div className="flex items-center gap-0.5 pr-0.5">{children}</div>
@@ -127,7 +126,7 @@ export function ResourceDataTableDefaultBatchActions<
       return
     } else {
       toast.message(
-        `Delete ${count} ${entityName}${count > 1 ? "s" : ""} (coming soon)`,
+        `Hapus ${count} ${entityName} (segera hadir)`,
       )
     }
     clearSelection()
@@ -152,14 +151,13 @@ export function ResourceDataTableDefaultBatchActions<
           size="icon-sm"
           className="size-8 rounded-full bg-destructive text-white hover:bg-destructive/90"
           onClick={handleDelete}
-          aria-label={`Delete selected ${entityName}${count > 1 ? "s" : ""}`}
+          aria-label={`Hapus ${entityName} terpilih`}
         >
           <Trash2Icon className="size-4" />
         </Button>
       </TooltipTrigger>
       <TooltipContent>
-        Delete selected {entityName}
-        {count > 1 ? "s" : ""}
+        Hapus {entityName} terpilih
       </TooltipContent>
     </Tooltip>
     </>

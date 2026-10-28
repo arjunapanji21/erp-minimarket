@@ -393,7 +393,7 @@ export function FixedAssetsPage() {
 
   function openEditAsset(asset: FaAsset) {
     if (asset.status === "disposed") {
-      toast.error("Disposed assets cannot be edited")
+      toast.error("Aset yang sudah dilepas tidak bisa diubah")
       return
     }
     setEditingAssetId(asset.id)
@@ -440,7 +440,7 @@ export function FixedAssetsPage() {
       return
     }
     commitStore(result)
-    toast.success(editingAssetId ? "Asset updated" : "Asset added")
+    toast.success(editingAssetId ? "Asset updated" : "Aset ditambahkan")
     setAssetSheetOpen(false)
     resetAssetForm()
   }
@@ -465,7 +465,7 @@ export function FixedAssetsPage() {
       deleted += 1
     }
     if (deleted === 0) {
-      toast.error("No assets could be deleted — dispose those with history")
+      toast.error("Tidak ada aset yang bisa dihapus — lepaskan aset yang punya riwayat")
       return
     }
     commitStore(next)
@@ -476,7 +476,7 @@ export function FixedAssetsPage() {
 
   function openDispose(asset: FaAsset) {
     if (asset.status === "disposed") {
-      toast.error("Asset is already disposed")
+      toast.error("Aset sudah dilepas")
       return
     }
     setDisposeForm({
@@ -499,7 +499,7 @@ export function FixedAssetsPage() {
       return
     }
     commitStore(result)
-    toast.success("Asset disposed")
+    toast.success("Aset dilepas")
     setDisposeOpen(false)
     setDisposeForm(emptyDisposeForm())
   }
@@ -553,7 +553,7 @@ export function FixedAssetsPage() {
         return
       }
       commitStore(result)
-      toast.success("Category added")
+      toast.success("Kategori ditambahkan")
     }
     setCategorySheetOpen(false)
     resetCategoryForm()
@@ -589,7 +589,7 @@ export function FixedAssetsPage() {
       return
     }
     commitStore(result)
-    toast.success(`Depreciation recorded for ${depRunForm.period}`)
+    toast.success(`Penyusutan dicatat untuk ${depRunForm.period}`)
     setDepRunOpen(false)
     setActiveTab("movements")
   }
@@ -601,7 +601,7 @@ export function FixedAssetsPage() {
       return
     }
     commitStore(result)
-    toast.success("Depreciation run reversed")
+    toast.success("Penyusutan dibatalkan")
   }
 
   const disposeAsset = disposeForm.assetId
@@ -615,7 +615,7 @@ export function FixedAssetsPage() {
         ...resourceBaseColumns<FaAssetRow>(),
         assetColumnHelper.accessor("code", {
           header: ({ column }) => (
-            <ResourceColumnHeader column={column} title="Code" />
+            <ResourceColumnHeader column={column} title="Kode" />
           ),
           cell: ({ row }) => (
             <span className="font-medium tabular-nums">
@@ -626,7 +626,7 @@ export function FixedAssetsPage() {
         }),
         assetColumnHelper.accessor("name", {
           header: ({ column }) => (
-            <ResourceColumnHeader column={column} title="Asset" />
+            <ResourceColumnHeader column={column} title="Aset" />
           ),
           cell: ({ row }) => (
             <button
@@ -651,7 +651,7 @@ export function FixedAssetsPage() {
         }),
         assetColumnHelper.accessor("categoryName", {
           header: ({ column }) => (
-            <ResourceColumnHeader column={column} title="Category" />
+            <ResourceColumnHeader column={column} title="Kategori" />
           ),
           cell: ({ row }) => (
             <Badge variant="secondary" className="px-1.5">
@@ -661,7 +661,7 @@ export function FixedAssetsPage() {
         }),
         assetColumnHelper.accessor("acquisitionDate", {
           header: ({ column }) => (
-            <ResourceColumnHeader column={column} title="Acquired" />
+            <ResourceColumnHeader column={column} title="Diperoleh" />
           ),
           cell: ({ row }) => (
             <span className="tabular-nums text-muted-foreground">
@@ -671,7 +671,7 @@ export function FixedAssetsPage() {
         }),
         assetColumnHelper.accessor("acquisitionCost", {
           header: ({ column }) => (
-            <ResourceColumnHeader column={column} title="Cost" />
+            <ResourceColumnHeader column={column} title="Harga perolehan" />
           ),
           cell: ({ row }) => (
             <span className="tabular-nums">
@@ -684,7 +684,7 @@ export function FixedAssetsPage() {
         }),
         assetColumnHelper.accessor("usefulLifeMonths", {
           header: ({ column }) => (
-            <ResourceColumnHeader column={column} title="Life" />
+            <ResourceColumnHeader column={column} title="Umur" />
           ),
           cell: ({ row }) => (
             <span className="tabular-nums text-muted-foreground">
@@ -694,7 +694,7 @@ export function FixedAssetsPage() {
         }),
         assetColumnHelper.accessor("salvageValue", {
           header: ({ column }) => (
-            <ResourceColumnHeader column={column} title="Salvage" />
+            <ResourceColumnHeader column={column} title="Nilai sisa" />
           ),
           cell: ({ row }) => (
             <span className="tabular-nums text-muted-foreground">
@@ -717,7 +717,7 @@ export function FixedAssetsPage() {
         }),
         assetColumnHelper.accessor("bookValue", {
           header: ({ column }) => (
-            <ResourceColumnHeader column={column} title="Book value" />
+            <ResourceColumnHeader column={column} title="Nilai buku" />
           ),
           cell: ({ row }) => (
             <span className="tabular-nums font-medium">
@@ -735,7 +735,7 @@ export function FixedAssetsPage() {
         }),
         assetColumnHelper.display({
           id: "actions",
-          header: () => <span className="sr-only">Actions</span>,
+          header: () => <span className="sr-only">Aksi</span>,
           cell: ({ row }) => {
             const asset = row.original
             return (
@@ -747,7 +747,7 @@ export function FixedAssetsPage() {
                     className="size-8 data-[state=open]:bg-muted"
                   >
                     <EllipsisVerticalIcon />
-                    <span className="sr-only">Open menu</span>
+                    <span className="sr-only">Buka menu</span>
                   </Button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end" className="w-44">
@@ -757,7 +757,7 @@ export function FixedAssetsPage() {
                         Edit
                       </DropdownMenuItem>
                       <DropdownMenuItem onClick={() => openDispose(asset)}>
-                        Dispose
+                        Lepas
                       </DropdownMenuItem>
                       <DropdownMenuSeparator />
                     </>
@@ -766,7 +766,7 @@ export function FixedAssetsPage() {
                     variant="destructive"
                     onClick={() => rowActions2.onDeleteAsset(asset.id)}
                   >
-                    Delete
+                    Hapus
                   </DropdownMenuItem>
                 </DropdownMenuContent>
               </DropdownMenu>
@@ -786,7 +786,7 @@ export function FixedAssetsPage() {
         ...resourceBaseColumns<FaDepreciationRun>(),
         runColumnHelper.accessor("period", {
           header: ({ column }) => (
-            <ResourceColumnHeader column={column} title="Period" />
+            <ResourceColumnHeader column={column} title="Periode" />
           ),
           cell: ({ row }) => (
             <span className="font-medium tabular-nums">
@@ -797,7 +797,7 @@ export function FixedAssetsPage() {
         }),
         runColumnHelper.accessor("runDate", {
           header: ({ column }) => (
-            <ResourceColumnHeader column={column} title="Run date" />
+            <ResourceColumnHeader column={column} title="Tanggal proses" />
           ),
           cell: ({ row }) => (
             <span className="tabular-nums text-muted-foreground">
@@ -808,7 +808,7 @@ export function FixedAssetsPage() {
         runColumnHelper.accessor("lines", {
           id: "assetCount",
           header: ({ column }) => (
-            <ResourceColumnHeader column={column} title="Assets" />
+            <ResourceColumnHeader column={column} title="Aset" />
           ),
           cell: ({ row }) => (
             <span className="tabular-nums">{row.original.lines.length}</span>
@@ -829,7 +829,7 @@ export function FixedAssetsPage() {
         runColumnHelper.display({
           id: "detail",
           header: () => (
-            <span className="text-muted-foreground">Lines</span>
+            <span className="text-muted-foreground">Baris</span>
           ),
           cell: ({ row }) => {
             const names = row.original.lines
@@ -850,7 +850,7 @@ export function FixedAssetsPage() {
         }),
         runColumnHelper.display({
           id: "actions",
-          header: () => <span className="sr-only">Actions</span>,
+          header: () => <span className="sr-only">Aksi</span>,
           cell: ({ row }) => {
             const isNewest = runBase[0]?.id === row.original.id
             return (
@@ -862,7 +862,7 @@ export function FixedAssetsPage() {
                     className="size-8 data-[state=open]:bg-muted"
                   >
                     <EllipsisVerticalIcon />
-                    <span className="sr-only">Open menu</span>
+                    <span className="sr-only">Buka menu</span>
                   </Button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end" className="w-48">
@@ -872,7 +872,7 @@ export function FixedAssetsPage() {
                     onClick={() => rowActions.onDeleteRun(row.original.id)}
                   >
                     <Trash2Icon />
-                    Reverse run
+                    Batalkan proses
                   </DropdownMenuItem>
                 </DropdownMenuContent>
               </DropdownMenu>
@@ -892,7 +892,7 @@ export function FixedAssetsPage() {
           <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
             <div>
               <h2 className="text-lg font-semibold tracking-tight">
-                Fixed Assets
+                Aset Tetap
               </h2>
               <p className="text-sm text-muted-foreground">
                 Asset register and straight-line depreciation — stored offline
@@ -914,11 +914,11 @@ export function FixedAssetsPage() {
                 onClick={() => openDepRun()}
               >
                 <CalculatorIcon />
-                Run depreciation
+                Proses penyusutan
               </Button>
               <Button size="sm" onClick={() => openCreateAsset()}>
                 <PlusIcon />
-                Add asset
+                Tambah aset
               </Button>
             </div>
           </div>
@@ -928,7 +928,7 @@ export function FixedAssetsPage() {
               <CardHeader className="pb-2">
                 <CardDescription className="flex items-center gap-1.5">
                   <WalletIcon className="size-3.5" />
-                  Total cost
+                  Total harga perolehan
                 </CardDescription>
                 <CardTitle className="text-2xl tabular-nums">
                   {formatMoney(summary.totalCost, {
@@ -939,7 +939,7 @@ export function FixedAssetsPage() {
               </CardHeader>
               <CardContent>
                 <Badge variant="secondary">
-                  {summary.activeCount} active · {summary.currency}
+                  {summary.activeCount} aktif · {summary.currency}
                 </Badge>
               </CardContent>
             </Card>
@@ -957,14 +957,14 @@ export function FixedAssetsPage() {
                 </CardTitle>
               </CardHeader>
               <CardContent>
-                <Badge variant="outline">Straight-line</Badge>
+                <Badge variant="outline">Garis lurus</Badge>
               </CardContent>
             </Card>
             <Card>
               <CardHeader className="pb-2">
                 <CardDescription className="flex items-center gap-1.5">
                   <Building2Icon className="size-3.5" />
-                  Net book value
+                  Nilai buku bersih
                 </CardDescription>
                 <CardTitle className="text-2xl tabular-nums">
                   {formatMoney(summary.netBookValue, {
@@ -981,7 +981,7 @@ export function FixedAssetsPage() {
               <CardHeader className="pb-2">
                 <CardDescription className="flex items-center gap-1.5">
                   <PackageMinusIcon className="size-3.5" />
-                  Asset count
+                  Jumlah aset
                 </CardDescription>
                 <CardTitle className="text-2xl tabular-nums">
                   {summary.assetCount}
@@ -989,8 +989,8 @@ export function FixedAssetsPage() {
               </CardHeader>
               <CardContent>
                 <Badge variant="outline">
-                  {summary.activeCount} active · {summary.disposedCount}{" "}
-                  disposed
+                  {summary.activeCount} aktif · {summary.disposedCount}{" "}
+                  dilepas
                 </Badge>
               </CardContent>
             </Card>
@@ -1003,7 +1003,7 @@ export function FixedAssetsPage() {
           >
             <TabsList variant="line" className="w-full justify-start">
               <TabsTrigger value="assets">
-                Assets
+                Aset
                 <Badge
                   variant="secondary"
                   className="ms-1 h-5 px-1.5 text-[10px]"
@@ -1012,7 +1012,7 @@ export function FixedAssetsPage() {
                 </Badge>
               </TabsTrigger>
               <TabsTrigger value="movements">
-                Depreciation / Movements
+                Penyusutan / Mutasi
                 <Badge
                   variant="secondary"
                   className="ms-1 h-5 px-1.5 text-[10px]"
@@ -1026,10 +1026,10 @@ export function FixedAssetsPage() {
               <div className="flex flex-col gap-3">
                 <div>
                   <h3 className="text-base font-semibold tracking-tight">
-                    Asset register
+                    Daftar aset
                   </h3>
                   <p className="text-sm text-muted-foreground">
-                    Cost, useful life, and book value in workspace currency (
+                    Harga perolehan, umur manfaat, dan nilai buku dalam mata uang toko (
                     {currencySettings.code}).
                   </p>
                 </div>
@@ -1038,10 +1038,10 @@ export function FixedAssetsPage() {
                   columns={assetColumns}
                   searchValue={assetQuery}
                   onSearchChange={setAssetQuery}
-                  searchPlaceholder="Search code, name, category…"
-                  batchEntityName="asset"
+                  searchPlaceholder="Cari kode, nama, kategori…"
+                  batchEntityName="aset"
                   onBatchDelete={onBulkDeleteAssets}
-                  addLabel="Add asset"
+                  addLabel="Tambah aset"
                   onAddClick={openCreateAsset}
                   filterSlot={
                     <div className="flex flex-wrap items-center gap-2">
@@ -1053,7 +1053,7 @@ export function FixedAssetsPage() {
                         facets={assetStatusFacets}
                       />
                       <DataTableFacetedFilter
-                        title="Category"
+                        title="Kategori"
                         options={categoryFilterOptions}
                         value={assetCategoryFilters}
                         onValueChange={setAssetCategoryFilters}
@@ -1079,16 +1079,15 @@ export function FixedAssetsPage() {
                 <div className="flex flex-col gap-1 sm:flex-row sm:items-end sm:justify-between">
                   <div>
                     <h3 className="text-base font-semibold tracking-tight">
-                      Depreciation / Movements
+                      Penyusutan / Mutasi
                     </h3>
                     <p className="text-sm text-muted-foreground">
-                      Monthly straight-line runs. Reverse only the most recent
-                      period.
+                      Penyusutan garis lurus bulanan. Hanya periode terakhir yang bisa dibatalkan.
                     </p>
                   </div>
                   <Button size="sm" onClick={() => openDepRun()}>
                     <CalculatorIcon />
-                    Run depreciation
+                    Proses penyusutan
                   </Button>
                 </div>
                 <ResourceDataTable
@@ -1096,8 +1095,8 @@ export function FixedAssetsPage() {
                   columns={runColumns}
                   searchValue={runQuery}
                   onSearchChange={setRunQuery}
-                  searchPlaceholder="Search period, asset code…"
-                  addLabel="Run depreciation"
+                  searchPlaceholder="Cari periode, kode aset…"
+                  addLabel="Proses penyusutan"
                   onAddClick={openDepRun}
                 />
               </div>
@@ -1109,12 +1108,12 @@ export function FixedAssetsPage() {
       <CreateSheet
         open={assetSheetOpen}
         onOpenChange={onAssetSheetOpenChange}
-        title={editingAssetId ? "Edit asset" : "New asset"}
-        description="Register a fixed asset. Depreciation uses straight-line over useful life."
+        title={editingAssetId ? "Ubah aset" : "Aset baru"}
+        description="Daftarkan aset tetap. Penyusutan memakai metode garis lurus sepanjang umur manfaat."
         footer={
           <CreateSheetSubmit form="fa-asset-form">
             <PlusIcon />
-            {editingAssetId ? "Save changes" : "Add asset"}
+            {editingAssetId ? "Simpan perubahan" : "Tambah aset"}
           </CreateSheetSubmit>
         }
       >
@@ -1124,7 +1123,7 @@ export function FixedAssetsPage() {
           onSubmit={onSaveAsset}
         >
           <div className="grid gap-2">
-            <Label htmlFor="fa-code">Code</Label>
+            <Label htmlFor="fa-code">Kode</Label>
             <Input
               id="fa-code"
               value={assetForm.code}
@@ -1139,7 +1138,7 @@ export function FixedAssetsPage() {
             />
           </div>
           <div className="grid gap-2">
-            <Label htmlFor="fa-name">Name</Label>
+            <Label htmlFor="fa-name">Nama</Label>
             <Input
               id="fa-name"
               value={assetForm.name}
@@ -1149,18 +1148,18 @@ export function FixedAssetsPage() {
                   name: event.target.value,
                 }))
               }
-              placeholder="e.g. Delivery Van"
+              placeholder="mis. Mobil Boks"
               required
             />
           </div>
           <div className="grid gap-2">
-            <Label>Category</Label>
+            <Label>Kategori</Label>
             <Select
               value={assetForm.categoryId}
               onValueChange={onCategoryChange}
             >
               <SelectTrigger className="w-full">
-                <SelectValue placeholder="Select category" />
+                <SelectValue placeholder="Pilih kategori" />
               </SelectTrigger>
               <SelectContent>
                 {store.categories.map((category) => (
@@ -1172,7 +1171,7 @@ export function FixedAssetsPage() {
             </Select>
           </div>
           <div className="grid gap-2">
-            <Label htmlFor="fa-acquired">Acquisition date</Label>
+            <Label htmlFor="fa-acquired">Tanggal perolehan</Label>
             <Input
               id="fa-acquired"
               type="date"
@@ -1188,7 +1187,7 @@ export function FixedAssetsPage() {
           </div>
           <div className="grid grid-cols-2 gap-3">
             <div className="grid gap-2">
-              <Label htmlFor="fa-cost">Acquisition cost</Label>
+              <Label htmlFor="fa-cost">Harga perolehan</Label>
               <Input
                 id="fa-cost"
                 type="number"
@@ -1206,7 +1205,7 @@ export function FixedAssetsPage() {
               />
             </div>
             <div className="grid gap-2">
-              <Label htmlFor="fa-salvage">Salvage value</Label>
+              <Label htmlFor="fa-salvage">Nilai sisa</Label>
               <Input
                 id="fa-salvage"
                 type="number"
@@ -1224,7 +1223,7 @@ export function FixedAssetsPage() {
             </div>
           </div>
           <div className="grid gap-2">
-            <Label htmlFor="fa-life">Useful life (months)</Label>
+            <Label htmlFor="fa-life">Umur manfaat (bulan)</Label>
             <Input
               id="fa-life"
               type="number"
@@ -1241,7 +1240,7 @@ export function FixedAssetsPage() {
             />
           </div>
           <div className="grid gap-2">
-            <Label htmlFor="fa-notes">Notes</Label>
+            <Label htmlFor="fa-notes">Catatan</Label>
             <Textarea
               id="fa-notes"
               value={assetForm.notes}
@@ -1251,7 +1250,7 @@ export function FixedAssetsPage() {
                   notes: event.target.value,
                 }))
               }
-              placeholder="Optional note"
+              placeholder="Catatan opsional"
               rows={3}
             />
           </div>
@@ -1261,12 +1260,12 @@ export function FixedAssetsPage() {
       <CreateSheet
         open={categorySheetOpen}
         onOpenChange={onCategorySheetOpenChange}
-        title={editingCategoryId ? "Edit category" : "Categories"}
-        description="Optional asset categories with default useful life."
+        title={editingCategoryId ? "Ubah kategori" : "Categories"}
+        description="Kategori aset opsional dengan umur manfaat bawaan."
         footer={
           <CreateSheetSubmit form="fa-category-form">
             <PlusIcon />
-            {editingCategoryId ? "Save changes" : "Add category"}
+            {editingCategoryId ? "Simpan perubahan" : "Tambah kategori"}
           </CreateSheetSubmit>
         }
       >
@@ -1276,7 +1275,7 @@ export function FixedAssetsPage() {
           onSubmit={onSaveCategory}
         >
           <div className="grid gap-2">
-            <Label htmlFor="fa-cat-name">Name</Label>
+            <Label htmlFor="fa-cat-name">Nama</Label>
             <Input
               id="fa-cat-name"
               value={categoryForm.name}
@@ -1286,12 +1285,12 @@ export function FixedAssetsPage() {
                   name: event.target.value,
                 }))
               }
-              placeholder="e.g. Machinery"
+              placeholder="mis. Mesin"
               required
             />
           </div>
           <div className="grid gap-2">
-            <Label htmlFor="fa-cat-life">Default useful life (months)</Label>
+            <Label htmlFor="fa-cat-life">Umur manfaat bawaan (bulan)</Label>
             <Input
               id="fa-cat-life"
               type="number"
@@ -1320,7 +1319,7 @@ export function FixedAssetsPage() {
                   <div className="min-w-0 flex-1">
                     <p className="truncate font-medium">{category.name}</p>
                     <p className="text-xs text-muted-foreground">
-                      {category.defaultUsefulLifeMonths} months default
+                      {category.defaultUsefulLifeMonths} bulan (bawaan)
                     </p>
                   </div>
                   <Button
@@ -1349,16 +1348,16 @@ export function FixedAssetsPage() {
       <Dialog open={disposeOpen} onOpenChange={setDisposeOpen}>
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
-            <DialogTitle>Dispose asset</DialogTitle>
+            <DialogTitle>Lepas aset</DialogTitle>
             <DialogDescription>
               {disposeAsset
-                ? `Mark ${disposeAsset.code} — ${disposeAsset.name} as disposed. Book value ${formatFaMoney(bookValue(disposeAsset, currencySettings.code), currencySettings.code)}.`
-                : "Record disposal of a fixed asset."}
+                ? `Tandai ${disposeAsset.code} — ${disposeAsset.name} sebagai dilepas. Nilai buku ${formatFaMoney(bookValue(disposeAsset, currencySettings.code), currencySettings.code)}.`
+                : "Catat pelepasan aset tetap."}
             </DialogDescription>
           </DialogHeader>
           <form className="grid gap-4" onSubmit={onDisposeAsset}>
             <div className="grid gap-2">
-              <Label htmlFor="fa-dispose-date">Disposal date</Label>
+              <Label htmlFor="fa-dispose-date">Tanggal pelepasan</Label>
               <Input
                 id="fa-dispose-date"
                 type="date"
@@ -1373,7 +1372,7 @@ export function FixedAssetsPage() {
               />
             </div>
             <div className="grid gap-2">
-              <Label htmlFor="fa-dispose-proceeds">Proceeds</Label>
+              <Label htmlFor="fa-dispose-proceeds">Hasil penjualan</Label>
               <Input
                 id="fa-dispose-proceeds"
                 type="number"
@@ -1390,7 +1389,7 @@ export function FixedAssetsPage() {
               />
             </div>
             <div className="grid gap-2">
-              <Label htmlFor="fa-dispose-notes">Notes</Label>
+              <Label htmlFor="fa-dispose-notes">Catatan</Label>
               <Textarea
                 id="fa-dispose-notes"
                 value={disposeForm.notes}
@@ -1400,7 +1399,7 @@ export function FixedAssetsPage() {
                     notes: event.target.value,
                   }))
                 }
-                placeholder="Optional note"
+                placeholder="Catatan opsional"
                 rows={2}
               />
             </div>
@@ -1410,11 +1409,11 @@ export function FixedAssetsPage() {
                 variant="outline"
                 onClick={() => setDisposeOpen(false)}
               >
-                Cancel
+                Batal
               </Button>
               <Button type="submit">
                 <PackageMinusIcon />
-                Dispose
+                Lepas
               </Button>
             </DialogFooter>
           </form>
@@ -1424,16 +1423,15 @@ export function FixedAssetsPage() {
       <Dialog open={depRunOpen} onOpenChange={setDepRunOpen}>
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
-            <DialogTitle>Run monthly depreciation</DialogTitle>
+            <DialogTitle>Proses penyusutan bulanan</DialogTitle>
             <DialogDescription>
-              Straight-line for active assets in the selected period. Each
-              period can be recorded once.
+              Garis lurus untuk aset aktif pada periode terpilih. Setiap periode hanya bisa dicatat sekali.
             </DialogDescription>
           </DialogHeader>
           <form className="grid gap-4" onSubmit={onRunDepreciation}>
             <div className="grid grid-cols-2 gap-3">
               <div className="grid gap-2">
-                <Label htmlFor="fa-dep-period">Period</Label>
+                <Label htmlFor="fa-dep-period">Periode</Label>
                 <Input
                   id="fa-dep-period"
                   type="month"
@@ -1449,7 +1447,7 @@ export function FixedAssetsPage() {
                 />
               </div>
               <div className="grid gap-2">
-                <Label htmlFor="fa-dep-date">Run date</Label>
+                <Label htmlFor="fa-dep-date">Tanggal proses</Label>
                 <Input
                   id="fa-dep-date"
                   type="date"
@@ -1474,8 +1472,8 @@ export function FixedAssetsPage() {
                     currencySettings.code,
                   )}{" "}
                   <span className="font-normal text-muted-foreground">
-                    across {depPreview.lines.length} asset
-                    {depPreview.lines.length === 1 ? "" : "s"}
+                    untuk {depPreview.lines.length} aset
+                    
                   </span>
                 </p>
                 <ul className="mt-2 max-h-40 space-y-1 overflow-y-auto text-xs text-muted-foreground">
@@ -1504,14 +1502,14 @@ export function FixedAssetsPage() {
                 variant="outline"
                 onClick={() => setDepRunOpen(false)}
               >
-                Cancel
+                Batal
               </Button>
               <Button
                 type="submit"
                 disabled={!depPreview || "error" in depPreview}
               >
                 <CalculatorIcon />
-                Record run
+                Catat proses
               </Button>
             </DialogFooter>
           </form>

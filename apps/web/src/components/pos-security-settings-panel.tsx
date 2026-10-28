@@ -34,7 +34,7 @@ import { businessDate } from "@/lib/business-day"
 
 const RULE_FIELDS: { key: keyof PosSecurityPolicy["rules"]; label: string; thresholdLabel: string }[] = [
   { key: "voidLine", label: "Hapus item dari cart", thresholdLabel: "Cukup alasan sampai nilai item" },
-  { key: "clearCart", label: "Clear cart", thresholdLabel: "Cukup alasan sampai total cart" },
+  { key: "clearCart", label: "Kosongkan keranjang", thresholdLabel: "Cukup alasan sampai total cart" },
   { key: "discardHeldBill", label: "Hapus nota simpan", thresholdLabel: "Cukup alasan sampai total nota" },
   { key: "resumeOtherHeldBill", label: "Ambil alih nota kasir lain", thresholdLabel: "Cukup alasan sampai total nota" },
   { key: "refundSale", label: "Refund / void penjualan selesai", thresholdLabel: "Cukup alasan sampai total penjualan" },
@@ -199,7 +199,7 @@ export function PosSecuritySettingsPanel() {
                 variant={policy.preset === preset ? "default" : "outline"}
                 onClick={() => applyPreset(preset)}
               >
-                {preset === "autopilot" ? "Autopilot" : preset === "balanced" ? "Seimbang" : "Ketat"}
+                {preset === "autopilot" ? "Otomatis" : preset === "balanced" ? "Seimbang" : "Ketat"}
               </Button>
             ))}
             {policy.preset === "custom" ? <Button type="button" variant="secondary" disabled>Kustom</Button> : null}

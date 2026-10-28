@@ -68,7 +68,7 @@ export const GR_STATUSES: {
   value: GrStatus
 }[] = [
   { label: "Draft", value: "draft" },
-  { label: "Posted", value: "posted" },
+  { label: "Terposting", value: "posted" },
   { label: "Cancelled", value: "cancelled" },
 ]
 
@@ -543,9 +543,9 @@ export function updateGoodsReceipt(
   },
 ): GrStore | { error: string } {
   const existing = store.receipts.find((item) => item.id === id)
-  if (!existing) return { error: "Goods receipt not found" }
+  if (!existing) return { error: "Penerimaan barang tidak ditemukan" }
   if (existing.status !== "draft") {
-    return { error: "Only draft receipts can be edited" }
+    return { error: "Hanya penerimaan draf yang bisa diubah" }
   }
 
   const number = input.number.trim()
@@ -603,9 +603,9 @@ export function deleteGoodsReceipt(
   id: string,
 ): GrStore | { error: string } {
   const existing = store.receipts.find((item) => item.id === id)
-  if (!existing) return { error: "Goods receipt not found" }
+  if (!existing) return { error: "Penerimaan barang tidak ditemukan" }
   if (existing.status === "posted") {
-    return { error: "Posted receipts cannot be deleted" }
+    return { error: "Penerimaan yang sudah diposting tidak bisa dihapus" }
   }
   return {
     receipts: store.receipts.filter((item) => item.id !== id),
@@ -641,7 +641,7 @@ function applyStockFromReceipt(
     const item = resolveInventoryForGrLine(line, next)
     if (!item) {
       return {
-        error: `Link Item Master for "${line.description}" before posting (stock cannot update without it).`,
+        error: `Tautkan Master Item untuk "${line.description}" sebelum posting (stok tidak bisa diperbarui tanpanya).`,
         stockLines: 0,
         baseUnits: 0,
       }
@@ -691,7 +691,7 @@ function applyStockFromReceipt(
 
   if (stockLines > 0 && !persistInventory(next)) {
     return {
-      error: "Could not save inventory after goods receipt stock update.",
+      error: "Gagal menyimpan inventaris setelah pembaruan stok penerimaan barang.",
       stockLines: 0,
       baseUnits: 0,
     }
@@ -735,9 +735,9 @@ export function postGoodsReceipt(
   id: string,
 ): PostGoodsReceiptResult {
   const existing = store.receipts.find((item) => item.id === id)
-  if (!existing) return { error: "Goods receipt not found" }
+  if (!existing) return { error: "Penerimaan barang tidak ditemukan" }
   if (existing.status !== "draft") {
-    return { error: "Only draft receipts can be posted" }
+    return { error: "Hanya penerimaan draf yang bisa diposting" }
   }
   if (existing.lines.length === 0) {
     return { error: "Tambahkan minimal satu baris sebelum posting" }
@@ -822,9 +822,9 @@ export function cancelGoodsReceipt(
   id: string,
 ): GrStore | { error: string } {
   const existing = store.receipts.find((item) => item.id === id)
-  if (!existing) return { error: "Goods receipt not found" }
+  if (!existing) return { error: "Penerimaan barang tidak ditemukan" }
   if (existing.status !== "draft") {
-    return { error: "Only draft receipts can be cancelled" }
+    return { error: "Hanya penerimaan draf yang bisa dibatalkan" }
   }
   return {
     receipts: store.receipts.map((item) =>
@@ -844,9 +844,9 @@ export function reversePostedGoodsReceipt(
   id: string,
 ): PostGoodsReceiptResult {
   const existing = store.receipts.find((item) => item.id === id)
-  if (!existing) return { error: "Goods receipt not found" }
+  if (!existing) return { error: "Penerimaan barang tidak ditemukan" }
   if (existing.status !== "posted") {
-    return { error: "Only posted receipts can be reversed" }
+    return { error: "Hanya penerimaan terposting yang bisa dibalik" }
   }
 
   const stock = applyStockFromReceipt(existing, -1)

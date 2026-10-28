@@ -48,8 +48,8 @@ export function CloudPublishSettingsPanel() {
       if (result.publish.ok) {
         toast.success(
           result.backup.ok
-            ? `Publish & backup OK (${new Date(result.publish.publishedAt).toLocaleString("id-ID")})`
-            : `Publish OK; backup: ${result.backup.message}`,
+            ? `Publikasi & backup berhasil (${new Date(result.publish.publishedAt).toLocaleString("id-ID")})`
+            : `Publikasi berhasil; backup: ${result.backup.message}`,
         )
       } else {
         toast.error(result.publish.message)
@@ -66,7 +66,7 @@ export function CloudPublishSettingsPanel() {
       <Card>
         <CardHeader>
           <CardTitle className="flex items-center gap-2">
-            <CloudUploadIcon className="size-4" /> Cloud Relay (GAS / Nest)
+            <CloudUploadIcon className="size-4" /> Relay Cloud (GAS / Nest)
           </CardTitle>
           <CardDescription>
             Master mem-publish katalog + ringkasan omzet ke cloud. GAS = backup Drive +
@@ -144,7 +144,7 @@ export function CloudPublishSettingsPanel() {
 
           <Button type="button" disabled={busy || !isMaster} onClick={() => void onPublish()}>
             {busy ? <Loader2Icon className="animate-spin" /> : <CloudUploadIcon />}
-            Publish &amp; Backup (GAS snapshot)
+            Publikasi &amp; Backup (snapshot GAS)
           </Button>
         </CardContent>
       </Card>

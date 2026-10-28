@@ -38,22 +38,22 @@ export type ValuationStore = {
 
 export const VALUATION_METHODS: { label: string; value: ValuationMethod; shortLabel: string; description: string }[] = [
   {
-    label: "Weighted Average",
+    label: "Rata-rata Tertimbang",
     shortLabel: "Average",
     value: "average",
-    description: "Every unit is valued at the current average unit cost. Editing a unit cost below updates that average directly.",
+    description: "Setiap unit dinilai dengan harga pokok rata-rata saat ini. Mengubah harga pokok di bawah langsung memperbarui rata-rata tersebut.",
   },
   {
-    label: "FIFO (First In, First Out)",
+    label: "FIFO (Masuk Pertama, Keluar Pertama)",
     shortLabel: "FIFO",
     value: "fifo",
-    description: "Oldest receipt layers are costed first. No receipt layers are stored yet, so FIFO currently values stock at the single current cost layer — the same total as Average.",
+    description: "Lapisan penerimaan terlama dibebankan lebih dulu. Lapisan penerimaan belum disimpan, jadi FIFO saat ini menilai stok pada satu lapisan harga pokok — totalnya sama dengan Rata-rata.",
   },
   {
-    label: "LIFO (Last In, First Out)",
+    label: "LIFO (Masuk Terakhir, Keluar Pertama)",
     shortLabel: "LIFO",
     value: "lifo",
-    description: "Newest receipt layers are costed first. No receipt layers are stored yet, so LIFO currently values stock at the single current cost layer — the same total as Average.",
+    description: "Lapisan penerimaan terbaru dibebankan lebih dulu. Lapisan penerimaan belum disimpan, jadi LIFO saat ini menilai stok pada satu lapisan harga pokok — totalnya sama dengan Rata-rata.",
   },
 ]
 

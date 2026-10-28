@@ -55,7 +55,7 @@ export const CASH_BANK_ACCOUNT_TYPES: {
   label: string
   value: CashBankAccountType
 }[] = [
-  { label: "Cash", value: "cash" },
+  { label: "Kas", value: "cash" },
   { label: "Bank", value: "bank" },
 ]
 
@@ -63,17 +63,17 @@ export const CASH_BANK_ACCOUNT_STATUSES: {
   label: string
   value: CashBankAccountStatus
 }[] = [
-  { label: "Active", value: "active" },
-  { label: "Inactive", value: "inactive" },
-  { label: "Closed", value: "closed" },
+  { label: "Aktif", value: "active" },
+  { label: "Nonaktif", value: "inactive" },
+  { label: "Ditutup", value: "closed" },
 ]
 
 export const CASH_BANK_MOVEMENT_TYPES: {
   label: string
   value: CashBankMovementType
 }[] = [
-  { label: "Deposit", value: "deposit" },
-  { label: "Withdrawal", value: "withdrawal" },
+  { label: "Setoran", value: "deposit" },
+  { label: "Penarikan", value: "withdrawal" },
   { label: "Transfer in", value: "transfer_in" },
   { label: "Transfer out", value: "transfer_out" },
 ]
@@ -503,10 +503,10 @@ export function recordDeposit(
   },
 ): CashBankStore | { error: string } {
   const account = store.accounts.find((item) => item.id === input.accountId)
-  if (!account) return { error: "Account not found" }
-  if (account.status === "closed") return { error: "Account is closed" }
+  if (!account) return { error: "Akun tidak ditemukan" }
+  if (account.status === "closed") return { error: "Akun sudah ditutup" }
   const amount = Math.abs(Number(input.amount) || 0)
-  if (amount <= 0) return { error: "Amount must be greater than zero" }
+  if (amount <= 0) return { error: "Nominal harus lebih dari nol" }
 
   const rounded = roundMoney(amount, {
     code: account.currency,
@@ -540,17 +540,17 @@ export function recordWithdrawal(
   },
 ): CashBankStore | { error: string } {
   const account = store.accounts.find((item) => item.id === input.accountId)
-  if (!account) return { error: "Account not found" }
-  if (account.status === "closed") return { error: "Account is closed" }
+  if (!account) return { error: "Akun tidak ditemukan" }
+  if (account.status === "closed") return { error: "Akun sudah ditutup" }
   const amount = Math.abs(Number(input.amount) || 0)
-  if (amount <= 0) return { error: "Amount must be greater than zero" }
+  if (amount <= 0) return { error: "Nominal harus lebih dari nol" }
 
   const rounded = roundMoney(amount, {
     code: account.currency,
     locale: "",
   })
   if (rounded > account.balance) {
-    return { error: "Insufficient balance" }
+    return { error: "Saldo tidak cukup" }
   }
 
   const movement: CashBankMovement = {
@@ -582,11 +582,11 @@ export function recordTransfer(
   },
 ): CashBankStore | { error: string } {
   if (input.fromAccountId === input.toAccountId) {
-    return { error: "Choose two different accounts" }
+    return { error: "Pilih dua akun yang berbeda" }
   }
   const from = store.accounts.find((item) => item.id === input.fromAccountId)
   const to = store.accounts.find((item) => item.id === input.toAccountId)
-  if (!from || !to) return { error: "Account not found" }
+  if (!from || !to) return { error: "Akun tidak ditemukan" }
   if (from.status === "closed" || to.status === "closed") {
     return { error: "Cannot transfer involving a closed account" }
   }
@@ -595,14 +595,14 @@ export function recordTransfer(
   }
 
   const amount = Math.abs(Number(input.amount) || 0)
-  if (amount <= 0) return { error: "Amount must be greater than zero" }
+  if (amount <= 0) return { error: "Nominal harus lebih dari nol" }
 
   const rounded = roundMoney(amount, {
     code: from.currency,
     locale: "",
   })
   if (rounded > from.balance) {
-    return { error: "Insufficient balance" }
+    return { error: "Saldo tidak cukup" }
   }
 
   const date = (input.date || today()).slice(0, 10)
@@ -658,7 +658,7 @@ export function updateCashBankAccount(
   >,
 ): CashBankStore | { error: string } {
   const existing = store.accounts.find((item) => item.id === id)
-  if (!existing) return { error: "Account not found" }
+  if (!existing) return { error: "Akun tidak ditemukan" }
 
   const nextCurrency = isCurrencyCode(patch.currency)
     ? patch.currency
@@ -694,7 +694,7 @@ export function deleteCashBankAccount(
   id: string,
 ): CashBankStore | { error: string } {
   if (!store.accounts.some((item) => item.id === id)) {
-    return { error: "Account not found" }
+    return { error: "Akun tidak ditemukan" }
   }
   return {
     accounts: store.accounts.filter((item) => item.id !== id),

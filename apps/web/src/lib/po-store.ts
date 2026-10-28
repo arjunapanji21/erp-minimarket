@@ -69,10 +69,10 @@ export const PO_STATUSES: {
   value: PoStatus
 }[] = [
   { label: "Draft", value: "draft" },
-  { label: "Sent", value: "sent" },
-  { label: "Partial", value: "partial" },
-  { label: "Received", value: "received" },
-  { label: "Closed", value: "closed" },
+  { label: "Terkirim", value: "sent" },
+  { label: "Sebagian", value: "partial" },
+  { label: "Diterima", value: "received" },
+  { label: "Ditutup", value: "closed" },
   { label: "Cancelled", value: "cancelled" },
 ]
 
@@ -504,7 +504,7 @@ export function createPurchaseOrder(input: {
     if (normalized) lines.push(normalized)
   }
   if (lines.length === 0) {
-    return { error: "Add at least one line item" }
+    return { error: "Tambahkan minimal satu baris item" }
   }
 
   return {
@@ -547,9 +547,9 @@ export function updatePurchaseOrder(
   },
 ): PoStore | { error: string } {
   const existing = store.orders.find((item) => item.id === id)
-  if (!existing) return { error: "Purchase order not found" }
+  if (!existing) return { error: "Pesanan pembelian tidak ditemukan" }
   if (existing.status !== "draft") {
-    return { error: "Only draft POs can be edited" }
+    return { error: "Hanya PO draf yang bisa diubah" }
   }
 
   const number = input.number.trim()
@@ -562,7 +562,7 @@ export function updatePurchaseOrder(
       item.id !== id &&
       item.number.trim().toLowerCase() === number.toLowerCase(),
   )
-  if (duplicate) return { error: "PO number already exists" }
+  if (duplicate) return { error: "Nomor PO sudah ada" }
 
   const currency = isCurrencyCode(input.currency)
     ? input.currency
@@ -574,7 +574,7 @@ export function updatePurchaseOrder(
     if (normalized) lines.push(normalized)
   }
   if (lines.length === 0) {
-    return { error: "Add at least one line item" }
+    return { error: "Tambahkan minimal satu baris item" }
   }
 
   return {
@@ -604,7 +604,7 @@ export function deletePurchaseOrder(
   id: string,
 ): PoStore | { error: string } {
   const existing = store.orders.find((item) => item.id === id)
-  if (!existing) return { error: "Purchase order not found" }
+  if (!existing) return { error: "Pesanan pembelian tidak ditemukan" }
   if (
     existing.status === "received" ||
     existing.status === "closed" ||
@@ -626,10 +626,10 @@ function setPoStatus(
   allowedFrom: PoStatus[],
 ): PoStore | { error: string } {
   const existing = store.orders.find((item) => item.id === id)
-  if (!existing) return { error: "Purchase order not found" }
+  if (!existing) return { error: "Pesanan pembelian tidak ditemukan" }
   if (!allowedFrom.includes(existing.status)) {
     return {
-      error: `Cannot move ${poStatusLabel(existing.status)} PO to ${poStatusLabel(nextStatus)}`,
+      error: `PO berstatus ${poStatusLabel(existing.status)} tidak bisa dipindah ke ${poStatusLabel(nextStatus)}`,
     }
   }
   return {
@@ -646,12 +646,12 @@ export function sendPurchaseOrder(
   id: string,
 ): PoStore | { error: string } {
   const existing = store.orders.find((item) => item.id === id)
-  if (!existing) return { error: "Purchase order not found" }
+  if (!existing) return { error: "Pesanan pembelian tidak ditemukan" }
   if (!existing.vendor.trim()) {
-    return { error: "Vendor is required before sending" }
+    return { error: "Pemasok wajib diisi sebelum mengirim" }
   }
   if (existing.lines.length === 0) {
-    return { error: "Add at least one line item before sending" }
+    return { error: "Tambahkan minimal satu baris item sebelum mengirim" }
   }
   return setPoStatus(store, id, "sent", ["draft"])
 }
@@ -686,7 +686,7 @@ export function applyPoReceiptProgress(
   anyPosted = true,
 ): PoStore | { error: string } {
   const existing = store.orders.find((item) => item.id === poId)
-  if (!existing) return { error: "Purchase order not found" }
+  if (!existing) return { error: "Pesanan pembelian tidak ditemukan" }
 
   if (
     existing.status === "draft" ||
@@ -694,7 +694,7 @@ export function applyPoReceiptProgress(
     existing.status === "cancelled"
   ) {
     return {
-      error: `Cannot update receipt on ${poStatusLabel(existing.status)} PO`,
+      error: `Tidak bisa memperbarui penerimaan pada PO berstatus ${poStatusLabel(existing.status)}`,
     }
   }
 

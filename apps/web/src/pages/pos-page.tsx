@@ -297,15 +297,15 @@ function normalizeCartLines(raw: unknown): CartLine[] {
 }
 
 const CATEGORIES: { value: ProductCategory; label: string }[] = [
-  { value: "all", label: "All" },
+  { value: "all", label: "Semua" },
   ...INVENTORY_CATEGORIES.map((c) => ({ value: c.value as ProductCategory, label: c.label })),
 ]
 
 
 const PAYMENT_METHODS = [
-  { value: "cash", label: "Cash" },
-  { value: "card", label: "Card" },
-  { value: "qr", label: "QR / Wallet" },
+  { value: "cash", label: "Tunai" },
+  { value: "card", label: "Kartu" },
+  { value: "qr", label: "QR / Dompet digital" },
 ] as const
 
 type PaymentMethod = (typeof PAYMENT_METHODS)[number]["value"]
@@ -2494,7 +2494,7 @@ export function PosPage() {
   function handleScan(code: string): boolean {
     const product = findByCode(catalogIndex, code) ?? findProductByScannedCode(code, catalog, inventoryItems)
     if (!product) {
-      toast.error(`No product found for code "${code.trim()}".`)
+      toast.error(`Produk dengan kode "${code.trim()}" tidak ditemukan.`)
       return false
     }
     if (product.stock <= 0) {
@@ -2547,7 +2547,7 @@ export function PosPage() {
       return
     }
 
-    toast.error("No product found.")
+    toast.error("Produk tidak ditemukan.")
   }
 
   function updateQuantity(productId: string, unit: string, nextQuantity: number) {
@@ -2662,7 +2662,7 @@ export function PosPage() {
           details: `Seluruh cart dikosongkan. Alasan: ${ctx.reason || "-"}${ctx.approverUsername ? ` · Disetujui ${ctx.approverUsername}` : " · self-approved/allow"}.`,
           metadata: { amount: total, approver: ctx.approverUsername, approvalSource: ctx.approvalSource },
         })
-        toast.message("Cart cleared.")
+        toast.message("Keranjang dikosongkan.")
       },
     })
   }
@@ -2823,7 +2823,7 @@ export function PosPage() {
   const cartDescription =
     itemCount === 0
       ? tx("Tap a product to start", "Ketuk produk untuk mulai")
-      : `${itemCount} item${itemCount === 1 ? "" : "s"} ${tx("in cart", "di keranjang")}`
+      : `${itemCount} item ${tx("in cart", "di keranjang")}`
 
   function renderCartLines() {
     if (cartDetails.length === 0) {
@@ -2903,7 +2903,7 @@ export function PosPage() {
                   }
                 >
                   {formatMoney(line.unitPrice, currencySettings)} / {unitLabel(line.unit)}
-                  {line.unitPrice !== line.catalogPrice ? " · override" : ""}
+                  {line.unitPrice !== line.catalogPrice ? "· harga diubah" : ""}
                 </button>
               </div>
             </div>
@@ -2916,7 +2916,7 @@ export function PosPage() {
                   onClick={() =>
                     updateQuantity(line.productId, line.unit, line.quantity - 1)
                   }
-                  aria-label={`Decrease ${line.product.name}`}
+                  aria-label={`Kurangi ${line.product.name}`}
                 >
                   <MinusIcon />
                 </Button>
@@ -2930,7 +2930,7 @@ export function PosPage() {
                   onClick={() =>
                     updateQuantity(line.productId, line.unit, line.quantity + 1)
                   }
-                  aria-label={`Increase ${line.product.name}`}
+                  aria-label={`Tambah ${line.product.name}`}
                 >
                   <PlusIcon />
                 </Button>
@@ -2940,7 +2940,7 @@ export function PosPage() {
                   variant="ghost"
                   className="text-destructive hover:text-destructive"
                   onClick={() => updateQuantity(line.productId, line.unit, 0)}
-                  aria-label={`Remove ${line.product.name}`}
+                  aria-label={`Hapus ${line.product.name}`}
                 >
                   <Trash2Icon />
                 </Button>
@@ -3140,7 +3140,7 @@ export function PosPage() {
                   className="relative shrink-0 lg:hidden"
                 >
                   <ShoppingCartIcon />
-                  Cart
+                  Keranjang
                   {itemCount > 0 ? (
                     <Badge className="ms-1 tabular-nums">{itemCount}</Badge>
                   ) : null}
@@ -3188,7 +3188,7 @@ export function PosPage() {
                     </dd>
                   </div>
                   <div>
-                    <dt className="text-muted-foreground">Shift ID</dt>
+                    <dt className="text-muted-foreground">ID Shift</dt>
                     <dd className="font-mono text-xs sm:text-sm">{foreignShift.id}</dd>
                   </div>
                   <div>
@@ -3296,7 +3296,7 @@ export function PosPage() {
             >
               <SelectTrigger
                 className="w-[8.5rem] shrink-0"
-                aria-label="Filter by category"
+                aria-label="Saring per kategori"
               >
                 <SelectValue placeholder="Kategori" />
               </SelectTrigger>
@@ -3427,7 +3427,7 @@ export function PosPage() {
             <DialogTitle>{tx("Complete sale", "Selesaikan Penjualan")}</DialogTitle>
             <DialogDescription>
               {tx(
-                `Confirm payment for ${itemCount} item${itemCount === 1 ? "" : "s"} totaling ${formatMoney(total, currencySettings)}.`,
+                `Konfirmasi pembayaran ${itemCount} item senilai ${formatMoney(total, currencySettings)}.`,
                 `Konfirmasi pembayaran ${itemCount} item senilai ${formatMoney(total, currencySettings)}.`,
               )}
             </DialogDescription>
@@ -4280,7 +4280,7 @@ export function PosPage() {
                   <p className="truncate text-sm font-medium">
                     {itemCount === 0
                       ? tx("Cart is empty", "Keranjang kosong")
-                      : `${itemCount} item${itemCount === 1 ? "" : "s"} · ${formatMoney(total, currencySettings)}`}
+                      : `${itemCount} item · ${formatMoney(total, currencySettings)}`}
                   </p>
                   <p className="truncate text-xs text-muted-foreground">
                     {itemCount === 0

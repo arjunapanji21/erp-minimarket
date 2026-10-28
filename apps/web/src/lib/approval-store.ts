@@ -281,25 +281,25 @@ export function deleteWorkflow(store: ApprovalStore, id: string): ApprovalStore 
 export type RequestInput = { title: string; documentType: ApprovalDocType; amount?: number; requester: string }
 export function createRequest(store: ApprovalStore, input: RequestInput): ApprovalStore | { error: string } {
   if (!input.title.trim()) return { error: "Request title is required" }
-  if (!input.requester.trim()) return { error: "Choose a requester" }
-  if (input.amount != null && (!Number.isFinite(input.amount) || input.amount < 0)) return { error: "Amount must be 0 or more" }
+  if (!input.requester.trim()) return { error: "Pilih pemohon" }
+  if (input.amount != null && (!Number.isFinite(input.amount) || input.amount < 0)) return { error: "Nominal harus 0 atau lebih" }
   const wf = activeWorkflowFor(store, input.documentType, input.amount)
   const at = nowIso()
-  const req: ApprovalRequest = { id: createId("areq"), title: input.title.trim(), documentType: input.documentType, amount: input.amount, requester: input.requester.trim(), workflowId: wf?.id, workflowName: wf?.name, steps: wf ? wf.steps.map((s) => ({ ...s })) : [], currentStepIndex: 0, status: wf ? "pending" : "no-workflow", createdAt: at, updatedAt: at, history: [{ id: createId("aev"), at, actor: input.requester.trim(), action: "created", note: wf ? `Routed via “${wf.name}”` : "No active workflow matched — not routed" }] }
+  const req: ApprovalRequest = { id: createId("areq"), title: input.title.trim(), documentType: input.documentType, amount: input.amount, requester: input.requester.trim(), workflowId: wf?.id, workflowName: wf?.name, steps: wf ? wf.steps.map((s) => ({ ...s })) : [], currentStepIndex: 0, status: wf ? "pending" : "no-workflow", createdAt: at, updatedAt: at, history: [{ id: createId("aev"), at, actor: input.requester.trim(), action: "created", note: wf ? `Diteruskan lewat “${wf.name}”` : "Tidak ada alur aktif yang cocok — tidak diteruskan" }] }
   return { ...store, requests: [req, ...store.requests] }
 }
 /** Approve current step: advances, or finalizes when the last step approves. Reject stops the chain. */
 export function approveRequest(store: ApprovalStore, id: string, actor?: string): ApprovalStore | { error: string } {
-  const req = store.requests.find((r) => r.id === id); if (!req) return { error: "Request not found" }
-  if (req.status !== "pending") return { error: "Only pending requests can be approved" }
+  const req = store.requests.find((r) => r.id === id); if (!req) return { error: "Permintaan tidak ditemukan" }
+  if (req.status !== "pending") return { error: "Hanya permintaan yang menunggu yang bisa disetujui" }
   const step = req.steps[req.currentStepIndex]; const at = nowIso(); const isLast = req.currentStepIndex >= req.steps.length - 1
   const event: ApprovalHistoryEvent = { id: createId("aev"), at, actor: actor || (step ? step.approverLabel : "Approver"), action: isLast ? "approved" : "step-approved", stepIndex: req.currentStepIndex, stepName: step?.name }
   return { ...store, requests: store.requests.map((r) => r.id === id ? { ...r, status: isLast ? "approved" as const : "pending" as const, currentStepIndex: isLast ? r.currentStepIndex : r.currentStepIndex + 1, updatedAt: at, history: [...r.history, event] } : r) }
 }
 export function rejectRequest(store: ApprovalStore, id: string, reason: string, actor?: string): ApprovalStore | { error: string } {
-  const req = store.requests.find((r) => r.id === id); if (!req) return { error: "Request not found" }
-  if (req.status !== "pending") return { error: "Only pending requests can be rejected" }
-  if (!reason.trim()) return { error: "Give a short rejection reason" }
+  const req = store.requests.find((r) => r.id === id); if (!req) return { error: "Permintaan tidak ditemukan" }
+  if (req.status !== "pending") return { error: "Hanya permintaan yang menunggu yang bisa ditolak" }
+  if (!reason.trim()) return { error: "Isi alasan penolakan singkat" }
   const step = req.steps[req.currentStepIndex]; const at = nowIso()
   const event: ApprovalHistoryEvent = { id: createId("aev"), at, actor: actor || (step ? step.approverLabel : "Approver"), action: "rejected", stepIndex: req.currentStepIndex, stepName: step?.name, note: reason.trim() }
   return { ...store, requests: store.requests.map((r) => (r.id === id ? { ...r, status: "rejected" as const, updatedAt: at, history: [...r.history, event] } : r)) }

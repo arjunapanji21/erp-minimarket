@@ -28,14 +28,14 @@ export type ChartTimeRange = PeriodRange
 
 const chartConfig = {
   visitors: {
-    label: "Activity",
+    label: "Aktivitas",
   },
   desktop: {
-    label: "Revenue",
+    label: "Pendapatan",
     color: "var(--primary)",
   },
   mobile: {
-    label: "Transactions",
+    label: "Transaksi",
     color: "var(--primary)",
   },
 } satisfies ChartConfig

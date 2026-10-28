@@ -631,7 +631,7 @@ export function PromotionsPage() {
       <Dialog open={programFormOpen} onOpenChange={setProgramFormOpen}>
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
-            <DialogTitle>{editingProgramId ? "Edit Program Voucher" : "Program Voucher Baru"}</DialogTitle>
+            <DialogTitle>{editingProgramId ? "Ubah Program Voucher" : "Program Voucher Baru"}</DialogTitle>
             <DialogDescription>Voucher terbit otomatis di struk dan hanya dapat dipakai satu kali sebelum tanggal berakhirnya.</DialogDescription>
           </DialogHeader>
           <form onSubmit={onSubmitProgram} className="grid gap-3">
@@ -766,7 +766,7 @@ export function PromotionsPage() {
             )}
             {form.kind === "buy-x-get-y" || form.kind === "multi-buy" || form.kind === "special-price" ? (
               <div className="grid gap-2">
-                <Label htmlFor="promo-scope-item-kind">Item target</Label>
+                <Label htmlFor="promo-scope-item-kind">Item sasaran</Label>
                 <Select value={form.scopeValue} onValueChange={(value) => setForm((p) => ({ ...p, scope: "item", scopeValue: value }))}>
                   <SelectTrigger id="promo-scope-item-kind"><SelectValue placeholder="Pilih item" /></SelectTrigger>
                   <SelectContent>
@@ -890,7 +890,7 @@ export function PromotionsPage() {
                     <SelectItem value="all">Semua metode</SelectItem>
                     <SelectItem value="cash">Tunai</SelectItem>
                     <SelectItem value="card">Kartu</SelectItem>
-                    <SelectItem value="qr">QR / Wallet</SelectItem>
+                    <SelectItem value="qr">QR / Dompet digital</SelectItem>
                   </SelectContent>
                 </Select>
               </div>

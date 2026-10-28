@@ -41,13 +41,13 @@ function permsForModules(moduleIds: string[]): string[] {
 
 function defaultRoles(): RoleDefinition[] {
   return [
-    { id: "superadmin", name: "Superadmin", description: "Full access to every module and workspace setting, including role management.", isSystem: true, permissions: [...ALL_PERMISSION_IDS] },
-    { id: "admin", name: "Admin", description: "Full operational access across all modules, including user administration.", isSystem: true, permissions: [...ALL_PERMISSION_IDS] },
-    { id: "manager", name: "Manager", description: "Manages day-to-day retail operations across sales, inventory, and procurement.", isSystem: true, permissions: permsForModules(["dashboard", "procurement", "inventory", "sales", "finance"]) },
+    { id: "superadmin", name: "Superadmin", description: "Akses penuh ke semua modul dan pengaturan, termasuk manajemen peran.", isSystem: true, permissions: [...ALL_PERMISSION_IDS] },
+    { id: "admin", name: "Admin", description: "Akses operasional penuh di semua modul, termasuk administrasi pengguna.", isSystem: true, permissions: [...ALL_PERMISSION_IDS] },
+    { id: "manager", name: "Manager", description: "Mengelola operasional toko harian: penjualan, inventaris, dan pembelian.", isSystem: true, permissions: permsForModules(["dashboard", "procurement", "inventory", "sales", "finance"]) },
     {
       id: "cashier",
       name: "Cashier",
-      description: "Front-of-house checkout and customer handling with limited back-office access.",
+      description: "Kasir dan pelayanan pelanggan dengan akses back-office terbatas.",
       isSystem: true,
       // Tanpa Ringkasan & Master Item — hanya pemilik/manager/admin.
       permissions: ["sales:pos", "sales:sales-orders", "sales:customers"],

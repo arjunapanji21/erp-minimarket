@@ -536,7 +536,7 @@ export function PurchaseOrdersPage() {
   function onSave(event: FormEvent) {
     event.preventDefault()
     if (formReadOnly) {
-      toast.error("This PO cannot be edited")
+      toast.error("PO ini tidak bisa diubah")
       return
     }
 
@@ -593,13 +593,13 @@ export function PurchaseOrdersPage() {
           created.number.trim().toLowerCase(),
       )
       if (duplicate) {
-        toast.error("PO number already exists")
+        toast.error("Nomor PO sudah ada")
         return
       }
       commitStore({
         orders: [created, ...store.orders],
       })
-      toast.success("Purchase order created")
+      toast.success("Pesanan pembelian dibuat")
     }
 
     setSheetOpen(false)
@@ -613,7 +613,7 @@ export function PurchaseOrdersPage() {
       return
     }
     commitStore(result)
-    toast.success("Purchase order removed")
+    toast.success("Pesanan pembelian dihapus")
   }
 
   function onBulkDelete(ids: string[]) {
@@ -630,7 +630,7 @@ export function PurchaseOrdersPage() {
       toast.error("No POs could be deleted")
       return
     }
-    toast.success(`Removed ${removed} PO${removed > 1 ? "s" : ""}`)
+    toast.success(`${removed} PO dihapus`)
   }
 
   function onSend(id: string): boolean {
@@ -640,7 +640,7 @@ export function PurchaseOrdersPage() {
       return false
     }
     commitStore(result)
-    toast.success("PO sent to vendor")
+    toast.success("PO dikirim ke pemasok")
     return true
   }
 
@@ -651,7 +651,7 @@ export function PurchaseOrdersPage() {
       return false
     }
     commitStore(result)
-    toast.success("Marked as partially received")
+    toast.success("Ditandai diterima sebagian")
     return true
   }
 
@@ -662,8 +662,8 @@ export function PurchaseOrdersPage() {
       return false
     }
     commitStore(result)
-    toast.success("Marked as received", {
-      description: "Use Goods Receipt for formal receiving against this PO.",
+    toast.success("Ditandai diterima", {
+      description: "Gunakan Penerimaan Barang untuk penerimaan resmi atas PO ini.",
     })
     return true
   }
@@ -675,7 +675,7 @@ export function PurchaseOrdersPage() {
       return false
     }
     commitStore(result)
-    toast.success("PO closed")
+    toast.success("PO ditutup")
     return true
   }
 
@@ -785,36 +785,36 @@ export function PurchaseOrdersPage() {
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end" className="w-52">
                   <DropdownMenuItem onClick={() => openEdit(item)}>
-                    {canEditPo(item.status) ? "Edit" : "View details"}
+                    {canEditPo(item.status) ? "Edit" : "Lihat detail"}
                   </DropdownMenuItem>
                   {canSendPo(item.status) ? (
                     <DropdownMenuItem onClick={() => rowActions.onSend(item.id)}>
                       <SendIcon className="size-3.5" />
-                      Send
+                      Kirim
                     </DropdownMenuItem>
                   ) : null}
                   {canMarkPartial(item.status) ? (
                     <DropdownMenuItem onClick={() => rowActions.onMarkPartial(item.id)}>
                       <CircleDotIcon className="size-3.5" />
-                      Mark partial
+                      Tandai sebagian
                     </DropdownMenuItem>
                   ) : null}
                   {canMarkReceived(item.status) ? (
                     <DropdownMenuItem onClick={() => rowActions.onMarkReceived(item.id)}>
                       <PackageCheckIcon className="size-3.5" />
-                      Mark received
+                      Tandai diterima
                     </DropdownMenuItem>
                   ) : null}
                   {canClosePo(item.status) ? (
                     <DropdownMenuItem onClick={() => rowActions.onClose(item.id)}>
                       <CheckCircle2Icon className="size-3.5" />
-                      Close
+                      Tutup
                     </DropdownMenuItem>
                   ) : null}
                   {canCancelPo(item.status) ? (
                     <DropdownMenuItem onClick={() => rowActions.onCancel(item.id)}>
                       <XCircleIcon className="size-3.5" />
-                      Cancel
+                      Batal
                     </DropdownMenuItem>
                   ) : null}
                   <DropdownMenuSeparator />
@@ -827,7 +827,7 @@ export function PurchaseOrdersPage() {
                     }
                     onClick={() => rowActions.onDelete(item.id)}
                   >
-                    Delete
+                    Hapus
                   </DropdownMenuItem>
                 </DropdownMenuContent>
               </DropdownMenu>
@@ -897,14 +897,12 @@ export function PurchaseOrdersPage() {
                 {tx("Purchase Orders", "Pesanan Pembelian")}
               </h2>
               <p className="text-sm text-muted-foreground">
-                Issue POs to vendors, track receipt status, and link back to PR
-                or RFQ — offline in localStorage. Use Goods Receipt for formal
-                receiving.
+                Terbitkan PO ke pemasok, pantau status penerimaan, dan tautkan ke PR atau RFQ. Gunakan Penerimaan Barang untuk penerimaan resmi.
               </p>
             </div>
             <Button size="sm" onClick={openCreate}>
               <PlusIcon />
-              New PO
+              PO baru
             </Button>
           </div>
 
@@ -913,7 +911,7 @@ export function PurchaseOrdersPage() {
               <CardHeader className="pb-2">
                 <CardDescription className="flex items-center gap-1.5">
                   <ShoppingCartIcon className="size-3.5" />
-                  Open POs
+                  PO terbuka
                 </CardDescription>
                 <CardTitle className="text-2xl tabular-nums">
                   {summary.openCount}
@@ -921,7 +919,7 @@ export function PurchaseOrdersPage() {
               </CardHeader>
               <CardContent>
                 <p className="text-sm text-muted-foreground">
-                  draft + sent + partial
+                  draf + terkirim + sebagian
                 </p>
               </CardContent>
             </Card>
@@ -929,7 +927,7 @@ export function PurchaseOrdersPage() {
               <CardHeader className="pb-2">
                 <CardDescription className="flex items-center gap-1.5">
                   <InboxIcon className="size-3.5" />
-                  Awaiting receipt
+                  Menunggu penerimaan
                 </CardDescription>
                 <CardTitle className="text-2xl tabular-nums">
                   {summary.awaitingReceiptCount}
@@ -937,7 +935,7 @@ export function PurchaseOrdersPage() {
               </CardHeader>
               <CardContent>
                 <p className="text-sm text-muted-foreground">
-                  sent or partially received
+                  terkirim atau diterima sebagian
                 </p>
               </CardContent>
             </Card>
@@ -945,7 +943,7 @@ export function PurchaseOrdersPage() {
               <CardHeader className="pb-2">
                 <CardDescription className="flex items-center gap-1.5">
                   <PackageCheckIcon className="size-3.5" />
-                  Received this month
+                  Diterima bulan ini
                 </CardDescription>
                 <CardTitle className="text-2xl tabular-nums">
                   {summary.receivedThisMonthCount}
@@ -953,7 +951,7 @@ export function PurchaseOrdersPage() {
               </CardHeader>
               <CardContent>
                 <p className="text-sm text-muted-foreground">
-                  fully received this month
+                  diterima penuh bulan ini
                 </p>
               </CardContent>
             </Card>
@@ -962,11 +960,10 @@ export function PurchaseOrdersPage() {
           <div className="flex flex-col gap-3">
             <div>
               <h3 className="text-base font-semibold tracking-tight">
-                Orders
+                Pesanan
               </h3>
               <p className="text-sm text-muted-foreground">
-                Open a row to view or edit. Seed from an awarded RFQ or approved
-                PR when creating.
+                Buka baris untuk melihat atau mengubah. Saat membuat, bisa diisi dari RFQ pemenang atau PR yang disetujui.
               </p>
             </div>
             <ResourceDataTable
@@ -974,10 +971,10 @@ export function PurchaseOrdersPage() {
               columns={columns}
               searchValue={query}
               onSearchChange={setQuery}
-              searchPlaceholder="Search PO, vendor, PR, RFQ, item…"
+              searchPlaceholder="Cari PO, pemasok, PR, RFQ, item…"
               batchEntityName="PO"
               onBatchDelete={onBulkDelete}
-              addLabel="New PO"
+              addLabel="PO baru"
               onAddClick={openCreate}
               filterSlot={
                 <div className="flex flex-wrap items-center gap-2">
@@ -1009,14 +1006,14 @@ export function PurchaseOrdersPage() {
         title={
           editingId
             ? formReadOnly
-              ? "View purchase order"
-              : "Edit purchase order"
-            : "New purchase order"
+              ? "Lihat pesanan pembelian"
+              : "Ubah pesanan pembelian"
+            : "Pesanan pembelian baru"
         }
         description={
           formReadOnly
-            ? "Sent and later statuses are view-only. Use actions to update receipt status, close, or cancel."
-            : "Header and priced line items. Optionally seed from an awarded RFQ or approved PR."
+            ? "Status terkirim dan setelahnya hanya bisa dilihat. Gunakan aksi untuk memperbarui status penerimaan, menutup, atau membatalkan."
+            : "Header dan baris berharga. Bisa diisi dari RFQ pemenang atau PR yang disetujui."
         }
         footer={
           formReadOnly ? (
@@ -1026,12 +1023,12 @@ export function PurchaseOrdersPage() {
               className="w-full"
               onClick={() => onSheetOpenChange(false)}
             >
-              Close
+              Tutup
             </Button>
           ) : (
             <CreateSheetSubmit form="po-form">
               <PlusIcon />
-              {editingId ? "Save changes" : "Create PO"}
+              {editingId ? "Simpan perubahan" : "Buat PO"}
             </CreateSheetSubmit>
           )
         }
@@ -1039,7 +1036,7 @@ export function PurchaseOrdersPage() {
         <form id="po-form" className="grid gap-4" onSubmit={onSave}>
           <div className="grid grid-cols-2 gap-3">
             <div className="grid gap-2">
-              <Label htmlFor="po-number">Number</Label>
+              <Label htmlFor="po-number">Nomor</Label>
               <Input
                 id="po-number"
                 value={form.number}
@@ -1051,7 +1048,7 @@ export function PurchaseOrdersPage() {
               />
             </div>
             <div className="grid gap-2">
-              <Label>Currency</Label>
+              <Label>Mata uang</Label>
               <Select
                 value={form.currency}
                 onValueChange={(value) =>
@@ -1063,7 +1060,7 @@ export function PurchaseOrdersPage() {
                 disabled={formReadOnly}
               >
                 <SelectTrigger className="w-full">
-                  <SelectValue placeholder="Currency" />
+                  <SelectValue placeholder="Mata uang" />
                 </SelectTrigger>
                 <SelectContent>
                   {CURRENCY_OPTIONS.map((option) => (
@@ -1113,7 +1110,7 @@ export function PurchaseOrdersPage() {
             <div className="grid gap-2">
               <Label className="flex items-center gap-1.5">
                 <FileStackIcon className="size-3.5 text-muted-foreground" />
-                Awarded RFQ
+                RFQ pemenang
               </Label>
               <Select
                 value={form.rfqKey}
@@ -1121,10 +1118,10 @@ export function PurchaseOrdersPage() {
                 disabled={formReadOnly}
               >
                 <SelectTrigger className="w-full">
-                  <SelectValue placeholder="None" />
+                  <SelectValue placeholder="Tidak ada" />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value={NONE_LINK}>None</SelectItem>
+                  <SelectItem value={NONE_LINK}>Tidak ada</SelectItem>
                   {rfqSelectOptions.map((rfq) => (
                     <SelectItem key={rfqKeyFor(rfq)} value={rfqKeyFor(rfq)}>
                       {rfq.number}
@@ -1137,7 +1134,7 @@ export function PurchaseOrdersPage() {
             <div className="grid gap-2">
               <Label className="flex items-center gap-1.5">
                 <ClipboardListIcon className="size-3.5 text-muted-foreground" />
-                Linked PR
+                PR terkait
               </Label>
               <Select
                 value={form.prKey}
@@ -1145,10 +1142,10 @@ export function PurchaseOrdersPage() {
                 disabled={formReadOnly}
               >
                 <SelectTrigger className="w-full">
-                  <SelectValue placeholder="None" />
+                  <SelectValue placeholder="Tidak ada" />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value={NONE_LINK}>None</SelectItem>
+                  <SelectItem value={NONE_LINK}>Tidak ada</SelectItem>
                   {prSelectOptions.map((pr) => (
                     <SelectItem key={prKeyFor(pr)} value={prKeyFor(pr)}>
                       {pr.number}
@@ -1177,7 +1174,7 @@ export function PurchaseOrdersPage() {
               onChange={(e) =>
                 setForm((prev) => ({ ...prev, notes: e.target.value }))
               }
-              placeholder="Optional delivery or vendor notes"
+              placeholder="Catatan pengiriman atau pemasok (opsional)"
               rows={2}
               disabled={formReadOnly}
             />
@@ -1199,7 +1196,7 @@ export function PurchaseOrdersPage() {
                   }
                 >
                   <PlusIcon />
-                  Add line
+                  Tambah baris
                 </Button>
               ) : null}
             </div>
@@ -1211,7 +1208,7 @@ export function PurchaseOrdersPage() {
               >
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-xs font-medium text-muted-foreground">
-                    Line {index + 1}
+                    Baris {index + 1}
                   </span>
                   {!formReadOnly && form.lines.length > 1 ? (
                     <Button
@@ -1287,7 +1284,7 @@ export function PurchaseOrdersPage() {
                   </div>
                 </div>
                 <p className="text-xs text-muted-foreground tabular-nums">
-                  Line total:{" "}
+                  Total baris:{" "}
                   {formatMoney(
                     Math.max(0, Number(line.quantity) || 0) *
                       Math.max(0, Number(line.unitPrice) || 0),
@@ -1308,7 +1305,7 @@ export function PurchaseOrdersPage() {
                 "flex items-center justify-between rounded-lg border bg-muted/40 px-3 py-2 text-sm",
               )}
             >
-              <span className="text-muted-foreground">Order total</span>
+              <span className="text-muted-foreground">Total pesanan</span>
               <span className="font-medium tabular-nums">
                 {formatPoMoney(formTotal, form.currency)}
               </span>
@@ -1329,7 +1326,7 @@ export function PurchaseOrdersPage() {
                   }}
                 >
                   <SendIcon />
-                  Send
+                  Kirim
                 </Button>
               ) : null}
               {canMarkPartial(form.status) ? (
@@ -1344,7 +1341,7 @@ export function PurchaseOrdersPage() {
                   }}
                 >
                   <CircleDotIcon />
-                  Mark partial
+                  Tandai sebagian
                 </Button>
               ) : null}
               {canMarkReceived(form.status) ? (
@@ -1359,7 +1356,7 @@ export function PurchaseOrdersPage() {
                   }}
                 >
                   <PackageCheckIcon />
-                  Mark received
+                  Tandai diterima
                 </Button>
               ) : null}
               {canClosePo(form.status) ? (
@@ -1374,7 +1371,7 @@ export function PurchaseOrdersPage() {
                   }}
                 >
                   <CheckCircle2Icon />
-                  Close
+                  Tutup
                 </Button>
               ) : null}
               {canCancelPo(form.status) ? (
@@ -1389,15 +1386,14 @@ export function PurchaseOrdersPage() {
                   }}
                 >
                   <XCircleIcon />
-                  Cancel
+                  Batal
                 </Button>
               ) : null}
             </div>
           ) : null}
 
           <p className="text-xs text-muted-foreground">
-            Status updates here are lightweight. Use Goods Receipt for formal
-            receiving against this PO.
+            Pembaruan status di sini bersifat ringan. Gunakan Penerimaan Barang untuk penerimaan resmi atas PO ini.
           </p>
         </form>
       </CreateSheet>

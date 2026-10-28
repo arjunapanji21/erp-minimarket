@@ -116,12 +116,12 @@ export function UserFormDialog({
       <DialogContent className="sm:max-w-lg">
         <DialogHeader className="text-start">
           <DialogTitle className="text-lg font-semibold">
-            {isEdit ? "Edit User" : "Add New User"}
+            {isEdit ? "Ubah Pengguna" : "Tambah Pengguna Baru"}
           </DialogTitle>
           <DialogDescription>
             {isEdit
-              ? "Update profile or set a new password so they can sign in offline."
-              : "Creates a login account on this device. They can sign in with username or email and password."}
+              ? "Perbarui profil atau atur kata sandi baru agar pengguna bisa masuk offline."
+              : "Membuat akun login di perangkat ini. Pengguna bisa masuk dengan username atau email dan kata sandi."}
           </DialogDescription>
         </DialogHeader>
 
@@ -131,21 +131,21 @@ export function UserFormDialog({
             className="space-y-4 px-0.5"
             onSubmit={onSubmit}
           >
-            <FormRow label="First Name" htmlFor="user-first-name">
+            <FormRow label="Nama Depan" htmlFor="user-first-name">
               <Input
                 id="user-first-name"
                 value={firstName}
                 onChange={(e) => onFirstNameChange(e.target.value)}
-                placeholder="John"
+                placeholder="Budi"
                 autoComplete="off"
               />
             </FormRow>
-            <FormRow label="Last Name" htmlFor="user-last-name">
+            <FormRow label="Nama Belakang" htmlFor="user-last-name">
               <Input
                 id="user-last-name"
                 value={lastName}
                 onChange={(e) => onLastNameChange(e.target.value)}
-                placeholder="Doe"
+                placeholder="Santoso"
                 autoComplete="off"
               />
             </FormRow>
@@ -154,7 +154,7 @@ export function UserFormDialog({
                 id="user-username"
                 value={username}
                 onChange={(e) => onUsernameChange(e.target.value)}
-                placeholder="john_doe"
+                placeholder="budi_santoso"
                 autoComplete="off"
               />
             </FormRow>
@@ -168,7 +168,7 @@ export function UserFormDialog({
                 autoComplete="off"
               />
             </FormRow>
-            <FormRow label="Phone Number" htmlFor="user-phone">
+            <FormRow label="Nomor Telepon" htmlFor="user-phone">
               <Input
                 id="user-phone"
                 value={phone}
@@ -180,7 +180,7 @@ export function UserFormDialog({
             <FormRow label="Peran">
               <Select value={role} onValueChange={onRoleChange}>
                 <SelectTrigger className="w-full">
-                  <SelectValue placeholder="Select a role" />
+                  <SelectValue placeholder="Pilih peran" />
                 </SelectTrigger>
                 <SelectContent>
                   {roles.map((item) => (
@@ -200,7 +200,7 @@ export function UserFormDialog({
                 autoComplete="new-password"
               />
             </FormRow>
-            <FormRow label="Confirm Password" htmlFor="user-confirm-password">
+            <FormRow label="Konfirmasi Kata Sandi" htmlFor="user-confirm-password">
               <PasswordInput
                 id="user-confirm-password"
                 value={confirmPassword}
@@ -215,7 +215,7 @@ export function UserFormDialog({
 
         <DialogFooter className="-mx-0 -mb-0 border-0 bg-transparent p-0">
           <Button type="submit" form={formId}>
-            {isEdit ? "Save changes" : "Add user"}
+            {isEdit ? "Simpan perubahan" : "Tambah pengguna"}
           </Button>
         </DialogFooter>
       </DialogContent>

@@ -38,29 +38,29 @@ export type VendorSummary = {
 }
 
 export const VENDOR_STATUSES: { label: string; value: VendorStatus }[] = [
-  { label: "Active", value: "active" },
-  { label: "On Hold", value: "on-hold" },
+  { label: "Aktif", value: "active" },
+  { label: "Ditahan", value: "on-hold" },
   { label: "Blacklisted", value: "blacklisted" },
 ]
 
 export const VENDOR_CATEGORIES: { label: string; value: string }[] = [
-  { label: "General Trading", value: "General Trading" },
-  { label: "IT & Equipment", value: "IT & Equipment" },
+  { label: "Perdagangan Umum", value: "General Trading" },
+  { label: "TI & Peralatan", value: "IT & Equipment" },
   { label: "Office Supplies", value: "Office Supplies" },
   { label: "Packaging", value: "Packaging" },
-  { label: "Printing & Marketing", value: "Printing & Marketing" },
+  { label: "Percetakan & Pemasaran", value: "Printing & Marketing" },
   { label: "Safety & PPE", value: "Safety & PPE" },
-  { label: "Services", value: "Services" },
-  { label: "Logistics", value: "Logistics" },
+  { label: "Jasa", value: "Services" },
+  { label: "Logistik", value: "Logistics" },
 ]
 
 export const VENDOR_PAYMENT_TERMS: { label: string; value: string }[] = [
-  { label: "Cash on Delivery", value: "COD" },
-  { label: "Net 7", value: "NET 7" },
-  { label: "Net 14", value: "NET 14" },
-  { label: "Net 30", value: "NET 30" },
-  { label: "Net 45", value: "NET 45" },
-  { label: "Net 60", value: "NET 60" },
+  { label: "Bayar di Tempat (COD)", value: "COD" },
+  { label: "Tempo 7 hari", value: "NET 7" },
+  { label: "Tempo 14 hari", value: "NET 14" },
+  { label: "Tempo 30 hari", value: "NET 30" },
+  { label: "Tempo 45 hari", value: "NET 45" },
+  { label: "Tempo 60 hari", value: "NET 60" },
 ]
 
 export function vendorStatusLabel(status: VendorStatus): string {
@@ -470,7 +470,7 @@ export function createVendor(store: VendorStore, input: VendorInput): Vendor | {
 
 export function updateVendor(store: VendorStore, id: string, input: VendorInput): VendorStore | { error: string } {
   const existing = store.vendors.find((item) => item.id === id)
-  if (!existing) return { error: "Vendor not found" }
+  if (!existing) return { error: "Pemasok tidak ditemukan" }
   const error = validateInput(store, input, id)
   if (error) return { error }
   return {
@@ -503,13 +503,13 @@ export function updateVendor(store: VendorStore, id: string, input: VendorInput)
 
 export function deleteVendor(store: VendorStore, id: string): VendorStore | { error: string } {
   const existing = store.vendors.find((item) => item.id === id)
-  if (!existing) return { error: "Vendor not found" }
+  if (!existing) return { error: "Pemasok tidak ditemukan" }
   return { vendors: store.vendors.filter((item) => item.id !== id) }
 }
 
 export function setVendorStatus(store: VendorStore, id: string, status: VendorStatus): VendorStore | { error: string } {
   const existing = store.vendors.find((item) => item.id === id)
-  if (!existing) return { error: "Vendor not found" }
+  if (!existing) return { error: "Pemasok tidak ditemukan" }
   if (existing.status === status) return store
   return {
     vendors: store.vendors.map((item) => (item.id === id ? { ...item, status, updatedAt: nowIso() } : item)),

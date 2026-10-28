@@ -640,7 +640,7 @@ export function GoodsReceiptPage() {
     }
     toast.success(
       tx(
-        `Removed ${removed} receipt${removed > 1 ? "s" : ""}`,
+        `${removed} penerimaan dihapus`,
         `${removed} penerimaan dihapus`,
       ),
     )
@@ -936,7 +936,7 @@ export function GoodsReceiptPage() {
                 "Search GR, PO, vendor, item…",
                 "Cari GR, PO, vendor, item…",
               )}
-              batchEntityName="receipt"
+              batchEntityName="penerimaan"
               onBatchDelete={onBulkDelete}
               addLabel={tx("New receipt", "Penerimaan baru")}
               onAddClick={openCreate}

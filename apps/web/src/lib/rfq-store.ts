@@ -66,9 +66,9 @@ export const RFQ_STATUSES: {
   value: RfqStatus
 }[] = [
   { label: "Draft", value: "draft" },
-  { label: "Sent", value: "sent" },
-  { label: "Received", value: "received" },
-  { label: "Awarded", value: "awarded" },
+  { label: "Terkirim", value: "sent" },
+  { label: "Diterima", value: "received" },
+  { label: "Ada pemenang", value: "awarded" },
   { label: "Cancelled", value: "cancelled" },
 ]
 
@@ -489,7 +489,7 @@ export function createRequestForQuotation(input: {
 
   const invitees = normalizeInvitees(input.invitees)
   if (invitees.length === 0) {
-    return { error: "Invite at least one vendor" }
+    return { error: "Undang minimal satu pemasok" }
   }
 
   const currency = isCurrencyCode(input.currency)
@@ -502,7 +502,7 @@ export function createRequestForQuotation(input: {
     if (normalized) lines.push(normalized)
   }
   if (lines.length === 0) {
-    return { error: "Add at least one line item" }
+    return { error: "Tambahkan minimal satu baris item" }
   }
 
   const date = (input.date || today()).slice(0, 10)
@@ -544,9 +544,9 @@ export function updateRequestForQuotation(
   },
 ): RfqStore | { error: string } {
   const existing = store.rfqs.find((item) => item.id === id)
-  if (!existing) return { error: "RFQ not found" }
+  if (!existing) return { error: "RFQ tidak ditemukan" }
   if (existing.status !== "draft") {
-    return { error: "Only draft RFQs can be edited" }
+    return { error: "Hanya RFQ draf yang bisa diubah" }
   }
 
   const number = input.number.trim()
@@ -557,11 +557,11 @@ export function updateRequestForQuotation(
       item.id !== id &&
       item.number.trim().toLowerCase() === number.toLowerCase(),
   )
-  if (duplicate) return { error: "RFQ number already exists" }
+  if (duplicate) return { error: "Nomor RFQ sudah ada" }
 
   const invitees = normalizeInvitees(input.invitees)
   if (invitees.length === 0) {
-    return { error: "Invite at least one vendor" }
+    return { error: "Undang minimal satu pemasok" }
   }
 
   const currency = isCurrencyCode(input.currency)
@@ -574,7 +574,7 @@ export function updateRequestForQuotation(
     if (normalized) lines.push(normalized)
   }
   if (lines.length === 0) {
-    return { error: "Add at least one line item" }
+    return { error: "Tambahkan minimal satu baris item" }
   }
 
   const date = (input.date || today()).slice(0, 10)
@@ -604,7 +604,7 @@ export function deleteRequestForQuotation(
   id: string,
 ): RfqStore | { error: string } {
   const existing = store.rfqs.find((item) => item.id === id)
-  if (!existing) return { error: "RFQ not found" }
+  if (!existing) return { error: "RFQ tidak ditemukan" }
   if (existing.status === "awarded") {
     return { error: "Awarded RFQs cannot be deleted" }
   }
@@ -618,15 +618,15 @@ export function sendRequestForQuotation(
   id: string,
 ): RfqStore | { error: string } {
   const existing = store.rfqs.find((item) => item.id === id)
-  if (!existing) return { error: "RFQ not found" }
+  if (!existing) return { error: "RFQ tidak ditemukan" }
   if (existing.status !== "draft") {
-    return { error: "Only draft RFQs can be sent" }
+    return { error: "Hanya RFQ draf yang bisa dikirim" }
   }
   if (existing.invitees.length === 0) {
-    return { error: "Invite at least one vendor before sending" }
+    return { error: "Undang minimal satu pemasok sebelum mengirim" }
   }
   if (existing.lines.length === 0) {
-    return { error: "Add at least one line item before sending" }
+    return { error: "Tambahkan minimal satu baris item sebelum mengirim" }
   }
   return {
     rfqs: store.rfqs.map((item) =>
@@ -643,15 +643,15 @@ export function recordVendorQuote(
   input: { vendorName: string; amount: number; notes?: string },
 ): RfqStore | { error: string } {
   const existing = store.rfqs.find((item) => item.id === id)
-  if (!existing) return { error: "RFQ not found" }
+  if (!existing) return { error: "RFQ tidak ditemukan" }
   if (existing.status !== "sent" && existing.status !== "received") {
-    return { error: "Quotes can only be recorded for sent or received RFQs" }
+    return { error: "Penawaran hanya bisa dicatat untuk RFQ yang terkirim atau sudah menerima penawaran" }
   }
 
   const vendorName = input.vendorName.trim()
   if (!vendorName) return { error: "Vendor name is required" }
   if (!existing.invitees.some((name) => name === vendorName)) {
-    return { error: "Vendor must be on the invitee list" }
+    return { error: "Pemasok harus ada di daftar undangan" }
   }
 
   const amount = Math.max(
@@ -661,7 +661,7 @@ export function recordVendorQuote(
       locale: "",
     }),
   )
-  if (amount <= 0) return { error: "Quote amount must be greater than zero" }
+  if (amount <= 0) return { error: "Nominal penawaran harus lebih dari nol" }
 
   const quote: RfqVendorQuote = {
     id: createQuoteId(),
@@ -696,16 +696,16 @@ export function awardRequestForQuotation(
   vendorName: string,
 ): RfqStore | { error: string } {
   const existing = store.rfqs.find((item) => item.id === id)
-  if (!existing) return { error: "RFQ not found" }
+  if (!existing) return { error: "RFQ tidak ditemukan" }
   if (existing.status !== "received") {
-    return { error: "Only RFQs with received quotes can be awarded" }
+    return { error: "Hanya RFQ yang sudah menerima penawaran yang bisa ditetapkan pemenangnya" }
   }
 
   const name = vendorName.trim()
-  if (!name) return { error: "Select a vendor to award" }
+  if (!name) return { error: "Pilih pemasok pemenang" }
   const hasQuote = existing.quotes.some((quote) => quote.vendorName === name)
   if (!hasQuote) {
-    return { error: "Awarded vendor must have a recorded quote" }
+    return { error: "Pemasok pemenang harus punya penawaran tercatat" }
   }
 
   return {
@@ -727,13 +727,13 @@ export function cancelRequestForQuotation(
   id: string,
 ): RfqStore | { error: string } {
   const existing = store.rfqs.find((item) => item.id === id)
-  if (!existing) return { error: "RFQ not found" }
+  if (!existing) return { error: "RFQ tidak ditemukan" }
   if (
     existing.status === "awarded" ||
     existing.status === "cancelled"
   ) {
     return {
-      error: `Cannot cancel ${rfqStatusLabel(existing.status).toLowerCase()} RFQ`,
+      error: `RFQ berstatus ${rfqStatusLabel(existing.status).toLowerCase()} tidak bisa dibatalkan`,
     }
   }
   return {

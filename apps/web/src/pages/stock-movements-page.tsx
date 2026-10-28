@@ -293,7 +293,7 @@ export function StockMovementsPage() {
     commitStore(next)
     toast.success(
       tx(
-        `Removed ${removed} transfer${removed > 1 ? "s" : ""}`,
+        `${removed} transfer dihapus`,
         `${removed} transfer dihapus`,
       ),
     )

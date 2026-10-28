@@ -552,7 +552,7 @@ export function AccountsReceivablePage() {
         customers: [customer, ...store.customers],
       })
       setSelectedCustomerId(customer.id)
-      toast.success("Customer added")
+      toast.success("Pelanggan ditambahkan")
     }
 
     setCustomerSheetOpen(false)
@@ -584,7 +584,7 @@ export function AccountsReceivablePage() {
       setSelectedCustomerId(next.customers[0]?.id ?? null)
     }
     toast.success(
-      `Removed ${ids.length} customer${ids.length > 1 ? "s" : ""}`,
+      `${ids.length} pelanggan dihapus`,
     )
   }
 
@@ -595,12 +595,12 @@ export function AccountsReceivablePage() {
       return
     }
     if (!invoiceForm.customerId) {
-      toast.error("Select a customer")
+      toast.error("Pilih pelanggan")
       return
     }
     const amount = Number(invoiceForm.amount)
     if (!Number.isFinite(amount) || amount < 0) {
-      toast.error("Enter a valid amount")
+      toast.error("Masukkan nominal yang valid")
       return
     }
 
@@ -637,7 +637,7 @@ export function AccountsReceivablePage() {
         invoices: [invoice, ...store.invoices],
       })
       setSelectedCustomerId(invoice.customerId)
-      toast.success("Invoice created")
+      toast.success("Faktur dibuat")
     }
 
     setInvoiceSheetOpen(false)
@@ -651,7 +651,7 @@ export function AccountsReceivablePage() {
       return
     }
     commitStore(result)
-    toast.success("Invoice removed")
+    toast.success("Faktur dihapus")
   }
 
   function onBulkDeleteInvoices(ids: string[]) {
@@ -663,7 +663,7 @@ export function AccountsReceivablePage() {
     }
     commitStore(next)
     toast.success(
-      `Removed ${ids.length} invoice${ids.length > 1 ? "s" : ""}`,
+      `${ids.length} faktur dihapus`,
     )
   }
 
@@ -675,14 +675,14 @@ export function AccountsReceivablePage() {
       return
     }
     commitStore(result)
-    toast.success("Invoice marked as sent")
+    toast.success("Faktur ditandai terkirim")
   }
 
   function onConfirmPayment(event: FormEvent) {
     event.preventDefault()
     const amount = Number(paymentForm.amount)
     if (!Number.isFinite(amount) || amount <= 0) {
-      toast.error("Enter a valid amount")
+      toast.error("Masukkan nominal yang valid")
       return
     }
     const result = recordArPayment(store, {
@@ -697,7 +697,7 @@ export function AccountsReceivablePage() {
     }
     commitStore(result)
     setPaymentOpen(false)
-    toast.success("Payment recorded")
+    toast.success("Pembayaran dicatat")
   }
 
   const rowActions2 = useLatestHandlers({ openCreateInvoice, onDeleteCustomer })
@@ -727,7 +727,7 @@ export function AccountsReceivablePage() {
         }),
         customerColumnHelper.accessor("outstanding", {
           header: ({ column }) => (
-            <ResourceColumnHeader column={column} title="Outstanding" />
+            <ResourceColumnHeader column={column} title="Belum dibayar" />
           ),
           cell: ({ row }) => (
             <span className="tabular-nums font-medium">
@@ -737,7 +737,7 @@ export function AccountsReceivablePage() {
         }),
         customerColumnHelper.accessor("overdue", {
           header: ({ column }) => (
-            <ResourceColumnHeader column={column} title="Overdue" />
+            <ResourceColumnHeader column={column} title="Jatuh tempo lewat" />
           ),
           cell: ({ row }) => (
             <span
@@ -752,7 +752,7 @@ export function AccountsReceivablePage() {
         }),
         customerColumnHelper.accessor("openInvoices", {
           header: ({ column }) => (
-            <ResourceColumnHeader column={column} title="Open" />
+            <ResourceColumnHeader column={column} title="Terbuka" />
           ),
           cell: ({ row }) => (
             <span className="tabular-nums text-muted-foreground">
@@ -789,12 +789,12 @@ export function AccountsReceivablePage() {
                     selectCustomer(row.original.id, { switchToInvoices: true })
                   }
                 >
-                  View invoices
+                  Lihat faktur
                 </DropdownMenuItem>
                 <DropdownMenuItem
                   onClick={() => rowActions2.openCreateInvoice(row.original.id)}
                 >
-                  New invoice
+                  Faktur baru
                 </DropdownMenuItem>
                 <DropdownMenuItem onClick={() => openEditCustomer(row.original)}>
                   Edit
@@ -804,7 +804,7 @@ export function AccountsReceivablePage() {
                   variant="destructive"
                   onClick={() => rowActions2.onDeleteCustomer(row.original.id)}
                 >
-                  Delete
+                  Hapus
                 </DropdownMenuItem>
               </DropdownMenuContent>
             </DropdownMenu>
@@ -821,7 +821,7 @@ export function AccountsReceivablePage() {
         ...resourceBaseColumns<ArInvoice>(),
         invoiceColumnHelper.accessor("number", {
           header: ({ column }) => (
-            <ResourceColumnHeader column={column} title="Invoice" />
+            <ResourceColumnHeader column={column} title="Faktur" />
           ),
           cell: ({ row }) => (
             <div className="flex min-w-0 flex-col gap-0.5">
@@ -845,7 +845,7 @@ export function AccountsReceivablePage() {
                 className="text-left font-medium hover:underline"
                 onClick={() => selectCustomer(row.original.customerId)}
               >
-                {customer?.name ?? "Unknown"}
+                {customer?.name ?? "Tidak diketahui"}
               </button>
             )
           },
@@ -871,7 +871,7 @@ export function AccountsReceivablePage() {
         invoiceColumnHelper.display({
           id: "outstanding",
           header: ({ column }) => (
-            <ResourceColumnHeader column={column} title="Balance" />
+            <ResourceColumnHeader column={column} title="Saldo" />
           ),
           cell: ({ row }) => {
             const outstanding = invoiceOutstanding(row.original)
@@ -891,7 +891,7 @@ export function AccountsReceivablePage() {
         }),
         invoiceColumnHelper.accessor("dueDate", {
           header: ({ column }) => (
-            <ResourceColumnHeader column={column} title="Due" />
+            <ResourceColumnHeader column={column} title="Jatuh tempo" />
           ),
           cell: ({ row }) => {
             const days = daysPastDue(row.original.dueDate)
@@ -913,9 +913,9 @@ export function AccountsReceivablePage() {
                     )}
                   >
                     {days > 0
-                      ? `${days}d overdue`
+                      ? `Lewat ${days} hari`
                       : days === 0
-                        ? "Due today"
+                        ? "Jatuh tempo hari ini"
                         : `In ${Math.abs(days)}d`}
                   </span>
                 ) : null}
@@ -952,14 +952,14 @@ export function AccountsReceivablePage() {
                     <DropdownMenuItem
                       onClick={() => rowActions.onMarkSent(row.original)}
                     >
-                      Mark as sent
+                      Tandai terkirim
                     </DropdownMenuItem>
                   ) : null}
                   {canPay ? (
                     <DropdownMenuItem
                       onClick={() => rowActions.openPayment(row.original.id)}
                     >
-                      Record payment
+                      Catat pembayaran
                     </DropdownMenuItem>
                   ) : null}
                   <DropdownMenuSeparator />
@@ -967,7 +967,7 @@ export function AccountsReceivablePage() {
                     variant="destructive"
                     onClick={() => rowActions.onDeleteInvoice(row.original.id)}
                   >
-                    Delete
+                    Hapus
                   </DropdownMenuItem>
                 </DropdownMenuContent>
               </DropdownMenu>
@@ -989,7 +989,7 @@ export function AccountsReceivablePage() {
           <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
             <div>
               <h2 className="text-lg font-semibold tracking-tight">
-                Accounts Receivable
+                Piutang Usaha
               </h2>
               <p className="text-sm text-muted-foreground">
                 Customer balances, invoices, and collections — stored offline in
@@ -1004,7 +1004,7 @@ export function AccountsReceivablePage() {
                 disabled={payableInvoices.length === 0}
               >
                 <BanknoteIcon />
-                Record payment
+                Catat pembayaran
               </Button>
               <Button
                 variant="outline"
@@ -1012,11 +1012,11 @@ export function AccountsReceivablePage() {
                 onClick={() => openCreateCustomer()}
               >
                 <UsersIcon />
-                Add customer
+                Tambah pelanggan
               </Button>
               <Button size="sm" onClick={() => openCreateInvoice()}>
                 <PlusIcon />
-                New invoice
+                Faktur baru
               </Button>
             </div>
           </div>
@@ -1026,7 +1026,7 @@ export function AccountsReceivablePage() {
               <CardHeader className="pb-2">
                 <CardDescription className="flex items-center gap-1.5">
                   <WalletIcon className="size-3.5" />
-                  Total receivable
+                  Total piutang
                 </CardDescription>
                 <CardTitle className="text-2xl tabular-nums">
                   {formatMoney(receivable.totalReceivable, {
@@ -1037,7 +1037,7 @@ export function AccountsReceivablePage() {
               </CardHeader>
               <CardContent>
                 <Badge variant="secondary">
-                  {receivable.openInvoiceCount} open · {receivable.currency}
+                  {receivable.openInvoiceCount} terbuka · {receivable.currency}
                 </Badge>
               </CardContent>
             </Card>
@@ -1045,7 +1045,7 @@ export function AccountsReceivablePage() {
               <CardHeader className="pb-2">
                 <CardDescription className="flex items-center gap-1.5">
                   <AlertTriangleIcon className="size-3.5" />
-                  Overdue
+                  Jatuh tempo lewat
                 </CardDescription>
                 <CardTitle className="text-2xl tabular-nums text-destructive">
                   {formatMoney(receivable.overdue, {
@@ -1059,8 +1059,8 @@ export function AccountsReceivablePage() {
                   variant="outline"
                   className="border-destructive/30 text-destructive"
                 >
-                  {receivable.overdueInvoiceCount} invoice
-                  {receivable.overdueInvoiceCount === 1 ? "" : "s"}
+                  {receivable.overdueInvoiceCount} faktur
+                  
                 </Badge>
               </CardContent>
             </Card>
@@ -1068,7 +1068,7 @@ export function AccountsReceivablePage() {
               <CardHeader className="pb-2">
                 <CardDescription className="flex items-center gap-1.5">
                   <ClockIcon className="size-3.5" />
-                  Due soon
+                  Segera jatuh tempo
                 </CardDescription>
                 <CardTitle className="text-2xl tabular-nums">
                   {formatMoney(receivable.dueSoon, {
@@ -1079,7 +1079,7 @@ export function AccountsReceivablePage() {
               </CardHeader>
               <CardContent>
                 <Badge variant="outline">
-                  Next {AR_DUE_SOON_DAYS} days · {receivable.currency}
+                  Dalam {AR_DUE_SOON_DAYS} hari · {receivable.currency}
                 </Badge>
               </CardContent>
             </Card>
@@ -1106,7 +1106,7 @@ export function AccountsReceivablePage() {
 
           {selectedCustomer ? (
             <div className="flex flex-wrap items-center gap-2 rounded-lg border bg-muted/30 px-3 py-2">
-              <span className="text-sm text-muted-foreground">Selected:</span>
+              <span className="text-sm text-muted-foreground">Dipilih:</span>
               <span className="text-sm font-medium">
                 {selectedCustomer.name}
               </span>
@@ -1116,7 +1116,7 @@ export function AccountsReceivablePage() {
                     selectedCustomerRow.outstanding,
                     currencySettings.code,
                   )}{" "}
-                  outstanding
+                  belum dibayar
                 </span>
               ) : null}
               <div className="ml-auto flex flex-wrap gap-1.5">
@@ -1126,7 +1126,7 @@ export function AccountsReceivablePage() {
                   onClick={() => openCreateInvoice(selectedCustomer.id)}
                 >
                   <ReceiptIcon />
-                  New invoice
+                  Faktur baru
                 </Button>
                 <Button
                   size="sm"
@@ -1140,7 +1140,7 @@ export function AccountsReceivablePage() {
                   variant="ghost"
                   onClick={() => selectCustomer(null)}
                 >
-                  Clear
+                  Bersihkan
                 </Button>
               </div>
             </div>
@@ -1156,7 +1156,7 @@ export function AccountsReceivablePage() {
               className="w-full justify-start"
             >
               <TabsTrigger value="customers">
-                Customers
+                Pelanggan
                 <Badge
                   variant="secondary"
                   className="ms-1 h-5 px-1.5 text-[10px]"
@@ -1165,7 +1165,7 @@ export function AccountsReceivablePage() {
                 </Badge>
               </TabsTrigger>
               <TabsTrigger value="invoices">
-                Invoices
+                Faktur
                 <Badge
                   variant="secondary"
                   className="ms-1 h-5 px-1.5 text-[10px]"
@@ -1179,11 +1179,10 @@ export function AccountsReceivablePage() {
               <div className="flex flex-col gap-3">
                 <div>
                   <h3 className="text-base font-semibold tracking-tight">
-                    Customers
+                    Pelanggan
                   </h3>
                   <p className="text-sm text-muted-foreground">
-                    Outstanding balances and overdue amounts in workspace
-                    currency ({currencySettings.code}).
+                    Piutang berjalan dan yang lewat jatuh tempo dalam mata uang toko ({currencySettings.code}).
                   </p>
                 </div>
                 <ResourceDataTable
@@ -1191,10 +1190,10 @@ export function AccountsReceivablePage() {
                   columns={customerColumns}
                   searchValue={customerQuery}
                   onSearchChange={setCustomerQuery}
-                  searchPlaceholder="Search name, company, email…"
-                  batchEntityName="customer"
+                  searchPlaceholder="Cari nama, perusahaan, email…"
+                  batchEntityName="pelanggan"
                   onBatchDelete={onBulkDeleteCustomers}
-                  addLabel="Add customer"
+                  addLabel="Tambah pelanggan"
                   onAddClick={openCreateCustomer}
                   filterSlot={
                     <div className="flex flex-wrap items-center gap-2">
@@ -1224,12 +1223,12 @@ export function AccountsReceivablePage() {
                 <div className="flex flex-col gap-1 sm:flex-row sm:items-end sm:justify-between">
                   <div>
                     <h3 className="text-base font-semibold tracking-tight">
-                      Invoices
+                      Faktur
                     </h3>
                     <p className="text-sm text-muted-foreground">
                       {selectedCustomer
-                        ? `Invoices for ${selectedCustomer.name}.`
-                        : "All customer invoices and payment status."}
+                        ? `Faktur untuk ${selectedCustomer.name}.`
+                        : "Semua faktur pelanggan dan status pembayarannya."}
                     </p>
                   </div>
                   {selectedCustomerId ? (
@@ -1238,7 +1237,7 @@ export function AccountsReceivablePage() {
                       size="sm"
                       onClick={() => selectCustomer(null)}
                     >
-                      Show all customers
+                      Tampilkan semua pelanggan
                     </Button>
                   ) : null}
                 </div>
@@ -1247,10 +1246,10 @@ export function AccountsReceivablePage() {
                   columns={invoiceColumns}
                   searchValue={invoiceQuery}
                   onSearchChange={setInvoiceQuery}
-                  searchPlaceholder="Search invoice, customer, memo…"
-                  batchEntityName="invoice"
+                  searchPlaceholder="Cari faktur, pelanggan, memo…"
+                  batchEntityName="faktur"
                   onBatchDelete={onBulkDeleteInvoices}
-                  addLabel="New invoice"
+                  addLabel="Faktur baru"
                   onAddClick={() => openCreateInvoice()}
                   filterSlot={
                     <div className="flex flex-wrap items-center gap-2">
@@ -1281,12 +1280,12 @@ export function AccountsReceivablePage() {
       <CreateSheet
         open={customerSheetOpen}
         onOpenChange={onCustomerSheetOpenChange}
-        title={editingCustomerId ? "Edit customer" : "New customer"}
-        description="Customers used on AR invoices. Balances are computed from open invoices."
+        title={editingCustomerId ? "Ubah pelanggan" : "Pelanggan baru"}
+        description="Pelanggan pada faktur piutang. Saldo dihitung dari faktur yang belum lunas."
         footer={
           <CreateSheetSubmit form="ar-customer-form">
             <PlusIcon />
-            {editingCustomerId ? "Save changes" : "Add customer"}
+            {editingCustomerId ? "Simpan perubahan" : "Tambah pelanggan"}
           </CreateSheetSubmit>
         }
       >
@@ -1303,11 +1302,11 @@ export function AccountsReceivablePage() {
               onChange={(e) =>
                 setCustomerForm((prev) => ({ ...prev, name: e.target.value }))
               }
-              placeholder="e.g. Maya Chen"
+              placeholder="mis. Siti Rahma"
             />
           </div>
           <div className="grid gap-2">
-            <Label htmlFor="ar-customer-company">Company</Label>
+            <Label htmlFor="ar-customer-company">Perusahaan</Label>
             <Input
               id="ar-customer-company"
               value={customerForm.company}
@@ -1361,16 +1360,16 @@ export function AccountsReceivablePage() {
       <CreateSheet
         open={invoiceSheetOpen}
         onOpenChange={onInvoiceSheetOpenChange}
-        title={editingInvoiceId ? "Edit invoice" : "New invoice"}
+        title={editingInvoiceId ? "Ubah faktur" : "Faktur baru"}
         description={
           editingInvoiceId
-            ? "Update invoice details. Payments are recorded separately."
-            : "Create a customer invoice in the local AR ledger."
+            ? "Perbarui detail faktur. Pembayaran dicatat terpisah."
+            : "Buat faktur pelanggan di buku piutang."
         }
         footer={
           <CreateSheetSubmit form="ar-invoice-form">
             <PlusIcon />
-            {editingInvoiceId ? "Save changes" : "Create invoice"}
+            {editingInvoiceId ? "Simpan perubahan" : "Buat faktur"}
           </CreateSheetSubmit>
         }
       >
@@ -1381,7 +1380,7 @@ export function AccountsReceivablePage() {
         >
           <div className="grid grid-cols-2 gap-3">
             <div className="grid gap-2">
-              <Label htmlFor="ar-inv-number">Number</Label>
+              <Label htmlFor="ar-inv-number">Nomor</Label>
               <Input
                 id="ar-inv-number"
                 value={invoiceForm.number}
@@ -1429,7 +1428,7 @@ export function AccountsReceivablePage() {
               }
             >
               <SelectTrigger className="w-full">
-                <SelectValue placeholder="Select customer" />
+                <SelectValue placeholder="Pilih pelanggan" />
               </SelectTrigger>
               <SelectContent>
                 {store.customers.map((customer) => (
@@ -1461,7 +1460,7 @@ export function AccountsReceivablePage() {
               />
             </div>
             <div className="grid gap-2">
-              <Label>Currency</Label>
+              <Label>Mata uang</Label>
               <Select
                 value={invoiceForm.currency}
                 onValueChange={(value) =>
@@ -1472,7 +1471,7 @@ export function AccountsReceivablePage() {
                 }
               >
                 <SelectTrigger className="w-full">
-                  <SelectValue placeholder="Currency" />
+                  <SelectValue placeholder="Mata uang" />
                 </SelectTrigger>
                 <SelectContent>
                   {CURRENCY_OPTIONS.map((option) => (
@@ -1486,7 +1485,7 @@ export function AccountsReceivablePage() {
           </div>
           <div className="grid grid-cols-2 gap-3">
             <div className="grid gap-2">
-              <Label htmlFor="ar-inv-issue">Issue date</Label>
+              <Label htmlFor="ar-inv-issue">Tanggal terbit</Label>
               <Input
                 id="ar-inv-issue"
                 type="date"
@@ -1522,7 +1521,7 @@ export function AccountsReceivablePage() {
               onChange={(e) =>
                 setInvoiceForm((prev) => ({ ...prev, memo: e.target.value }))
               }
-              placeholder="Optional note"
+              placeholder="Catatan opsional"
               rows={3}
             />
           </div>
@@ -1537,15 +1536,14 @@ export function AccountsReceivablePage() {
       >
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
-            <DialogTitle>Record payment</DialogTitle>
+            <DialogTitle>Catat pembayaran</DialogTitle>
             <DialogDescription>
-              Apply a collection against an open invoice. Reduces outstanding
-              balance.
+              Catat penerimaan atas faktur terbuka. Mengurangi saldo piutang.
             </DialogDescription>
           </DialogHeader>
           <form className="grid gap-4" onSubmit={onConfirmPayment}>
             <div className="grid gap-2">
-              <Label>Invoice</Label>
+              <Label>Faktur</Label>
               <Select
                 value={paymentForm.invoiceId}
                 onValueChange={(value) => {
@@ -1562,14 +1560,14 @@ export function AccountsReceivablePage() {
                 }}
               >
                 <SelectTrigger className="w-full">
-                  <SelectValue placeholder="Select invoice" />
+                  <SelectValue placeholder="Pilih faktur" />
                 </SelectTrigger>
                 <SelectContent>
                   {payableInvoices.map((invoice) => {
                     const customer = customerById.get(invoice.customerId)
                     return (
                       <SelectItem key={invoice.id} value={invoice.id}>
-                        {invoice.number} · {customer?.name ?? "Unknown"} (
+                        {invoice.number} · {customer?.name ?? "Tidak diketahui"} (
                         {formatArMoney(
                           invoiceOutstanding(invoice),
                           invoice.currency,
@@ -1583,7 +1581,7 @@ export function AccountsReceivablePage() {
             </div>
             {paymentInvoice ? (
               <p className="text-sm text-muted-foreground">
-                Outstanding{" "}
+                Belum dibayar{" "}
                 <span className="font-medium text-foreground">
                   {formatArMoney(
                     invoiceOutstanding(paymentInvoice),
@@ -1637,7 +1635,7 @@ export function AccountsReceivablePage() {
                     memo: e.target.value,
                   }))
                 }
-                placeholder="Optional note"
+                placeholder="Catatan opsional"
                 rows={3}
               />
             </div>
@@ -1647,9 +1645,9 @@ export function AccountsReceivablePage() {
                 variant="outline"
                 onClick={() => setPaymentOpen(false)}
               >
-                Cancel
+                Batal
               </Button>
-              <Button type="submit">Record payment</Button>
+              <Button type="submit">Catat pembayaran</Button>
             </DialogFooter>
           </form>
         </DialogContent>

@@ -103,8 +103,8 @@ import { useLatestHandlers } from "@/lib/use-latest-handlers"
 const columnHelper = createResourceColumnHelper<InventoryItem>()
 
 const STOCK_FILTERS = [
-  { label: "Low / out", value: "attention" },
-  { label: "Healthy", value: "healthy" },
+  { label: "Menipis / habis", value: "attention" },
+  { label: "Aman", value: "healthy" },
 ]
 
 function StatusBadge({ status }: { status: InventoryStatus }) {
@@ -628,7 +628,7 @@ export function InventoryPage() {
     )
     toast.success(
       tx(
-        `Exported ${items.length} item${items.length === 1 ? "" : "s"}`,
+        `${items.length} item diekspor`,
         `Diekspor ${items.length} item`,
       ),
     )
@@ -673,7 +673,7 @@ export function InventoryPage() {
         parseErrors: parsed.errors.slice(0, 8),
       })
       if (parsed.drafts.length === 0 && parsed.errors.length > 0) {
-        toast.error(parsed.errors[0]?.message ?? "CSV invalid")
+        toast.error(parsed.errors[0]?.message ?? "CSV tidak valid")
       }
     } catch {
       toast.error(tx("Could not read file", "Gagal membaca file"))
@@ -781,8 +781,8 @@ export function InventoryPage() {
     setAdjustItem(null)
     toast.success(
       delta > 0
-        ? `Added ${delta} ${adjustItem.unit}`
-        : `Removed ${Math.abs(delta)} ${adjustItem.unit}`,
+        ? `Ditambah ${delta} ${adjustItem.unit}`
+        : `Dikurangi ${Math.abs(delta)} ${adjustItem.unit}`,
     )
   }
 
@@ -816,10 +816,10 @@ export function InventoryPage() {
             row.original.showOnPublic ? (
               <Badge variant="outline" className="gap-1 px-1.5">
                 <GlobeIcon className="size-3.5 text-primary" />
-                Public
+                Publik
               </Badge>
             ) : (
-              <span className="text-xs text-muted-foreground">Private</span>
+              <span className="text-xs text-muted-foreground">Privat</span>
             ),
         }),
         columnHelper.accessor("category", {
@@ -859,7 +859,7 @@ export function InventoryPage() {
                   </span>
                 ) : null}
                 <span className="text-xs tabular-nums text-muted-foreground">
-                  Low at ≤{row.original.lowStockThreshold}
+                  Menipis bila ≤{row.original.lowStockThreshold}
                 </span>
               </div>
             )
@@ -898,20 +898,20 @@ export function InventoryPage() {
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end" className="w-40">
                 <DropdownMenuItem onClick={() => setDetailItem(row.original)}>
-                  View
+                  Lihat
                 </DropdownMenuItem>
                 <DropdownMenuItem onClick={() => openEdit(row.original)}>
                   Edit
                 </DropdownMenuItem>
                 <DropdownMenuItem onClick={() => openAdjust(row.original)}>
-                  Adjust stock
+                  Sesuaikan stok
                 </DropdownMenuItem>
                 <DropdownMenuSeparator />
                 <DropdownMenuItem
                   variant="destructive"
                   onClick={() => rowActions.onDelete(row.original.id)}
                 >
-                  Delete
+                  Hapus
                 </DropdownMenuItem>
               </DropdownMenuContent>
             </DropdownMenu>
@@ -1437,7 +1437,7 @@ export function InventoryPage() {
               </SelectContent>
             </Select>
             <p className="text-xs text-muted-foreground">
-              Stock quantity auto-sets in stock / low / out unless you archive.
+              Status stok otomatis tersedia / menipis / habis mengikuti qty, kecuali diarsipkan.
             </p>
           </div>
         </form>
@@ -1453,12 +1453,12 @@ export function InventoryPage() {
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
               <EyeIcon className="size-4 text-muted-foreground" />
-              {detailItem?.name ?? "Item Details"}
+              {detailItem?.name ?? "Detail Item"}
             </DialogTitle>
             <DialogDescription>
               {detailItem
                 ? `${detailItem.sku} · ${categoryLabel(detailItem.category)} · ${formatStockWithConversions(detailItem)}`
-                : "Item details."}
+                : "Detail item."}
             </DialogDescription>
           </DialogHeader>
           {detailItem ? (
@@ -1480,7 +1480,7 @@ export function InventoryPage() {
                     <img
                       key={`${src.slice(0, 32)}-${index}`}
                       src={src}
-                      alt={`${detailItem.name} picture ${index + 1}`}
+                      alt={`Gambar ${detailItem.name} ${index + 1}`}
                       className={cn(
                         "size-16 rounded-lg object-cover",
                         index === 0 && "ring-2 ring-primary",
@@ -1494,7 +1494,7 @@ export function InventoryPage() {
                 {detailItem.showOnPublic ? (
                   <Badge variant="outline" className="gap-1 px-1.5">
                     <GlobeIcon className="size-3.5 text-primary" />
-                    Public
+                    Publik
                   </Badge>
                 ) : null}
               </div>
@@ -1506,7 +1506,7 @@ export function InventoryPage() {
               variant="outline"
               onClick={() => setDetailItem(null)}
             >
-              Close
+              Tutup
             </Button>
             {detailItem ? (
               <Button
@@ -1535,18 +1535,18 @@ export function InventoryPage() {
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
               <PackageIcon className="size-4 text-muted-foreground" />
-              Adjust stock
+              Sesuaikan stok
             </DialogTitle>
             <DialogDescription>
               {adjustItem
-                ? `${adjustItem.name} · current ${adjustItem.quantity} ${adjustItem.unit}`
-                : "Change on-hand quantity."}
+                ? `${adjustItem.name} · saat ini ${adjustItem.quantity} ${adjustItem.unit}`
+                : "Ubah qty stok di tangan."}
             </DialogDescription>
           </DialogHeader>
           <form className="grid gap-4" onSubmit={onConfirmAdjust}>
             <div className="grid gap-2">
               <Label htmlFor="inv-adjust-delta">
-                Adjustment (+ receive / − remove)
+                Penyesuaian (+ tambah / − kurangi)
               </Label>
               <Input
                 id="inv-adjust-delta"
@@ -1563,9 +1563,9 @@ export function InventoryPage() {
                 variant="outline"
                 onClick={() => setAdjustOpen(false)}
               >
-                Cancel
+                Batal
               </Button>
-              <Button type="submit">Apply</Button>
+              <Button type="submit">Terapkan</Button>
             </DialogFooter>
           </form>
         </DialogContent>
