@@ -291,6 +291,16 @@ type TaxCurrencyInnerTab = "tax" | "currency";
  * TabsList in a flex row, no count badges — these are form sections,
  * not row lists, so there is no meaningful count to show.
  */
+/** Label sub-tab pengaturan dalam Bahasa Indonesia (UI default id). */
+const INNER_TAB_LABELS_ID: Record<string, string> = {
+  Profile: "Profil",
+  Account: "Akun",
+  Theme: "Tema",
+  Display: "Tampilan",
+  Tax: "Pajak",
+  Currency: "Mata uang",
+};
+
 function SettingsInnerTabs<T extends string>({
   value,
   onValueChange,
@@ -302,6 +312,7 @@ function SettingsInnerTabs<T extends string>({
   triggers: { value: T; label: string }[];
   children: ReactNode;
 }) {
+  const { lang } = useLanguage();
   return (
     <Tabs
       value={value}
@@ -312,7 +323,7 @@ function SettingsInnerTabs<T extends string>({
         <TabsList variant="line" className="justify-start">
           {triggers.map((trigger) => (
             <TabsTrigger key={trigger.value} value={trigger.value}>
-              {trigger.label}
+              {lang === "id" ? (INNER_TAB_LABELS_ID[trigger.label] ?? trigger.label) : trigger.label}
             </TabsTrigger>
           ))}
         </TabsList>
@@ -588,19 +599,19 @@ export function SettingsPage() {
 
   function persistPreferences() {
     saveSettings(settings);
-    toast.success("Settings saved");
+    toast.success(lang === "id" ? "Pengaturan disimpan" : "Settings saved");
   }
 
   function persistTaxSettings() {
     const saved = saveTaxSettings(taxSettings);
     setTaxSettings(saved);
-    toast.success("Tax settings saved");
+    toast.success(lang === "id" ? "Pengaturan pajak disimpan" : "Tax settings saved");
   }
 
   function persistCurrencySettings() {
     const saved = saveCurrencySettings(currencySettings);
     setCurrencySettings(saved);
-    toast.success("Currency settings saved");
+    toast.success(lang === "id" ? "Pengaturan mata uang disimpan" : "Currency settings saved");
   }
 
   function updateCompanyField<K extends keyof CompanyProfile>(
@@ -613,7 +624,7 @@ export function SettingsPage() {
   function persistCompanyProfile(event: FormEvent) {
     event.preventDefault();
     saveCompanyProfile(companyProfile);
-    toast.success("Company profile saved");
+    toast.success(lang === "id" ? "Profil perusahaan disimpan" : "Company profile saved");
   }
 
   async function onLogoFileChange(file: File | undefined) {
@@ -622,10 +633,10 @@ export function SettingsPage() {
       const logoDataUrl = await readLogoFileAsDataUrl(file);
       const saved = saveBrandingSettings({ logoDataUrl });
       setBrandingSettings(saved);
-      toast.success("Logo updated");
+      toast.success(lang === "id" ? "Logo diperbarui" : "Logo updated");
     } catch (error) {
       toast.error(
-        error instanceof Error ? error.message : "Could not update logo",
+        error instanceof Error ? error.message : lang === "id" ? "Gagal memperbarui logo" : "Could not update logo",
       );
     } finally {
       if (logoInputRef.current) logoInputRef.current.value = "";
@@ -635,7 +646,7 @@ export function SettingsPage() {
   function resetLogoToDefault() {
     const saved = clearBrandingLogo();
     setBrandingSettings(saved);
-    toast.success("Logo reset to default");
+    toast.success(lang === "id" ? "Logo dikembalikan ke bawaan" : "Logo reset to default");
   }
 
   function onSaveProfile(event: FormEvent) {
@@ -905,9 +916,9 @@ export function SettingsPage() {
           {tab === "profile" ? (
             <div className="space-y-6">
               <div className="space-y-1">
-                <h3 className="text-lg font-medium">Profile &amp; Account</h3>
+                <h3 className="text-lg font-medium">{lang === "id" ? "Profil & Akun" : "Profile & Account"}</h3>
                 <p className="text-muted-foreground text-sm">
-                  Your identity, sign-in, and security — in one place.
+                  {lang === "id" ? "Identitas, login, dan keamanan Anda — di satu tempat." : "Your identity, sign-in, and security — in one place."}
                 </p>
               </div>
               <Separator />
@@ -926,7 +937,7 @@ export function SettingsPage() {
                         </AvatarFallback>
                       </Avatar>
                       <div className="grid min-w-0 flex-1 gap-2">
-                        <Label htmlFor="profile-avatar">Avatar URL</Label>
+                        <Label htmlFor="profile-avatar">{lang === "id" ? "URL foto profil" : "Avatar URL"}</Label>
                         <Input
                           id="profile-avatar"
                           value={avatarUrl}
@@ -934,13 +945,13 @@ export function SettingsPage() {
                           placeholder="https://example.com/avatar.jpg"
                         />
                         <p className="text-muted-foreground text-xs">
-                          Stored in this browser only.
+                          {lang === "id" ? "Hanya tersimpan di perangkat ini." : "Stored in this browser only."}
                         </p>
                       </div>
                     </div>
 
                     <div className="grid max-w-xl gap-2">
-                      <Label htmlFor="settings-name">Display name</Label>
+                      <Label htmlFor="settings-name">{lang === "id" ? "Nama tampilan" : "Display name"}</Label>
                       <Input
                         id="settings-name"
                         value={name}
@@ -948,8 +959,7 @@ export function SettingsPage() {
                         placeholder={lang === "id" ? "Nama tampilan" : "Display name"}
                       />
                       <p className="text-muted-foreground text-sm">
-                        Shown in the sidebar and across the workspace. Can be
-                        your real name or a short handle.
+                        {lang === "id" ? "Tampil di sidebar dan seluruh aplikasi. Boleh nama asli atau panggilan singkat." : "Shown in the sidebar and across the workspace. Can be your real name or a short handle."}
                       </p>
                     </div>
 
@@ -975,10 +985,9 @@ export function SettingsPage() {
 
                     <div className="grid max-w-xl gap-3">
                       <div className="space-y-1">
-                        <Label>Links</Label>
+                        <Label>{lang === "id" ? "Tautan" : "Links"}</Label>
                         <p className="text-muted-foreground text-sm">
-                          Website, portfolio, or social profiles others can
-                          open.
+                          {lang === "id" ? "Situs web atau media sosial yang bisa dibuka orang lain." : "Website, portfolio, or social profiles others can open."}
                         </p>
                       </div>
                       <div className="space-y-2">
@@ -1004,12 +1013,12 @@ export function SettingsPage() {
                           updateSetting("urls", [...settings.urls, ""])
                         }
                       >
-                        Add URL
+                        {lang === "id" ? "Tambah tautan" : "Add URL"}
                       </Button>
                     </div>
 
                     <div className="grid max-w-xl gap-2">
-                      <Label htmlFor="profile-timezone">Timezone</Label>
+                      <Label htmlFor="profile-timezone">{lang === "id" ? "Zona waktu" : "Timezone"}</Label>
                       <Select
                         value={settings.timezone}
                         onValueChange={(value) =>
@@ -1017,7 +1026,7 @@ export function SettingsPage() {
                         }
                       >
                         <SelectTrigger id="profile-timezone" className="w-full">
-                          <SelectValue placeholder="Select timezone" />
+                          <SelectValue placeholder={lang === "id" ? "Pilih zona waktu" : "Select timezone"} />
                         </SelectTrigger>
                         <SelectContent>
                           {TIMEZONE_OPTIONS.map((option) => (
@@ -1035,11 +1044,11 @@ export function SettingsPage() {
                         </SelectContent>
                       </Select>
                       <p className="text-muted-foreground text-xs">
-                        Used for timestamps and schedules shown to you.
+                        {lang === "id" ? "Dipakai untuk waktu dan jadwal yang Anda lihat." : "Used for timestamps and schedules shown to you."}
                       </p>
                     </div>
 
-                    <Button type="submit">Update profile</Button>
+                    <Button type="submit">{lang === "id" ? "Simpan profil" : "Update profile"}</Button>
                   </form>
                 }
                 account={
