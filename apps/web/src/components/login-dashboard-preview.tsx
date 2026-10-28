@@ -15,10 +15,10 @@ import { entrance } from "@/lib/page-motion"
 import { cn } from "@/lib/utils"
 
 const metrics = [
-  { label: "Omzet Bersih", value: "$1,250.00", trend: "+12.5%" },
-  { label: "Member Baru", value: "1,234", trend: "-20%" },
-  { label: "Transaksi Hari Ini", value: "45,678", trend: "+12.5%" },
-  { label: "Rata-rata Nota", value: "4.5%", trend: "+4.5%" },
+  { label: "Omzet Bersih", value: "Rp 12.500.000", trend: "+12,5%" },
+  { label: "Member Baru", value: "34", trend: "+8%" },
+  { label: "Transaksi Hari Ini", value: "412", trend: "+5,2%" },
+  { label: "Rata-rata Nota", value: "Rp 30.340", trend: "+4,5%" },
 ]
 
 const navIcons = [
@@ -30,9 +30,9 @@ const navIcons = [
 ]
 
 const tableRows = [
-  { header: "Indomie Goreng", status: "In Process", target: "18", reviewer: "Eddie" },
-  { header: "Aqua 600 ml", status: "Done", target: "29", reviewer: "Eddie" },
-  { header: "Teh Botol Sosro", status: "Done", target: "10", reviewer: "Eddie" },
+  { header: "Indomie Goreng", status: "Stok menipis", target: "18", reviewer: "Sari" },
+  { header: "Aqua 600 ml", status: "Tersedia", target: "29", reviewer: "Budi" },
+  { header: "Teh Botol Sosro", status: "Tersedia", target: "10", reviewer: "Sari" },
 ]
 
 export function LoginDashboardPreview({ className }: { className?: string }) {
@@ -133,10 +133,10 @@ export function LoginDashboardPreview({ className }: { className?: string }) {
               <div className="mb-3 flex items-center justify-between">
                 <div>
                   <p className="text-sm font-medium">Omzet harian</p>
-                  <p className="text-xs text-muted-foreground">MTD</p>
+                  <p className="text-xs text-muted-foreground">Bulan berjalan</p>
                 </div>
                 <div className="flex gap-1">
-                  {["MTD", "7d", "30d"].map((range, index) => (
+                  {["MTD", "7 hr", "30 hr"].map((range, index) => (
                     <span
                       key={range}
                       className={cn(
