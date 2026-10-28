@@ -15,7 +15,7 @@ import {
 } from "@/lib/lan-role-store"
 import { getLanStatus, LAN_RECONNECTED_EVENT, probeMaster, setLanStatus } from "@/lib/lan-status"
 import { lanUserSessionHeaders } from "@/lib/lan-user-session"
-import { adoptedShiftTotals, normalizeCashLimits, type CashLimits } from "@/lib/pos-cash-rules"
+import { adoptedShiftTotals, normalizeStorePolicy, type StorePolicy } from "@/lib/pos-cash-rules"
 import { remapOutboxShiftId } from "@/lib/pos-shift-recovery"
 
 /**
@@ -71,6 +71,9 @@ type OutboxItem =
       closedByUsername?: string
       forceClose?: boolean
       forceClosePin?: string
+      /** Approval selisih kas di atas toleransi toko (hanya bila toleransi diatur, r8). */
+      varianceApprovalId?: string
+      varianceOfflineApproval?: OfflineApproval
     }
 
 type DeadLetterItem = OutboxItem & { failedAt: string; error: string; attempts: number }
@@ -415,19 +418,48 @@ export async function fetchMasterExceptionData(): Promise<{
   }
 }
 
-/** Selaraskan toleransi selisih kas kebijakan POS ke pengaturan server (hanya berhasil dari master). */
-export async function pushServerPosSettings(patch: { cashVarianceTolerance?: number }): Promise<boolean> {
+export type SaveStorePolicyResult =
+  | { status: "ok"; policy: StorePolicy }
+  | { status: "rejected"; message: string }
+  | { status: "unreachable" }
+
+/**
+ * Simpan "Kebijakan & Keamanan Toko" ke master (r8). Server hanya menerima dari PC master
+ * dengan sesi owner/admin, mencatat audit, lalu slave membacanya lewat GET /pos/settings.
+ */
+export async function saveStorePolicyOnMaster(patch: Partial<StorePolicy>): Promise<SaveStorePolicyResult> {
   const base = apiUrl()
-  if (!base) return false
+  if (!base) return { status: "unreachable" }
+  let res: Response
   try {
-    const res = await fetch(`${base}/pos/settings`, {
-      method: "PUT",
-      headers: await authHeaders(),
-      body: JSON.stringify(patch),
-    })
-    return res.ok
+    res = await fetch(`${base}/pos/settings`, { method: "PUT", headers: await authHeaders(), body: JSON.stringify(patch) })
   } catch {
-    return false
+    return { status: "unreachable" }
+  }
+  if (!res.ok) {
+    const text = await res.text().catch(() => "")
+    let message = text.slice(0, 200) || `HTTP ${res.status}`
+    try {
+      const parsed = JSON.parse(text) as { message?: unknown }
+      if (typeof parsed.message === "string") message = parsed.message
+    } catch {
+      /* teks biasa */
+    }
+    return { status: "rejected", message }
+  }
+  const policy = normalizeStorePolicy(await res.json())
+  cacheStorePolicy(policy)
+  return { status: "ok", policy }
+}
+
+/** Id shift yang masih terbuka di master; null bila master tak terjangkau. */
+export async function fetchOpenShiftIds(): Promise<Set<string> | null> {
+  if (!posMasterEnabled()) return null
+  try {
+    const rows = await getJson<Array<{ id?: unknown }>>("/pos/shifts?status=open&limit=500")
+    return new Set((Array.isArray(rows) ? rows : []).map((r) => String(r?.id ?? "")).filter(Boolean))
+  } catch {
+    return null
   }
 }
 
@@ -498,6 +530,8 @@ export async function flushPosOutbox(): Promise<number> {
             closedByUsername: item.closedByUsername,
             forceClose: item.forceClose,
             forceClosePin: item.forceClosePin,
+            ...(item.varianceApprovalId ? { varianceApprovalId: item.varianceApprovalId } : {}),
+            ...(item.varianceOfflineApproval ? { varianceOfflineApproval: item.varianceOfflineApproval } : {}),
           })
         }
       } catch (error) {
@@ -817,6 +851,8 @@ export function pushShiftCloseToMaster(input: {
   closedByUsername?: string
   forceClose?: boolean
   forceClosePin?: string
+  varianceApprovalId?: string
+  varianceOfflineApproval?: OfflineApproval
 }): void {
   enqueue({ kind: "shift-close", ...input })
 }
@@ -850,32 +886,42 @@ export function requeuePosDeadLetters(): number {
 
 
 const CASH_LIMITS_KEY = "starter.pos.cash-limits"
+export const STORE_POLICY_EVENT = "starter:store-policy"
 
-/** Batas kas (E08) dari master; cache lokal → default bila belum pernah terbaca. */
-export function loadCachedCashLimits(): CashLimits {
+function cacheStorePolicy(policy: StorePolicy): void {
   try {
-    const raw = localStorage.getItem(CASH_LIMITS_KEY)
-    if (raw) return normalizeCashLimits(JSON.parse(raw))
+    localStorage.setItem(CASH_LIMITS_KEY, JSON.stringify(policy))
+    window.dispatchEvent(new Event(STORE_POLICY_EVENT))
   } catch {
     /* ignore */
   }
-  return normalizeCashLimits(null)
 }
 
-export async function refreshCashLimits(): Promise<CashLimits> {
+/** Kebijakan toko (r8) dari master; cache lokal → default longgar bila belum pernah terbaca. */
+export function loadCachedStorePolicy(): StorePolicy {
+  try {
+    const raw = localStorage.getItem(CASH_LIMITS_KEY)
+    if (raw) return normalizeStorePolicy(JSON.parse(raw))
+  } catch {
+    /* ignore */
+  }
+  return normalizeStorePolicy(null)
+}
+
+export async function refreshStorePolicy(): Promise<StorePolicy> {
   const base = apiUrl()
-  if (!base) return loadCachedCashLimits()
+  if (!base) return loadCachedStorePolicy()
   try {
     const res = await fetch(`${base}/pos/settings`, { headers: await authHeaders() })
-    if (!res.ok) return loadCachedCashLimits()
-    const limits = normalizeCashLimits(await res.json())
-    try {
-      localStorage.setItem(CASH_LIMITS_KEY, JSON.stringify(limits))
-    } catch {
-      /* ignore */
-    }
-    return limits
+    if (!res.ok) return loadCachedStorePolicy()
+    const policy = normalizeStorePolicy(await res.json())
+    const before = localStorage.getItem(CASH_LIMITS_KEY)
+    if (before !== JSON.stringify(policy)) cacheStorePolicy(policy)
+    return policy
   } catch {
-    return loadCachedCashLimits()
+    return loadCachedStorePolicy()
   }
 }
+
+export const loadCachedCashLimits = loadCachedStorePolicy
+export const refreshCashLimits = refreshStorePolicy

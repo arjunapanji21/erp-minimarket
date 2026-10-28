@@ -31,6 +31,10 @@ export type PosSecurityPolicy = {
   requireOpeningCash: boolean
   defaultOpeningCash: number
   requireCloseCount: boolean
+  /**
+   * @deprecated r8 — toleransi selisih kas kini kebijakan toko di master (`StorePolicy`,
+   * default kosong). Field dipertahankan agar kebijakan tersimpan lama tetap terbaca.
+   */
   cashVarianceTolerance: number
   approvalSessionSeconds: number
   rules: {
@@ -105,7 +109,9 @@ export function presetPolicy(preset: Exclude<PosPreset, "custom">): PosSecurityP
       clearCart: { mode: "supervisor", freeUpTo: 50_000 },
       discardHeldBill: { mode: "supervisor", freeUpTo: 50_000 },
       resumeOtherHeldBill: { mode: "supervisor", freeUpTo: 0 },
-      refundSale: { mode: "supervisor", freeUpTo: 0 },
+      // r8: default longgar — refund/void cukup alasan (tercatat di audit). Approval manager
+      // diaktifkan lewat "Refund/void butuh approval manager" di Kebijakan & Keamanan Toko.
+      refundSale: { mode: "reason", freeUpTo: 0 },
       manualDiscount: { mode: "supervisor", freeUpTo: 5_000 },
     },
   }
@@ -127,6 +133,10 @@ export function upgradeLegacyPolicy(parsed: Partial<PosSecurityPolicy>): Partial
       const fresh = presetPolicy("balanced")
       return { ...parsed, cashVarianceTolerance: fresh.cashVarianceTolerance, rules: fresh.rules }
     }
+  }
+  // r8: preset Seimbang lama (refund = PIN supervisor) → cukup alasan. Kustom tidak disentuh.
+  if (parsed.preset === "balanced" && rules?.refundSale?.mode === "supervisor" && rules.refundSale.freeUpTo === 0) {
+    return { ...parsed, rules: { ...(rules as PosSecurityPolicy["rules"]), refundSale: { mode: "reason", freeUpTo: 0 } } }
   }
   if (parsed.preset === "autopilot" && tolerance === 10) {
     return { ...parsed, cashVarianceTolerance: presetPolicy("autopilot").cashVarianceTolerance }

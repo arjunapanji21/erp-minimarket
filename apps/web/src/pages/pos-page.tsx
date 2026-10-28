@@ -169,13 +169,15 @@ import {
   pushSaleReturnToMaster,
   loadCachedCashLimits,
   refreshCashLimits,
+  fetchOpenShiftIds,
+  STORE_POLICY_EVENT,
   fetchMasterOpenShift,
   loadShiftConflict,
   POS_SHIFT_REMAP_EVENT,
   shiftRecordFromMaster,
   type ShiftConflict,
 } from "@/lib/pos-master-sync"
-import { drawerBreakdown, evaluateCashMovement, refundIsCash, type RefundMethod } from "@/lib/pos-cash-rules"
+import { drawerBreakdown, evaluateCashMovement, refundIsCash, saleActionBlockedReason, varianceNeedsApproval, type RefundMethod } from "@/lib/pos-cash-rules"
 import { isFullyReturned, memberReturnEffect, planSaleReturn, remainingReturnable } from "@/lib/pos-returns"
 import { buildCatalogIndex, findByCode, searchCatalog } from "@/lib/pos-catalog-index"
 import { flushCriticalStorage } from "@/lib/big-storage"
@@ -636,8 +638,18 @@ export function PosPage() {
     void refreshCashLimits().then((limits) => {
       if (alive) setCashLimits(limits)
     })
+    // Kebijakan & Keamanan Toko (r8): ikuti perubahan dari Pengaturan/sinkron master.
+    const onPolicy = () => setCashLimits(loadCachedCashLimits())
+    window.addEventListener(STORE_POLICY_EVENT, onPolicy)
+    const timer = window.setInterval(() => {
+      void refreshCashLimits().then((limits) => {
+        if (alive) setCashLimits(limits)
+      })
+    }, 60_000)
     return () => {
       alive = false
+      window.removeEventListener(STORE_POLICY_EVENT, onPolicy)
+      window.clearInterval(timer)
     }
   }, [])
   const [actionReason, setActionReason] = React.useState<string>(REASON_OPTIONS[0])
@@ -1498,9 +1510,9 @@ export function PosPage() {
       amount: input.amount,
       policy,
     })
-    // Void/refund dari slave wajib approval supervisor yang diverifikasi master (B13).
+    // Mode ketat "Refund/void butuh approval manager" (r8): wajib PIN supervisor yang diverifikasi master.
     if (
-      isLanSlaveDevice() &&
+      cashLimits.requireApprovalVoidRefund &&
       input.kind === "refundSale" &&
       (requirement === "allow" || requirement === "reason")
     ) {
@@ -1860,11 +1872,39 @@ export function PosPage() {
     return matched
   }
 
-  function changeSaleStatus(sale: PosSaleRecord, status: "refunded" | "voided") {
-    if (status === "voided" && (!shift || sale.shiftId !== shift.id || sale.registerCode !== getRegisterCode())) {
-      toast.error("Void hanya untuk nota shift berjalan di register ini. Gunakan Refund/Retur.")
+  /**
+   * r8: void/refund/retur nota register lain hanya setelah shift asalnya ditutup.
+   * Status shift asal dibaca dari master; tak terjangkau → aman: anggap masih berjalan.
+   */
+  async function saleActionAllowed(sale: PosSaleRecord, action: "void" | "refund" | "return"): Promise<boolean> {
+    const currentRegister = getRegisterCode()
+    let originShiftOpen: boolean
+    if (shift && sale.shiftId === shift.id) originShiftOpen = true
+    else if (!sale.shiftId) originShiftOpen = false
+    else if (posMasterEnabled()) {
+      const open = await fetchOpenShiftIds()
+      if (open === null) {
+        if (sale.registerCode && sale.registerCode !== currentRegister) {
+          toast.error("Master tak terjangkau — status shift asal tidak bisa dipastikan. Coba lagi setelah koneksi pulih.")
+          return false
+        }
+        originShiftOpen = false
+      } else originShiftOpen = open.has(sale.shiftId)
+    } else originShiftOpen = false
+    const blocked = saleActionBlockedReason({ action, saleRegister: sale.registerCode, currentRegister, originShiftOpen, policy: cashLimits })
+    if (blocked) {
+      toast.error(blocked)
+      return false
+    }
+    return true
+  }
+
+  async function changeSaleStatus(sale: PosSaleRecord, status: "refunded" | "voided") {
+    if (status === "voided" && !shift) {
+      toast.error("Buka shift dulu — uang void keluar dari laci shift aktif.")
       return
     }
+    if (!(await saleActionAllowed(sale, status === "voided" ? "void" : "refund"))) return
     guardAction({
       kind: "refundSale",
       targetId: sale.id,
@@ -1950,9 +1990,10 @@ export function PosPage() {
     setReturnRefundMethod(sale.paymentMethod === "cash" ? "cash" : "original")
   }
 
-  function submitSaleReturn() {
+  async function submitSaleReturn() {
     const sale = returnTarget
     if (!sale) return
+    if (!(await saleActionAllowed(sale, "return"))) return
     const plan = returnPlanFor(sale)
     if (!plan.ok) {
       toast.error(plan.error)
@@ -2139,8 +2180,8 @@ export function PosPage() {
   const expectedCash = shift ? expectedShiftCash(shift, movements) : 0
   const closeVariance = countedCash !== null && Number.isFinite(countedCash) ? countedCash - expectedCash : null
   const closeNeedsApproval =
-    closeVariance !== null &&
-    Math.abs(closeVariance) > policy.cashVarianceTolerance &&
+    // r8: hanya bila owner mengatur toleransi selisih; default (kosong) = dicatat saja.
+    varianceNeedsApproval(closeVariance, cashLimits) &&
     !policy.singleOperatorMode &&
     !isPrivilegedRole(actor.role)
 
@@ -2221,6 +2262,7 @@ export function PosPage() {
       toast.error(check.error)
       return
     }
+    if (check.warning) toast.warning(check.warning)
     const movement: PosCashMovement = {
       id: `CASH-${Date.now().toString(36).toUpperCase()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`,
       shiftId: owned.id,
@@ -2240,7 +2282,7 @@ export function PosPage() {
       setCashMoveKind(null)
       setPendingAction({
         kind: "cashOut",
-        title: `Kas keluar ${movement.id} (di atas ${formatMoney(cashLimits.cashOutApprovalThreshold, currencySettings)})`,
+        title: `Kas keluar ${movement.id} (di atas ${formatMoney(cashLimits.cashOutApprovalThreshold ?? 0, currencySettings)})`,
         targetId: movement.id,
         amount,
         requirement: "supervisor",
@@ -2283,16 +2325,39 @@ export function PosPage() {
       toast.error("Hitungan uang laci wajib diisi sesuai kebijakan POS.")
       return
     }
+    let varianceApprovalId: string | undefined
+    let varianceOfflineApproval: { approverUsername: string; reason: string; approvedAt: string } | undefined
     if (closeNeedsApproval) {
       const operator = operators.find((o) => o.username === closeApprover)
       if (!operator || !isPrivilegedRole(operator.role)) {
-        toast.error("Selisih kas memerlukan persetujuan supervisor/manager.")
+        toast.error("Selisih kas di atas toleransi toko memerlukan persetujuan supervisor/manager.")
         return
       }
-      const okPin = await verifyPosPin(operator.username, closePin)
-      if (!okPin) {
-        toast.error("PIN penyetuju selisih kas tidak valid.")
+      // Diverifikasi master bila terjangkau (slave); master/offline → PIN lokal, ditandai di audit.
+      const master = posMasterEnabled()
+        ? await verifyApprovalOnMaster({
+            action: "closeShiftVariance",
+            targetId: owned.id,
+            approverUsername: operator.username,
+            pin: closePin,
+            requestedByUsername: actor.username,
+            reason: closeReason,
+          })
+        : ({ status: "disabled" } as const)
+      if (master.status === "master") {
+        varianceApprovalId = master.approvalId
+      } else if (master.status === "rejected") {
+        toast.error("Master menolak PIN penyetuju selisih kas.")
         return
+      } else {
+        const okPin = await verifyPosPin(operator.username, closePin)
+        if (!okPin) {
+          toast.error("PIN penyetuju selisih kas tidak valid.")
+          return
+        }
+        if (master.status === "unreachable") {
+          varianceOfflineApproval = { approverUsername: operator.username, reason: closeReason, approvedAt: new Date().toISOString() }
+        }
       }
     }
     appendShiftHistory({
@@ -2310,6 +2375,8 @@ export function PosPage() {
       variance: closeVariance,
       closedByUsername: actor.username,
       forceClose: false,
+      ...(varianceApprovalId ? { varianceApprovalId } : {}),
+      ...(varianceOfflineApproval ? { varianceOfflineApproval } : {}),
     })
     recordAudit({
       action: "status-change",
@@ -3796,8 +3863,11 @@ export function PosPage() {
               <Label htmlFor="pos-counted-cash">Hitungan uang laci{policy.requireCloseCount ? " (wajib)" : " (opsional)"}</Label>
               <Input id="pos-counted-cash" type="number" min={0} value={countedCashInput} onChange={(e) => setCountedCashInput(e.target.value)} />
               {closeVariance !== null ? (
-                <p className={cn("text-sm tabular-nums", Math.abs(closeVariance) > policy.cashVarianceTolerance ? "text-destructive" : "text-muted-foreground")}>
-                  Selisih: {formatMoney(closeVariance, currencySettings)} (toleransi {formatMoney(policy.cashVarianceTolerance, currencySettings)})
+                <p className={cn("text-sm tabular-nums", varianceNeedsApproval(closeVariance, cashLimits) ? "text-destructive" : "text-muted-foreground")}>
+                  Selisih: {formatMoney(closeVariance, currencySettings)}{" "}
+                  {cashLimits.cashVarianceTolerance === null
+                    ? "(dicatat di laporan shift — toleransi belum diatur)"
+                    : `(toleransi ${formatMoney(cashLimits.cashVarianceTolerance, currencySettings)})`}
                 </p>
               ) : null}
             </div>
@@ -4030,11 +4100,16 @@ export function PosPage() {
           <DialogHeader>
             <DialogTitle>{cashMoveKind === "cash-in" ? "Kas Masuk" : "Kas Keluar"}</DialogTitle>
             <DialogDescription>
-              Pergerakan kas di luar penjualan — tercatat di audit dan memengaruhi ekspektasi kas tutup shift. Maks{" "}
-              {formatMoney(cashLimits.cashMovementMax, currencySettings)} per transaksi
+              Pergerakan kas di luar penjualan — tercatat di audit dan memengaruhi ekspektasi kas tutup shift.
+              {cashLimits.cashMovementMax !== null ? ` Maks ${formatMoney(cashLimits.cashMovementMax, currencySettings)} per transaksi.` : ""}
+              {cashMoveKind === "cash-out" && cashLimits.cashOutApprovalThreshold !== null
+                ? ` Kas keluar di atas ${formatMoney(cashLimits.cashOutApprovalThreshold, currencySettings)} wajib PIN supervisor/owner.`
+                : ""}
               {cashMoveKind === "cash-out"
-                ? `; kas keluar di atas ${formatMoney(cashLimits.cashOutApprovalThreshold, currencySettings)} wajib PIN supervisor/owner.`
-                : "."}
+                ? cashLimits.blockCashOutOverDrawer
+                  ? " Tidak boleh melebihi isi laci."
+                  : " Melebihi isi laci hanya diperingatkan."
+                : ""}
             </DialogDescription>
           </DialogHeader>
           <div className="grid gap-3">

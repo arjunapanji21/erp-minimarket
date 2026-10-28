@@ -22,6 +22,18 @@ ok("kebijakan lama skala USD (25/50/10, toleransi 5) dinaikkan ke Rupiah", () =>
   assert.equal(up.cashVarianceTolerance, 5_000)
   assert.equal(up.rules?.voidLine.freeUpTo, 20_000)
 })
+ok("r8: refund/void default cukup alasan (approval manager = mode ketat di Kebijakan Toko)", () => {
+  assert.equal(DEFAULT_POS_POLICY.rules.refundSale.mode, "reason")
+  assert.equal(evaluatePosAction({ action: "refundSale", actorRole: "cashier", amount: 100_000, policy: DEFAULT_POS_POLICY }).requirement, "reason")
+})
+ok("r8: preset Seimbang tersimpan lama (refund PIN) dilonggarkan; idempoten", () => {
+  const old = { ...presetPolicy("balanced"), rules: { ...presetPolicy("balanced").rules, refundSale: { mode: "supervisor" as const, freeUpTo: 0 } } }
+  const up = upgradeLegacyPolicy(old)
+  assert.equal(up.rules?.refundSale.mode, "reason")
+  assert.deepEqual(upgradeLegacyPolicy(up), up)
+  const strict = presetPolicy("strict")
+  assert.equal(upgradeLegacyPolicy(strict).rules?.refundSale.mode, "supervisor")
+})
 ok("kebijakan kustom pengguna tidak diubah", () => {
   const custom = { ...presetPolicy("balanced"), preset: "custom" as const, cashVarianceTolerance: 7 }
   assert.deepEqual(upgradeLegacyPolicy(custom), custom)

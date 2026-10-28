@@ -1,6 +1,6 @@
 // Self-check E08/E12: aturan kas laci. Jalankan: node scripts/pos-cash-self-check.ts
 import assert from "node:assert/strict"
-import { adoptedShiftTotals, DEFAULT_CASH_LIMITS, drawerBreakdown, evaluateCashMovement, normalizeCashLimits, refundIsCash, rupiahText } from "../src/lib/pos-cash-rules.ts"
+import { adoptedShiftTotals, DEFAULT_CASH_LIMITS, DEFAULT_STORE_POLICY, drawerBreakdown, evaluateCashMovement, normalizeCashLimits, normalizeStorePolicy, refundIsCash, rupiahText, saleActionBlockedReason, varianceNeedsApproval } from "../src/lib/pos-cash-rules.ts"
 import { remapOutboxShiftId } from "../src/lib/pos-shift-recovery.ts"
 
 let n = 0
@@ -27,24 +27,51 @@ ok("retur nota kartu: tunai hanya bila dipilih tunai", () => {
   assert.equal(refundIsCash("card", "original"), false)
   assert.equal(refundIsCash("qris", "cash"), true)
 })
-ok("kas keluar Rp 50 jt ditolak (batas wajar, E08)", () => {
-  const r = evaluateCashMovement({ kind: "cash-out", amount: 50_000_000, drawerCash: 60_000_000 })
-  assert.equal(r.ok, false)
+const STRICT = normalizeStorePolicy({ cashOutApprovalThreshold: 500_000, cashMovementMax: 10_000_000, blockCashOutOverDrawer: true, cashVarianceTolerance: 5_000, voidStrictOrigin: true, requireApprovalVoidRefund: true })
+ok("default longgar: semua ambang kosong, stok minus boleh (r8)", () => {
+  assert.deepEqual(normalizeStorePolicy(null), DEFAULT_STORE_POLICY)
+  assert.equal(DEFAULT_CASH_LIMITS.cashOutApprovalThreshold, null)
+  assert.equal(DEFAULT_STORE_POLICY.cashVarianceTolerance, null)
+  assert.equal(DEFAULT_STORE_POLICY.allowNegativeStock, true)
 })
-ok("kas keluar melebihi isi laci ditolak", () => {
-  assert.equal(evaluateCashMovement({ kind: "cash-out", amount: 150_000, drawerCash: 100_000 }).ok, false)
+ok("longgar: kas keluar besar tanpa PIN; melebihi laci hanya peringatan", () => {
+  assert.deepEqual(evaluateCashMovement({ kind: "cash-out", amount: 600_000, drawerCash: 2_000_000 }), { ok: true, needsApproval: false })
+  const over = evaluateCashMovement({ kind: "cash-out", amount: 150_000, drawerCash: 100_000 })
+  assert.ok(over.ok && !over.needsApproval && /Rp 100\.000/.test(over.warning ?? ""))
+  assert.equal(evaluateCashMovement({ kind: "cash-in", amount: 50_000_000, drawerCash: 0 }).ok, true)
 })
-ok("kas keluar di atas ambang wajib PIN, di bawah tidak", () => {
-  const big = evaluateCashMovement({ kind: "cash-out", amount: 600_000, drawerCash: 2_000_000 })
-  const small = evaluateCashMovement({ kind: "cash-out", amount: 400_000, drawerCash: 2_000_000 })
-  assert.deepEqual(big, { ok: true, needsApproval: true })
-  assert.deepEqual(small, { ok: true, needsApproval: false })
+ok("nominal mustahil (> Rp 1 miliar) selalu ditolak", () => {
+  assert.equal(evaluateCashMovement({ kind: "cash-in", amount: 2_000_000_000, drawerCash: 0 }).ok, false)
 })
-ok("ambang bisa dikonfigurasi; nilai rusak → default", () => {
-  const limits = normalizeCashLimits({ cashOutApprovalThreshold: 100_000, cashMovementMax: "x" })
+ok("ketat: kas keluar Rp 50 jt ditolak (batas), melebihi laci ditolak", () => {
+  assert.equal(evaluateCashMovement({ kind: "cash-out", amount: 50_000_000, drawerCash: 60_000_000, limits: STRICT }).ok, false)
+  assert.equal(evaluateCashMovement({ kind: "cash-out", amount: 150_000, drawerCash: 100_000, limits: STRICT }).ok, false)
+})
+ok("ketat: kas keluar di atas ambang wajib PIN, di bawah tidak", () => {
+  assert.deepEqual(evaluateCashMovement({ kind: "cash-out", amount: 600_000, drawerCash: 2_000_000, limits: STRICT }), { ok: true, needsApproval: true })
+  assert.deepEqual(evaluateCashMovement({ kind: "cash-out", amount: 400_000, drawerCash: 2_000_000, limits: STRICT }), { ok: true, needsApproval: false })
+})
+ok("nilai rusak/negatif → unset (longgar), bukan angka acak", () => {
+  const limits = normalizeCashLimits({ cashOutApprovalThreshold: 100_000, cashMovementMax: "x", cashVarianceTolerance: -1 })
   assert.equal(limits.cashOutApprovalThreshold, 100_000)
-  assert.equal(limits.cashMovementMax, DEFAULT_CASH_LIMITS.cashMovementMax)
+  assert.equal(limits.cashMovementMax, null)
+  assert.equal(limits.cashVarianceTolerance, null)
   assert.deepEqual(evaluateCashMovement({ kind: "cash-out", amount: 150_000, drawerCash: 1e6, limits }), { ok: true, needsApproval: true })
+})
+ok("selisih kas: tanpa toleransi tidak perlu PIN; dengan toleransi di atasnya perlu", () => {
+  assert.equal(varianceNeedsApproval(-1_000_000, DEFAULT_STORE_POLICY), false)
+  assert.equal(varianceNeedsApproval(-6_000, STRICT), true)
+  assert.equal(varianceNeedsApproval(5_000, STRICT), false)
+  assert.equal(varianceNeedsApproval(null, STRICT), false)
+})
+ok("void/retur register lain: ditolak saat shift asal berjalan, boleh setelah tutup", () => {
+  const base = { saleRegister: "REG-1", currentRegister: "REG-2", policy: DEFAULT_STORE_POLICY }
+  assert.match(saleActionBlockedReason({ ...base, action: "void", originShiftOpen: true }) ?? "", /register asal \(REG-1\)/)
+  assert.match(saleActionBlockedReason({ ...base, action: "return", originShiftOpen: true }) ?? "", /register asal/)
+  assert.equal(saleActionBlockedReason({ ...base, action: "void", originShiftOpen: false }), null)
+  assert.equal(saleActionBlockedReason({ ...base, currentRegister: "REG-1", action: "void", originShiftOpen: true }), null)
+  assert.match(saleActionBlockedReason({ ...base, policy: STRICT, action: "void", originShiftOpen: false }) ?? "", /Mode ketat/)
+  assert.equal(saleActionBlockedReason({ ...base, policy: STRICT, action: "refund", originShiftOpen: false }), null)
 })
 ok("nominal 0/negatif ditolak", () => {
   assert.equal(evaluateCashMovement({ kind: "cash-in", amount: 0, drawerCash: 0 }).ok, false)
@@ -73,9 +100,9 @@ ok("lanjutkan shift master: kas masuk/keluar tidak dihitung dobel", () => {
 })
 ok("pesan batas kas berformat Rupiah", () => {
   assert.equal(rupiahText(10_000_000), "Rp 10.000.000")
-  const big = evaluateCashMovement({ kind: "cash-out", amount: 50_000_000, drawerCash: 300_000 })
+  const big = evaluateCashMovement({ kind: "cash-out", amount: 50_000_000, drawerCash: 300_000, limits: STRICT })
   assert.ok(!big.ok && /\(Rp 10\.000\.000\)/.test(big.error ?? ""))
-  const over = evaluateCashMovement({ kind: "cash-out", amount: 400_000, drawerCash: 361_534 })
+  const over = evaluateCashMovement({ kind: "cash-out", amount: 400_000, drawerCash: 361_534, limits: STRICT })
   assert.ok(!over.ok && /\(Rp 361\.534\)/.test(over.error ?? ""))
 })
 console.log(`pos-cash self-check: ${n} lulus`)

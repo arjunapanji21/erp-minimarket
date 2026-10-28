@@ -1,12 +1,31 @@
 /**
- * Aturan kas laci (E08/E12) — cermin aturan master (`PosService`):
+ * Aturan kas laci (E08/E12) + "Kebijakan & Keamanan Toko" (r8) — cermin aturan master (`PosService`):
  * - ekspektasi kas = modal + penjualan tunai − retur/refund tunai + kas masuk − kas keluar;
- * - satu pergerakan kas maks `cashMovementMax`; kas keluar tidak boleh melebihi isi laci;
- * - kas keluar di atas `cashOutApprovalThreshold` wajib PIN supervisor/owner (diverifikasi master).
+ * - DEFAULT LONGGAR: tanpa ambang PIN, tanpa batas per pergerakan (kecuali batas mustahil
+ *   Rp 1 miliar), kas keluar melebihi isi laci hanya PERINGATAN, toleransi selisih kosong;
+ * - MODE KETAT (diatur owner/admin di master): ambang PIN kas keluar, batas per pergerakan,
+ *   blokir kas keluar > isi laci, toleransi selisih kas (di atas → PIN + Inbox),
+ *   void hanya di register asal, refund/void wajib approval manager.
  * Modul murni (tanpa React/DOM) agar bisa diuji `scripts/pos-cash-self-check.ts`.
  */
 
-export type CashLimits = { cashOutApprovalThreshold: number; cashMovementMax: number }
+export type StorePolicy = {
+  /** null = kas keluar tidak butuh PIN. */
+  cashOutApprovalThreshold: number | null
+  /** null = tanpa batas toko (tetap ada batas mustahil HARD_MAX_CASH_MOVEMENT). */
+  cashMovementMax: number | null
+  /** null = selisih kas hanya dicatat (Z-report), tanpa PIN/approval/blokir. */
+  cashVarianceTolerance: number | null
+  blockCashOutOverDrawer: boolean
+  voidStrictOrigin: boolean
+  requireApprovalVoidRefund: boolean
+  allowNegativeStock: boolean
+}
+/** Nama lama dipertahankan agar pemanggil tidak berubah. */
+export type CashLimits = StorePolicy
+
+/** Validasi input dasar: nominal di atas ini pasti salah ketik (tetap ditolak di mode apa pun). */
+export const HARD_MAX_CASH_MOVEMENT = 1_000_000_000
 
 /** Format Rupiah untuk pesan galat (tanpa desimal), mis. "Rp 10.000.000". */
 export function rupiahText(amount: number): string {
@@ -14,7 +33,23 @@ export function rupiahText(amount: number): string {
   return `${n < 0 ? "-" : ""}Rp ${Math.abs(n).toLocaleString("id-ID")}`
 }
 
-export const DEFAULT_CASH_LIMITS: CashLimits = { cashOutApprovalThreshold: 500_000, cashMovementMax: 10_000_000 }
+export const DEFAULT_STORE_POLICY: StorePolicy = {
+  cashOutApprovalThreshold: null,
+  cashMovementMax: null,
+  cashVarianceTolerance: null,
+  blockCashOutOverDrawer: false,
+  voidStrictOrigin: false,
+  requireApprovalVoidRefund: false,
+  allowNegativeStock: true,
+}
+export const DEFAULT_CASH_LIMITS: CashLimits = DEFAULT_STORE_POLICY
+
+/** Selisih kas perlu PIN supervisor? Hanya bila toleransi diatur dan selisih melewatinya. */
+export function varianceNeedsApproval(variance: number | null, policy: Pick<StorePolicy, "cashVarianceTolerance">): boolean {
+  if (variance === null || !Number.isFinite(variance)) return false
+  if (policy.cashVarianceTolerance === null) return false
+  return Math.abs(variance) > policy.cashVarianceTolerance
+}
 
 export type RefundMethod = "cash" | "original"
 
@@ -64,7 +99,7 @@ export function drawerBreakdown(
 
 export type CashMovementCheck =
   | { ok: false; error: string }
-  | { ok: true; needsApproval: boolean }
+  | { ok: true; needsApproval: boolean; warning?: string }
 
 export function evaluateCashMovement(input: {
   kind: "cash-in" | "cash-out"
@@ -75,32 +110,69 @@ export function evaluateCashMovement(input: {
   const limits = input.limits ?? DEFAULT_CASH_LIMITS
   const { amount } = input
   if (!Number.isFinite(amount) || amount <= 0) return { ok: false, error: "Nominal pergerakan kas harus lebih dari 0." }
-  if (amount > limits.cashMovementMax) {
+  if (amount > HARD_MAX_CASH_MOVEMENT) {
+    return { ok: false, error: `Nominal tidak wajar (di atas ${rupiahText(HARD_MAX_CASH_MOVEMENT)}). Periksa kembali angka yang diketik.` }
+  }
+  if (limits.cashMovementMax !== null && amount > limits.cashMovementMax) {
     return {
       ok: false,
-      error: `Nominal melebihi batas satu pergerakan kas (${rupiahText(limits.cashMovementMax)}). Ubah batas di PC master bila memang perlu.`,
+      error: `Nominal melebihi batas satu pergerakan kas (${rupiahText(limits.cashMovementMax)}). Ubah batas di Pengaturan → Kebijakan & Keamanan Toko bila memang perlu.`,
     }
   }
   if (input.kind === "cash-out") {
+    const needsApproval = limits.cashOutApprovalThreshold !== null && amount > limits.cashOutApprovalThreshold
     if (amount > input.drawerCash + 1e-9) {
-      return {
-        ok: false,
-        error: `Kas keluar melebihi perkiraan isi laci (${rupiahText(Math.max(0, input.drawerCash))}).`,
-      }
+      const text = `Kas keluar melebihi perkiraan isi laci (${rupiahText(Math.max(0, input.drawerCash))}).`
+      if (limits.blockCashOutOverDrawer) return { ok: false, error: text }
+      return { ok: true, needsApproval, warning: `${text} Tetap dicatat dan ditandai untuk dicek saat tutup shift.` }
     }
-    return { ok: true, needsApproval: amount > limits.cashOutApprovalThreshold }
+    return { ok: true, needsApproval }
   }
   return { ok: true, needsApproval: false }
 }
 
-export function normalizeCashLimits(raw: unknown): CashLimits {
-  const r = (raw ?? {}) as Partial<Record<keyof CashLimits, unknown>>
-  const t = Number(r.cashOutApprovalThreshold)
-  const m = Number(r.cashMovementMax)
+function nullableAmount(value: unknown, positive: boolean): number | null {
+  if (value === null || value === undefined || value === "") return null
+  const n = Number(value)
+  if (!Number.isFinite(n) || n < 0 || (positive && n <= 0) || n > HARD_MAX_CASH_MOVEMENT) return null
+  return n
+}
+
+/** Normalisasi kebijakan dari GET /pos/settings; nilai tak dikenal → default longgar. */
+export function normalizeStorePolicy(raw: unknown): StorePolicy {
+  const r = (raw ?? {}) as Partial<Record<keyof StorePolicy, unknown>>
+  const bool = (v: unknown, d: boolean) => (typeof v === "boolean" ? v : d)
   return {
-    cashOutApprovalThreshold: Number.isFinite(t) && t >= 0 ? t : DEFAULT_CASH_LIMITS.cashOutApprovalThreshold,
-    cashMovementMax: Number.isFinite(m) && m > 0 ? m : DEFAULT_CASH_LIMITS.cashMovementMax,
+    cashOutApprovalThreshold: nullableAmount(r.cashOutApprovalThreshold, false),
+    cashMovementMax: nullableAmount(r.cashMovementMax, true),
+    cashVarianceTolerance: nullableAmount(r.cashVarianceTolerance, false),
+    blockCashOutOverDrawer: bool(r.blockCashOutOverDrawer, false),
+    voidStrictOrigin: bool(r.voidStrictOrigin, false),
+    requireApprovalVoidRefund: bool(r.requireApprovalVoidRefund, false),
+    allowNegativeStock: bool(r.allowNegativeStock, true),
   }
+}
+export const normalizeCashLimits = normalizeStorePolicy
+
+/**
+ * Void/refund/retur nota dari register lain (r8): ditolak selama shift asal masih berjalan;
+ * setelah shift asal ditutup boleh dari register mana pun (mode ketat: void tidak lagi boleh).
+ */
+export function saleActionBlockedReason(input: {
+  action: "void" | "refund" | "return"
+  saleRegister: string | undefined
+  currentRegister: string
+  originShiftOpen: boolean
+  policy: Pick<StorePolicy, "voidStrictOrigin">
+}): string | null {
+  const sameRegister = !input.saleRegister || input.saleRegister === input.currentRegister
+  if (input.originShiftOpen && !sameRegister) {
+    return `Hanya bisa di register asal (${input.saleRegister}) selama shift asal masih berjalan — bisa dari register mana pun setelah shift itu ditutup.`
+  }
+  if (input.action === "void" && input.policy.voidStrictOrigin && !input.originShiftOpen) {
+    return "Mode ketat: void hanya selama shift asal masih berjalan. Gunakan Refund/Retur."
+  }
+  return null
 }
 
 /**

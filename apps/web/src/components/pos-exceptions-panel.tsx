@@ -15,10 +15,11 @@ import {
 import { loadEntries, type AuditEntry } from "@/lib/audit-store"
 import { formatMoney, loadCurrencySettings } from "@/lib/currency-settings"
 import { loadPosSales } from "@/lib/pos-sales-store"
-import { loadPosPolicy, loadShiftHistory } from "@/lib/pos-security-store"
+import { loadShiftHistory } from "@/lib/pos-security-store"
 import { businessDate } from "@/lib/business-day"
 import {
   fetchMasterExceptionData,
+  loadCachedStorePolicy,
   type MasterClosedShift,
   type MasterPosException,
 } from "@/lib/pos-master-sync"
@@ -50,7 +51,8 @@ function amountOf(entry: AuditEntry): number {
  */
 export function PosExceptionsPanel() {
   const currency = loadCurrencySettings()
-  const policy = loadPosPolicy()
+  // r8: toleransi selisih kas = kebijakan toko (master); kosong → selisih hanya di Z-report.
+  const tolerance = loadCachedStorePolicy().cashVarianceTolerance
   const [reviews, setReviews] = useState<Record<string, ReviewStatus>>(loadReviews)
   const [showAll, setShowAll] = useState(false)
 
@@ -90,9 +92,9 @@ export function PosExceptionsPanel() {
       byId.set(s.id, { id: s.id, registerCode: s.registerCode ?? "", cashierName: s.cashierName ?? s.cashierUsername ?? "", variance: s.variance, closedAt: s.closedAt ?? "" })
     }
     return [...byId.values()].filter(
-      (s) => Math.abs(s.variance) > policy.cashVarianceTolerance && (!s.closedAt || isToday(s.closedAt)),
+      (s) => tolerance !== null && Math.abs(s.variance) > tolerance && (!s.closedAt || isToday(s.closedAt)),
     )
-  }, [shiftHistory, master, policy.cashVarianceTolerance])
+  }, [shiftHistory, master, tolerance])
   const stockShortages = (master?.exceptions ?? []).filter((e) => e.type === "stock-shortage" && isToday(e.createdAt))
 
   const cashierRows = useMemo(() => {
@@ -127,7 +129,7 @@ export function PosExceptionsPanel() {
   for (const shift of varianceShifts) {
     flags.push({
       level: "tinggi",
-      text: `Selisih kas ${formatMoney(shift.variance, currency)} pada shift ${shift.registerCode || shift.id} (${shift.cashierName}) — di atas toleransi ${formatMoney(policy.cashVarianceTolerance, currency)}.`,
+      text: `Selisih kas ${formatMoney(shift.variance, currency)} pada shift ${shift.registerCode || shift.id} (${shift.cashierName}) — di atas toleransi ${formatMoney(tolerance ?? 0, currency)}.`,
     })
   }
   if (stockShortages.length > 0) {
