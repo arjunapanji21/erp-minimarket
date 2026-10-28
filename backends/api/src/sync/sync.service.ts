@@ -2,6 +2,7 @@ import { Inject, Injectable } from "@nestjs/common";
 import {
   assertCollectionDeletable,
   assertCollectionWritable,
+  isAppendOnlyForSlave,
   isSoftDeletePayload,
   collectionHasSecrets,
   hiddenCollectionsFor,
@@ -53,6 +54,22 @@ export class SyncService {
       const existing = (await this.db.get(change.entity, change.entityId)) as
         | (Record<string, unknown> & { version: number })
         | null;
+      // Log append-only dari slave: kirim ulang/ubah baris lama = no-op (E14).
+      if (
+        existing &&
+        change.operation !== "delete" &&
+        device.role !== "master" &&
+        isAppendOnlyForSlave(entityName) &&
+        !isSoftDeletePayload(change.payload)
+      ) {
+        try {
+          assertCollectionWritable(entityName, device, user, "insert");
+          accepted.push(change.changeId);
+        } catch (error) {
+          rejected.push({ changeId: change.changeId, reason: error instanceof Error ? error.message : "forbidden" });
+        }
+        continue;
+      }
       try {
         const op = change.operation === "delete" ? "delete" : existing ? "update" : "insert";
         assertCollectionWritable(entityName, device, user, op);

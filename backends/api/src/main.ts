@@ -48,6 +48,8 @@ async function bootstrap() {
       "content-type",
       "authorization",
       "x-device-token",
+      // E14: sesi pengguna (role) dari PC kasir/slave.
+      "x-user-session",
       "x-publish-secret",
     ],
     exposedHeaders: ["X-Total-Count"],

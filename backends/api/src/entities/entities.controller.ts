@@ -110,6 +110,15 @@ export class EntitiesController {
   ) {
     const device = requestDevice(request);
     const user = requestUser(request);
+    // Log append-only (audit) dari slave: isi lama tidak boleh berubah, tetapi
+    // sinkron UI yang mengirim ulang baris (mis. beda normalisasi) jangan
+    // gagal berulang → no-op idempoten yang mengembalikan baris asli (E14).
+    if (device.role !== "master" && isAppendOnlyForSlave(name) && !isSoftDeletePayload(body)) {
+      assertCollectionWritable(name, device, user, "insert");
+      const existing = await this.entities.getById(name, id);
+      if (!existing) throw new NotFoundException("Entity not found");
+      return existing;
+    }
     assertCollectionWritable(name, device, user, "update");
     if (isSoftDeletePayload(body)) assertCollectionDeletable(name, device, user);
     const result = await this.entities.update(name, id, body, device.id);

@@ -328,7 +328,25 @@ async function main() {
     const audit1 = await call("GET", "/collections/audit_logs/audit-1", master);
     check("kirim ulang id audit lama dari slave tidak menimpa isinya", auditResend.status === 201 && audit1.body.details === "harga", { auditResend, audit1: audit1.body });
     const auditEdit = await call("PUT", "/collections/audit_logs/audit-1", slave1, { details: "x" }, BASE, ownerSession1);
-    check("audit log tidak bisa diubah dari slave (bahkan manager) → 403", auditEdit.status === 403, auditEdit);
+    const audit1b = await call("GET", "/collections/audit_logs/audit-1", master);
+    check("ubah audit log dari slave (bahkan manager) = no-op, isi tetap", auditEdit.status === 200 && audit1b.body.details === "harga", { auditEdit, audit1b: audit1b.body });
+    const auditEditCashier = await call("PUT", "/collections/audit_logs/audit-1", slave1, { details: "y" });
+    const audit1c = await call("GET", "/collections/audit_logs/audit-1", master);
+    check("kasir slave PUT audit (sinkron UI) tidak error & tidak mengubah isi", auditEditCashier.status === 200 && audit1c.body.details === "harga", { auditEditCashier, audit1c: audit1c.body });
+    const auditPush = await call("POST", "/sync/push", slave1, {
+      changes: [
+        { changeId: "c-audit-edit-1", entity: "audit_logs", entityId: "audit-1", operation: "update", payload: { details: "z" }, version: 99, originDeviceId: "x", changedAt: new Date().toISOString() },
+        { changeId: "c-audit-del-1", entity: "audit_logs", entityId: "audit-1", operation: "delete", payload: {}, version: 100, originDeviceId: "x", changedAt: new Date().toISOString() },
+      ],
+    });
+    const audit1d = await call("GET", "/collections/audit_logs/audit-1", master);
+    check(
+      "sync push slave: ubah audit = no-op diterima, hapus audit ditolak",
+      auditPush.body?.acceptedChangeIds?.includes("c-audit-edit-1") && auditPush.body?.rejected?.some((r: any) => r.changeId === "c-audit-del-1") && audit1d.body.details === "harga" && !audit1d.body.deletedAt,
+      { auditPush: auditPush.body, audit1d: audit1d.body },
+    );
+    const auditDel = await call("DELETE", "/collections/audit_logs/audit-1", slave1, undefined, BASE, ownerSession1);
+    check("hapus audit log dari slave → 403", auditDel.status === 403, auditDel);
     const mgrPrice = await call("PUT", "/collections/inventory/teh", slave1, { sellPrice: 5500 }, BASE, ownerSession1);
     check("owner/manager login di slave tetap bisa ubah harga", mgrPrice.status === 200 && mgrPrice.body.sellPrice === 5500, mgrPrice);
     await call("PUT", "/collections/inventory/teh", master, { sellPrice: 5000 });
@@ -352,6 +370,15 @@ async function main() {
     const demoted = await call("PUT", "/collections/inventory/teh", slave1, { sellPrice: 1 }, BASE, v3.body?.sessionToken);
     check("role diturunkan → sesi lama tidak lagi bisa ubah harga", demoted.status === 403, demoted);
     await call("PUT", "/collections/auth_accounts/acc-owner", master, { role: "superadmin" });
+    const pre = await fetch(`${BASE}/collections/inventory/teh`, {
+      method: "OPTIONS",
+      headers: { origin: "http://tauri.localhost", "access-control-request-method": "PUT", "access-control-request-headers": "content-type,x-device-token,x-user-session" },
+    });
+    check(
+      "CORS preflight mengizinkan header x-user-session (webview Tauri slave)",
+      pre.status < 300 && /x-user-session/i.test(pre.headers.get("access-control-allow-headers") ?? ""),
+      { status: pre.status, allow: pre.headers.get("access-control-allow-headers") },
+    );
     const sess = await call("GET", "/collections/_user_sessions", master);
     check("koleksi sesi internal tertutup", sess.status === 403, sess);
 
