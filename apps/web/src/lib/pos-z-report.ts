@@ -74,6 +74,8 @@ export function buildZReport(input: ZReportInput): ZReportJob {
   const gross = completed.reduce((sum, s) => sum + s.total, 0)
   const partialReturns = completed.reduce((sum, s) => sum + (s.returnedAmount ?? 0), 0)
   const sum = (rows: ZReportSale[]) => rows.reduce((acc, s) => acc + s.total, 0)
+  // Pengurang ditulis "-Rp x" hanya bila ada nilainya (bukan "-Rp 0").
+  const minus = (amount: number) => (amount > 0 ? `-${fmt(amount)}` : fmt(0))
   const order = ["cash", "card", "qr", "qris", "transfer", "ewallet"]
   const methods = [...byMethod.entries()].sort(
     (a, b) => (order.indexOf(a[0]) + 1 || 99) - (order.indexOf(b[0]) + 1 || 99),
@@ -96,13 +98,12 @@ export function buildZReport(input: ZReportInput): ZReportJob {
     { label: `Void (${voided.length})`, value: fmt(sum(voided)) },
     { label: `Refund (${refunded.length})`, value: fmt(sum(refunded)) },
     { label: "Retur sebagian", value: fmt(partialReturns) },
-    { label: "Penjualan bersih", value: fmt(gross - partialReturns) },
     { label: "== KAS LACI ==", value: "" },
     { label: "Modal awal", value: fmt(input.shift.openingCash) },
     { label: "Penjualan tunai", value: fmt(byMethod.get("cash")?.total ?? 0) },
-    { label: "Retur/refund tunai", value: `-${fmt(input.cashRefunds)}` },
+    { label: "Retur/refund tunai", value: minus(input.cashRefunds) },
     { label: "Kas masuk", value: fmt(input.cashIn) },
-    { label: "Kas keluar", value: `-${fmt(input.cashOut)}` },
+    { label: "Kas keluar", value: minus(input.cashOut) },
     { label: "Ekspektasi kas", value: fmt(input.expectedCash) },
     { label: "Hitungan fisik", value: input.countedCash === null ? "-" : fmt(input.countedCash) },
     { label: "Selisih", value: input.variance === null ? "-" : fmt(input.variance) },
@@ -115,8 +116,9 @@ export function buildZReport(input: ZReportInput): ZReportJob {
     headerLines: ["LAPORAN TUTUP SHIFT (Z-REPORT)"],
     metaLines: meta,
     lines: [],
-    totalLabel: "Ekspektasi kas",
-    total: input.expectedCash,
+    // Baris total = penjualan bersih (ekspektasi kas sudah ada di blok KAS LACI — tidak dicetak dua kali).
+    totalLabel: "PENJUALAN BERSIH",
+    total: gross - partialReturns,
     // Laporan internal: tanpa footer struk pelanggan.
     footerLines: ["Tanda tangan kasir: ________", "Tanda tangan supervisor: ________"],
   }
