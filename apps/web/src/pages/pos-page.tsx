@@ -4008,8 +4008,9 @@ export function PosPage() {
                       <Button type="button" size="sm" variant="ghost" onClick={() => changeSaleStatus(sale, "refunded")}>
                         Refund
                       </Button>
-                      {/* E11: void hanya untuk nota shift berjalan di register ini. */}
-                      {shift && sale.shiftId === shift.id && sale.registerCode === getRegisterCode() ? (
+                      {/* r8: void nota shift berjalan di register ini; nota lain hanya setelah shift asalnya
+                          ditutup (dicek ke master saat diklik) dan tidak dalam mode ketat. */}
+                      {shift && ((sale.shiftId === shift.id && sale.registerCode === getRegisterCode()) || !cashLimits.voidStrictOrigin) ? (
                         <Button type="button" size="sm" variant="ghost" className="text-destructive" onClick={() => changeSaleStatus(sale, "voided")}>
                           Void
                         </Button>
