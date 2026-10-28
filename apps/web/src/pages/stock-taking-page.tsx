@@ -1,5 +1,7 @@
 "use client"
 
+import { StockLocationSelect } from "@/components/stock-location-select"
+import { currentActorName, defaultCountLocationId } from "@/lib/stock-locations"
 import { useEffect, useMemo, useState, type FormEvent } from "react"
 import {
   CheckCircle2Icon,
@@ -49,7 +51,6 @@ import {
   locationLabel,
   loadMovementStore,
   persistMovementStore,
-  STOCK_LOCATIONS,
 } from "@/lib/movement-store"
 import {
   canCancelSession, canCompleteSession, canDeleteSession, canEditSession, canStartCounting,
@@ -98,8 +99,8 @@ function emptyForm(number = ""): FormState {
   return {
     number,
     date: businessDate(new Date()),
-    locationId: "warehouse",
-    countedBy: "Warehouse Admin",
+    locationId: defaultCountLocationId(),
+    countedBy: currentActorName(),
     notes: "",
     status: "draft",
     lines: [],
@@ -664,14 +665,11 @@ export function StockTakingPage() {
           <div className="grid grid-cols-2 gap-3">
             <div className="grid gap-2">
               <Label>{tx("Location", "Lokasi")}</Label>
-              <Select value={form.locationId} onValueChange={(v) => setForm((p) => ({ ...p, locationId: v }))} disabled={formReadOnly}>
-                <SelectTrigger className="w-full"><SelectValue placeholder={tx("Location", "Lokasi")} /></SelectTrigger>
-                <SelectContent>{STOCK_LOCATIONS.map((l) => <SelectItem key={l.id} value={l.id}>{l.name}</SelectItem>)}</SelectContent>
-              </Select>
+              <StockLocationSelect testId="st-location" value={form.locationId} onChange={(v) => setForm((p) => ({ ...p, locationId: v }))} placeholder={tx("Location", "Lokasi")} disabled={formReadOnly} />
             </div>
             <div className="grid gap-2">
               <Label htmlFor="st-counted-by">{tx("Counted By", "Dihitung oleh")}</Label>
-              <Input id="st-counted-by" value={form.countedBy} onChange={(e) => setForm((p) => ({ ...p, countedBy: e.target.value }))} placeholder={tx("Warehouse Admin", "Admin Gudang")} disabled={formReadOnly} />
+              <Input id="st-counted-by" value={form.countedBy} onChange={(e) => setForm((p) => ({ ...p, countedBy: e.target.value }))} placeholder={tx("Counter name", "Nama penghitung")} disabled={formReadOnly} />
             </div>
           </div>
 

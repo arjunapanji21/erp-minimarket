@@ -2,6 +2,7 @@ import { createSeedInventory } from "@/lib/inventory-store"
 import { isSeedBlank } from "@/lib/seed-profile"
 import { syncStorageKeyToNest } from "@/lib/business-collections"
 import { businessDate } from "@/lib/business-day"
+import { isKnownStockLocation, stockLocationLabel } from "@/lib/stock-locations"
 
 
 /**
@@ -30,17 +31,11 @@ export type MovementType =
   | "purchase_in"
   | "purchase_out"
 
-export type StockLocation = {
-  id: string
-  name: string
-  description: string
-}
+export type { StockLocation } from "@/lib/stock-locations"
 
-/** Location list — sinkron dengan outlet-switcher; kosong sampai diisi manual. */
-export const STOCK_LOCATIONS: StockLocation[] = []
-
+/** Label lokasi (E15: daftar dari `stock_locations`, default Toko/Gudang). */
 export function locationLabel(id: string): string {
-  return STOCK_LOCATIONS.find((loc) => loc.id === id)?.name ?? id
+  return stockLocationLabel(id)
 }
 
 export type TransferLine = {
@@ -630,8 +625,8 @@ function validateTransferInput(store: MovementStore, input: TransferInput, exclu
   if (!input.number.trim()) return "Transfer number is required"
   if (store.transfers.some((t) => t.id !== excludeId && t.number.trim().toLowerCase() === input.number.trim().toLowerCase()))
     return "Transfer number already exists"
-  if (!STOCK_LOCATIONS.some((l) => l.id === input.fromLocationId)) return "Select a source location"
-  if (!STOCK_LOCATIONS.some((l) => l.id === input.toLocationId)) return "Select a destination location"
+  if (!isKnownStockLocation(input.fromLocationId)) return "Pilih lokasi asal"
+  if (!isKnownStockLocation(input.toLocationId)) return "Pilih lokasi tujuan"
   if (input.fromLocationId === input.toLocationId) return "Source and destination must be different"
   if (input.lines.length === 0) return "Add at least one line item"
   for (const line of input.lines) {

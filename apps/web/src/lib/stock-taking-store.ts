@@ -1,4 +1,5 @@
 import { isSeedBlank } from "@/lib/seed-profile"
+import { isKnownStockLocation } from "@/lib/stock-locations"
 import {
   createSeedInventory,
   deriveInventoryStatus,
@@ -8,7 +9,6 @@ import {
 import { syncStorageKeyToNest } from "@/lib/business-collections"
 import {
   adjustmentMovementsFor,
-  STOCK_LOCATIONS,
   type MovementStore,
 } from "@/lib/movement-store"
 import { businessDate } from "@/lib/business-day"
@@ -333,7 +333,7 @@ function normalizeSession(
     date: String(raw.date || today()).slice(0, 10),
     locationId: String(raw.locationId || "warehouse"),
     status: isStatus(raw.status) ? raw.status : "draft",
-    countedBy: String(raw.countedBy || "Warehouse Admin"),
+    countedBy: String(raw.countedBy || "-"),
     lines,
     notes: raw.notes ? String(raw.notes).trim() : undefined,
     createdAt: String(raw.createdAt || nowIso()),
@@ -419,7 +419,7 @@ function validateInput(
     )
   )
     return "Session number already exists"
-  if (!STOCK_LOCATIONS.some((l) => l.id === input.locationId)) return "Select a location"
+  if (!isKnownStockLocation(input.locationId)) return "Pilih lokasi"
   if (input.lines.length === 0) return "Add at least one count line"
   const seen = new Set<string>()
   for (const line of input.lines) {
@@ -463,7 +463,7 @@ export function createStockTakingSession(
     date: (input.date || today()).slice(0, 10),
     locationId: input.locationId,
     status: "draft",
-    countedBy: input.countedBy.trim() || "Warehouse Admin",
+    countedBy: input.countedBy.trim() || "-",
     lines: toLines(input),
     notes: input.notes?.trim() || undefined,
     createdAt: nowIso(),

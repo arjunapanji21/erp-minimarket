@@ -191,6 +191,8 @@ export const ACTIVE_COLLECTION_BINDINGS: CollectionBinding[] = [
     }),
   },
   wrapBinding("stock_taking", "starter.inventory.stock-taking", "sessions"),
+  /** Lokasi stok Toko/Gudang (E15) — default dibuat master saat start. */
+  arrayBinding("stock_locations", "starter.inventory.locations"),
   {
     collection: "valuations",
     storageKey: "starter.inventory.valuation",
@@ -713,6 +715,7 @@ const COLLECTION_MODULE: Record<string, string> = {
   goods_receipts: "procurement",
   stock_movements: "inventory",
   stock_taking: "inventory",
+  stock_locations: "inventory",
   valuations: "inventory",
   bom: "manufacturing",
   work_orders: "manufacturing",

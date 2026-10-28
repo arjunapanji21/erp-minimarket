@@ -13,6 +13,7 @@ import { PosService } from "./pos/pos.service";
 import { AuthController } from "./auth/auth.controller";
 import { AdminController } from "./admin/admin.controller";
 import { UserSessionsService } from "./auth/user-sessions.service";
+import { StockLocationsSeeder } from "./inventory/stock-locations";
 
 @Controller()
 class SystemController {
@@ -44,6 +45,7 @@ class SystemController {
     SyncService,
     PosService,
     UserSessionsService,
+    StockLocationsSeeder,
   ],
 })
 export class AppModule {}

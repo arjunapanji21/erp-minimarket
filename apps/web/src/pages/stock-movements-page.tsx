@@ -1,5 +1,7 @@
 "use client"
 
+import { StockLocationSelect } from "@/components/stock-location-select"
+import { currentActorName, defaultTransferLocations } from "@/lib/stock-locations"
 import { useEffect, useMemo, useState, type FormEvent } from "react"
 import { useTx } from "@/lib/i18n"
 import {
@@ -52,7 +54,7 @@ import {
   cancelTransfer, createTransfer, deleteTransfer, locationLabel,
   MOVEMENT_STORAGE_KEY, MOVEMENT_TYPES, movementTypeLabel,
   loadMovementStore, nextTransferNumber, persistMovementStore, receiveTransfer, sendTransfer,
-  sortMovementsNewestFirst, sortTransfersNewestFirst, STOCK_LOCATIONS, normalizeMovement,
+  sortMovementsNewestFirst, sortTransfersNewestFirst, normalizeMovement,
   summarizeMovements, TRANSFER_STATUSES, transferQtySummary, transferStatusLabel, updateTransfer,
   type MovementStore, type MovementType, type StockMovement, type StockTransfer, type TransferStatus,
 } from "@/lib/movement-store"
@@ -75,8 +77,8 @@ function emptyForm(number = ""): FormState {
   return {
     number,
     date: businessDate(new Date()),
-    fromLocationId: "warehouse", toLocationId: "main",
-    createdBy: "Warehouse Admin", notes: "", status: "draft",
+    fromLocationId: defaultTransferLocations().from, toLocationId: defaultTransferLocations().to,
+    createdBy: currentActorName(), notes: "", status: "draft",
     lines: [{ key: newLineKey(), itemId: "", quantity: "1" }],
   }
 }
@@ -558,24 +560,18 @@ export function StockMovementsPage() {
           <div className="grid grid-cols-2 gap-3">
             <div className="grid gap-2">
               <Label>{tx("From location", "Lokasi asal")}</Label>
-              <Select value={form.fromLocationId} onValueChange={(v) => setForm((p) => ({ ...p, fromLocationId: v }))} disabled={formReadOnly}>
-                <SelectTrigger className="w-full"><SelectValue placeholder={tx("Source", "Asal")} /></SelectTrigger>
-                <SelectContent>{STOCK_LOCATIONS.map((l) => <SelectItem key={l.id} value={l.id}>{l.name}</SelectItem>)}</SelectContent>
-              </Select>
+              <StockLocationSelect testId="trf-from" value={form.fromLocationId} onChange={(v) => setForm((p) => ({ ...p, fromLocationId: v }))} placeholder={tx("Source", "Asal")} disabled={formReadOnly} />
             </div>
             <div className="grid gap-2">
               <Label>{tx("To location", "Lokasi tujuan")}</Label>
-              <Select value={form.toLocationId} onValueChange={(v) => setForm((p) => ({ ...p, toLocationId: v }))} disabled={formReadOnly}>
-                <SelectTrigger className="w-full"><SelectValue placeholder={tx("Destination", "Tujuan")} /></SelectTrigger>
-                <SelectContent>{STOCK_LOCATIONS.map((l) => <SelectItem key={l.id} value={l.id}>{l.name}</SelectItem>)}</SelectContent>
-              </Select>
+              <StockLocationSelect testId="trf-to" value={form.toLocationId} onChange={(v) => setForm((p) => ({ ...p, toLocationId: v }))} placeholder={tx("Destination", "Tujuan")} disabled={formReadOnly} />
             </div>
           </div>
           {form.fromLocationId === form.toLocationId ? <p className="text-xs text-destructive">{tx("Source and destination must be different.", "Asal dan tujuan harus berbeda.")}</p> : null}
 
           <div className="grid gap-2">
             <Label htmlFor="trf-created-by">{tx("Created by", "Dibuat oleh")}</Label>
-            <Input id="trf-created-by" value={form.createdBy} onChange={(e) => setForm((p) => ({ ...p, createdBy: e.target.value }))} placeholder="Warehouse Admin" disabled={formReadOnly} />
+            <Input id="trf-created-by" value={form.createdBy} onChange={(e) => setForm((p) => ({ ...p, createdBy: e.target.value }))} placeholder="Nama pembuat" disabled={formReadOnly} />
           </div>
 
           {editingId ? (
