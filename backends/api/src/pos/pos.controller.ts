@@ -82,6 +82,11 @@ export class PosController {
     return this.pos.recordCashMovement(requestDevice(request), id, body ?? {});
   }
 
+  @Get("shifts/:id/summary")
+  shiftSummary(@Param("id") id: string) {
+    return this.pos.shiftSummary(id);
+  }
+
   @Get("shifts")
   listShifts(
     @Query("status") status?: string,

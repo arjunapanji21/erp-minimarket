@@ -527,6 +527,32 @@ async function main() {
       openingCash: 0,
     });
     check("slave-2 tidak bisa memakai register slave-1", steal.status === 403, steal);
+    // Storage slave direset → shift lokal baru dengan id lain: master menjawab 409 terstruktur
+    // berisi shift aktif agar klien melanjutkan shift itu (bukan shift yatim + dead-letter).
+    const reset = await call("POST", "/pos/shifts/open", slave1, {
+      id: "shift-1-reset",
+      registerCode: reg1,
+      cashierUsername: "kasir1",
+      cashierName: "Kasir 1",
+      openingCash: 75000,
+    });
+    check(
+      "buka shift ganda di register → 409 REGISTER_SHIFT_OPEN + shift aktif",
+      reset.status === 409 &&
+        reset.body?.code === "REGISTER_SHIFT_OPEN" &&
+        reset.body?.activeShift?.id === "shift-1" &&
+        reset.body?.activeShift?.cashierUsername === "kasir1" &&
+        reset.body?.activeShift?.openingCash === 100000,
+      reset,
+    );
+    const summary0 = await call("GET", "/pos/shifts/shift-1/summary", slave1);
+    check(
+      "ringkasan shift master untuk melanjutkan shift",
+      summary0.status === 200 && summary0.body?.shift?.id === "shift-1" && summary0.body?.expectedCash === 100000 && summary0.body?.transactionCount === 0,
+      summary0,
+    );
+    const summaryMissing = await call("GET", "/pos/shifts/nope/summary", slave1);
+    check("ringkasan shift tak dikenal → 404", summaryMissing.status === 404, summaryMissing);
     const sh2 = await call("POST", "/pos/shifts/open", slave2, {
       id: "shift-2",
       registerCode: reg2,

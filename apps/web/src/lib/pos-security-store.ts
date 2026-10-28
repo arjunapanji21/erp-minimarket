@@ -338,6 +338,9 @@ export type PosShiftRecord = {
   cashSalesTotal: number
   /** Retur/refund yang dibayar tunai dari laci shift ini (E12). */
   cashRefundTotal?: number
+  /** Kas masuk/keluar yang sudah tercatat di master sebelum shift dilanjutkan di perangkat ini. */
+  priorCashIn?: number
+  priorCashOut?: number
   virtual: boolean
 }
 
@@ -475,7 +478,12 @@ export function expectedShiftCash(
   movements: { kind: "cash-in" | "cash-out"; amount: number; shiftId: string }[] = [],
 ): number {
   // modal + tunai − retur/refund tunai + kas masuk − kas keluar (E12)
-  let total = shift.openingCash + shift.cashSalesTotal - (shift.cashRefundTotal ?? 0)
+  let total =
+    shift.openingCash +
+    shift.cashSalesTotal -
+    (shift.cashRefundTotal ?? 0) +
+    (shift.priorCashIn ?? 0) -
+    (shift.priorCashOut ?? 0)
   for (const m of movements) {
     if (m.shiftId !== shift.id) continue
     total += m.kind === "cash-in" ? m.amount : -m.amount

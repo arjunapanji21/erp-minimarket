@@ -1,7 +1,10 @@
 import {
+  loadCashMovements,
   mergePosSalesFromMaster,
+  remapCashMovementsShift,
   type PosSaleRecord,
 } from "@/lib/pos-sales-store"
+import { peekActiveShift, saveActiveShift, type PosShiftRecord } from "@/lib/pos-security-store"
 import {
   clearLanDeviceCredentials,
   ensureLanDeviceToken,
@@ -12,7 +15,8 @@ import {
 } from "@/lib/lan-role-store"
 import { getLanStatus, LAN_RECONNECTED_EVENT, probeMaster, setLanStatus } from "@/lib/lan-status"
 import { lanUserSessionHeaders } from "@/lib/lan-user-session"
-import { normalizeCashLimits, type CashLimits } from "@/lib/pos-cash-rules"
+import { adoptedShiftTotals, normalizeCashLimits, type CashLimits } from "@/lib/pos-cash-rules"
+import { remapOutboxShiftId } from "@/lib/pos-shift-recovery"
 
 /**
  * Dorongan data POS ke NestJS+SQLite (master lokal atau master jarak jauh).
@@ -157,6 +161,17 @@ async function authHeaders(): Promise<Record<string, string>> {
   return headers
 }
 
+/** Error HTTP dari master; `body` = JSON respons (bila ada) untuk penanganan konflik terstruktur. */
+export class MasterHttpError extends Error {
+  readonly status: number
+  readonly body: unknown
+  constructor(message: string, status: number, body: unknown) {
+    super(message)
+    this.status = status
+    this.body = body
+  }
+}
+
 async function post(path: string, body: unknown): Promise<void> {
   const base = apiUrl()
   if (!base) return
@@ -165,7 +180,186 @@ async function post(path: string, body: unknown): Promise<void> {
     headers: await authHeaders(),
     body: JSON.stringify(body),
   })
-  if (!res.ok) throw new Error(`Master menolak ${path}: HTTP ${res.status}`)
+  if (!res.ok) {
+    let parsed: unknown = null
+    try {
+      parsed = await res.json()
+    } catch {
+      /* body bukan JSON */
+    }
+    throw new MasterHttpError(`Master menolak ${path}: HTTP ${res.status}`, res.status, parsed)
+  }
+}
+
+/* ── Konflik shift register (storage perangkat direset saat shift master masih terbuka) ── */
+
+export type MasterShiftSnapshot = {
+  id: string
+  registerCode: string
+  cashierUsername: string
+  cashierName: string
+  openingCash: number
+  openedAt: string
+}
+
+export type MasterShiftSummary = {
+  shift: MasterShiftSnapshot
+  expectedCash: number
+  cashSales: number
+  cashRefunds: number
+  cashIn: number
+  cashOut: number
+  transactionCount: number
+}
+
+export const POS_SHIFT_CONFLICT_KEY = "starter.pos.shift-conflict"
+export const POS_SHIFT_REMAP_EVENT = "starter:pos-shift-remap"
+
+export type ShiftConflict = { localShiftId: string; activeShift: MasterShiftSnapshot; at: string }
+
+function coerceShiftSnapshot(raw: unknown): MasterShiftSnapshot | null {
+  if (!raw || typeof raw !== "object") return null
+  const r = raw as Record<string, unknown>
+  if (typeof r.id !== "string" || !r.id) return null
+  return {
+    id: r.id,
+    registerCode: String(r.registerCode ?? ""),
+    cashierUsername: String(r.cashierUsername ?? ""),
+    cashierName: String(r.cashierName ?? r.cashierUsername ?? ""),
+    openingCash: Number(r.openingCash ?? 0) || 0,
+    openedAt: String(r.openedAt ?? new Date().toISOString()),
+  }
+}
+
+/** Shift aktif master dari body 409 `REGISTER_SHIFT_OPEN`, atau null. */
+export function registerShiftConflict(error: unknown): MasterShiftSnapshot | null {
+  if (!(error instanceof MasterHttpError) || error.status !== 409) return null
+  const body = error.body as Record<string, unknown> | null
+  if (!body || body.code !== "REGISTER_SHIFT_OPEN") return null
+  return coerceShiftSnapshot(body.activeShift)
+}
+
+function sameUser(a: string, b: string): boolean {
+  return a.trim().toLowerCase() === b.trim().toLowerCase()
+}
+
+export function loadShiftConflict(): ShiftConflict | null {
+  try {
+    const raw = localStorage.getItem(POS_SHIFT_CONFLICT_KEY)
+    return raw ? (JSON.parse(raw) as ShiftConflict) : null
+  } catch {
+    return null
+  }
+}
+
+function saveShiftConflict(value: ShiftConflict | null): void {
+  try {
+    if (value) localStorage.setItem(POS_SHIFT_CONFLICT_KEY, JSON.stringify(value))
+    else localStorage.removeItem(POS_SHIFT_CONFLICT_KEY)
+  } catch {
+    /* ignore */
+  }
+}
+
+/** Bangun record shift lokal dari ringkasan master (dipakai saat melanjutkan shift). */
+export function shiftRecordFromMaster(
+  summary: MasterShiftSummary,
+  base?: Partial<PosShiftRecord>,
+): PosShiftRecord {
+  const totals = adoptedShiftTotals(summary, loadCashMovements(), summary.shift.id)
+  return {
+    virtual: false,
+    ...base,
+    id: summary.shift.id,
+    cashierUsername: summary.shift.cashierUsername,
+    cashierName: summary.shift.cashierName,
+    openedAt: summary.shift.openedAt,
+    openingCash: summary.shift.openingCash,
+    ...totals,
+  }
+}
+
+async function adoptRemappedShiftLocally(from: string, to: MasterShiftSnapshot): Promise<void> {
+  remapCashMovementsShift(from, to.id)
+  const active = peekActiveShift()
+  if (!active || (active.id !== from && active.id !== to.id)) return
+  try {
+    const summary = await fetchShiftSummary(to)
+    saveActiveShift(shiftRecordFromMaster(summary, active))
+  } catch {
+    // Master terputus lagi: minimal ganti id agar transaksi berikutnya menempel ke shift master.
+    saveActiveShift({ ...active, id: to.id, openingCash: to.openingCash, openedAt: to.openedAt })
+  }
+}
+
+function emitShiftRemap(from: string, to: MasterShiftSnapshot): void {
+  try {
+    window.dispatchEvent(new CustomEvent(POS_SHIFT_REMAP_EVENT, { detail: { from, to } }))
+  } catch {
+    /* ignore */
+  }
+}
+
+/** Kembalikan item dead-letter milik shift lokal yatim ke antrean (dengan shiftId master). */
+function reviveDeadLettersForShift(from: string, to: string): OutboxItem[] {
+  const dead = loadDeadLetters()
+  const revive: OutboxItem[] = []
+  const keep: DeadLetterItem[] = []
+  for (const entry of dead) {
+    const { failedAt: _f, error: _e, attempts: _a, ...item } = entry
+    const probe = [item as OutboxItem]
+    if (remapOutboxShiftId(probe, from, to) > 0) revive.push(probe[0])
+    else keep.push(entry)
+  }
+  if (revive.length) saveDeadLetters(keep)
+  return revive.reverse()
+}
+
+async function getJson<T>(path: string, timeoutMs = 3_000): Promise<T> {
+  const base = apiUrl()
+  if (!base) throw new Error("API master tidak dikonfigurasi")
+  const ctrl = new AbortController()
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs)
+  try {
+    const res = await fetch(`${base}${path}`, { headers: await authHeaders(), signal: ctrl.signal })
+    if (!res.ok) throw new MasterHttpError(`Master menolak ${path}: HTTP ${res.status}`, res.status, null)
+    return (await res.json()) as T
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+/**
+ * Shift terbuka di master untuk register ini (dicek sebelum membuka shift baru).
+ * `unreachable` bila master tidak bisa dihubungi — klien boleh lanjut offline.
+ */
+export async function fetchMasterOpenShift(
+  registerCode: string,
+): Promise<{ status: "none" } | { status: "open"; summary: MasterShiftSummary } | { status: "unreachable" }> {
+  if (!posMasterEnabled()) return { status: "unreachable" }
+  try {
+    const rows = await getJson<unknown[]>(
+      `/pos/shifts?status=open&registerCode=${encodeURIComponent(registerCode)}&limit=1`,
+    )
+    const snap = Array.isArray(rows) ? coerceShiftSnapshot(rows[0]) : null
+    if (!snap) return { status: "none" }
+    return { status: "open", summary: await fetchShiftSummary(snap) }
+  } catch {
+    return { status: "unreachable" }
+  }
+}
+
+async function fetchShiftSummary(snap: MasterShiftSnapshot): Promise<MasterShiftSummary> {
+  const summary = await getJson<Record<string, unknown>>(`/pos/shifts/${encodeURIComponent(snap.id)}/summary`)
+  return {
+    shift: coerceShiftSnapshot(summary.shift) ?? snap,
+    expectedCash: Number(summary.expectedCash ?? 0) || 0,
+    cashSales: Number(summary.cashSales ?? 0) || 0,
+    cashRefunds: Number(summary.cashRefunds ?? 0) || 0,
+    cashIn: Number(summary.cashIn ?? 0) || 0,
+    cashOut: Number(summary.cashOut ?? 0) || 0,
+    transactionCount: Number(summary.transactionCount ?? 0) || 0,
+  }
 }
 
 let flushing = false
@@ -180,6 +374,7 @@ export async function flushPosOutbox(): Promise<number> {
     await ensureLanDeviceToken()
     const queue = loadOutbox()
     const remaining: OutboxItem[] = []
+    const remaps: Array<{ from: string; to: MasterShiftSnapshot }> = []
     let blocked = false
     for (const item of queue) {
       if (blocked) {
@@ -204,7 +399,31 @@ export async function flushPosOutbox(): Promise<number> {
         } else if (item.kind === "cash-movement") {
           await post(`/pos/shifts/${encodeURIComponent(item.movement.shiftId)}/cash-movements`, item.movement)
         } else if (item.kind === "shift-open") {
-          await post("/pos/shifts/open", item.shift)
+          try {
+            await post("/pos/shifts/open", item.shift)
+            const conflict = loadShiftConflict()
+            if (conflict?.localShiftId === item.shift.id) saveShiftConflict(null)
+          } catch (error) {
+            const active = registerShiftConflict(error)
+            if (!active) throw error
+            if (sameUser(active.cashierUsername, item.shift.cashierUsername)) {
+              // Laci & kasir yang sama: lanjutkan shift master, jangan buat shift yatim.
+              const pendingIndex = queue.indexOf(item)
+              remapOutboxShiftId(queue.slice(pendingIndex + 1), item.shift.id, active.id)
+              remapOutboxShiftId(remaining, item.shift.id, active.id)
+              queue.push(...reviveDeadLettersForShift(item.shift.id, active.id))
+              saveShiftConflict(null)
+              remaps.push({ from: item.shift.id, to: active })
+              continue
+            }
+            // Shift kasir lain masih terbuka di master: tahan antrean (jangan dead-letter)
+            // sampai supervisor menutupnya; POS menampilkan peringatan.
+            saveShiftConflict({ localShiftId: item.shift.id, activeShift: active, at: new Date().toISOString() })
+            blocked = true
+            remaining.push(item)
+            emitOutboxChanged()
+            continue
+          }
         } else {
           await post(`/pos/shifts/${encodeURIComponent(item.shiftId)}/close`, {
             countedCash: item.countedCash,
@@ -241,6 +460,10 @@ export async function flushPosOutbox(): Promise<number> {
       }
     }
     saveOutbox(remaining)
+    for (const remap of remaps) {
+      await adoptRemappedShiftLocally(remap.from, remap.to)
+      emitShiftRemap(remap.from, remap.to)
+    }
     if (queue.length > 0) setLanStatus(networkFailed ? "offline" : "online")
     // SoT stok di Nest — tarik ulang inventory agar qty master menang (hindari drift multi-kasir).
     if (inventoryTouched && !networkFailed) {

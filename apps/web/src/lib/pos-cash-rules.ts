@@ -28,11 +28,18 @@ export type DrawerBreakdown = {
 }
 
 export function drawerBreakdown(
-  shift: { id: string; openingCash: number; cashSalesTotal: number; cashRefundTotal?: number },
+  shift: {
+    id: string
+    openingCash: number
+    cashSalesTotal: number
+    cashRefundTotal?: number
+    priorCashIn?: number
+    priorCashOut?: number
+  },
   movements: { kind: "cash-in" | "cash-out"; amount: number; shiftId: string }[] = [],
 ): DrawerBreakdown {
-  let cashIn = 0
-  let cashOut = 0
+  let cashIn = shift.priorCashIn ?? 0
+  let cashOut = shift.priorCashOut ?? 0
   for (const m of movements) {
     if (m.shiftId !== shift.id) continue
     if (m.kind === "cash-in") cashIn += m.amount
@@ -87,5 +94,31 @@ export function normalizeCashLimits(raw: unknown): CashLimits {
   return {
     cashOutApprovalThreshold: Number.isFinite(t) && t >= 0 ? t : DEFAULT_CASH_LIMITS.cashOutApprovalThreshold,
     cashMovementMax: Number.isFinite(m) && m > 0 ? m : DEFAULT_CASH_LIMITS.cashMovementMax,
+  }
+}
+
+/**
+ * Total laci saat shift master dilanjutkan di perangkat ini (storage direset).
+ * Ringkasan master sudah memuat kas masuk/keluar yang barusan didorong dari
+ * perangkat ini — kurangi yang masih ada di storage lokal agar tidak dobel.
+ */
+export function adoptedShiftTotals(
+  summary: { cashSales: number; cashRefunds: number; cashIn: number; cashOut: number; transactionCount: number },
+  localMovements: { kind: "cash-in" | "cash-out"; amount: number; shiftId: string }[],
+  shiftId: string,
+): { cashSalesTotal: number; cashRefundTotal: number; priorCashIn: number; priorCashOut: number; transactionCount: number } {
+  let localIn = 0
+  let localOut = 0
+  for (const m of localMovements) {
+    if (m.shiftId !== shiftId) continue
+    if (m.kind === "cash-in") localIn += m.amount
+    else localOut += m.amount
+  }
+  return {
+    cashSalesTotal: summary.cashSales,
+    cashRefundTotal: summary.cashRefunds,
+    priorCashIn: Math.max(0, summary.cashIn - localIn),
+    priorCashOut: Math.max(0, summary.cashOut - localOut),
+    transactionCount: summary.transactionCount,
   }
 }

@@ -166,6 +166,11 @@ import {
   pushSaleReturnToMaster,
   loadCachedCashLimits,
   refreshCashLimits,
+  fetchMasterOpenShift,
+  loadShiftConflict,
+  POS_SHIFT_REMAP_EVENT,
+  shiftRecordFromMaster,
+  type ShiftConflict,
 } from "@/lib/pos-master-sync"
 import { drawerBreakdown, evaluateCashMovement, refundIsCash, type RefundMethod } from "@/lib/pos-cash-rules"
 import { isFullyReturned, memberReturnEffect, planSaleReturn, remainingReturnable } from "@/lib/pos-returns"
@@ -200,6 +205,7 @@ import {
   loadPosOperators,
   loadPosPolicy,
   persistOwnedShift,
+  normalizePosUsername,
   resolveShiftAccess,
   saveActiveShift,
   saveHeldBills,
@@ -701,6 +707,7 @@ export function PosPage() {
   /** Produk dengan multi-satuan: dialog pilih satuan sebelum masuk cart. */
   const [unitPickProduct, setUnitPickProduct] = React.useState<Product | null>(null)
   const [outboxPending, setOutboxPending] = React.useState(() => posOutboxPendingCount())
+  const [shiftConflict, setShiftConflict] = React.useState<ShiftConflict | null>(() => loadShiftConflict())
   const [taxSettings, setTaxSettings] = React.useState<TaxSettings>(() =>
     loadTaxSettings(),
   )
@@ -784,11 +791,21 @@ export function PosPage() {
   }, [])
 
   React.useEffect(() => {
-    const refresh = () => setOutboxPending(posOutboxPendingCount())
+    const refresh = () => {
+      setOutboxPending(posOutboxPendingCount())
+      setShiftConflict(loadShiftConflict())
+    }
+    // Shift lokal yatim dipetakan ke shift master yang masih terbuka (storage direset).
+    const onRemap = () => {
+      setMovements(loadCashMovements())
+      refresh()
+    }
     window.addEventListener(POS_OUTBOX_EVENT, refresh)
+    window.addEventListener(POS_SHIFT_REMAP_EVENT, onRemap)
     window.addEventListener("storage", refresh)
     return () => {
       window.removeEventListener(POS_OUTBOX_EVENT, refresh)
+      window.removeEventListener(POS_SHIFT_REMAP_EVENT, onRemap)
       window.removeEventListener("storage", refresh)
     }
   }, [])
@@ -1238,6 +1255,38 @@ export function PosPage() {
     if (selectedUsername !== actor.username) {
       toast.error(
         "Shift hanya boleh dibuka atas nama akun yang sedang login. Minta kasir tersebut login sendiri.",
+      )
+      return
+    }
+    // Register ini mungkin masih punya shift terbuka di master (mis. storage perangkat
+    // direset). Lanjutkan shift itu — jangan buat shift lokal yatim yang ditolak master.
+    const master = await fetchMasterOpenShift(getRegisterCode())
+    if (master.status === "open") {
+      const snap = master.summary.shift
+      const record = shiftRecordFromMaster(master.summary)
+      if (normalizePosUsername(snap.cashierUsername) === normalizePosUsername(actor.username)) {
+        persistOwnedShift(record, actor.username)
+        setShift(record)
+        setForeignShift(null)
+        setMovements(loadCashMovements())
+        recordAudit({
+          action: "update",
+          module: "Point of Sale",
+          entity: `Shift ${record.id}`,
+          details: `Shift ${record.id} dilanjutkan dari master (modal ${record.openingCash}).`,
+          metadata: { shiftId: record.id, resumedFromMaster: true },
+        })
+        toast.success(
+          `Shift ${record.id} masih terbuka di master — dilanjutkan (modal ${formatMoney(record.openingCash, currencySettings)}).`,
+        )
+        return
+      }
+      saveActiveShift(record)
+      setForeignShift(record)
+      setShift(null)
+      setLocked(true)
+      toast.error(
+        `Register ini masih punya shift terbuka milik ${snap.cashierName} di master (${snap.id}). Minta pemiliknya atau supervisor menutupnya dulu.`,
       )
       return
     }
@@ -2857,6 +2906,11 @@ export function PosPage() {
                 {outboxPending > 0 ? (
                   <Badge variant="secondary" className="tabular-nums">
                     Sync tertunda: {outboxPending}
+                  </Badge>
+                ) : null}
+                {shiftConflict ? (
+                  <Badge variant="destructive" data-testid="pos-shift-conflict" title={`Shift lokal ${shiftConflict.localShiftId}`}>
+                    Sync ditahan: shift {shiftConflict.activeShift.id} milik {shiftConflict.activeShift.cashierName} masih terbuka di master
                   </Badge>
                 ) : null}
               </div>

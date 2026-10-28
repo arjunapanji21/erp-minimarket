@@ -74,6 +74,20 @@ export const DEFAULT_CASH_OUT_APPROVAL_THRESHOLD = 500_000;
 export const DEFAULT_CASH_MOVEMENT_MAX = 10_000_000;
 
 /** Refund dibayar tunai? Dokumen lama tanpa refundMethod mengikuti metode bayar nota. */
+/** Field shift yang aman dikirim ke perangkat lain. */
+export function publicShift(row: EntityRow): Record<string, unknown> {
+  return {
+    id: row.id,
+    registerCode: row.registerCode,
+    deviceId: row.deviceId,
+    cashierUsername: row.cashierUsername,
+    cashierName: row.cashierName,
+    openingCash: Number(row.openingCash ?? 0) || 0,
+    openedAt: row.openedAt,
+    status: row.status,
+  };
+}
+
 function isCashRefund(refundMethod: unknown, paidCash: boolean): boolean {
   if (refundMethod === "cash") return true;
   if (refundMethod === "original") return paidCash;
@@ -382,9 +396,14 @@ export class PosService {
       await this.assertRegisterForDevice(device, registerCode);
       const [active] = await this.db.find(SHIFTS, { registerCode, status: "open" }, { limit: 1 });
       if (active) {
-        throw new ConflictException(
-          `Register ${registerCode} masih mempunyai shift terbuka (${String(active.id)})`,
-        );
+        // Body terstruktur agar klien bisa melanjutkan shift master (storage
+        // perangkat direset) alih-alih membuat shift lokal yatim.
+        throw new ConflictException({
+          statusCode: 409,
+          code: "REGISTER_SHIFT_OPEN",
+          message: `Register ${registerCode} masih mempunyai shift terbuka (${String(active.id)})`,
+          activeShift: publicShift(active),
+        });
       }
       const shift: EntityRow = {
         ...baseFields(device.id),
@@ -645,6 +664,19 @@ export class PosService {
       await this.save(SHIFTS, closed, "update", device.id);
       return closed;
     });
+  }
+
+  /** Ringkasan shift menurut master (untuk melanjutkan shift setelah storage direset). */
+  async shiftSummary(id: string): Promise<Record<string, unknown>> {
+    const shift = await this.db.get(SHIFTS, id);
+    if (!shift || shift.deletedAt) throw new NotFoundException("Shift tidak ditemukan");
+    const cash = await this.serverExpectedCash(shift);
+    const sales = await this.db.find(SALES, { shiftId: id }, { includeDeleted: false });
+    return {
+      shift: publicShift(shift),
+      ...cash,
+      transactionCount: sales.filter((row) => row.status === "completed" || row.returnMode === "lines").length,
+    };
   }
 
   async listShifts(filter: {

@@ -215,6 +215,15 @@ export function appendCashMovement(movement: PosCashMovement): PosCashMovement[]
   return next
 }
 
+/** Pindahkan pergerakan kas lokal dari shift yatim ke shift master yang dilanjutkan. */
+export function remapCashMovementsShift(from: string, to: string): PosCashMovement[] {
+  const rows = loadCashMovements()
+  if (!rows.some((m) => m.shiftId === from)) return rows
+  const next = rows.map((m) => (m.shiftId === from ? { ...m, shiftId: to } : m))
+  writeList(POS_CASH_MOVEMENTS_KEY, next)
+  return next
+}
+
 export function cashMovementTotals(movements: PosCashMovement[], shiftId: string): { cashIn: number; cashOut: number } {
   let cashIn = 0
   let cashOut = 0
