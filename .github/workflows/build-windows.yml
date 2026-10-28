@@ -5,6 +5,14 @@ on:
   push:
     tags:
       - "v*"
+  # E01: PR yang menyentuh paket desktop/sidecar wajib lolos verifikasi
+  # installer Windows (API + Node bawaan) sebelum merge.
+  pull_request:
+    paths:
+      - "apps/web/src-tauri/**"
+      - "backends/api/**"
+      - "scripts/**"
+      - ".github/workflows/build-windows.yml"
 
 concurrency:
   group: build-windows-${{ github.ref }}
