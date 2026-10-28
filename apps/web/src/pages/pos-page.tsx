@@ -3038,6 +3038,8 @@ export function PosPage() {
                       </Label>
                       <Input
                         id="pos-takeover-pin"
+                        type="password"
+                        autoComplete="off"
                         inputMode="numeric"
                         maxLength={6}
                         value={takeoverPin}
@@ -3107,7 +3109,7 @@ export function PosPage() {
                 <CardDescription>Shift {shift.id} milik {shift.cashierName}. Masukkan PIN kasir untuk melanjutkan.</CardDescription>
               </CardHeader>
               <CardContent className="flex max-w-md gap-2">
-                <Input inputMode="numeric" maxLength={6} value={lockPin} onChange={(e) => setLockPin(e.target.value.replace(/\D/g, ""))} placeholder="PIN kasir" />
+                <Input type="password" autoComplete="off" inputMode="numeric" maxLength={6} value={lockPin} onChange={(e) => setLockPin(e.target.value.replace(/\D/g, ""))} placeholder="PIN kasir" />
                 <Button type="button" onClick={() => void unlockShift()}>Buka Kunci</Button>
               </CardContent>
             </Card>
@@ -3658,7 +3660,7 @@ export function PosPage() {
                 </div>
                 <div className="grid gap-2">
                   <Label htmlFor="pos-approver-pin">PIN penyetuju</Label>
-                  <Input id="pos-approver-pin" inputMode="numeric" maxLength={6} value={approverPin} onChange={(e) => setApproverPin(e.target.value.replace(/\D/g, ""))} placeholder="••••••" />
+                  <Input type="password" autoComplete="off" id="pos-approver-pin" inputMode="numeric" maxLength={6} value={approverPin} onChange={(e) => setApproverPin(e.target.value.replace(/\D/g, ""))} placeholder="••••••" />
                   {pinAttempts > 0 ? <p className="text-xs text-destructive">PIN salah {pinAttempts}/5 percobaan.</p> : null}
                 </div>
               </>
@@ -3715,7 +3717,7 @@ export function PosPage() {
                 </div>
                 <div className="grid gap-2">
                   <Label htmlFor="pos-close-pin">PIN penyetuju</Label>
-                  <Input id="pos-close-pin" inputMode="numeric" maxLength={6} value={closePin} onChange={(e) => setClosePin(e.target.value.replace(/\D/g, ""))} placeholder="••••••" />
+                  <Input type="password" autoComplete="off" id="pos-close-pin" inputMode="numeric" maxLength={6} value={closePin} onChange={(e) => setClosePin(e.target.value.replace(/\D/g, ""))} placeholder="••••••" />
                 </div>
               </>
             ) : null}

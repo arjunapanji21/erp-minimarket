@@ -235,7 +235,7 @@ export function PosSecuritySettingsPanel() {
             </Select>
           </div>
           <div className="grid gap-2">
-            <Label htmlFor="pos-default-opening">Modal awal default</Label>
+            <Label htmlFor="pos-default-opening">Modal awal default (Rp)</Label>
             <Input
               id="pos-default-opening"
               type="number"
@@ -245,7 +245,7 @@ export function PosSecuritySettingsPanel() {
             />
           </div>
           <div className="grid gap-2">
-            <Label htmlFor="pos-variance">Toleransi selisih kas tutup shift</Label>
+            <Label htmlFor="pos-variance">Toleransi selisih kas tutup shift (Rp)</Label>
             <Input
               id="pos-variance"
               type="number"
@@ -290,7 +290,7 @@ export function PosSecuritySettingsPanel() {
             <div key={field.key} className="grid max-w-2xl gap-2 rounded-lg border p-3 sm:grid-cols-[1fr_12rem_10rem] sm:items-end">
               <div className="space-y-0.5">
                 <Label>{field.label}</Label>
-                <p className="text-muted-foreground text-xs">{field.thresholdLabel} (mata uang aktif).</p>
+                <p className="text-muted-foreground text-xs">{field.thresholdLabel} (Rupiah).</p>
               </div>
               <Select
                 value={policy.rules[field.key].mode}
@@ -373,12 +373,12 @@ export function PosSecuritySettingsPanel() {
             </div>
             <div className="grid gap-2">
               <Label htmlFor="pos-pin-new">PIN baru (4–6 digit)</Label>
-              <Input id="pos-pin-new" inputMode="numeric" maxLength={6} value={newPin} onChange={(e) => setNewPin(e.target.value.replace(/\D/g, ""))} className="w-36" />
+              <Input type="password" autoComplete="off" id="pos-pin-new" inputMode="numeric" maxLength={6} value={newPin} onChange={(e) => setNewPin(e.target.value.replace(/\D/g, ""))} className="w-36" />
             </div>
             {isLanSlaveDevice() ? (
               <div className="grid gap-2">
                 <Label htmlFor="pos-pin-current">PIN lama (wajib di kasir)</Label>
-                <Input id="pos-pin-current" inputMode="numeric" maxLength={6} value={currentPin} onChange={(e) => setCurrentPin(e.target.value.replace(/\D/g, ""))} className="w-36" />
+                <Input type="password" autoComplete="off" id="pos-pin-current" inputMode="numeric" maxLength={6} value={currentPin} onChange={(e) => setCurrentPin(e.target.value.replace(/\D/g, ""))} className="w-36" />
               </div>
             ) : null}
             <Button type="button" variant="outline" onClick={() => void savePin()}>Atur PIN</Button>
