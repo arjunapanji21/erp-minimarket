@@ -1,6 +1,7 @@
 import "reflect-metadata";
 import { NestFactory } from "@nestjs/core";
 import { AppModule } from "./app.module";
+import { registerShutdown, requestShutdown, startParentWatchdog } from "./lifecycle";
 
 /** Origin WebView Tauri + Vite / loopback LAN untuk preflight browser. */
 function isAllowedOrigin(origin: string | undefined): boolean {
@@ -54,8 +55,13 @@ async function bootstrap() {
     ],
     exposedHeaders: ["X-Total-Count"],
   });
+  registerShutdown(() => app.close());
+  for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"] as const) {
+    process.on(signal, () => requestShutdown(signal));
+  }
   const port = Number(process.env.PORT ?? 8787);
   await app.listen(port);
+  startParentWatchdog();
   // eslint-disable-next-line no-console
   console.log(`@starter/api listening on :${port}`);
 }

@@ -138,6 +138,56 @@ pub(crate) fn health_port() -> u16 {
         .unwrap_or(8787)
 }
 
+/// Ada proses yang mendengarkan di 127.0.0.1:`port`?
+pub(crate) fn port_in_use(port: u16) -> bool {
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+    TcpStream::connect_timeout(&addr, Duration::from_millis(500)).is_ok()
+}
+
+/// `POST /admin/shutdown` ke sidecar loopback (E02). Mengembalikan kode status HTTP.
+pub(crate) fn request_admin_shutdown(port: u16, admin_code: &str) -> Result<u16, String> {
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(1))
+        .map_err(|e| format!("tidak bisa terhubung ke 127.0.0.1:{port}: {e}"))?;
+    stream.set_read_timeout(Some(Duration::from_secs(3))).ok();
+    stream.set_write_timeout(Some(Duration::from_secs(2))).ok();
+    let req = format!(
+        "POST /admin/shutdown HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nx-kit-admin: {admin_code}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    );
+    stream
+        .write_all(req.as_bytes())
+        .map_err(|e| format!("gagal mengirim shutdown: {e}"))?;
+    let mut buf = String::new();
+    let _ = stream.read_to_string(&mut buf);
+    buf.split_whitespace()
+        .nth(1)
+        .and_then(|code| code.parse::<u16>().ok())
+        .ok_or_else(|| "respons shutdown tidak dikenali".to_string())
+}
+
+/// E02: sidecar lama yang yatim (app sebelumnya crash / dihentikan paksa) masih
+/// memegang port → minta berhenti lewat endpoint admin loopback, tunggu port bebas.
+/// `true` bila port bebas (atau sudah bebas sejak awal).
+pub(crate) fn reclaim_port(port: u16, admin_code: &str, wait: Duration) -> bool {
+    if !port_in_use(port) {
+        return true;
+    }
+    log::warn!("Port {port} masih dipakai (kemungkinan sidecar yatim) — meminta berhenti");
+    match request_admin_shutdown(port, admin_code) {
+        Ok(status) => log::info!("Shutdown sidecar lama: HTTP {status}"),
+        Err(error) => log::warn!("Shutdown sidecar lama gagal: {error}"),
+    }
+    let deadline = std::time::Instant::now() + wait;
+    while std::time::Instant::now() < deadline {
+        if !port_in_use(port) {
+            log::info!("Port {port} bebas — sidecar lama berhenti");
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    !port_in_use(port)
+}
+
 /// GET /health pada sidecar loopback (hanya master lokal).
 #[tauri::command]
 pub fn get_sidecar_health() -> Result<serde_json::Value, String> {
@@ -222,6 +272,39 @@ mod tests {
         assert_eq!(resolve_api_entry_with(None, Some(&dir), false), None);
         assert_eq!(resolve_node_bin_with(None, Some(&dir)), "node");
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn admin_shutdown_sends_code_and_reads_status() {
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            // Koneksi pertama = probe port_in_use (tanpa data).
+            let _probe = listener.accept().unwrap();
+            let (mut sock, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 1024];
+            let n = sock.read(&mut buf).unwrap();
+            let req = String::from_utf8_lossy(&buf[..n]).to_string();
+            sock.write_all(b"HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\n\r\n").unwrap();
+            req
+        });
+        assert!(port_in_use(port));
+        assert_eq!(request_admin_shutdown(port, "12345678"), Ok(202));
+        let req = server.join().unwrap();
+        assert!(req.starts_with("POST /admin/shutdown "));
+        assert!(req.contains("x-kit-admin: 12345678"));
+    }
+
+    #[test]
+    fn free_port_is_reclaimed_immediately() {
+        use std::net::TcpListener;
+        let port = {
+            let l = TcpListener::bind("127.0.0.1:0").unwrap();
+            l.local_addr().unwrap().port()
+        };
+        assert!(!port_in_use(port));
+        assert!(reclaim_port(port, "x", Duration::from_millis(10)));
     }
 
     #[test]

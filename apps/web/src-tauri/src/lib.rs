@@ -90,17 +90,28 @@ pub(crate) fn spawn_api_sidecar(resource_dir: Option<PathBuf>) -> Option<Child> 
     let pairing_code = pairing::ensure_pairing_code();
     log::info!("LAN pairing code siap ({} digit)", pairing_code.len());
     log::info!("API sidecar node binary: {node_bin}");
+    // E02: sidecar yatim dari sesi sebelumnya (crash/force-quit) masih memegang port.
+    let port = sidecar::health_port();
+    if !sidecar::reclaim_port(port, &pairing_code, std::time::Duration::from_secs(6)) {
+        log::error!(
+            "API sidecar: port {port} dipakai proses lain (bukan sidecar ERP ini) — tutup aplikasi itu atau set KIT_API_PORT"
+        );
+        return None;
+    }
     let (stdout, stderr) = sidecar_log_stdio();
     let mut cmd = Command::new(&node_bin);
     hide_console(&mut cmd);
     let child = cmd
         .arg(&entry)
-        .env("PORT", std::env::var("KIT_API_PORT").unwrap_or_else(|_| "8787".into()))
+        .env("PORT", port.to_string())
         .env("DATABASE_KIND", "sqlite")
         .env("DATABASE_FILE", db_file)
         .env("REQUIRE_DEVICE_TOKEN", "true")
         .env("PAIRING_CODE", pairing_code)
-        .stdin(Stdio::null())
+        // E02: stdin = pipe milik app; tertutup saat app mati apa pun sebabnya → API berhenti.
+        .env("KIT_PARENT_STDIN", "1")
+        .env("KIT_PARENT_PID", std::process::id().to_string())
+        .stdin(Stdio::piped())
         .stdout(stdout)
         .stderr(stderr)
         .spawn();
@@ -145,7 +156,17 @@ pub(crate) fn stop_sidecar(app: &tauri::AppHandle) -> bool {
             let _ = child.wait();
             true
         }
-        None => false,
+        // E02: tidak ada child milik sesi ini, tetapi sidecar yatim bisa masih
+        // memegang port & file DB (restore / jadi slave) → minta berhenti.
+        None => {
+            let port = sidecar::health_port();
+            sidecar::port_in_use(port)
+                && sidecar::reclaim_port(
+                    port,
+                    &pairing::ensure_pairing_code(),
+                    std::time::Duration::from_secs(6),
+                )
+        }
     }
 }
 
