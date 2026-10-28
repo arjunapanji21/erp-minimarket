@@ -76,7 +76,7 @@ export function buildOwnerSalesMetrics(now = new Date()): OwnerSalesMetrics {
     const at = Date.parse(sale.completedAt)
     if (!Number.isFinite(at) || at < dayStart) continue
     if (sale.status === "completed") {
-      revenueToday += sale.total
+      revenueToday += Math.max(0, sale.total - (sale.returnedAmount ?? 0))
       transactionsToday += 1
     } else if (sale.status === "voided") {
       voidCountToday += 1
