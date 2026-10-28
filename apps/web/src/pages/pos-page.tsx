@@ -23,6 +23,7 @@ import {
   UserRoundIcon,
 } from "lucide-react"
 import { toast } from "sonner"
+import { buildZReport } from "@/lib/pos-z-report"
 import { createWedgeBuffer, isTypingTarget } from "@/lib/pos-scanner-wedge"
 import { cartWatchKey, diffCartAgainstCatalog, type CartWatchSnapshot } from "@/lib/pos-cart-watch"
 import { BarcodeScannerDialog } from "@/components/barcode-scanner-dialog"
@@ -189,7 +190,6 @@ import {
   allocateSaleNo,
   appendCashMovement,
   appendPosSale,
-  cashMovementTotals,
   getRegisterCode,
   loadCashMovements,
   loadPosSales,
@@ -2319,29 +2319,25 @@ export function PosPage() {
       metadata: { shiftId: owned.id, expectedCash, countedCash, variance: closeVariance },
     })
     if (printShiftReport) {
-      const totals = cashMovementTotals(movements, owned.id)
+      // E13: Z-report lengkap (format Rupiah, per metode bayar, void/refund/retur, penyetuju).
+      const breakdown = drawerBreakdown(owned, movements)
+      const report = buildZReport({
+        shift: { ...owned, registerCode: getRegisterCode() },
+        sales,
+        cashRefunds: breakdown.cashRefunds,
+        cashIn: breakdown.cashIn,
+        cashOut: breakdown.cashOut,
+        expectedCash,
+        countedCash,
+        variance: closeVariance,
+        closedAt: new Date().toISOString(),
+        closedBy: actor.name || actor.username,
+        approver: closeNeedsApproval ? closeApprover : null,
+        formatMoney: (value) => formatMoney(value, currencySettings),
+      })
       try {
         await printJob(
-          {
-            kind: "shift-report",
-            documentNo: owned.id,
-            storeName: loadCompanyInfo().name,
-            headerLines: ["Laporan Tutup Shift (Z-Report)"],
-            metaLines: [
-              { label: "Kasir", value: owned.cashierName },
-              { label: "Dibuka", value: new Date(owned.openedAt).toLocaleString() },
-              { label: "Transaksi", value: String(owned.transactionCount) },
-              { label: "Modal awal", value: String(owned.openingCash) },
-              { label: "Kas masuk", value: String(totals.cashIn) },
-              { label: "Kas keluar", value: String(totals.cashOut) },
-              { label: "Ekspektasi", value: String(expectedCash) },
-              { label: "Hitungan", value: String(countedCash ?? "-") },
-              { label: "Selisih", value: String(closeVariance ?? "-") },
-            ],
-            lines: [{ name: "Penjualan tunai", qty: owned.transactionCount, unitPrice: 0, lineTotal: owned.cashSalesTotal }],
-            totalLabel: "Penjualan tunai",
-            total: owned.cashSalesTotal,
-          },
+          { ...report, storeName: loadCompanyInfo().name },
           "receipt",
         )
       } catch {
@@ -3835,7 +3831,7 @@ export function PosPage() {
             <div className="flex items-center justify-between gap-4">
               <div className="space-y-0.5">
                 <Label htmlFor="pos-print-shift-report">Cetak laporan tutup shift</Label>
-                <p className="text-muted-foreground text-xs">Z-report: modal, penjualan tunai, ekspektasi, hitungan, selisih.</p>
+                <p className="text-muted-foreground text-xs">Z-report: penjualan per metode bayar, void/refund/retur, kas masuk/keluar, ekspektasi, hitungan, selisih.</p>
               </div>
               <Switch id="pos-print-shift-report" checked={printShiftReport} onCheckedChange={setPrintShiftReport} />
             </div>

@@ -1,0 +1,123 @@
+/**
+ * E13: Z-report tutup shift lengkap — angka berformat Rupiah, rincian per metode
+ * bayar, void/refund/retur, kas masuk/keluar, waktu tutup & penyetuju selisih.
+ * Murni (tanpa storage) agar mudah diuji.
+ */
+export type ZReportSale = {
+  shiftId: string | null
+  status: "completed" | "voided" | "refunded"
+  paymentMethod: string
+  total: number
+  returnedAmount?: number
+}
+
+export type ZReportInput = {
+  shift: { id: string; registerCode?: string | null; cashierName: string; openedAt: string; openingCash: number }
+  sales: ZReportSale[]
+  cashRefunds: number
+  cashIn: number
+  cashOut: number
+  expectedCash: number
+  countedCash: number | null
+  variance: number | null
+  closedAt: string
+  closedBy: string
+  approver?: string | null
+  formatMoney: (value: number) => string
+  formatDateTime?: (iso: string) => string
+}
+
+export type ZReportJob = {
+  kind: "shift-report"
+  documentNo: string
+  headerLines: string[]
+  metaLines: { label: string; value: string }[]
+  lines: never[]
+  totalLabel: string
+  total: number
+  footerLines: string[]
+}
+
+const METHOD_LABEL: Record<string, string> = {
+  cash: "Tunai",
+  card: "Kartu",
+  qr: "QRIS",
+  qris: "QRIS",
+  transfer: "Transfer",
+  ewallet: "E-wallet",
+}
+
+export function paymentMethodLabel(method: string): string {
+  return METHOD_LABEL[method] ?? method
+}
+
+function defaultDateTime(iso: string): string {
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return iso
+  return d.toLocaleString("id-ID", { timeZone: "Asia/Jakarta", dateStyle: "short", timeStyle: "short" })
+}
+
+export function buildZReport(input: ZReportInput): ZReportJob {
+  const fmt = input.formatMoney
+  const dt = input.formatDateTime ?? defaultDateTime
+  const own = input.sales.filter((s) => s.shiftId === input.shift.id)
+  const completed = own.filter((s) => s.status === "completed")
+  const voided = own.filter((s) => s.status === "voided")
+  const refunded = own.filter((s) => s.status === "refunded")
+  const byMethod = new Map<string, { count: number; total: number }>()
+  for (const s of completed) {
+    const row = byMethod.get(s.paymentMethod) ?? { count: 0, total: 0 }
+    row.count += 1
+    row.total += s.total
+    byMethod.set(s.paymentMethod, row)
+  }
+  const gross = completed.reduce((sum, s) => sum + s.total, 0)
+  const partialReturns = completed.reduce((sum, s) => sum + (s.returnedAmount ?? 0), 0)
+  const sum = (rows: ZReportSale[]) => rows.reduce((acc, s) => acc + s.total, 0)
+  const order = ["cash", "card", "qr", "qris", "transfer", "ewallet"]
+  const methods = [...byMethod.entries()].sort(
+    (a, b) => (order.indexOf(a[0]) + 1 || 99) - (order.indexOf(b[0]) + 1 || 99),
+  )
+
+  const meta: { label: string; value: string }[] = [
+    { label: "Shift", value: input.shift.id },
+    ...(input.shift.registerCode ? [{ label: "Register", value: input.shift.registerCode }] : []),
+    { label: "Kasir", value: input.shift.cashierName },
+    { label: "Dibuka", value: dt(input.shift.openedAt) },
+    { label: "Ditutup", value: dt(input.closedAt) },
+    { label: "Ditutup oleh", value: input.closedBy },
+    { label: "== PENJUALAN ==", value: "" },
+    { label: "Transaksi selesai", value: String(completed.length) },
+    ...methods.map(([method, row]) => ({
+      label: `${paymentMethodLabel(method)} (${row.count})`,
+      value: fmt(row.total),
+    })),
+    { label: "Penjualan kotor", value: fmt(gross) },
+    { label: `Void (${voided.length})`, value: fmt(sum(voided)) },
+    { label: `Refund (${refunded.length})`, value: fmt(sum(refunded)) },
+    { label: "Retur sebagian", value: fmt(partialReturns) },
+    { label: "Penjualan bersih", value: fmt(gross - partialReturns) },
+    { label: "== KAS LACI ==", value: "" },
+    { label: "Modal awal", value: fmt(input.shift.openingCash) },
+    { label: "Penjualan tunai", value: fmt(byMethod.get("cash")?.total ?? 0) },
+    { label: "Retur/refund tunai", value: `-${fmt(input.cashRefunds)}` },
+    { label: "Kas masuk", value: fmt(input.cashIn) },
+    { label: "Kas keluar", value: `-${fmt(input.cashOut)}` },
+    { label: "Ekspektasi kas", value: fmt(input.expectedCash) },
+    { label: "Hitungan fisik", value: input.countedCash === null ? "-" : fmt(input.countedCash) },
+    { label: "Selisih", value: input.variance === null ? "-" : fmt(input.variance) },
+    ...(input.approver ? [{ label: "Penyetuju selisih", value: input.approver }] : []),
+  ]
+
+  return {
+    kind: "shift-report",
+    documentNo: input.shift.id,
+    headerLines: ["LAPORAN TUTUP SHIFT (Z-REPORT)"],
+    metaLines: meta,
+    lines: [],
+    totalLabel: "Ekspektasi kas",
+    total: input.expectedCash,
+    // Laporan internal: tanpa footer struk pelanggan.
+    footerLines: ["Tanda tangan kasir: ________", "Tanda tangan supervisor: ________"],
+  }
+}
