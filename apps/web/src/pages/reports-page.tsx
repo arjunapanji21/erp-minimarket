@@ -243,7 +243,7 @@ export function ReportsPage() {
   function onAddReport(event: FormEvent) {
     event.preventDefault()
     if (!title.trim()) {
-      toast.error("Report title is required")
+      toast.error("Judul laporan wajib diisi")
       return
     }
 
@@ -293,7 +293,7 @@ export function ReportsPage() {
         }),
         columnHelper.accessor("owner", {
           header: ({ column }) => (
-            <ResourceColumnHeader column={column} title="Owner" />
+            <ResourceColumnHeader column={column} title="Pemilik" />
           ),
           cell: ({ row }) => row.original.owner,
         }),
@@ -324,7 +324,7 @@ export function ReportsPage() {
         }),
         columnHelper.accessor("updatedAt", {
           header: ({ column }) => (
-            <ResourceColumnHeader column={column} title="Updated" />
+            <ResourceColumnHeader column={column} title="Diperbarui" />
           ),
           cell: ({ row }) => (
             <span className="tabular-nums text-muted-foreground">
@@ -343,7 +343,7 @@ export function ReportsPage() {
                   size="icon"
                 >
                   <EllipsisVerticalIcon />
-                  <span className="sr-only">Open menu</span>
+                  <span className="sr-only">Buka menu</span>
                 </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end" className="w-32">
@@ -388,7 +388,7 @@ export function ReportsPage() {
         columns={columns}
         searchValue={query}
         onSearchChange={setQuery}
-        searchPlaceholder="Search title or owner"
+        searchPlaceholder="Cari judul atau pemilik"
         batchEntityName="report"
         onBatchDelete={onBulkDelete}
         filterSlot={
@@ -419,8 +419,8 @@ export function ReportsPage() {
       <CreateSheet
         open={sheetOpen}
         onOpenChange={setSheetOpen}
-        title="New report"
-        description="Define a report and how often it should run."
+        title="Laporan baru"
+        description="Tentukan laporan dan seberapa sering dijalankan."
         footer={
           <CreateSheetSubmit form="create-report-form">
             <PlusIcon />
@@ -434,7 +434,7 @@ export function ReportsPage() {
           onSubmit={onAddReport}
         >
           <div className="grid gap-2">
-            <Label htmlFor="report-title">Title</Label>
+            <Label htmlFor="report-title">Judul</Label>
             <Input
               id="report-title"
               value={title}
@@ -443,12 +443,12 @@ export function ReportsPage() {
             />
           </div>
           <div className="grid gap-2">
-            <Label htmlFor="report-owner">Owner</Label>
+            <Label htmlFor="report-owner">Pemilik</Label>
             <Input
               id="report-owner"
               value={owner}
               onChange={(e) => setOwner(e.target.value)}
-              placeholder="Owner name"
+              placeholder="Nama pemilik"
             />
           </div>
           <div className="grid gap-2">
@@ -478,7 +478,7 @@ export function ReportsPage() {
                 <SelectValue placeholder="Status" />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value="draft">Draft</SelectItem>
+                <SelectItem value="draft">Draf</SelectItem>
                 <SelectItem value="scheduled">Scheduled</SelectItem>
                 <SelectItem value="ready">Ready</SelectItem>
                 <SelectItem value="failed">Failed</SelectItem>

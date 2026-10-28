@@ -2533,7 +2533,7 @@ export function PosPage() {
       return
     }
     if (fresh.length > 1) {
-      toast.message("Select which product to add to the cart.")
+      toast.message("Pilih produk yang akan ditambahkan ke keranjang.")
       return
     }
     if (products.length === 1) {
@@ -2543,7 +2543,7 @@ export function PosPage() {
     }
 
     if (products.length > 1) {
-      toast.message("Select which product to add to the cart.")
+      toast.message("Pilih produk yang akan ditambahkan ke keranjang.")
       return
     }
 
@@ -3298,7 +3298,7 @@ export function PosPage() {
                 className="w-[8.5rem] shrink-0"
                 aria-label="Filter by category"
               >
-                <SelectValue placeholder="Category" />
+                <SelectValue placeholder="Kategori" />
               </SelectTrigger>
               <SelectContent>
                 {CATEGORIES.map((item) => (

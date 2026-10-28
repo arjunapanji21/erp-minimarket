@@ -544,7 +544,7 @@ export function AccountsReceivablePage() {
         return
       }
       commitStore(result)
-      toast.success("Customer updated")
+      toast.success("Pelanggan diperbarui")
     } else {
       const customer = createArCustomer(customerForm)
       commitStore({
@@ -569,7 +569,7 @@ export function AccountsReceivablePage() {
     if (selectedCustomerId === id) {
       setSelectedCustomerId(result.customers[0]?.id ?? null)
     }
-    toast.success("Customer removed")
+    toast.success("Pelanggan dihapus")
   }
 
   function onBulkDeleteCustomers(ids: string[]) {
@@ -707,7 +707,7 @@ export function AccountsReceivablePage() {
         ...resourceBaseColumns<ArCustomerRow>(),
         customerColumnHelper.accessor("name", {
           header: ({ column }) => (
-            <ResourceColumnHeader column={column} title="Customer" />
+            <ResourceColumnHeader column={column} title="Pelanggan" />
           ),
           cell: ({ row }) => (
             <button
@@ -780,7 +780,7 @@ export function AccountsReceivablePage() {
                   onClick={(event) => event.stopPropagation()}
                 >
                   <EllipsisVerticalIcon />
-                  <span className="sr-only">Open menu</span>
+                  <span className="sr-only">Buka menu</span>
                 </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end" className="w-44">
@@ -835,7 +835,7 @@ export function AccountsReceivablePage() {
         }),
         invoiceColumnHelper.accessor("customerId", {
           header: ({ column }) => (
-            <ResourceColumnHeader column={column} title="Customer" />
+            <ResourceColumnHeader column={column} title="Pelanggan" />
           ),
           cell: ({ row }) => {
             const customer = customerById.get(row.original.customerId)
@@ -860,7 +860,7 @@ export function AccountsReceivablePage() {
         }),
         invoiceColumnHelper.accessor("amount", {
           header: ({ column }) => (
-            <ResourceColumnHeader column={column} title="Amount" />
+            <ResourceColumnHeader column={column} title="Jumlah" />
           ),
           cell: ({ row }) => (
             <span className="tabular-nums font-medium">
@@ -939,7 +939,7 @@ export function AccountsReceivablePage() {
                     onClick={(event) => event.stopPropagation()}
                   >
                     <EllipsisVerticalIcon />
-                    <span className="sr-only">Open menu</span>
+                    <span className="sr-only">Buka menu</span>
                   </Button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end" className="w-44">
@@ -1296,7 +1296,7 @@ export function AccountsReceivablePage() {
           onSubmit={onSaveCustomer}
         >
           <div className="grid gap-2">
-            <Label htmlFor="ar-customer-name">Name</Label>
+            <Label htmlFor="ar-customer-name">Nama</Label>
             <Input
               id="ar-customer-name"
               value={customerForm.name}
@@ -1421,7 +1421,7 @@ export function AccountsReceivablePage() {
             </div>
           </div>
           <div className="grid gap-2">
-            <Label>Customer</Label>
+            <Label>Pelanggan</Label>
             <Select
               value={invoiceForm.customerId}
               onValueChange={(value) =>
@@ -1443,7 +1443,7 @@ export function AccountsReceivablePage() {
           </div>
           <div className="grid grid-cols-2 gap-3">
             <div className="grid gap-2">
-              <Label htmlFor="ar-inv-amount">Amount</Label>
+              <Label htmlFor="ar-inv-amount">Jumlah</Label>
               <Input
                 id="ar-inv-amount"
                 type="number"
@@ -1500,7 +1500,7 @@ export function AccountsReceivablePage() {
               />
             </div>
             <div className="grid gap-2">
-              <Label htmlFor="ar-inv-due">Due date</Label>
+              <Label htmlFor="ar-inv-due">Jatuh tempo</Label>
               <Input
                 id="ar-inv-due"
                 type="date"
@@ -1594,7 +1594,7 @@ export function AccountsReceivablePage() {
             ) : null}
             <div className="grid grid-cols-2 gap-3">
               <div className="grid gap-2">
-                <Label htmlFor="ar-pay-amount">Amount</Label>
+                <Label htmlFor="ar-pay-amount">Jumlah</Label>
                 <Input
                   id="ar-pay-amount"
                   type="number"
@@ -1612,7 +1612,7 @@ export function AccountsReceivablePage() {
                 />
               </div>
               <div className="grid gap-2">
-                <Label htmlFor="ar-pay-date">Date</Label>
+                <Label htmlFor="ar-pay-date">Tanggal</Label>
                 <Input
                   id="ar-pay-date"
                   type="date"

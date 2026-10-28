@@ -222,7 +222,7 @@ export function RemindersPage() {
                   id="reminder-title"
                   value={title}
                   onChange={(event) => setTitle(event.target.value)}
-                  placeholder="Title"
+                  placeholder="Judul"
                   autoComplete="off"
                 />
               </div>

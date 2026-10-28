@@ -1202,7 +1202,7 @@ export function GoodsReceiptPage() {
                         }
                       >
                         <Trash2Icon className="size-3.5" />
-                        <span className="sr-only">Remove line</span>
+                        <span className="sr-only">Hapus baris</span>
                       </Button>
                     ) : null}
                   </div>

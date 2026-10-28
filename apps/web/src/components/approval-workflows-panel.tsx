@@ -489,7 +489,7 @@ function ApprovalPanel({ mode }: { mode: "config" | "inbox" }) {
     <>
       {filteredWorkflows.length === 0 ? <p className="text-muted-foreground py-8 text-center text-sm">No workflows match.</p> : (
         <div className="rounded-lg border"><Table>
-          <TableHeader><TableRow><TableHead>Name</TableHead><TableHead>Document</TableHead><TableHead>Trigger</TableHead><TableHead>Steps</TableHead><TableHead>Status</TableHead><TableHead>Updated</TableHead><TableHead className="text-right">Actions</TableHead></TableRow></TableHeader>
+          <TableHeader><TableRow><TableHead>Nama</TableHead><TableHead>Document</TableHead><TableHead>Trigger</TableHead><TableHead>Steps</TableHead><TableHead>Status</TableHead><TableHead>Diperbarui</TableHead><TableHead className="text-right">Aksi</TableHead></TableRow></TableHeader>
           <TableBody>{filteredWorkflows.map((w) => (
             <TableRow key={w.id}>
               <TableCell className="font-medium">{w.name}<p className="text-muted-foreground text-xs font-normal">{w.steps.map((s) => approverLabel(s)).join(" → ")}</p></TableCell>
@@ -499,7 +499,7 @@ function ApprovalPanel({ mode }: { mode: "config" | "inbox" }) {
               <TableCell>{statusBadge(w.status, tx)}</TableCell>
               <TableCell className="text-muted-foreground text-sm">{formatApprovalDate(w.updatedAt)}</TableCell>
               <TableCell><div className="flex justify-end gap-1">
-                <Button size="sm" variant="ghost" onClick={() => openEditWorkflow(w)}><PencilIcon /> Edit</Button>
+                <Button size="sm" variant="ghost" onClick={() => openEditWorkflow(w)}><PencilIcon /> Ubah</Button>
                 <Button size="sm" variant="ghost" onClick={() => toggleWorkflow(w)}><PowerIcon /> {w.status === "active" ? "Deactivate" : "Activate"}</Button>
                 <Button
                   type="button"
@@ -669,7 +669,7 @@ function ApprovalPanel({ mode }: { mode: "config" | "inbox" }) {
       {/* workflow create/edit */}
       <CreateSheet open={wfSheet} onOpenChange={setWfSheet} title={editingId ? "Edit workflow" : "New workflow"} description="Sequential steps — each step must approve before the next is asked." footer={<CreateSheetSubmit form="awf-form"><PlusIcon />{editingId ? "Save changes" : "Create workflow"}</CreateSheetSubmit>}>
         <form id="awf-form" className="space-y-4" onSubmit={submitWorkflow}>
-          <div className="grid gap-2"><Label htmlFor="awf-name">Name</Label><Input id="awf-name" value={wfName} onChange={(e) => setWfName(e.target.value)} placeholder="Purchase Approval" required /></div>
+          <div className="grid gap-2"><Label htmlFor="awf-name">Nama</Label><Input id="awf-name" value={wfName} onChange={(e) => setWfName(e.target.value)} placeholder="Purchase Approval" required /></div>
           <div className="grid gap-2"><Label>Document type</Label>
             <Select value={wfDoc} onValueChange={setWfDoc}><SelectTrigger className="w-full"><SelectValue /></SelectTrigger><SelectContent>{docOptions.map((o) => <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>)}</SelectContent></Select>
             {wfActive && anyActiveWorkflowFor(store, wfDoc as ApprovalWorkflow["documentType"], editingId ?? undefined) ? <p className="text-xs text-amber-600 dark:text-amber-400">“{anyActiveWorkflowFor(store, wfDoc as ApprovalWorkflow["documentType"], editingId ?? undefined)?.name}” is already Active for this type and will be deactivated on save.</p> : null}
@@ -678,7 +678,7 @@ function ApprovalPanel({ mode }: { mode: "config" | "inbox" }) {
             <Select value={wfCond} onValueChange={(v) => setWfCond(v as "always" | "min-amount")}><SelectTrigger className="w-full"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="always">Always</SelectItem><SelectItem value="min-amount">Amount ≥ threshold</SelectItem></SelectContent></Select>
           </div>
           {wfCond === "min-amount" ? <div className="grid gap-2"><Label htmlFor="awf-threshold">Threshold amount</Label><Input id="awf-threshold" type="number" min={0} step="0.01" value={wfThreshold} onChange={(e) => setWfThreshold(e.target.value)} placeholder="1000" /><p className="text-muted-foreground text-xs">{wfThreshold ? formatMoney(Number(wfThreshold) || 0) : ""} and above requires approval.</p></div> : null}
-          <div className="flex items-center justify-between rounded-lg border p-3"><div><Label htmlFor="awf-active">Active</Label><p className="text-muted-foreground text-xs">Active workflows route new approval requests for this document type.</p></div><Switch id="awf-active" checked={wfActive} onCheckedChange={setWfActive} /></div>
+          <div className="flex items-center justify-between rounded-lg border p-3"><div><Label htmlFor="awf-active">Aktif</Label><p className="text-muted-foreground text-xs">Active workflows route new approval requests for this document type.</p></div><Switch id="awf-active" checked={wfActive} onCheckedChange={setWfActive} /></div>
           <Separator />
           <div className="space-y-3">
             <div className="flex items-center justify-between"><Label>Steps (in order)</Label><Button type="button" size="sm" variant="outline" onClick={() => setSteps((p) => [...p, emptyStep()])}><PlusIcon /> Add step</Button></div>
@@ -691,7 +691,7 @@ function ApprovalPanel({ mode }: { mode: "config" | "inbox" }) {
                 </div></div>
                 <Input value={s.name} onChange={(e) => setSteps((p) => p.map((x, j) => j === i ? { ...x, name: e.target.value } : x))} placeholder="Manager Review" required />
                 <div className="grid grid-cols-2 gap-2">
-                  <Select value={s.approverType} onValueChange={(v) => setSteps((p) => p.map((x, j) => j === i ? { ...x, approverType: v as ApproverType, approverId: "" } : x))}><SelectTrigger className="w-full"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="role">Role</SelectItem><SelectItem value="user">Specific user</SelectItem></SelectContent></Select>
+                  <Select value={s.approverType} onValueChange={(v) => setSteps((p) => p.map((x, j) => j === i ? { ...x, approverType: v as ApproverType, approverId: "" } : x))}><SelectTrigger className="w-full"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="role">Peran</SelectItem><SelectItem value="user">Specific user</SelectItem></SelectContent></Select>
                   <Select value={s.approverId || undefined} onValueChange={(v) => setSteps((p) => p.map((x, j) => j === i ? { ...x, approverId: v } : x))}><SelectTrigger className="w-full"><SelectValue placeholder={s.approverType === "role" ? "Select role" : "Select user"} /></SelectTrigger><SelectContent>{approverOptions(s.approverType).map((o) => <SelectItem key={o.id} value={o.id}>{o.name}</SelectItem>)}</SelectContent></Select>
                 </div>
               </div>
@@ -703,10 +703,10 @@ function ApprovalPanel({ mode }: { mode: "config" | "inbox" }) {
       {/* simulate request */}
       <CreateSheet open={simSheet} onOpenChange={setSimSheet} title={tx("New test request", "Permintaan uji")} description={tx("Routes through the active workflow for the chosen document type (steps are snapshotted).", "Melalui alur aktif untuk jenis dokumen yang dipilih (langkah disalin saat dibuat).")} footer={<CreateSheetSubmit form="sim-form"><PlayIcon /> {tx("Create & route", "Buat & arahkan")}</CreateSheetSubmit>}>
         <form id="sim-form" className="space-y-4" onSubmit={submitSimulate}>
-          <div className="grid gap-2"><Label htmlFor="sim-title">Title</Label><Input id="sim-title" value={simTitle} onChange={(e) => setSimTitle(e.target.value)} placeholder="PO-2026-042 · Office laptops" required /></div>
+          <div className="grid gap-2"><Label htmlFor="sim-title">Judul</Label><Input id="sim-title" value={simTitle} onChange={(e) => setSimTitle(e.target.value)} placeholder="PO-2026-042 · Office laptops" required /></div>
           <div className="grid gap-2"><Label>Document type</Label><Select value={simDoc} onValueChange={setSimDoc}><SelectTrigger className="w-full"><SelectValue /></SelectTrigger><SelectContent>{docOptions.map((o) => <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>)}</SelectContent></Select></div>
           <div className="grid gap-2"><Label htmlFor="sim-amount">Amount (optional)</Label><Input id="sim-amount" type="number" min={0} step="0.01" value={simAmount} onChange={(e) => setSimAmount(e.target.value)} placeholder="4800" /></div>
-          <div className="grid gap-2"><Label>Requester</Label><Select value={simRequester || undefined} onValueChange={setSimRequester}><SelectTrigger className="w-full"><SelectValue placeholder="Select requester" /></SelectTrigger><SelectContent>{people.map((p) => <SelectItem key={p} value={p}>{p}</SelectItem>)}</SelectContent></Select></div>
+          <div className="grid gap-2"><Label>Pemohon</Label><Select value={simRequester || undefined} onValueChange={setSimRequester}><SelectTrigger className="w-full"><SelectValue placeholder="Select requester" /></SelectTrigger><SelectContent>{people.map((p) => <SelectItem key={p} value={p}>{p}</SelectItem>)}</SelectContent></Select></div>
           {(() => { const wf = activeWorkflowFor(store, simDoc as ApprovalRequest["documentType"], simAmount.trim() === "" ? undefined : Number(simAmount)); return wf ? <p className="rounded-lg border p-3 text-sm">Will route via <strong>{wf.name}</strong>: {wf.steps.map((s) => approverLabel(s)).join(" → ")}</p> : <p className="text-muted-foreground rounded-lg border p-3 text-sm">No active workflow matches this type/amount — the request will be created as “No workflow”.</p> })()}
         </form>
       </CreateSheet>

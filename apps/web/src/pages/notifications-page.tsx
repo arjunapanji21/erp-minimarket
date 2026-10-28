@@ -120,7 +120,7 @@ export function NotificationsPage() {
         onValueChange={(value) => setFilter(value as Filter)}
       >
         <TabsList>
-          <TabsTrigger value="all">All</TabsTrigger>
+          <TabsTrigger value="all">Semua</TabsTrigger>
           <TabsTrigger value="unread">
             {unreadCount > 0 ? `Unread (${unreadCount})` : "Unread"}
           </TabsTrigger>

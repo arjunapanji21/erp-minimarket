@@ -124,11 +124,11 @@ export function HelpPage() {
   function onSubmitTicket(event: FormEvent) {
     event.preventDefault()
     if (!subject.trim()) {
-      toast.error("Subject is required")
+      toast.error("Subjek wajib diisi")
       return
     }
     if (!message.trim()) {
-      toast.error("Message is required")
+      toast.error("Pesan wajib diisi")
       return
     }
 
@@ -170,7 +170,7 @@ export function HelpPage() {
           className="pl-8"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
-          placeholder="Search FAQ…"
+          placeholder="Cari FAQ…"
         />
       </div>
 

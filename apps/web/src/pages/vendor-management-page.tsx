@@ -545,7 +545,7 @@ export function VendorManagementPage() {
         }),
         columnHelper.accessor("name", {
           header: ({ column }) => (
-            <ResourceColumnHeader column={column} title="Vendor" />
+            <ResourceColumnHeader column={column} title="Pemasok" />
           ),
           cell: ({ row }) => (
             <button
@@ -559,7 +559,7 @@ export function VendorManagementPage() {
         }),
         columnHelper.accessor("category", {
           header: ({ column }) => (
-            <ResourceColumnHeader column={column} title="Category" />
+            <ResourceColumnHeader column={column} title="Kategori" />
           ),
           cell: ({ row }) => (
             <span className="text-muted-foreground">{row.original.category}</span>
@@ -568,7 +568,7 @@ export function VendorManagementPage() {
         columnHelper.display({
           id: "contact",
           header: ({ column }) => (
-            <ResourceColumnHeader column={column} title="Contact" />
+            <ResourceColumnHeader column={column} title="Kontak" />
           ),
           cell: ({ row }) => {
             const { contactPerson, email, phone } = row.original
@@ -589,7 +589,7 @@ export function VendorManagementPage() {
         }),
         columnHelper.accessor("city", {
           header: ({ column }) => (
-            <ResourceColumnHeader column={column} title="City" />
+            <ResourceColumnHeader column={column} title="Kota" />
           ),
           cell: ({ row }) => (
             <span className="text-muted-foreground">{row.original.city || "—"}</span>
@@ -620,7 +620,7 @@ export function VendorManagementPage() {
         columnHelper.display({
           id: "openPos",
           header: ({ column }) => (
-            <ResourceColumnHeader column={column} title="Open POs" />
+            <ResourceColumnHeader column={column} title="PO terbuka" />
           ),
           cell: ({ row }) => (
             <span className="tabular-nums text-muted-foreground">
@@ -642,7 +642,7 @@ export function VendorManagementPage() {
                     onClick={(event) => event.stopPropagation()}
                   >
                     <EllipsisVerticalIcon />
-                    <span className="sr-only">Open menu</span>
+                    <span className="sr-only">Buka menu</span>
                   </Button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end" className="w-52">
@@ -696,7 +696,7 @@ export function VendorManagementPage() {
         ...resourceBaseColumns<VendorPerformanceRow>(),
         performanceColumnHelper.accessor("name", {
           header: ({ column }) => (
-            <ResourceColumnHeader column={column} title="Vendor" />
+            <ResourceColumnHeader column={column} title="Pemasok" />
           ),
           cell: ({ row }) => (
             <button
@@ -710,7 +710,7 @@ export function VendorManagementPage() {
         }),
         performanceColumnHelper.accessor("category", {
           header: ({ column }) => (
-            <ResourceColumnHeader column={column} title="Category" />
+            <ResourceColumnHeader column={column} title="Kategori" />
           ),
           cell: ({ row }) => (
             <span className="text-muted-foreground">{row.original.category}</span>
@@ -730,7 +730,7 @@ export function VendorManagementPage() {
         }),
         performanceColumnHelper.accessor("totalPoCount", {
           header: ({ column }) => (
-            <ResourceColumnHeader column={column} title="Total POs" />
+            <ResourceColumnHeader column={column} title="Total PO" />
           ),
           cell: ({ row }) => (
             <span className="tabular-nums">{row.original.totalPoCount}</span>
@@ -738,7 +738,7 @@ export function VendorManagementPage() {
         }),
         performanceColumnHelper.accessor("openPoCount", {
           header: ({ column }) => (
-            <ResourceColumnHeader column={column} title="Open POs" />
+            <ResourceColumnHeader column={column} title="PO terbuka" />
           ),
           cell: ({ row }) => (
             <span className="tabular-nums">{row.original.openPoCount}</span>
@@ -781,7 +781,7 @@ export function VendorManagementPage() {
         facets={statusFacets}
       />
       <DataTableFacetedFilter
-        title="Category"
+        title="Kategori"
         options={categoryOptions}
         value={categoryFilters}
         onValueChange={setCategoryFilters}
@@ -916,7 +916,7 @@ export function VendorManagementPage() {
                   columns={columns}
                   searchValue={query}
                   onSearchChange={setQuery}
-                  searchPlaceholder="Search code, vendor, contact, city, tag…"
+                  searchPlaceholder="Cari kode, pemasok, kontak, kota, tag…"
                   batchEntityName="vendor"
                   onBatchDelete={onBulkDelete}
                   addLabel="New vendor"
@@ -942,7 +942,7 @@ export function VendorManagementPage() {
                   columns={performanceColumns}
                   searchValue={query}
                   onSearchChange={setQuery}
-                  searchPlaceholder="Search code, vendor, contact, city, tag…"
+                  searchPlaceholder="Cari kode, pemasok, kontak, kota, tag…"
                   batchEntityName="vendor"
                   onBatchDelete={onBulkDelete}
                   addLabel="New vendor"
@@ -1004,7 +1004,7 @@ export function VendorManagementPage() {
           </div>
 
           <div className="grid gap-2">
-            <Label htmlFor="vendor-name">Name</Label>
+            <Label htmlFor="vendor-name">Nama</Label>
             <Input
               id="vendor-name"
               value={form.name}
@@ -1015,13 +1015,13 @@ export function VendorManagementPage() {
 
           <div className="grid grid-cols-2 gap-3">
             <div className="grid gap-2">
-              <Label>Category</Label>
+              <Label>Kategori</Label>
               <Select
                 value={form.category}
                 onValueChange={(value) => setForm((prev) => ({ ...prev, category: value }))}
               >
                 <SelectTrigger className="w-full">
-                  <SelectValue placeholder="Category" />
+                  <SelectValue placeholder="Kategori" />
                 </SelectTrigger>
                 <SelectContent>
                   {categoryOptions.map((option) => (
@@ -1041,7 +1041,7 @@ export function VendorManagementPage() {
                 }
               >
                 <SelectTrigger className="w-full">
-                  <SelectValue placeholder="Payment terms" />
+                  <SelectValue placeholder="Termin pembayaran" />
                 </SelectTrigger>
                 <SelectContent>
                   {VENDOR_PAYMENT_TERMS.map((option) => (
@@ -1067,7 +1067,7 @@ export function VendorManagementPage() {
               />
             </div>
             <div className="grid gap-2">
-              <Label htmlFor="vendor-phone">Phone</Label>
+              <Label htmlFor="vendor-phone">Telepon</Label>
               <Input
                 id="vendor-phone"
                 value={form.phone}
@@ -1090,12 +1090,12 @@ export function VendorManagementPage() {
 
           <div className="grid grid-cols-2 gap-3">
             <div className="grid gap-2">
-              <Label htmlFor="vendor-city">City</Label>
+              <Label htmlFor="vendor-city">Kota</Label>
               <Input
                 id="vendor-city"
                 value={form.city}
                 onChange={(e) => setForm((prev) => ({ ...prev, city: e.target.value }))}
-                placeholder="City"
+                placeholder="Kota"
               />
             </div>
             <div className="grid gap-2">
@@ -1115,12 +1115,12 @@ export function VendorManagementPage() {
           </div>
 
           <div className="grid gap-2">
-            <Label htmlFor="vendor-address">Address</Label>
+            <Label htmlFor="vendor-address">Alamat</Label>
             <Textarea
               id="vendor-address"
               value={form.address}
               onChange={(e) => setForm((prev) => ({ ...prev, address: e.target.value }))}
-              placeholder="Street address"
+              placeholder="Alamat jalan"
               rows={2}
             />
           </div>
@@ -1136,7 +1136,7 @@ export function VendorManagementPage() {
               />
             </div>
             <div className="grid gap-2">
-              <Label htmlFor="vendor-tags">Tags</Label>
+              <Label htmlFor="vendor-tags">Tag</Label>
               <Input
                 id="vendor-tags"
                 value={form.tags}
@@ -1170,12 +1170,12 @@ export function VendorManagementPage() {
           </div>
 
           <div className="grid gap-2">
-            <Label htmlFor="vendor-notes">Notes</Label>
+            <Label htmlFor="vendor-notes">Catatan</Label>
             <Textarea
               id="vendor-notes"
               value={form.notes}
               onChange={(e) => setForm((prev) => ({ ...prev, notes: e.target.value }))}
-              placeholder="Optional internal notes"
+              placeholder="Catatan internal (opsional)"
               rows={2}
             />
           </div>
@@ -1191,13 +1191,13 @@ export function VendorManagementPage() {
                   <p className="text-lg font-semibold tabular-nums">
                     {editingActivity.openPoCount}
                   </p>
-                  <p className="text-xs text-muted-foreground">Open POs</p>
+                  <p className="text-xs text-muted-foreground">PO terbuka</p>
                 </div>
                 <div className="rounded-md bg-muted/50 px-2 py-2">
                   <p className="text-lg font-semibold tabular-nums">
                     {editingActivity.totalPoCount}
                   </p>
-                  <p className="text-xs text-muted-foreground">Total POs</p>
+                  <p className="text-xs text-muted-foreground">Total PO</p>
                 </div>
                 <div className="rounded-md bg-muted/50 px-2 py-2">
                   <p className="text-lg font-semibold tabular-nums">

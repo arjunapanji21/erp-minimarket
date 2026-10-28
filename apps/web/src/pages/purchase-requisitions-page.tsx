@@ -438,7 +438,7 @@ export function PurchaseRequisitionsPage() {
     }
     commitStore(next)
     if (removed === 0) {
-      toast.error("No PRs could be deleted")
+      toast.error("Tidak ada PR yang bisa dihapus")
       return
     }
     toast.success(`Removed ${removed} PR${removed > 1 ? "s" : ""}`)
@@ -451,7 +451,7 @@ export function PurchaseRequisitionsPage() {
       return false
     }
     commitStore(result)
-    toast.success("PR submitted for approval")
+    toast.success("PR diajukan untuk persetujuan")
     return true
   }
 
@@ -482,7 +482,7 @@ export function PurchaseRequisitionsPage() {
       toast.error("Only approved PRs can be converted to a PO")
       return
     }
-    toast.message("Convert to PO coming soon", {
+    toast.message("Konversi ke PO segera hadir", {
       description: `${requisition.number} will link to Purchase Orders when that page is ready.`,
     })
   }
@@ -508,7 +508,7 @@ export function PurchaseRequisitionsPage() {
         }),
         columnHelper.accessor("requester", {
           header: ({ column }) => (
-            <ResourceColumnHeader column={column} title="Requester" />
+            <ResourceColumnHeader column={column} title="Pemohon" />
           ),
           cell: ({ row }) => (
             <span className="font-medium">{row.original.requester}</span>
@@ -516,7 +516,7 @@ export function PurchaseRequisitionsPage() {
         }),
         columnHelper.accessor("department", {
           header: ({ column }) => (
-            <ResourceColumnHeader column={column} title="Department" />
+            <ResourceColumnHeader column={column} title="Departemen" />
           ),
           cell: ({ row }) => (
             <span className="text-muted-foreground">
@@ -526,7 +526,7 @@ export function PurchaseRequisitionsPage() {
         }),
         columnHelper.accessor("date", {
           header: ({ column }) => (
-            <ResourceColumnHeader column={column} title="Date" />
+            <ResourceColumnHeader column={column} title="Tanggal" />
           ),
           cell: ({ row }) => (
             <span className="tabular-nums text-muted-foreground">
@@ -576,7 +576,7 @@ export function PurchaseRequisitionsPage() {
                     onClick={(event) => event.stopPropagation()}
                   >
                     <EllipsisVerticalIcon />
-                    <span className="sr-only">Open menu</span>
+                    <span className="sr-only">Buka menu</span>
                   </Button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end" className="w-48">
@@ -722,7 +722,7 @@ export function PurchaseRequisitionsPage() {
               columns={columns}
               searchValue={query}
               onSearchChange={setQuery}
-              searchPlaceholder="Search PR, requester, department, item…"
+              searchPlaceholder="Cari PR, pemohon, departemen, barang…"
               batchEntityName="requisition"
               onBatchDelete={onBulkDelete}
               addLabel="New PR"
@@ -799,7 +799,7 @@ export function PurchaseRequisitionsPage() {
               />
             </div>
             <div className="grid gap-2">
-              <Label htmlFor="pr-date">Date</Label>
+              <Label htmlFor="pr-date">Tanggal</Label>
               <Input
                 id="pr-date"
                 type="date"
@@ -813,7 +813,7 @@ export function PurchaseRequisitionsPage() {
           </div>
 
           <div className="grid gap-2">
-            <Label htmlFor="pr-requester">Requester</Label>
+            <Label htmlFor="pr-requester">Pemohon</Label>
             <Input
               id="pr-requester"
               value={form.requester}
@@ -827,7 +827,7 @@ export function PurchaseRequisitionsPage() {
 
           <div className="grid grid-cols-2 gap-3">
             <div className="grid gap-2">
-              <Label>Department</Label>
+              <Label>Departemen</Label>
               <Select
                 value={form.department}
                 onValueChange={(value) =>
@@ -836,7 +836,7 @@ export function PurchaseRequisitionsPage() {
                 disabled={formReadOnly}
               >
                 <SelectTrigger className="w-full">
-                  <SelectValue placeholder="Department" />
+                  <SelectValue placeholder="Departemen" />
                 </SelectTrigger>
                 <SelectContent>
                   {[
@@ -888,7 +888,7 @@ export function PurchaseRequisitionsPage() {
           ) : null}
 
           <div className="grid gap-2">
-            <Label htmlFor="pr-notes">Notes</Label>
+            <Label htmlFor="pr-notes">Catatan</Label>
             <Textarea
               id="pr-notes"
               value={form.notes}
@@ -903,7 +903,7 @@ export function PurchaseRequisitionsPage() {
 
           <div className="grid gap-3">
             <div className="flex items-center justify-between">
-              <Label>Line items</Label>
+              <Label>Rincian barang</Label>
               {!formReadOnly ? (
                 <Button
                   type="button"
@@ -947,18 +947,18 @@ export function PurchaseRequisitionsPage() {
                       }
                     >
                       <Trash2Icon className="size-3.5" />
-                      <span className="sr-only">Remove line</span>
+                      <span className="sr-only">Hapus baris</span>
                     </Button>
                   ) : null}
                 </div>
                 <div className="grid gap-2">
-                  <Label className="sr-only">Item / description</Label>
+                  <Label className="sr-only">Barang / deskripsi</Label>
                   <Input
                     value={line.description}
                     onChange={(e) =>
                       updateLine(line.key, { description: e.target.value })
                     }
-                    placeholder="Item or description"
+                    placeholder="Barang atau deskripsi"
                     disabled={formReadOnly}
                   />
                 </div>
@@ -978,7 +978,7 @@ export function PurchaseRequisitionsPage() {
                     />
                   </div>
                   <div className="grid gap-1.5">
-                    <Label className="text-xs">Unit</Label>
+                    <Label className="text-xs">Satuan</Label>
                     <Input
                       value={line.unit}
                       onChange={(e) =>
@@ -1024,7 +1024,7 @@ export function PurchaseRequisitionsPage() {
               )}
             >
               <div className="flex justify-between tabular-nums">
-                <span className="text-muted-foreground">Estimated total</span>
+                <span className="text-muted-foreground">Perkiraan total</span>
                 <span className="font-medium">
                   {formatPrMoney(formTotal, form.currency)}
                 </span>

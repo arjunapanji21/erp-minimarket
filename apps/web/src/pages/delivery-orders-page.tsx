@@ -139,7 +139,7 @@ function DeliveryPrintDocument({ order }: { order: DeliveryOrder }) {
       <div className="flex flex-col gap-5 text-sm">
         <div className="flex items-start justify-between gap-6">
           <div>
-            <p className="text-xs tracking-wide text-muted-foreground uppercase">Delivery Order</p>
+            <p className="text-xs tracking-wide text-muted-foreground uppercase">Surat Jalan</p>
             <p className="text-xl font-semibold">{order.number}</p>
             <p className="text-xs text-muted-foreground">
               Date: {order.date}{order.soNumber ? ` · SO ref: ${order.soNumber}` : ""}
@@ -147,7 +147,7 @@ function DeliveryPrintDocument({ order }: { order: DeliveryOrder }) {
             {order.trackingNo ? <p className="text-xs text-muted-foreground">Tracking / Resi: {order.trackingNo}</p> : null}
           </div>
           <div className="max-w-72 text-right">
-            <p className="text-xs tracking-wide text-muted-foreground uppercase">Deliver to</p>
+            <p className="text-xs tracking-wide text-muted-foreground uppercase">Kirim ke</p>
             <p className="font-semibold">{order.company || order.customerName || "—"}</p>
             {order.company && order.customerName ? <p>{order.customerName}</p> : null}
             {order.deliveryAddress ? <p className="whitespace-pre-line">{order.deliveryAddress}</p> : null}
@@ -158,9 +158,9 @@ function DeliveryPrintDocument({ order }: { order: DeliveryOrder }) {
           <thead>
             <tr className="border-b-2 text-left text-xs tracking-wide uppercase">
               <th className="py-2 pr-2">#</th>
-              <th className="py-2 pr-2">Item</th>
+              <th className="py-2 pr-2">Barang</th>
               <th className="py-2 pr-2 text-right">Qty shipped</th>
-              <th className="py-2">Unit</th>
+              <th className="py-2">Satuan</th>
             </tr>
           </thead>
           <tbody>
@@ -184,11 +184,11 @@ function DeliveryPrintDocument({ order }: { order: DeliveryOrder }) {
         </div>
 
         {order.notes ? (
-          <div><p className="font-semibold">Notes</p><p className="whitespace-pre-line">{order.notes}</p></div>
+          <div><p className="font-semibold">Catatan</p><p className="whitespace-pre-line">{order.notes}</p></div>
         ) : null}
 
         <div className="mt-6 grid grid-cols-3 gap-6 text-center text-xs text-muted-foreground">
-          <div><div className="mb-10 border-b" /><p>Warehouse</p></div>
+          <div><div className="mb-10 border-b" /><p>Gudang</p></div>
           <div><div className="mb-10 border-b" /><p>Driver</p></div>
           <div><div className="mb-10 border-b" /><p>Receiver (name / signature / date)</p></div>
         </div>
@@ -363,7 +363,7 @@ export function DeliveryOrdersPage() {
 
   function onSave(event: FormEvent) {
     event.preventDefault()
-    if (formReadOnly) { toast.error("This delivery order cannot be edited"); return }
+    if (formReadOnly) { toast.error("Surat jalan ini tidak bisa diubah"); return }
     const input = {
       number: form.number,
       soId: form.soKey === NONE_SO ? "" : form.soKey,
@@ -381,12 +381,12 @@ export function DeliveryOrdersPage() {
       const result = updateDeliveryOrder(store, editingId, input)
       if ("error" in result) { toast.error(result.error); return }
       commitStore(result)
-      toast.success("Delivery order updated")
+      toast.success("Surat jalan diperbarui")
     } else {
       const created = createDeliveryOrder(store, input)
       if ("error" in created) { toast.error(created.error); return }
       commitStore({ orders: [created, ...store.orders] })
-      toast.success("Delivery order created")
+      toast.success("Surat jalan dibuat")
     }
     setSheetOpen(false)
     resetForm()
@@ -409,7 +409,7 @@ export function DeliveryOrdersPage() {
     const result = deleteDeliveryOrder(store, id)
     if ("error" in result) { toast.error(result.error); return }
     commitStore(result)
-    toast.success("Delivery order removed")
+    toast.success("Surat jalan dihapus")
   }
   function onBulkDelete(ids: string[]) {
     let next = store
@@ -428,7 +428,7 @@ export function DeliveryOrdersPage() {
   function onPrint(order: DeliveryOrder) {
     if (sheetOpen) onSheetOpenChange(false)
     setPrintingOrder(order)
-    toast.message("Opening print preview…", { description: `${order.number} — Surat Jalan / delivery note.` })
+    toast.message("Membuka pratinjau cetak…", { description: `${order.number} — Surat Jalan / delivery note.` })
     window.setTimeout(() => { window.print() }, 150)
   }
 
@@ -457,7 +457,7 @@ export function DeliveryOrdersPage() {
     }),
     columnHelper.display({
       id: "customer",
-      header: ({ column }) => <ResourceColumnHeader column={column} title="Customer" />,
+      header: ({ column }) => <ResourceColumnHeader column={column} title="Pelanggan" />,
       cell: ({ row }) => (
         <div className="flex min-w-0 flex-col">
           <span className="truncate font-medium" title={row.original.company || row.original.customerName}>{truncateLabel(row.original.company || row.original.customerName || "—", 32)}</span>
@@ -466,7 +466,7 @@ export function DeliveryOrdersPage() {
       ),
     }),
     columnHelper.accessor("date", {
-      header: ({ column }) => <ResourceColumnHeader column={column} title="Date" />,
+      header: ({ column }) => <ResourceColumnHeader column={column} title="Tanggal" />,
       cell: ({ row }) => <span className="tabular-nums text-muted-foreground">{row.original.date}</span>,
     }),
     columnHelper.accessor("status", {
@@ -500,17 +500,17 @@ export function DeliveryOrdersPage() {
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <Button variant="ghost" className="flex size-8 text-muted-foreground data-[state=open]:bg-muted" size="icon" onClick={(e) => e.stopPropagation()}>
-                <EllipsisVerticalIcon /><span className="sr-only">Open menu</span>
+                <EllipsisVerticalIcon /><span className="sr-only">Buka menu</span>
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="w-52">
               <DropdownMenuItem onClick={() => openEdit(item)}>{canEditDo(item.status) ? "Edit" : "View details"}</DropdownMenuItem>
-              <DropdownMenuItem onClick={() => onPrint(item)}><PrinterIcon className="size-3.5" />Print Surat Jalan</DropdownMenuItem>
+              <DropdownMenuItem onClick={() => onPrint(item)}><PrinterIcon className="size-3.5" />Cetak Surat Jalan</DropdownMenuItem>
               {canShipDo(item.status) ? <DropdownMenuItem onClick={() => onShip(item.id)}><TruckIcon className="size-3.5" />Ship</DropdownMenuItem> : null}
-              {canDeliverDo(item.status) ? <DropdownMenuItem onClick={() => onDeliver(item.id)}><PackageCheckIcon className="size-3.5" />Confirm delivered</DropdownMenuItem> : null}
-              {canCancelDo(item.status) ? <DropdownMenuItem onClick={() => onCancel(item.id)}><XCircleIcon className="size-3.5" />Cancel</DropdownMenuItem> : null}
+              {canDeliverDo(item.status) ? <DropdownMenuItem onClick={() => onDeliver(item.id)}><PackageCheckIcon className="size-3.5" />Konfirmasi terkirim</DropdownMenuItem> : null}
+              {canCancelDo(item.status) ? <DropdownMenuItem onClick={() => onCancel(item.id)}><XCircleIcon className="size-3.5" />Batal</DropdownMenuItem> : null}
               <DropdownMenuSeparator />
-              <DropdownMenuItem variant="destructive" disabled={!canDeleteDo(item.status)} onClick={() => onDelete(item.id)}>Delete</DropdownMenuItem>
+              <DropdownMenuItem variant="destructive" disabled={!canDeleteDo(item.status)} onClick={() => onDelete(item.id)}>Hapus</DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
         )
@@ -538,7 +538,7 @@ export function DeliveryOrdersPage() {
             </div>
             <div className="flex flex-wrap gap-2">
               <Button variant="outline" size="sm" onClick={onExportCsv}><DownloadIcon />{tx("Export CSV", "Ekspor CSV")}</Button>
-              <Button size="sm" onClick={openCreate}><PlusIcon />New delivery</Button>
+              <Button size="sm" onClick={openCreate}><PlusIcon />Pengiriman baru</Button>
             </div>
           </div>
 
@@ -567,7 +567,7 @@ export function DeliveryOrdersPage() {
               columns={columns}
               searchValue={query}
               onSearchChange={setQuery}
-              searchPlaceholder="Search DO, SO, customer, tracking, item…"
+              searchPlaceholder="Cari DO, SO, pelanggan, resi, barang…"
               batchEntityName="delivery order"
               onBatchDelete={onBulkDelete}
               addLabel="New delivery"
@@ -595,7 +595,7 @@ export function DeliveryOrdersPage() {
         title={editingId ? (formReadOnly ? "View delivery order" : "Edit delivery order") : "New delivery order"}
         description={formReadOnly ? "Shipped, delivered and cancelled orders are view-only." : "Pick a confirmed sales order, set ship quantities, then save."}
         footer={formReadOnly ? (
-          <Button type="button" variant="outline" className="w-full" onClick={() => onSheetOpenChange(false)}>Close</Button>
+          <Button type="button" variant="outline" className="w-full" onClick={() => onSheetOpenChange(false)}>Tutup</Button>
         ) : (
           <CreateSheetSubmit form="do-form"><PlusIcon />{editingId ? "Save changes" : "Create delivery"}</CreateSheetSubmit>
         )}
@@ -607,15 +607,15 @@ export function DeliveryOrdersPage() {
               <Input id="do-number" value={form.number} onChange={(e) => setForm((p) => ({ ...p, number: e.target.value }))} placeholder="DO-1007" disabled={formReadOnly} />
             </div>
             <div className="grid min-w-0 gap-2">
-              <Label htmlFor="do-date">Ship Date</Label>
+              <Label htmlFor="do-date">Tanggal kirim</Label>
               <Input id="do-date" type="date" value={form.date} onChange={(e) => setForm((p) => ({ ...p, date: e.target.value }))} disabled={formReadOnly} />
             </div>
           </div>
 
           <div className="grid min-w-0 gap-2">
-            <Label>Sales Order</Label>
+            <Label>Pesanan Penjualan</Label>
             <Select value={form.soKey} onValueChange={onSoChange} disabled={formReadOnly || Boolean(editingId)}>
-              <SelectTrigger className="w-full min-w-0"><SelectValue placeholder="Select confirmed SO" /></SelectTrigger>
+              <SelectTrigger className="w-full min-w-0"><SelectValue placeholder="Pilih SO terkonfirmasi" /></SelectTrigger>
               <SelectContent className="max-w-[min(24rem,calc(100vw-2rem))]">
                 <SelectItem value={NONE_SO}>No sales order (manual)</SelectItem>
                 {soSelectOptions.map((so) => (
@@ -625,7 +625,7 @@ export function DeliveryOrdersPage() {
                 ))}
               </SelectContent>
             </Select>
-            <p className="line-clamp-1 text-xs text-muted-foreground" title="Only confirmed or partially delivered sales orders with remaining qty are listed.">
+            <p className="line-clamp-1 text-xs text-muted-foreground" title="Hanya SO terkonfirmasi/terkirim sebagian yang masih ada sisa qty.">
               Only confirmed / partially delivered SOs with remaining qty are listed.
             </p>
           </div>
@@ -633,16 +633,16 @@ export function DeliveryOrdersPage() {
           <div className="grid grid-cols-2 gap-3 [&>*]:min-w-0">
             <div className="grid min-w-0 gap-2">
               <Label htmlFor="do-company">Company</Label>
-              <Input id="do-company" value={form.company} onChange={(e) => setForm((p) => ({ ...p, company: e.target.value }))} placeholder="Company name" disabled={formReadOnly} />
+              <Input id="do-company" value={form.company} onChange={(e) => setForm((p) => ({ ...p, company: e.target.value }))} placeholder="Nama perusahaan" disabled={formReadOnly} />
             </div>
             <div className="grid min-w-0 gap-2">
-              <Label htmlFor="do-customer">Customer Name</Label>
+              <Label htmlFor="do-customer">Nama pelanggan</Label>
               <Input id="do-customer" value={form.customerName} onChange={(e) => setForm((p) => ({ ...p, customerName: e.target.value }))} placeholder="Contact person" disabled={formReadOnly} />
             </div>
           </div>
 
           <div className="grid min-w-0 gap-2">
-            <Label htmlFor="do-address">Delivery Address</Label>
+            <Label htmlFor="do-address">Alamat pengiriman</Label>
             <Textarea id="do-address" className="max-h-20 min-w-0 resize-y overflow-y-auto" value={form.deliveryAddress} onChange={(e) => setForm((p) => ({ ...p, deliveryAddress: e.target.value }))} placeholder="Street, city" rows={2} disabled={formReadOnly} />
           </div>
 
@@ -652,7 +652,7 @@ export function DeliveryOrdersPage() {
               <Input id="do-courier" value={form.courier} onChange={(e) => setForm((p) => ({ ...p, courier: e.target.value }))} placeholder="JNE, internal fleet…" disabled={formReadOnly} />
             </div>
             <div className="grid min-w-0 gap-2">
-              <Label htmlFor="do-tracking">Tracking / Resi No</Label>
+              <Label htmlFor="do-tracking">No. resi</Label>
               <Input id="do-tracking" value={form.trackingNo} onChange={(e) => setForm((p) => ({ ...p, trackingNo: e.target.value }))} placeholder="Optional" disabled={formReadOnly} />
             </div>
             <div className="grid min-w-0 gap-2">
@@ -673,15 +673,15 @@ export function DeliveryOrdersPage() {
           ) : null}
 
           <div className="grid min-w-0 gap-2">
-            <Label htmlFor="do-notes">Notes</Label>
-            <Textarea id="do-notes" className="max-h-20 min-w-0 resize-y overflow-y-auto" value={form.notes} onChange={(e) => setForm((p) => ({ ...p, notes: e.target.value }))} placeholder="Optional delivery notes" rows={2} disabled={formReadOnly} />
+            <Label htmlFor="do-notes">Catatan</Label>
+            <Textarea id="do-notes" className="max-h-20 min-w-0 resize-y overflow-y-auto" value={form.notes} onChange={(e) => setForm((p) => ({ ...p, notes: e.target.value }))} placeholder="Catatan pengiriman (opsional)" rows={2} disabled={formReadOnly} />
           </div>
 
           <div className="grid min-w-0 gap-3">
             <div className="flex items-center justify-between">
-              <Label>Line items</Label>
+              <Label>Rincian barang</Label>
               {!formReadOnly && form.soKey === NONE_SO ? (
-                <Button type="button" variant="outline" size="sm" onClick={addManualLine}><PlusIcon />Add line</Button>
+                <Button type="button" variant="outline" size="sm" onClick={addManualLine}><PlusIcon />Tambah baris</Button>
               ) : null}
             </div>
 
@@ -700,18 +700,18 @@ export function DeliveryOrdersPage() {
                       <span className="min-w-0 truncate text-xs font-medium text-muted-foreground" title={line.sku || undefined}>Line {index + 1}{line.sku ? ` · ${line.sku}` : ""}</span>
                       {!formReadOnly && form.soKey === NONE_SO && form.lines.length > 1 ? (
                         <Button type="button" variant="ghost" size="icon" className="size-7 shrink-0 text-muted-foreground" onClick={() => setForm((p) => ({ ...p, lines: p.lines.filter((l) => l.key !== line.key) }))}>
-                          <Trash2Icon className="size-3.5" /><span className="sr-only">Remove line</span>
+                          <Trash2Icon className="size-3.5" /><span className="sr-only">Hapus baris</span>
                         </Button>
                       ) : null}
                     </div>
-                    <Input value={line.description} onChange={(e) => updateLine(line.key, { description: e.target.value })} placeholder="Item or description" disabled={formReadOnly || form.soKey !== NONE_SO} />
+                    <Input value={line.description} onChange={(e) => updateLine(line.key, { description: e.target.value })} placeholder="Barang atau deskripsi" disabled={formReadOnly || form.soKey !== NONE_SO} />
                     <div className="grid grid-cols-3 gap-2 [&>*]:min-w-0">
                       <div className="grid min-w-0 gap-1.5">
-                        <Label className="text-xs">Ordered</Label>
+                        <Label className="text-xs">Dipesan</Label>
                         <Input type="number" min={0} step="any" inputMode="decimal" value={line.orderedQty} onChange={(e) => updateLine(line.key, { orderedQty: e.target.value })} disabled={formReadOnly || form.soKey !== NONE_SO} />
                       </div>
                       <div className="grid min-w-0 gap-1.5">
-                        <Label className="text-xs">Unit</Label>
+                        <Label className="text-xs">Satuan</Label>
                         <Input value={line.unit} onChange={(e) => updateLine(line.key, { unit: e.target.value })} disabled={formReadOnly || form.soKey !== NONE_SO} />
                       </div>
                       <div className="grid min-w-0 gap-1.5">
@@ -731,10 +731,10 @@ export function DeliveryOrdersPage() {
 
           {editingId && editingOrder ? (
             <div className="flex flex-wrap gap-2 border-t pt-3">
-              <Button type="button" variant="outline" size="sm" onClick={() => onPrint(editingOrder)}><PrinterIcon />Print Surat Jalan</Button>
+              <Button type="button" variant="outline" size="sm" onClick={() => onPrint(editingOrder)}><PrinterIcon />Cetak Surat Jalan</Button>
               {canShipDo(editingOrder.status) ? <Button type="button" variant="outline" size="sm" onClick={() => onShip(editingId)}><TruckIcon />Ship</Button> : null}
-              {canDeliverDo(editingOrder.status) ? <Button type="button" variant="outline" size="sm" onClick={() => onDeliver(editingId)}><CheckCircle2Icon />Confirm delivered</Button> : null}
-              {canCancelDo(editingOrder.status) ? <Button type="button" variant="outline" size="sm" onClick={() => onCancel(editingId)}><XCircleIcon />Cancel</Button> : null}
+              {canDeliverDo(editingOrder.status) ? <Button type="button" variant="outline" size="sm" onClick={() => onDeliver(editingId)}><CheckCircle2Icon />Konfirmasi terkirim</Button> : null}
+              {canCancelDo(editingOrder.status) ? <Button type="button" variant="outline" size="sm" onClick={() => onCancel(editingId)}><XCircleIcon />Batal</Button> : null}
             </div>
           ) : null}
 

@@ -235,12 +235,12 @@ function QuotationPrintDocument({ quotation }: { quotation: SalesQuotation }) {
           <thead>
             <tr className="border-b-2 text-left text-xs tracking-wide uppercase">
               <th className="py-2 pr-2">#</th>
-              <th className="py-2 pr-2">Description</th>
+              <th className="py-2 pr-2">Deskripsi</th>
               <th className="py-2 pr-2 text-right">Qty</th>
-              <th className="py-2 pr-2">Unit</th>
-              <th className="py-2 pr-2 text-right">Unit price</th>
+              <th className="py-2 pr-2">Satuan</th>
+              <th className="py-2 pr-2 text-right">Harga satuan</th>
               <th className="py-2 pr-2 text-right">Disc %</th>
-              <th className="py-2 text-right">Amount</th>
+              <th className="py-2 text-right">Jumlah</th>
             </tr>
           </thead>
           <tbody>
@@ -269,12 +269,12 @@ function QuotationPrintDocument({ quotation }: { quotation: SalesQuotation }) {
           {totals.taxAmount > 0 ? (
             <div className="flex justify-between"><span className="text-muted-foreground">Tax / PPN ({quotation.taxPercent}%)</span><span className="tabular-nums">{money(totals.taxAmount, quotation.currency)}</span></div>
           ) : null}
-          <div className="flex justify-between border-t pt-2 text-base font-semibold"><span>Grand total</span><span className="tabular-nums">{money(totals.total, quotation.currency)}</span></div>
+          <div className="flex justify-between border-t pt-2 text-base font-semibold"><span>Total akhir</span><span className="tabular-nums">{money(totals.total, quotation.currency)}</span></div>
           <p className="text-xs text-muted-foreground">Currency: {quotation.currency} · Valid until {quotation.validUntil}</p>
         </div>
 
         {quotation.notes ? (
-          <div><p className="font-semibold">Notes</p><p className="whitespace-pre-line">{quotation.notes}</p></div>
+          <div><p className="font-semibold">Catatan</p><p className="whitespace-pre-line">{quotation.notes}</p></div>
         ) : null}
         {quotation.terms ? (
           <div><p className="font-semibold">Terms &amp; conditions</p><p className="whitespace-pre-line text-xs">{quotation.terms}</p></div>
@@ -564,7 +564,7 @@ export function SalesQuotationsPage() {
     // print document shows in the browser print preview.
     if (sheetOpen) onSheetOpenChange(false)
     setPrintingQuotation(q)
-    toast.message("Opening print preview…", { description: `${q.number} — use the browser print dialog to save or print the customer document.` })
+    toast.message("Membuka pratinjau cetak…", { description: `${q.number} — use the browser print dialog to save or print the customer document.` })
     window.setTimeout(() => { window.print() }, 150)
   }
 
@@ -592,7 +592,7 @@ export function SalesQuotationsPage() {
     }),
     columnHelper.display({
       id: "customer",
-      header: ({ column }) => <ResourceColumnHeader column={column} title="Customer" />,
+      header: ({ column }) => <ResourceColumnHeader column={column} title="Pelanggan" />,
       cell: ({ row }) => (
         <div className="flex min-w-40 flex-col gap-0.5">
           <span className="font-medium">{row.original.company || row.original.customerName || "—"}</span>
@@ -602,7 +602,7 @@ export function SalesQuotationsPage() {
       ),
     }),
     columnHelper.accessor("date", {
-      header: ({ column }) => <ResourceColumnHeader column={column} title="Date" />,
+      header: ({ column }) => <ResourceColumnHeader column={column} title="Tanggal" />,
       cell: ({ row }) => <span className="tabular-nums text-muted-foreground">{row.original.date}</span>,
     }),
     columnHelper.accessor("validUntil", {
@@ -627,7 +627,7 @@ export function SalesQuotationsPage() {
       cell: ({ row }) => <span className="font-medium tabular-nums">{money(quotationTotal(row.original), row.original.currency)}</span>,
     }),
     columnHelper.accessor("owner", {
-      header: ({ column }) => <ResourceColumnHeader column={column} title="Owner" />,
+      header: ({ column }) => <ResourceColumnHeader column={column} title="Pemilik" />,
       cell: ({ row }) => <span className="text-muted-foreground">{row.original.owner || "—"}</span>,
     }),
     columnHelper.display({
@@ -639,7 +639,7 @@ export function SalesQuotationsPage() {
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <Button variant="ghost" className="flex size-8 text-muted-foreground data-[state=open]:bg-muted" size="icon" onClick={(e) => e.stopPropagation()}>
-                <EllipsisVerticalIcon /><span className="sr-only">Open menu</span>
+                <EllipsisVerticalIcon /><span className="sr-only">Buka menu</span>
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="w-52">
@@ -647,12 +647,12 @@ export function SalesQuotationsPage() {
               <DropdownMenuItem onClick={() => onPrint(item)}><PrinterIcon className="size-3.5" />Print quotation</DropdownMenuItem>
               {canSendQuotation(item) ? <DropdownMenuItem onClick={() => onSend(item.id)}><SendIcon className="size-3.5" />Send</DropdownMenuItem> : null}
               {canAcceptOrRejectQuotation(item) ? <DropdownMenuItem onClick={() => onAccept(item.id)}><CheckCircle2Icon className="size-3.5" />Accept</DropdownMenuItem> : null}
-              {canAcceptOrRejectQuotation(item) ? <DropdownMenuItem onClick={() => onReject(item.id)}><XCircleIcon className="size-3.5" />Reject</DropdownMenuItem> : null}
-              {canConvertQuotationToSalesOrder(item, salesOrders) ? <DropdownMenuItem disabled={convertingId !== null} onClick={() => onConvert(item)}><ShoppingCartIcon className="size-3.5" />Convert to Sales Order</DropdownMenuItem> : null}
+              {canAcceptOrRejectQuotation(item) ? <DropdownMenuItem onClick={() => onReject(item.id)}><XCircleIcon className="size-3.5" />Tolak</DropdownMenuItem> : null}
+              {canConvertQuotationToSalesOrder(item, salesOrders) ? <DropdownMenuItem disabled={convertingId !== null} onClick={() => onConvert(item)}><ShoppingCartIcon className="size-3.5" />Jadikan Pesanan Penjualan</DropdownMenuItem> : null}
               {(eff === "draft" || eff === "sent") && item.status !== "expired" ? <DropdownMenuItem onClick={() => onExpire(item.id)}><TimerOffIcon className="size-3.5" />Mark expired</DropdownMenuItem> : null}
-              {item.status === "sent" || item.status === "rejected" || item.status === "expired" ? <DropdownMenuItem onClick={() => onReopen(item.id)}><RotateCcwIcon className="size-3.5" />Reopen to draft</DropdownMenuItem> : null}
+              {item.status === "sent" || item.status === "rejected" || item.status === "expired" ? <DropdownMenuItem onClick={() => onReopen(item.id)}><RotateCcwIcon className="size-3.5" />Buka lagi sebagai draf</DropdownMenuItem> : null}
               <DropdownMenuSeparator />
-              <DropdownMenuItem variant="destructive" disabled={item.status === "accepted" || item.status === "converted"} onClick={() => onDelete(item.id)}>Delete</DropdownMenuItem>
+              <DropdownMenuItem variant="destructive" disabled={item.status === "accepted" || item.status === "converted"} onClick={() => onDelete(item.id)}>Hapus</DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
         )
@@ -741,7 +741,7 @@ export function SalesQuotationsPage() {
         title={editingId ? (formReadOnly ? "View quotation" : "Edit quotation") : "New quotation"}
         description={formReadOnly ? "View only — reopen as draft to edit." : "Header, lead, and line items."}
         footer={formReadOnly ? (
-          <Button type="button" variant="outline" className="w-full" onClick={() => onSheetOpenChange(false)}>Close</Button>
+          <Button type="button" variant="outline" className="w-full" onClick={() => onSheetOpenChange(false)}>Tutup</Button>
         ) : (
           <CreateSheetSubmit form="quotation-form"><PlusIcon />{editingId ? "Save changes" : "Create quotation"}</CreateSheetSubmit>
         )}
@@ -778,11 +778,11 @@ export function SalesQuotationsPage() {
           <div className="grid grid-cols-2 gap-3 [&>*]:min-w-0">
             <div className="grid min-w-0 gap-2">
               <Label htmlFor="qt-company">Company</Label>
-              <Input id="qt-company" value={form.company} onChange={(e) => setForm((p) => ({ ...p, company: e.target.value }))} placeholder="Company name" disabled={formReadOnly} list={formReadOnly ? undefined : "qt-company-options"} />
+              <Input id="qt-company" value={form.company} onChange={(e) => setForm((p) => ({ ...p, company: e.target.value }))} placeholder="Nama perusahaan" disabled={formReadOnly} list={formReadOnly ? undefined : "qt-company-options"} />
               <datalist id="qt-company-options">{[...new Set(leads.map((l) => l.company).filter(Boolean))].map((n) => <option key={n} value={n} />)}</datalist>
             </div>
             <div className="grid min-w-0 gap-2">
-              <Label htmlFor="qt-customer">Customer Name</Label>
+              <Label htmlFor="qt-customer">Nama pelanggan</Label>
               <Input id="qt-customer" value={form.customerName} onChange={(e) => setForm((p) => ({ ...p, customerName: e.target.value }))} placeholder="Contact person" disabled={formReadOnly} list={formReadOnly ? undefined : "qt-customer-options"} />
               <datalist id="qt-customer-options">{[...new Set(leads.map((l) => l.contactPerson).filter(Boolean))].map((n) => <option key={n} value={n} />)}</datalist>
             </div>
@@ -801,7 +801,7 @@ export function SalesQuotationsPage() {
 
           <div className="grid grid-cols-2 gap-3 [&>*]:min-w-0">
             <div className="grid min-w-0 gap-2">
-              <Label htmlFor="qt-owner">Owner</Label>
+              <Label htmlFor="qt-owner">Pemilik</Label>
               <Input id="qt-owner" value={form.owner} onChange={(e) => setForm((p) => ({ ...p, owner: e.target.value }))} placeholder="Assignee" disabled={formReadOnly} list="qt-owner-options" />
               <datalist id="qt-owner-options">{QUOTATION_OWNERS.map((o) => <option key={o} value={o} />)}</datalist>
             </div>
@@ -814,8 +814,8 @@ export function SalesQuotationsPage() {
           </div>
 
           <div className="grid min-w-0 gap-2">
-            <Label htmlFor="qt-notes">Notes</Label>
-            <Textarea id="qt-notes" className="max-h-24 min-w-0 resize-y overflow-y-auto" value={form.notes} onChange={(e) => setForm((p) => ({ ...p, notes: e.target.value }))} placeholder="Optional notes" rows={2} disabled={formReadOnly} />
+            <Label htmlFor="qt-notes">Catatan</Label>
+            <Textarea id="qt-notes" className="max-h-24 min-w-0 resize-y overflow-y-auto" value={form.notes} onChange={(e) => setForm((p) => ({ ...p, notes: e.target.value }))} placeholder="Catatan (opsional)" rows={2} disabled={formReadOnly} />
           </div>
           <div className="grid min-w-0 gap-2">
             <Label htmlFor="qt-terms">Terms</Label>
@@ -824,23 +824,23 @@ export function SalesQuotationsPage() {
 
           <div className="grid min-w-0 gap-3">
             <div className="flex items-center justify-between">
-              <Label>Line items</Label>
+              <Label>Rincian barang</Label>
               {!formReadOnly ? (
-                <Button type="button" variant="outline" size="sm" onClick={() => setForm((p) => ({ ...p, lines: [...p.lines, emptyLine()] }))}><PlusIcon />Add line</Button>
+                <Button type="button" variant="outline" size="sm" onClick={() => setForm((p) => ({ ...p, lines: [...p.lines, emptyLine()] }))}><PlusIcon />Tambah baris</Button>
               ) : null}
             </div>
 
             {!formReadOnly ? (
               <div className="flex min-w-0 gap-2">
                 <Select value={inventoryPicker} onValueChange={setInventoryPicker}>
-                  <SelectTrigger className="w-full min-w-0"><SelectValue placeholder="Pick an inventory item…" /></SelectTrigger>
+                  <SelectTrigger className="w-full min-w-0"><SelectValue placeholder="Pilih barang persediaan…" /></SelectTrigger>
                   <SelectContent className="max-w-[min(24rem,calc(100vw-2rem))]">
                     {inventoryItems.filter((i) => i.status !== "archived").map((item) => (
                       <SelectItem key={item.id} value={item.id} title={`${item.sku} · ${item.name} (${item.unit})`}>{truncateLabel(`${item.sku} · ${item.name}`)}</SelectItem>
                     ))}
                   </SelectContent>
                 </Select>
-                <Button type="button" variant="outline" className="shrink-0" disabled={!inventoryPicker} onClick={() => addInventoryItem(inventoryPicker)}>Add item</Button>
+                <Button type="button" variant="outline" className="shrink-0" disabled={!inventoryPicker} onClick={() => addInventoryItem(inventoryPicker)}>Tambah barang</Button>
               </div>
             ) : null}
             <p className="text-xs break-words text-muted-foreground">POS price used if matched; otherwise enter price manually.</p>
@@ -851,16 +851,16 @@ export function SalesQuotationsPage() {
                   <span className="min-w-0 truncate text-xs font-medium text-muted-foreground" title={line.sku || undefined}>Line {index + 1}{line.sku ? ` · ${line.sku}` : ""}</span>
                   {!formReadOnly && form.lines.length > 1 ? (
                     <Button type="button" variant="ghost" size="icon" className="size-7 text-muted-foreground" onClick={() => setForm((p) => ({ ...p, lines: p.lines.filter((l) => l.key !== line.key) }))}>
-                      <Trash2Icon className="size-3.5" /><span className="sr-only">Remove line</span>
+                      <Trash2Icon className="size-3.5" /><span className="sr-only">Hapus baris</span>
                     </Button>
                   ) : null}
                 </div>
-                <Input value={line.description} onChange={(e) => updateLine(line.key, { description: e.target.value })} placeholder="Item or description" disabled={formReadOnly} list={formReadOnly ? undefined : "qt-item-options"} />
+                <Input value={line.description} onChange={(e) => updateLine(line.key, { description: e.target.value })} placeholder="Barang atau deskripsi" disabled={formReadOnly} list={formReadOnly ? undefined : "qt-item-options"} />
                 <datalist id="qt-item-options">{inventoryItems.map((i) => <option key={i.id} value={i.name}>{i.sku}</option>)}</datalist>
                 <div className="grid grid-cols-4 gap-2 [&>*]:min-w-0">
                   <div className="grid min-w-0 gap-1.5"><Label className="text-xs">Qty</Label><Input type="number" min={0} step="any" inputMode="decimal" value={line.quantity} onChange={(e) => updateLine(line.key, { quantity: e.target.value })} disabled={formReadOnly} /></div>
-                  <div className="grid gap-1.5"><Label className="text-xs">Unit</Label><Input value={line.unit} onChange={(e) => updateLine(line.key, { unit: e.target.value })} placeholder="pcs" disabled={formReadOnly} /></div>
-                  <div className="grid gap-1.5"><Label className="text-xs">Unit price</Label><Input type="number" min={0} step="any" inputMode="decimal" value={line.unitPrice} onChange={(e) => updateLine(line.key, { unitPrice: e.target.value })} placeholder="0" disabled={formReadOnly} /></div>
+                  <div className="grid gap-1.5"><Label className="text-xs">Satuan</Label><Input value={line.unit} onChange={(e) => updateLine(line.key, { unit: e.target.value })} placeholder="pcs" disabled={formReadOnly} /></div>
+                  <div className="grid gap-1.5"><Label className="text-xs">Harga satuan</Label><Input type="number" min={0} step="any" inputMode="decimal" value={line.unitPrice} onChange={(e) => updateLine(line.key, { unitPrice: e.target.value })} placeholder="0" disabled={formReadOnly} /></div>
                   <div className="grid gap-1.5"><Label className="text-xs">Disc %</Label><Input type="number" min={0} max={100} step="any" inputMode="decimal" value={line.discountPercent} onChange={(e) => updateLine(line.key, { discountPercent: e.target.value })} disabled={formReadOnly} /></div>
                 </div>
                 <p className="text-xs text-muted-foreground tabular-nums">
@@ -885,19 +885,19 @@ export function SalesQuotationsPage() {
               <div className="flex min-w-0 justify-between gap-2"><span className="min-w-0 truncate text-muted-foreground">Subtotal (after line discounts)</span><span className="shrink-0 tabular-nums">{money(formTotals.subtotal, form.currency)}</span></div>
               <div className="flex min-w-0 justify-between gap-2"><span className="min-w-0 truncate text-muted-foreground">Global discount</span><span className="shrink-0 tabular-nums">−{money(formTotals.discountAmount, form.currency)}</span></div>
               <div className="flex min-w-0 justify-between gap-2"><span className="min-w-0 truncate text-muted-foreground">Tax ({form.taxPercent || 0}%)</span><span className="shrink-0 tabular-nums">{money(formTotals.taxAmount, form.currency)}</span></div>
-              <div className="flex min-w-0 justify-between gap-2 border-t pt-1.5 font-medium"><span>Grand total</span><span className="shrink-0 tabular-nums">{money(formTotals.total, form.currency)}</span></div>
+              <div className="flex min-w-0 justify-between gap-2 border-t pt-1.5 font-medium"><span>Total akhir</span><span className="shrink-0 tabular-nums">{money(formTotals.total, form.currency)}</span></div>
             </div>
           </div>
 
           {editingId && editingQuotation ? (
             <div className="flex flex-wrap gap-2 border-t pt-3">
-              <Button type="button" variant="outline" size="sm" onClick={() => onPrint(editingQuotation)}><PrinterIcon />Print</Button>
+              <Button type="button" variant="outline" size="sm" onClick={() => onPrint(editingQuotation)}><PrinterIcon />Cetak</Button>
               {canSendQuotation(editingQuotation) ? <Button type="button" variant="outline" size="sm" onClick={() => onSend(editingId)}><SendIcon />Send</Button> : null}
               {canAcceptOrRejectQuotation(editingQuotation) ? <Button type="button" variant="outline" size="sm" onClick={() => onAccept(editingId)}><CheckCircle2Icon />Accept</Button> : null}
-              {canAcceptOrRejectQuotation(editingQuotation) ? <Button type="button" variant="outline" size="sm" onClick={() => onReject(editingId)}><XCircleIcon />Reject</Button> : null}
+              {canAcceptOrRejectQuotation(editingQuotation) ? <Button type="button" variant="outline" size="sm" onClick={() => onReject(editingId)}><XCircleIcon />Tolak</Button> : null}
               {(effectiveQuotationStatus(editingQuotation) === "draft" || effectiveQuotationStatus(editingQuotation) === "sent") && editingQuotation.status !== "expired" ? <Button type="button" variant="outline" size="sm" onClick={() => onExpire(editingId)}><TimerOffIcon />Mark expired</Button> : null}
-              {editingQuotation.status === "sent" || editingQuotation.status === "rejected" || editingQuotation.status === "expired" ? <Button type="button" variant="outline" size="sm" onClick={() => onReopen(editingId)}><RotateCcwIcon />Reopen to draft</Button> : null}
-              {canConvertQuotationToSalesOrder(editingQuotation, salesOrders) ? <Button type="button" variant="outline" size="sm" disabled={convertingId !== null} onClick={() => onConvert(editingQuotation)}><ShoppingCartIcon />Convert to Sales Order</Button> : null}
+              {editingQuotation.status === "sent" || editingQuotation.status === "rejected" || editingQuotation.status === "expired" ? <Button type="button" variant="outline" size="sm" onClick={() => onReopen(editingId)}><RotateCcwIcon />Buka lagi sebagai draf</Button> : null}
+              {canConvertQuotationToSalesOrder(editingQuotation, salesOrders) ? <Button type="button" variant="outline" size="sm" disabled={convertingId !== null} onClick={() => onConvert(editingQuotation)}><ShoppingCartIcon />Jadikan Pesanan Penjualan</Button> : null}
             </div>
           ) : null}
 

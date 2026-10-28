@@ -873,7 +873,7 @@ export function SettingsPage() {
       <div className="flex flex-col gap-8 lg:flex-row lg:gap-12">
         <aside className="lg:w-52 lg:shrink-0">
           <nav
-            aria-label="Settings"
+            aria-label="Pengaturan"
             className="flex gap-1 overflow-x-auto lg:flex-col lg:gap-0 lg:overflow-visible"
           >
             {visibleNavGroups.map((group, groupIndex) => (
@@ -1066,7 +1066,7 @@ export function SettingsPage() {
                       </div>
 
                       <div className="grid max-w-xl gap-2">
-                        <Label htmlFor="account-email">Login email</Label>
+                        <Label htmlFor="account-email">Email login</Label>
                         <Input
                           id="account-email"
                           type="email"
@@ -1081,12 +1081,12 @@ export function SettingsPage() {
                         </p>
                       </div>
 
-                      <Button type="submit">Update account</Button>
+                      <Button type="submit">Perbarui akun</Button>
                     </form>
 
                     <form className="space-y-6" onSubmit={onChangePassword}>
                       <div className="space-y-1">
-                        <h4 className="text-base font-medium">Password</h4>
+                        <h4 className="text-base font-medium">Kata sandi</h4>
                         <p className="text-muted-foreground text-sm">
                           {lang === "id"
                             ? "Ubah kata sandi akun login lokal (hash PBKDF2 di perangkat ini)."
@@ -1334,7 +1334,7 @@ export function SettingsPage() {
                 <Separator className="max-w-xl" />
 
                 <div className="grid max-w-xl gap-2">
-                  <Label htmlFor="company-legal-name">Legal name</Label>
+                  <Label htmlFor="company-legal-name">Nama resmi</Label>
                   <Input
                     id="company-legal-name"
                     value={companyProfile.legalName}
@@ -1346,7 +1346,7 @@ export function SettingsPage() {
                 </div>
 
                 <div className="grid max-w-xl gap-2">
-                  <Label htmlFor="company-trading-name">Trading name</Label>
+                  <Label htmlFor="company-trading-name">Nama dagang</Label>
                   <Input
                     id="company-trading-name"
                     value={companyProfile.tradingName}
@@ -1371,7 +1371,7 @@ export function SettingsPage() {
 
                 <div className="grid max-w-xl gap-2 sm:grid-cols-2 sm:gap-4">
                   <div className="grid gap-2">
-                    <Label htmlFor="company-email">Company email</Label>
+                    <Label htmlFor="company-email">Email perusahaan</Label>
                     <Input
                       id="company-email"
                       type="email"
@@ -1383,7 +1383,7 @@ export function SettingsPage() {
                     />
                   </div>
                   <div className="grid gap-2">
-                    <Label htmlFor="company-phone">Phone</Label>
+                    <Label htmlFor="company-phone">Telepon</Label>
                     <Input
                       id="company-phone"
                       value={companyProfile.phone}
@@ -1396,7 +1396,7 @@ export function SettingsPage() {
                 </div>
 
                 <div className="grid max-w-xl gap-2">
-                  <Label htmlFor="company-website">Website</Label>
+                  <Label htmlFor="company-website">Situs web</Label>
                   <Input
                     id="company-website"
                     value={companyProfile.website}
@@ -1408,7 +1408,7 @@ export function SettingsPage() {
                 </div>
 
                 <div className="grid max-w-xl gap-2">
-                  <Label htmlFor="company-address">Address</Label>
+                  <Label htmlFor="company-address">Alamat</Label>
                   <Textarea
                     id="company-address"
                     value={companyProfile.address}
@@ -1466,9 +1466,9 @@ export function SettingsPage() {
           {tab === "audit" ? (
             <div className="space-y-6">
               <div className="space-y-1">
-                <h3 className="text-lg font-medium">Audit Logs</h3>
+                <h3 className="text-lg font-medium">{t("settings.tab.audit")}</h3>
                 <p className="text-muted-foreground text-sm">
-                  Review security events and change history across the workspace.
+                  {lang === "id" ? "Tinjau kejadian keamanan dan riwayat perubahan di seluruh toko." : "Review security events and change history across the workspace."}
                 </p>
               </div>
               <Separator />
@@ -1495,7 +1495,7 @@ export function SettingsPage() {
                   <NotificationPrefRow
                     id="email-product"
                     label="Product updates"
-                    description="New features, tips, and release notes."
+                    description="Fitur baru, tips, dan catatan rilis."
                     checked={notificationPrefs.emailProduct}
                     onCheckedChange={(checked) =>
                       updateNotificationPref("emailProduct", checked)
@@ -1504,7 +1504,7 @@ export function SettingsPage() {
                   <NotificationPrefRow
                     id="email-security"
                     label="Security alerts"
-                    description="Sign-in activity and password changes."
+                    description="Aktivitas masuk dan perubahan kata sandi."
                     checked={notificationPrefs.emailSecurity}
                     onCheckedChange={(checked) =>
                       updateNotificationPref("emailSecurity", checked)
@@ -1528,7 +1528,7 @@ export function SettingsPage() {
                   <NotificationPrefRow
                     id="push-enabled"
                     label="Push notifications"
-                    description="Browser or device push when the app is in the background."
+                    description="Notifikasi push browser/perangkat saat aplikasi di latar belakang."
                     checked={notificationPrefs.pushEnabled}
                     onCheckedChange={(checked) =>
                       updateNotificationPref("pushEnabled", checked)
@@ -1550,7 +1550,7 @@ export function SettingsPage() {
                   <NotificationPrefRow
                     id="in-app-updates"
                     label="Workspace updates"
-                    description="Sync status, export ready, and system notices."
+                    description="Status sinkron, ekspor siap, dan pemberitahuan sistem."
                     checked={notificationPrefs.inAppUpdates}
                     onCheckedChange={(checked) =>
                       updateNotificationPref("inAppUpdates", checked)
@@ -1639,7 +1639,7 @@ export function SettingsPage() {
                         onChange={(e) =>
                           updateTaxSetting("label", e.target.value)
                         }
-                        placeholder="Tax"
+                        placeholder="Pajak"
                       />
                       <p className="text-muted-foreground text-xs">
                         Shown on the POS cart summary, e.g. Tax, Sales tax, or
@@ -1677,7 +1677,7 @@ export function SettingsPage() {
                         }}
                       >
                         <SelectTrigger id="currency-code" className="w-full">
-                          <SelectValue placeholder="Select currency" />
+                          <SelectValue placeholder="Pilih mata uang" />
                         </SelectTrigger>
                         <SelectContent>
                           {CURRENCY_OPTIONS.map((option) => (
@@ -1702,7 +1702,7 @@ export function SettingsPage() {
                         }
                       >
                         <SelectTrigger id="currency-locale" className="w-full">
-                          <SelectValue placeholder="Select locale" />
+                          <SelectValue placeholder="Pilih lokal" />
                         </SelectTrigger>
                         <SelectContent>
                           {CURRENCY_LOCALE_OPTIONS.map((option) => (

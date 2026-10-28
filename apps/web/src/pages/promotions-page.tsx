@@ -846,7 +846,7 @@ export function PromotionsPage() {
             ) : null}
             {form.scope === "item" && (form.kind === "percent" || form.kind === "fixed") ? (
               <div className="grid gap-2">
-                <Label htmlFor="promo-scope-item">Item</Label>
+                <Label htmlFor="promo-scope-item">Barang</Label>
                 <Select value={form.scopeValue} onValueChange={(value) => setForm((p) => ({ ...p, scopeValue: value }))}>
                   <SelectTrigger id="promo-scope-item"><SelectValue placeholder="Pilih item" /></SelectTrigger>
                   <SelectContent>

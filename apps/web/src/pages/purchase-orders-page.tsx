@@ -711,7 +711,7 @@ export function PurchaseOrdersPage() {
         }),
         columnHelper.accessor("vendor", {
           header: ({ column }) => (
-            <ResourceColumnHeader column={column} title="Vendor" />
+            <ResourceColumnHeader column={column} title="Pemasok" />
           ),
           cell: ({ row }) => (
             <span className="font-medium">{row.original.vendor}</span>
@@ -719,7 +719,7 @@ export function PurchaseOrdersPage() {
         }),
         columnHelper.accessor("date", {
           header: ({ column }) => (
-            <ResourceColumnHeader column={column} title="Date" />
+            <ResourceColumnHeader column={column} title="Tanggal" />
           ),
           cell: ({ row }) => (
             <span className="tabular-nums text-muted-foreground">
@@ -780,7 +780,7 @@ export function PurchaseOrdersPage() {
                     onClick={(event) => event.stopPropagation()}
                   >
                     <EllipsisVerticalIcon />
-                    <span className="sr-only">Open menu</span>
+                    <span className="sr-only">Buka menu</span>
                   </Button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end" className="w-52">
@@ -1078,14 +1078,14 @@ export function PurchaseOrdersPage() {
 
           <div className="grid grid-cols-2 gap-3">
             <div className="grid gap-2">
-              <Label htmlFor="po-vendor">Vendor</Label>
+              <Label htmlFor="po-vendor">Pemasok</Label>
               <Input
                 id="po-vendor"
                 value={form.vendor}
                 onChange={(e) =>
                   setForm((prev) => ({ ...prev, vendor: e.target.value }))
                 }
-                placeholder="Vendor name"
+                placeholder="Nama pemasok"
                 disabled={formReadOnly}
                 list={formReadOnly ? undefined : "po-vendor-options"}
               />
@@ -1096,7 +1096,7 @@ export function PurchaseOrdersPage() {
               </datalist>
             </div>
             <div className="grid gap-2">
-              <Label htmlFor="po-date">Date</Label>
+              <Label htmlFor="po-date">Tanggal</Label>
               <Input
                 id="po-date"
                 type="date"
@@ -1170,7 +1170,7 @@ export function PurchaseOrdersPage() {
           ) : null}
 
           <div className="grid gap-2">
-            <Label htmlFor="po-notes">Notes</Label>
+            <Label htmlFor="po-notes">Catatan</Label>
             <Textarea
               id="po-notes"
               value={form.notes}
@@ -1185,7 +1185,7 @@ export function PurchaseOrdersPage() {
 
           <div className="grid gap-3">
             <div className="flex items-center justify-between">
-              <Label>Line items</Label>
+              <Label>Rincian barang</Label>
               {!formReadOnly ? (
                 <Button
                   type="button"
@@ -1229,18 +1229,18 @@ export function PurchaseOrdersPage() {
                       }
                     >
                       <Trash2Icon className="size-3.5" />
-                      <span className="sr-only">Remove line</span>
+                      <span className="sr-only">Hapus baris</span>
                     </Button>
                   ) : null}
                 </div>
                 <div className="grid gap-2">
-                  <Label className="sr-only">Item / description</Label>
+                  <Label className="sr-only">Barang / deskripsi</Label>
                   <Input
                     value={line.description}
                     onChange={(e) =>
                       updateLine(line.key, { description: e.target.value })
                     }
-                    placeholder="Item or description"
+                    placeholder="Barang atau deskripsi"
                     disabled={formReadOnly}
                   />
                 </div>
@@ -1260,7 +1260,7 @@ export function PurchaseOrdersPage() {
                     />
                   </div>
                   <div className="grid gap-1.5">
-                    <Label className="text-xs">Unit</Label>
+                    <Label className="text-xs">Satuan</Label>
                     <Input
                       value={line.unit}
                       onChange={(e) =>
@@ -1271,7 +1271,7 @@ export function PurchaseOrdersPage() {
                     />
                   </div>
                   <div className="grid gap-1.5">
-                    <Label className="text-xs">Unit price</Label>
+                    <Label className="text-xs">Harga satuan</Label>
                     <Input
                       type="number"
                       min={0}

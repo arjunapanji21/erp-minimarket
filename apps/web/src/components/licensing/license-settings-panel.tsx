@@ -84,7 +84,7 @@ export function LicenseSettingsPanel() {
   return (
     <div className="space-y-6">
       <div className="space-y-1">
-        <h3 className="text-lg font-medium">License</h3>
+        <h3 className="text-lg font-medium">Lisensi</h3>
         <p className="text-muted-foreground text-sm">
           Salin HWID ke license generator Lunakeras, tempel kunci{' '}
           <code className="text-xs">LIC1.…</code> di bawah. Setelah valid, masa uji coba

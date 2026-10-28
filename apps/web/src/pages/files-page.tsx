@@ -599,7 +599,7 @@ function NameDialog({
           }}
         >
           <div className="space-y-2">
-            <Label htmlFor="file-name">Name</Label>
+            <Label htmlFor="file-name">Nama</Label>
             <Input
               id="file-name"
               value={name}
@@ -910,10 +910,10 @@ export function FilesPage() {
                       spacing={0}
                       className="hidden sm:flex"
                     >
-                      <ToggleGroupItem value="grid" aria-label="Grid view">
+                      <ToggleGroupItem value="grid" aria-label="Tampilan kisi">
                         <Grid2X2Icon className="size-4" />
                       </ToggleGroupItem>
-                      <ToggleGroupItem value="list" aria-label="List view">
+                      <ToggleGroupItem value="list" aria-label="Tampilan daftar">
                         <LayoutListIcon className="size-4" />
                       </ToggleGroupItem>
                     </ToggleGroup>
@@ -925,7 +925,7 @@ export function FilesPage() {
                       onClick={() => setCreateOpen(true)}
                     >
                       <FolderPlusIcon className="size-4" />
-                      <span className="hidden sm:inline">New folder</span>
+                      <span className="hidden sm:inline">Folder baru</span>
                     </Button>
                     <Button
                       type="button"
@@ -934,7 +934,7 @@ export function FilesPage() {
                       onClick={() => uploadRef.current?.click()}
                     >
                       <UploadIcon className="size-4" />
-                      <span className="hidden sm:inline">Upload</span>
+                      <span className="hidden sm:inline">Unggah</span>
                     </Button>
                     <input
                       ref={uploadRef}
@@ -967,10 +967,10 @@ export function FilesPage() {
                     spacing={0}
                     className="sm:hidden"
                   >
-                    <ToggleGroupItem value="grid" aria-label="Grid view">
+                    <ToggleGroupItem value="grid" aria-label="Tampilan kisi">
                       <Grid2X2Icon className="size-4" />
                     </ToggleGroupItem>
-                    <ToggleGroupItem value="list" aria-label="List view">
+                    <ToggleGroupItem value="list" aria-label="Tampilan daftar">
                       <LayoutListIcon className="size-4" />
                     </ToggleGroupItem>
                   </ToggleGroup>
@@ -1036,9 +1036,9 @@ export function FilesPage() {
                               : false
                         }
                         onCheckedChange={(v) => toggleSelectAll(v === true)}
-                        aria-label="Select all"
+                        aria-label="Pilih semua"
                       />
-                      <span>Name</span>
+                      <span>Nama</span>
                       <span>Size</span>
                       <span>Modified</span>
                       <span className="w-8" />
@@ -1054,7 +1054,7 @@ export function FilesPage() {
                               : false
                         }
                         onCheckedChange={(v) => toggleSelectAll(v === true)}
-                        aria-label="Select all"
+                        aria-label="Pilih semua"
                       />
                       <span className="text-xs text-muted-foreground">
                         Select all
@@ -1169,7 +1169,7 @@ export function FilesPage() {
                 </div>
                 <dl className="grid gap-3 text-sm">
                   <div className="flex justify-between gap-4 border-b pb-2">
-                    <dt className="text-muted-foreground">Type</dt>
+                    <dt className="text-muted-foreground">Tipe</dt>
                     <dd>
                       <Badge variant="secondary">
                         {kindLabel(previewNode.kind)}
@@ -1292,7 +1292,7 @@ export function FilesPage() {
                   <DownloadIcon className="size-4" />
                 </Button>
               </TooltipTrigger>
-              <TooltipContent>Download</TooltipContent>
+              <TooltipContent>Unduh</TooltipContent>
             </Tooltip>
             <Tooltip>
               <TooltipTrigger asChild>
@@ -1306,7 +1306,7 @@ export function FilesPage() {
                   <Trash2Icon className="size-4" />
                 </Button>
               </TooltipTrigger>
-              <TooltipContent>Delete</TooltipContent>
+              <TooltipContent>Hapus</TooltipContent>
             </Tooltip>
           </div>
         </div>
@@ -1315,7 +1315,7 @@ export function FilesPage() {
       <NameDialog
         open={createOpen}
         onOpenChange={setCreateOpen}
-        title="New folder"
+        title="Folder baru"
         description="Create a folder in the current location."
         initialName="Untitled folder"
         confirmLabel="Create"

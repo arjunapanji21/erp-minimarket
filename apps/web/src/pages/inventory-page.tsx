@@ -893,7 +893,7 @@ export function InventoryPage() {
                   onClick={(event) => event.stopPropagation()}
                 >
                   <EllipsisVerticalIcon />
-                  <span className="sr-only">Open menu</span>
+                  <span className="sr-only">Buka menu</span>
                 </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end" className="w-40">
@@ -1415,7 +1415,7 @@ export function InventoryPage() {
             />
           </div>
           <div className="grid gap-2">
-            <Label>Status override</Label>
+            <Label>Paksa status</Label>
             <Select
               value={form.status}
               onValueChange={(value) =>

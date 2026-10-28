@@ -177,7 +177,7 @@ export function UserFormDialog({
                 autoComplete="off"
               />
             </FormRow>
-            <FormRow label="Role">
+            <FormRow label="Peran">
               <Select value={role} onValueChange={onRoleChange}>
                 <SelectTrigger className="w-full">
                   <SelectValue placeholder="Select a role" />
@@ -191,7 +191,7 @@ export function UserFormDialog({
                 </SelectContent>
               </Select>
             </FormRow>
-            <FormRow label="Password" htmlFor="user-password">
+            <FormRow label="Kata sandi" htmlFor="user-password">
               <PasswordInput
                 id="user-password"
                 value={password}

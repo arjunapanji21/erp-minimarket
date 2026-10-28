@@ -843,7 +843,7 @@ function MembersPicker({
             </Avatar>
             <span className="min-w-0 flex-1 truncate text-sm">{user.name}</span>
             {isOwner ? (
-              <span className="text-xs text-muted-foreground">Owner</span>
+              <span className="text-xs text-muted-foreground">Pemilik</span>
             ) : null}
           </label>
         )

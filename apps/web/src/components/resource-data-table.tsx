@@ -231,7 +231,7 @@ export function resourceSelectColumn<TData extends RowData>() {
             (table.getIsSomePageRowsSelected() && "indeterminate")
           }
           onCheckedChange={(value) => table.toggleAllPageRowsSelected(!!value)}
-          aria-label="Select all"
+          aria-label="Pilih semua"
         />
       </div>
     ),

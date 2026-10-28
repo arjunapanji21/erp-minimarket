@@ -487,7 +487,30 @@ export function formatAuditTimestamp(iso: string): string {
   })
 }
 
+const AUDIT_ACTION_LABELS_ID: Record<string, string> = {
+  create: "Buat",
+  update: "Ubah",
+  delete: "Hapus",
+  approve: "Setujui",
+  reject: "Tolak",
+  login: "Masuk",
+  logout: "Keluar",
+  export: "Ekspor",
+  print: "Cetak",
+  activate: "Aktivasi",
+  "status-change": "Ubah status",
+  "settings-change": "Ubah pengaturan",
+}
+
+/** Label aksi audit — Bahasa Indonesia bawaan; Inggris bila UI diset English. */
 export function auditActionLabel(action: string): string {
+  let lang = "id"
+  try {
+    lang = typeof localStorage !== "undefined" && localStorage.getItem("starter.ui-language") === "en" ? "en" : "id"
+  } catch {
+    /* non-browser */
+  }
+  if (lang === "id" && AUDIT_ACTION_LABELS_ID[action]) return AUDIT_ACTION_LABELS_ID[action]
   return action
     .split("-")
     .map((part) => (part ? part[0]!.toUpperCase() + part.slice(1) : part))

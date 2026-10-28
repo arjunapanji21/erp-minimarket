@@ -32,10 +32,10 @@ export function ErpPlaceholderPage() {
       </div>
       <div className="flex flex-wrap items-center justify-center gap-2">
         <Button asChild variant="outline">
-          <Link to="/dashboard">Back to dashboard</Link>
+          <Link to="/dashboard">Kembali ke dasbor</Link>
         </Button>
         <Button asChild variant="ghost">
-          <Link to="/settings">Open settings</Link>
+          <Link to="/settings">Buka pengaturan</Link>
         </Button>
       </div>
     </div>

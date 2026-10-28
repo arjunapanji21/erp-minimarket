@@ -653,7 +653,7 @@ export function CustomerManagementPage() {
         return
       }
       commitStore(result)
-      toast.success("Customer updated")
+      toast.success("Pelanggan diperbarui")
     } else {
       const created = createCustomer(store, input)
       if ("error" in created) {
@@ -661,7 +661,7 @@ export function CustomerManagementPage() {
         return
       }
       commitStore({ customers: [created, ...store.customers] })
-      toast.success("Customer created")
+      toast.success("Pelanggan dibuat")
     }
     setSheetOpen(false)
     resetForm()
@@ -674,7 +674,7 @@ export function CustomerManagementPage() {
       return
     }
     commitStore(result)
-    toast.success("Customer removed")
+    toast.success("Pelanggan dihapus")
   }
 
   function onBulkDelete(ids: string[]) {
@@ -688,7 +688,7 @@ export function CustomerManagementPage() {
     }
     commitStore(next)
     if (removed === 0) {
-      toast.error("No customers could be deleted")
+      toast.error("Tidak ada pelanggan yang bisa dihapus")
       return
     }
     toast.success(`Removed ${removed} customer${removed > 1 ? "s" : ""}`)
@@ -719,7 +719,7 @@ export function CustomerManagementPage() {
           ),
         }),
         columnHelper.accessor("name", {
-          header: ({ column }) => <ResourceColumnHeader column={column} title="Customer" />,
+          header: ({ column }) => <ResourceColumnHeader column={column} title="Pelanggan" />,
           cell: ({ row }) => (
             <button
               type="button"
@@ -731,14 +731,14 @@ export function CustomerManagementPage() {
           ),
         }),
         columnHelper.accessor("type", {
-          header: ({ column }) => <ResourceColumnHeader column={column} title="Type" />,
+          header: ({ column }) => <ResourceColumnHeader column={column} title="Tipe" />,
           cell: ({ row }) => (
             <span className="text-muted-foreground">{customerTypeLabel(row.original.type)}</span>
           ),
         }),
         columnHelper.display({
           id: "contact",
-          header: ({ column }) => <ResourceColumnHeader column={column} title="Contact" />,
+          header: ({ column }) => <ResourceColumnHeader column={column} title="Kontak" />,
           cell: ({ row }) => {
             const { contactPerson, email, phone } = row.original
             const primary = contactPerson || email || phone
@@ -757,7 +757,7 @@ export function CustomerManagementPage() {
           },
         }),
         columnHelper.accessor("city", {
-          header: ({ column }) => <ResourceColumnHeader column={column} title="City" />,
+          header: ({ column }) => <ResourceColumnHeader column={column} title="Kota" />,
           cell: ({ row }) => (
             <span className="text-muted-foreground">{row.original.city || "—"}</span>
           ),
@@ -789,7 +789,7 @@ export function CustomerManagementPage() {
         }),
         columnHelper.display({
           id: "tags",
-          header: ({ column }) => <ResourceColumnHeader column={column} title="Tags" />,
+          header: ({ column }) => <ResourceColumnHeader column={column} title="Tag" />,
           cell: ({ row }) => {
             const tags = row.original.tags
             if (tags.length === 0) return <span className="text-muted-foreground">—</span>
@@ -809,7 +809,7 @@ export function CustomerManagementPage() {
         }),
         columnHelper.display({
           id: "openOrders",
-          header: ({ column }) => <ResourceColumnHeader column={column} title="Open Orders" />,
+          header: ({ column }) => <ResourceColumnHeader column={column} title="Pesanan terbuka" />,
           cell: ({ row }) => (
             <span className="tabular-nums text-muted-foreground">
               {activityFor(row.original).openOrdersCount}
@@ -830,7 +830,7 @@ export function CustomerManagementPage() {
                     onClick={(event) => event.stopPropagation()}
                   >
                     <EllipsisVerticalIcon />
-                    <span className="sr-only">Open menu</span>
+                    <span className="sr-only">Buka menu</span>
                   </Button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end" className="w-52">
@@ -874,7 +874,7 @@ export function CustomerManagementPage() {
       performanceColumnHelper.columns([
         ...resourceBaseColumns<PerformanceRow>(),
         performanceColumnHelper.accessor("name", {
-          header: ({ column }) => <ResourceColumnHeader column={column} title="Customer" />,
+          header: ({ column }) => <ResourceColumnHeader column={column} title="Pelanggan" />,
           cell: ({ row }) => (
             <button
               type="button"
@@ -886,7 +886,7 @@ export function CustomerManagementPage() {
           ),
         }),
         performanceColumnHelper.accessor("type", {
-          header: ({ column }) => <ResourceColumnHeader column={column} title="Type" />,
+          header: ({ column }) => <ResourceColumnHeader column={column} title="Tipe" />,
           cell: ({ row }) => (
             <span className="text-muted-foreground">{customerTypeLabel(row.original.type)}</span>
           ),
@@ -900,7 +900,7 @@ export function CustomerManagementPage() {
           cell: ({ row }) => <span className="tabular-nums">{row.original.quotationsCount}</span>,
         }),
         performanceColumnHelper.accessor("ordersCount", {
-          header: ({ column }) => <ResourceColumnHeader column={column} title="Orders" />,
+          header: ({ column }) => <ResourceColumnHeader column={column} title="Pesanan" />,
           cell: ({ row }) => <span className="tabular-nums">{row.original.ordersCount}</span>,
         }),
         performanceColumnHelper.accessor("deliveriesCount", {
@@ -909,7 +909,7 @@ export function CustomerManagementPage() {
         }),
         performanceColumnHelper.display({
           id: "totalOrderValue",
-          header: ({ column }) => <ResourceColumnHeader column={column} title="Total Order Value" />,
+          header: ({ column }) => <ResourceColumnHeader column={column} title="Total nilai pesanan" />,
           cell: ({ row }) =>
             row.original.valueCurrency ? (
               <span className="font-medium tabular-nums">
@@ -921,7 +921,7 @@ export function CustomerManagementPage() {
         }),
         performanceColumnHelper.display({
           id: "lastOrderDate",
-          header: ({ column }) => <ResourceColumnHeader column={column} title="Last Order" />,
+          header: ({ column }) => <ResourceColumnHeader column={column} title="Pesanan terakhir" />,
           cell: ({ row }) => (
             <span className="tabular-nums text-muted-foreground">
               {row.original.lastOrderDate ?? "—"}
@@ -961,7 +961,7 @@ export function CustomerManagementPage() {
         facets={statusFacets}
       />
       <DataTableFacetedFilter
-        title="Type"
+        title="Tipe"
         options={typeOptions}
         value={typeFilters}
         onValueChange={setTypeFilters}
@@ -1083,7 +1083,7 @@ export function CustomerManagementPage() {
                   columns={columns}
                   searchValue={query}
                   onSearchChange={setQuery}
-                  searchPlaceholder="Search code, customer, contact, city, tag…"
+                  searchPlaceholder="Cari kode, pelanggan, kontak, kota, tag…"
                   batchEntityName="customer"
                   onBatchDelete={onBulkDelete}
                   addLabel="New customer"
@@ -1096,7 +1096,7 @@ export function CustomerManagementPage() {
             <TabsContent value="activity" className="min-w-0 outline-none">
               <div className="flex flex-col gap-3">
                 <div>
-                  <h3 className="text-base font-semibold tracking-tight">Customer Activity</h3>
+                  <h3 className="text-base font-semibold tracking-tight">Aktivitas pelanggan</h3>
                   <p className="text-sm text-muted-foreground">
                     Quotations, orders, and deliveries derived read-only by company name from
                     Sales Quotations, Sales Orders, and Delivery Orders.
@@ -1107,7 +1107,7 @@ export function CustomerManagementPage() {
                   columns={performanceColumns}
                   searchValue={query}
                   onSearchChange={setQuery}
-                  searchPlaceholder="Search code, customer, contact, city, tag…"
+                  searchPlaceholder="Cari kode, pelanggan, kontak, kota, tag…"
                   batchEntityName="customer"
                   onBatchDelete={onBulkDelete}
                   addLabel="New customer"
@@ -1124,7 +1124,7 @@ export function CustomerManagementPage() {
         open={sheetOpen}
         onOpenChange={onSheetOpenChange}
         title={editingId ? "Edit customer" : "New customer"}
-        description="Master record for quotations, orders, and credit terms."
+        description="Data induk untuk penawaran, pesanan, dan termin kredit."
         footer={
           <CreateSheetSubmit form="customer-form">
             <PlusIcon />
@@ -1207,18 +1207,18 @@ export function CustomerManagementPage() {
           ) : null}
 
           <div className="grid min-w-0 gap-2">
-            <Label htmlFor="customer-name">Company Name</Label>
+            <Label htmlFor="customer-name">Nama perusahaan</Label>
             <Input
               id="customer-name"
               value={form.name}
               onChange={(e) => setForm((prev) => ({ ...prev, name: e.target.value }))}
-              placeholder="Company or customer name"
+              placeholder="Nama perusahaan atau pelanggan"
             />
           </div>
 
           <div className="grid grid-cols-2 gap-3">
             <div className="grid min-w-0 gap-2">
-              <Label>Type</Label>
+              <Label>Tipe</Label>
               <Select
                 value={form.type}
                 onValueChange={(value) =>
@@ -1226,7 +1226,7 @@ export function CustomerManagementPage() {
                 }
               >
                 <SelectTrigger className="w-full min-w-0">
-                  <SelectValue placeholder="Type" />
+                  <SelectValue placeholder="Tipe" />
                 </SelectTrigger>
                 <SelectContent>
                   {CUSTOMER_TYPES.map((option) => (
@@ -1244,7 +1244,7 @@ export function CustomerManagementPage() {
                 onValueChange={(value) => setForm((prev) => ({ ...prev, paymentTerms: value }))}
               >
                 <SelectTrigger className="w-full min-w-0">
-                  <SelectValue placeholder="Payment terms" />
+                  <SelectValue placeholder="Termin pembayaran" />
                 </SelectTrigger>
                 <SelectContent>
                   {CUSTOMER_PAYMENT_TERMS.map((option) => (
@@ -1268,7 +1268,7 @@ export function CustomerManagementPage() {
               />
             </div>
             <div className="grid min-w-0 gap-2">
-              <Label htmlFor="customer-phone">Phone</Label>
+              <Label htmlFor="customer-phone">Telepon</Label>
               <Input
                 id="customer-phone"
                 value={form.phone}
@@ -1291,12 +1291,12 @@ export function CustomerManagementPage() {
 
           <div className="grid grid-cols-2 gap-3">
             <div className="grid min-w-0 gap-2">
-              <Label htmlFor="customer-city">City</Label>
+              <Label htmlFor="customer-city">Kota</Label>
               <Input
                 id="customer-city"
                 value={form.city}
                 onChange={(e) => setForm((prev) => ({ ...prev, city: e.target.value }))}
-                placeholder="City"
+                placeholder="Kota"
               />
             </div>
             <div className="grid min-w-0 gap-2">
@@ -1315,12 +1315,12 @@ export function CustomerManagementPage() {
           </div>
 
           <div className="grid min-w-0 gap-2">
-            <Label htmlFor="customer-address">Address</Label>
+            <Label htmlFor="customer-address">Alamat</Label>
             <Textarea
               id="customer-address"
               value={form.address}
               onChange={(e) => setForm((prev) => ({ ...prev, address: e.target.value }))}
-              placeholder="Street address"
+              placeholder="Alamat jalan"
               rows={2}
             />
           </div>
@@ -1336,7 +1336,7 @@ export function CustomerManagementPage() {
               />
             </div>
             <div className="grid min-w-0 gap-2">
-              <Label htmlFor="customer-tags">Tags</Label>
+              <Label htmlFor="customer-tags">Tag</Label>
               <Input
                 id="customer-tags"
                 value={form.tags}
@@ -1347,12 +1347,12 @@ export function CustomerManagementPage() {
           </div>
 
           <div className="grid min-w-0 gap-2">
-            <Label htmlFor="customer-notes">Notes</Label>
+            <Label htmlFor="customer-notes">Catatan</Label>
             <Textarea
               id="customer-notes"
               value={form.notes}
               onChange={(e) => setForm((prev) => ({ ...prev, notes: e.target.value }))}
-              placeholder="Optional internal notes"
+              placeholder="Catatan internal (opsional)"
               rows={2}
             />
           </div>
@@ -1368,19 +1368,19 @@ export function CustomerManagementPage() {
                   <p className="text-lg font-semibold tabular-nums">
                     {editingActivity.openQuotationsCount}
                   </p>
-                  <p className="text-xs text-muted-foreground">Open quotes</p>
+                  <p className="text-xs text-muted-foreground">Penawaran terbuka</p>
                 </div>
                 <div className="rounded-md bg-muted/50 px-2 py-2">
                   <p className="text-lg font-semibold tabular-nums">
                     {editingActivity.ordersCount}
                   </p>
-                  <p className="text-xs text-muted-foreground">Total orders</p>
+                  <p className="text-xs text-muted-foreground">Total pesanan</p>
                 </div>
                 <div className="rounded-md bg-muted/50 px-2 py-2">
                   <p className="text-lg font-semibold tabular-nums">
                     {editingActivity.openOrdersCount}
                   </p>
-                  <p className="text-xs text-muted-foreground">Open orders</p>
+                  <p className="text-xs text-muted-foreground">Pesanan terbuka</p>
                 </div>
               </div>
               {editingArHint ? (

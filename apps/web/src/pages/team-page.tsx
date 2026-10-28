@@ -415,7 +415,7 @@ export function TeamPage({ embedded = false }: { embedded?: boolean } = {}) {
 
       const memberEmail = email.trim().toLowerCase()
       if (members.some((m) => m.email === memberEmail)) {
-        toast.error("Email already exists")
+        toast.error("Email sudah terdaftar")
         return
       }
 
@@ -472,7 +472,7 @@ export function TeamPage({ embedded = false }: { embedded?: boolean } = {}) {
       if (
         members.some((m) => m.id !== editingId && m.email === nextEmail)
       ) {
-        toast.error("Email already exists")
+        toast.error("Email sudah terdaftar")
         return
       }
 
@@ -616,13 +616,13 @@ export function TeamPage({ embedded = false }: { embedded?: boolean } = {}) {
         }),
         columnHelper.accessor("name", {
           header: ({ column }) => (
-            <ResourceColumnHeader column={column} title="Name" />
+            <ResourceColumnHeader column={column} title="Nama" />
           ),
           cell: ({ row }) => row.original.name,
         }),
         columnHelper.accessor("phone", {
           header: ({ column }) => (
-            <ResourceColumnHeader column={column} title="Phone" />
+            <ResourceColumnHeader column={column} title="Telepon" />
           ),
           cell: ({ row }) => (
             <span className="tabular-nums text-muted-foreground">
@@ -648,7 +648,7 @@ export function TeamPage({ embedded = false }: { embedded?: boolean } = {}) {
         }),
         columnHelper.accessor("role", {
           header: ({ column }) => (
-            <ResourceColumnHeader column={column} title="Role" />
+            <ResourceColumnHeader column={column} title="Peran" />
           ),
           cell: ({ row }) => {
             const Icon = roleIcon(row.original.role)
@@ -672,7 +672,7 @@ export function TeamPage({ embedded = false }: { embedded?: boolean } = {}) {
                   size="icon"
                 >
                   <EllipsisVerticalIcon />
-                  <span className="sr-only">Open menu</span>
+                  <span className="sr-only">Buka menu</span>
                 </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end" className="w-40">
@@ -708,7 +708,7 @@ export function TeamPage({ embedded = false }: { embedded?: boolean } = {}) {
       roleColumnHelper.columns([
         ...resourceBaseColumns<RoleDefinition>(),
         roleColumnHelper.accessor("name", {
-          header: ({ column }) => <ResourceColumnHeader column={column} title="Role" />,
+          header: ({ column }) => <ResourceColumnHeader column={column} title="Peran" />,
           cell: ({ row }) => {
             const Icon = roleIcon(row.original.id)
             return (
@@ -721,7 +721,7 @@ export function TeamPage({ embedded = false }: { embedded?: boolean } = {}) {
           enableHiding: false,
         }),
         roleColumnHelper.accessor("description", {
-          header: ({ column }) => <ResourceColumnHeader column={column} title="Description" />,
+          header: ({ column }) => <ResourceColumnHeader column={column} title="Deskripsi" />,
           cell: ({ row }) => <span className="text-muted-foreground">{row.original.description || "—"}</span>,
         }),
         roleColumnHelper.display({
@@ -759,15 +759,15 @@ export function TeamPage({ embedded = false }: { embedded?: boolean } = {}) {
               <DropdownMenuTrigger asChild>
                 <Button variant="ghost" className="flex size-8 text-muted-foreground data-[state=open]:bg-muted" size="icon">
                   <EllipsisVerticalIcon />
-                  <span className="sr-only">Open menu</span>
+                  <span className="sr-only">Buka menu</span>
                 </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end" className="w-40">
-                <DropdownMenuItem onClick={() => openEditRole(row.original)}>Edit</DropdownMenuItem>
+                <DropdownMenuItem onClick={() => openEditRole(row.original)}>Ubah</DropdownMenuItem>
                 {!row.original.isSystem ? (
                   <>
                     <DropdownMenuSeparator />
-                    <DropdownMenuItem variant="destructive" onClick={() => onDeleteRole(row.original)}>Delete</DropdownMenuItem>
+                    <DropdownMenuItem variant="destructive" onClick={() => onDeleteRole(row.original)}>Hapus</DropdownMenuItem>
                   </>
                 ) : null}
               </DropdownMenuContent>
@@ -848,7 +848,7 @@ export function TeamPage({ embedded = false }: { embedded?: boolean } = {}) {
             filterSlot={
               <div className="flex flex-wrap items-center gap-2">
                 <DataTableFacetedFilter title="Status" options={STATUS_OPTIONS} value={statusFilters} onValueChange={setStatusFilters} facets={statusFacets} />
-                <DataTableFacetedFilter title="Role" options={roles.map((r) => ({ label: r.name, value: r.id }))} value={roleFilters} onValueChange={setRoleFilters} facets={roleFacets} />
+                <DataTableFacetedFilter title="Peran" options={roles.map((r) => ({ label: r.name, value: r.id }))} value={roleFilters} onValueChange={setRoleFilters} facets={roleFacets} />
                 {isFiltered ? <DataTableToolbarReset onReset={resetFilters} /> : null}
               </div>
             }
@@ -906,14 +906,14 @@ export function TeamPage({ embedded = false }: { embedded?: boolean } = {}) {
           </DialogHeader>
           <form id="role-form" className="space-y-4" onSubmit={onSaveRole}>
             <div className="space-y-2">
-              <Label htmlFor="role-name">Name</Label>
+              <Label htmlFor="role-name">Nama</Label>
               <Input id="role-name" value={roleName} onChange={(e) => setRoleName(e.target.value)} placeholder="Warehouse Lead" autoComplete="off" />
               {!editingRoleId && roleName.trim() ? (
                 <p className="text-xs text-muted-foreground">ID: {slugifyRoleName(roleName)}</p>
               ) : null}
             </div>
             <div className="space-y-2">
-              <Label htmlFor="role-description">Description</Label>
+              <Label htmlFor="role-description">Deskripsi</Label>
               <Textarea id="role-description" value={roleDescription} onChange={(e) => setRoleDescription(e.target.value)} placeholder="What this role can do" rows={2} />
             </div>
             <div className="space-y-2">

@@ -115,7 +115,7 @@ function RowButton({ onClick, children, className }: { onClick: () => void; chil
       type="button"
       onClick={onClick}
       className={cn("block w-full cursor-pointer text-left", className)}
-      title="View event details"
+      title="Lihat detail kejadian"
     >
       {children}
     </button>
@@ -209,7 +209,7 @@ export function AuditLogsPanel() {
     const stamp = businessDate(new Date())
     downloadCsv(
       `audit-logs-${stamp}.csv`,
-      ["Time (ISO)", "Time", "Actor", "Username", "Role", "Action", "Module", "Entity", "Details"],
+      ["Waktu (ISO)", "Waktu", "Pelaku", "Username", "Peran", "Aksi", "Modul", "Entitas", "Detail"],
       filtered.map((e) => [
         e.at,
         formatAuditTimestamp(e.at),
@@ -224,14 +224,14 @@ export function AuditLogsPanel() {
       { title: "Log Audit" },
     )
     toast.success(
-      `Exported ${filtered.length} audit event${filtered.length === 1 ? "" : "s"}`,
+      `${filtered.length} kejadian audit diekspor`,
     )
     // Recorded after the download so this export event lands in the log for the next view.
     recordAudit({
       action: "export",
       module: "Settings",
       entity: "Audit Log",
-      details: `Exported ${filtered.length} audit events to CSV.`,
+      details: `${filtered.length} kejadian audit diekspor ke CSV.`,
       metadata: { format: "csv", rows: filtered.length },
     })
   }
@@ -241,10 +241,10 @@ export function AuditLogsPanel() {
       action: "settings-change",
       module: "Settings",
       entity: "Audit Log",
-      details: "Test event recorded from the Audit Logs panel.",
+      details: "Kejadian uji dicatat dari panel Log Audit.",
       metadata: { source: "audit-logs-panel", test: true },
     })
-    toast.success("Test event recorded", { description: `${entry.actor.name} · just now` })
+    toast.success("Kejadian uji tercatat", { description: `${entry.actor.name} · baru saja` })
   }
 
   function onClearLogs() {
@@ -281,7 +281,7 @@ export function AuditLogsPanel() {
       columnHelper.columns([
         ...resourceBaseColumns<AuditEntry>(),
         columnHelper.accessor("at", {
-          header: ({ column }) => <ResourceColumnHeader column={column} title="Time" />,
+          header: ({ column }) => <ResourceColumnHeader column={column} title="Waktu" />,
           cell: ({ row }) => (
             <RowButton onClick={() => setSelected(row.original)}>
               <span className="block whitespace-nowrap tabular-nums">{formatAuditTimestamp(row.original.at)}</span>
@@ -291,7 +291,7 @@ export function AuditLogsPanel() {
         }),
         columnHelper.display({
           id: "actor",
-          header: ({ column }) => <ResourceColumnHeader column={column} title="Actor" />,
+          header: ({ column }) => <ResourceColumnHeader column={column} title="Pelaku" />,
           cell: ({ row }) => (
             <RowButton onClick={() => setSelected(row.original)}>
               <span className="flex items-center gap-2">
@@ -310,7 +310,7 @@ export function AuditLogsPanel() {
           ),
         }),
         columnHelper.accessor("action", {
-          header: ({ column }) => <ResourceColumnHeader column={column} title="Action" />,
+          header: ({ column }) => <ResourceColumnHeader column={column} title="Aksi" />,
           cell: ({ row }) => (
             <RowButton onClick={() => setSelected(row.original)} className="w-auto">
               <ActionBadge action={row.original.action} />
@@ -318,7 +318,7 @@ export function AuditLogsPanel() {
           ),
         }),
         columnHelper.accessor("module", {
-          header: ({ column }) => <ResourceColumnHeader column={column} title="Module" />,
+          header: ({ column }) => <ResourceColumnHeader column={column} title="Modul" />,
           cell: ({ row }) => (
             <RowButton onClick={() => setSelected(row.original)}>
               <span className="text-muted-foreground">{row.original.module}</span>
@@ -326,7 +326,7 @@ export function AuditLogsPanel() {
           ),
         }),
         columnHelper.accessor("entity", {
-          header: ({ column }) => <ResourceColumnHeader column={column} title="Entity" />,
+          header: ({ column }) => <ResourceColumnHeader column={column} title="Entitas" />,
           cell: ({ row }) => (
             <RowButton onClick={() => setSelected(row.original)}>
               <span className="font-medium">{row.original.entity}</span>
@@ -334,7 +334,7 @@ export function AuditLogsPanel() {
           ),
         }),
         columnHelper.accessor("details", {
-          header: ({ column }) => <ResourceColumnHeader column={column} title="Details" />,
+          header: ({ column }) => <ResourceColumnHeader column={column} title="Detail" />,
           cell: ({ row }) => (
             <RowButton onClick={() => setSelected(row.original)}>
               <span className="block max-w-72 truncate text-muted-foreground" title={row.original.details}>
@@ -348,10 +348,10 @@ export function AuditLogsPanel() {
   )
 
   const statCards = [
-    { label: "Total Events", value: summary.total, hint: `Cache ${AUDIT_RETENTION_LIMIT} terbaru · arsip lengkap di master`, icon: ActivityIcon },
-    { label: "Today", value: summary.today, hint: "Events since midnight", icon: ActivityIcon },
-    { label: "Active Actors", value: summary.activeActors, hint: "Distinct users, last 7 days", icon: UsersIcon },
-    { label: "Security Events", value: summary.securityEvents, hint: "Sign-ins, sign-outs & activations", icon: ShieldCheckIcon },
+    { label: "Total kejadian", value: summary.total, hint: `Cache ${AUDIT_RETENTION_LIMIT} terbaru · arsip lengkap di master`, icon: ActivityIcon },
+    { label: "Hari ini", value: summary.today, hint: "Kejadian sejak pukul 00.00", icon: ActivityIcon },
+    { label: "Pengguna aktif", value: summary.activeActors, hint: "Pengguna berbeda, 7 hari terakhir", icon: UsersIcon },
+    { label: "Kejadian keamanan", value: summary.securityEvents, hint: "Masuk, keluar & aktivasi", icon: ShieldCheckIcon },
   ]
 
   return (
@@ -359,11 +359,11 @@ export function AuditLogsPanel() {
       <div className="flex flex-wrap items-center justify-end gap-2">
         <Button type="button" variant="outline" size="sm" onClick={onTestEvent}>
           <FlaskConicalIcon data-icon="inline-start" />
-          Test Event
+          Kejadian uji
         </Button>
         <Button type="button" variant="outline" size="sm" onClick={onExportCsv}>
           <DownloadIcon data-icon="inline-start" />
-          Export CSV
+          Ekspor CSV
         </Button>
         <Button
           type="button"
@@ -399,14 +399,14 @@ export function AuditLogsPanel() {
         columns={columns}
         searchValue={query}
         onSearchChange={setQuery}
-        searchPlaceholder="Search actor, entity, details…"
-        batchEntityName="event"
+        searchPlaceholder="Cari pelaku, entitas, detail…"
+        batchEntityName="kejadian"
         onBatchDelete={onBatchDelete}
         showToolbarAddButton={false}
         filterSlot={
           <div className="flex flex-wrap items-center gap-2">
-            <DataTableFacetedFilter title="Action" options={actionOptions} value={actionFilters} onValueChange={setActionFilters} facets={actionFacets} />
-            <DataTableFacetedFilter title="Module" options={moduleOptions} value={moduleFilters} onValueChange={setModuleFilters} facets={moduleFacets} />
+            <DataTableFacetedFilter title="Aksi" options={actionOptions} value={actionFilters} onValueChange={setActionFilters} facets={actionFacets} />
+            <DataTableFacetedFilter title="Modul" options={moduleOptions} value={moduleFilters} onValueChange={setModuleFilters} facets={moduleFacets} />
             <PeriodDateRangePicker
               value={range ?? monthToDateRange()}
               onChange={setRange}
@@ -435,7 +435,7 @@ export function AuditLogsPanel() {
       <Sheet open={selected !== null} onOpenChange={(open) => { if (!open) setSelected(null) }}>
         <SheetContent side="right" className="w-full sm:max-w-md">
           <SheetHeader>
-            <SheetTitle>Event Details</SheetTitle>
+            <SheetTitle>Detail kejadian</SheetTitle>
             <SheetDescription>
               {selected ? `${auditActionLabel(selected.action)} · ${selected.module}` : ""}
             </SheetDescription>
@@ -459,24 +459,24 @@ export function AuditLogsPanel() {
               </div>
               <dl className="space-y-3 text-sm">
                 <div>
-                  <dt className="text-xs text-muted-foreground">Time</dt>
+                  <dt className="text-xs text-muted-foreground">Waktu</dt>
                   <dd className="tabular-nums">{formatAuditTimestamp(selected.at)} ({formatRelativeTime(selected.at)})</dd>
                   <dd className="font-mono text-xs text-muted-foreground">{selected.at}</dd>
                 </div>
                 <div>
-                  <dt className="text-xs text-muted-foreground">Module</dt>
+                  <dt className="text-xs text-muted-foreground">Modul</dt>
                   <dd>{selected.module}</dd>
                 </div>
                 <div>
-                  <dt className="text-xs text-muted-foreground">Entity</dt>
+                  <dt className="text-xs text-muted-foreground">Entitas</dt>
                   <dd className="font-medium">{selected.entity}</dd>
                 </div>
                 <div>
-                  <dt className="text-xs text-muted-foreground">Details</dt>
+                  <dt className="text-xs text-muted-foreground">Detail</dt>
                   <dd className="text-muted-foreground">{selected.details}</dd>
                 </div>
                 <div>
-                  <dt className="text-xs text-muted-foreground">Event ID</dt>
+                  <dt className="text-xs text-muted-foreground">ID kejadian</dt>
                   <dd className="font-mono text-xs break-all">{selected.id}</dd>
                 </div>
                 {selected.metadata ? (

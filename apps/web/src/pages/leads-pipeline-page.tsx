@@ -644,7 +644,7 @@ export function LeadsPipelinePage() {
             onClick={(event) => event.stopPropagation()}
           >
             <EllipsisVerticalIcon />
-            <span className="sr-only">Open menu</span>
+            <span className="sr-only">Buka menu</span>
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" className="w-56">
@@ -731,7 +731,7 @@ export function LeadsPipelinePage() {
         columnHelper.display({
           id: "contact",
           header: ({ column }) => (
-            <ResourceColumnHeader column={column} title="Contact" />
+            <ResourceColumnHeader column={column} title="Kontak" />
           ),
           cell: ({ row }) => {
             const { contactPerson, email, phone } = row.original
@@ -813,7 +813,7 @@ export function LeadsPipelinePage() {
         }),
         columnHelper.accessor("owner", {
           header: ({ column }) => (
-            <ResourceColumnHeader column={column} title="Owner" />
+            <ResourceColumnHeader column={column} title="Pemilik" />
           ),
           cell: ({ row }) => (
             <span className="text-muted-foreground">
@@ -823,7 +823,7 @@ export function LeadsPipelinePage() {
         }),
         columnHelper.accessor("createdAt", {
           header: ({ column }) => (
-            <ResourceColumnHeader column={column} title="Created" />
+            <ResourceColumnHeader column={column} title="Dibuat" />
           ),
           cell: ({ row }) => (
             <span className="tabular-nums text-muted-foreground">
@@ -1093,7 +1093,7 @@ export function LeadsPipelinePage() {
                 onChange={(e) =>
                   setForm((prev) => ({ ...prev, company: e.target.value }))
                 }
-                placeholder="Company name"
+                placeholder="Nama perusahaan"
               />
             </div>
             <div className="grid gap-2">
@@ -1126,7 +1126,7 @@ export function LeadsPipelinePage() {
               />
             </div>
             <div className="grid gap-2">
-              <Label htmlFor="lead-phone">Phone</Label>
+              <Label htmlFor="lead-phone">Telepon</Label>
               <Input
                 id="lead-phone"
                 value={form.phone}
@@ -1264,7 +1264,7 @@ export function LeadsPipelinePage() {
               />
             </div>
             <div className="grid gap-2">
-              <Label htmlFor="lead-owner">Owner</Label>
+              <Label htmlFor="lead-owner">Pemilik</Label>
               <Input
                 id="lead-owner"
                 list="lead-owner-options"
@@ -1283,14 +1283,14 @@ export function LeadsPipelinePage() {
           </div>
 
           <div className="grid gap-2">
-            <Label htmlFor="lead-notes">Notes</Label>
+            <Label htmlFor="lead-notes">Catatan</Label>
             <Textarea
               id="lead-notes"
               value={form.notes}
               onChange={(e) =>
                 setForm((prev) => ({ ...prev, notes: e.target.value }))
               }
-              placeholder="Optional internal notes"
+              placeholder="Catatan internal (opsional)"
               rows={2}
             />
           </div>

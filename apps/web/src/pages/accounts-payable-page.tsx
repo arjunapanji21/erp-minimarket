@@ -707,7 +707,7 @@ export function AccountsPayablePage() {
         ...resourceBaseColumns<ApVendorRow>(),
         vendorColumnHelper.accessor("name", {
           header: ({ column }) => (
-            <ResourceColumnHeader column={column} title="Vendor" />
+            <ResourceColumnHeader column={column} title="Pemasok" />
           ),
           cell: ({ row }) => (
             <button
@@ -780,7 +780,7 @@ export function AccountsPayablePage() {
                   onClick={(event) => event.stopPropagation()}
                 >
                   <EllipsisVerticalIcon />
-                  <span className="sr-only">Open menu</span>
+                  <span className="sr-only">Buka menu</span>
                 </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end" className="w-44">
@@ -835,7 +835,7 @@ export function AccountsPayablePage() {
         }),
         billColumnHelper.accessor("vendorId", {
           header: ({ column }) => (
-            <ResourceColumnHeader column={column} title="Vendor" />
+            <ResourceColumnHeader column={column} title="Pemasok" />
           ),
           cell: ({ row }) => {
             const vendor = vendorById.get(row.original.vendorId)
@@ -860,7 +860,7 @@ export function AccountsPayablePage() {
         }),
         billColumnHelper.accessor("amount", {
           header: ({ column }) => (
-            <ResourceColumnHeader column={column} title="Amount" />
+            <ResourceColumnHeader column={column} title="Jumlah" />
           ),
           cell: ({ row }) => (
             <span className="tabular-nums font-medium">
@@ -939,7 +939,7 @@ export function AccountsPayablePage() {
                     onClick={(event) => event.stopPropagation()}
                   >
                     <EllipsisVerticalIcon />
-                    <span className="sr-only">Open menu</span>
+                    <span className="sr-only">Buka menu</span>
                   </Button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end" className="w-44">
@@ -1296,7 +1296,7 @@ export function AccountsPayablePage() {
           onSubmit={onSaveVendor}
         >
           <div className="grid gap-2">
-            <Label htmlFor="ap-vendor-name">Name</Label>
+            <Label htmlFor="ap-vendor-name">Nama</Label>
             <Input
               id="ap-vendor-name"
               value={vendorForm.name}
@@ -1421,7 +1421,7 @@ export function AccountsPayablePage() {
             </div>
           </div>
           <div className="grid gap-2">
-            <Label>Vendor</Label>
+            <Label>Pemasok</Label>
             <Select
               value={billForm.vendorId}
               onValueChange={(value) =>
@@ -1443,7 +1443,7 @@ export function AccountsPayablePage() {
           </div>
           <div className="grid grid-cols-2 gap-3">
             <div className="grid gap-2">
-              <Label htmlFor="ap-bill-amount">Amount</Label>
+              <Label htmlFor="ap-bill-amount">Jumlah</Label>
               <Input
                 id="ap-bill-amount"
                 type="number"
@@ -1500,7 +1500,7 @@ export function AccountsPayablePage() {
               />
             </div>
             <div className="grid gap-2">
-              <Label htmlFor="ap-bill-due">Due date</Label>
+              <Label htmlFor="ap-bill-due">Jatuh tempo</Label>
               <Input
                 id="ap-bill-due"
                 type="date"
@@ -1594,7 +1594,7 @@ export function AccountsPayablePage() {
             ) : null}
             <div className="grid grid-cols-2 gap-3">
               <div className="grid gap-2">
-                <Label htmlFor="ap-pay-amount">Amount</Label>
+                <Label htmlFor="ap-pay-amount">Jumlah</Label>
                 <Input
                   id="ap-pay-amount"
                   type="number"
@@ -1612,7 +1612,7 @@ export function AccountsPayablePage() {
                 />
               </div>
               <div className="grid gap-2">
-                <Label htmlFor="ap-pay-date">Date</Label>
+                <Label htmlFor="ap-pay-date">Tanggal</Label>
                 <Input
                   id="ap-pay-date"
                   type="date"
