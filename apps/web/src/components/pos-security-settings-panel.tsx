@@ -92,6 +92,9 @@ export function PosSecuritySettingsPanel() {
   const [pinUser, setPinUser] = useState("")
   const [newPin, setNewPin] = useState("")
   const [currentPin, setCurrentPin] = useState("")
+  // Temuan r7: user/PIN baru di slave wajib sesi owner/admin/manager atau PIN supervisor.
+  const [approverUser, setApproverUser] = useState("")
+  const [approverPin, setApproverPin] = useState("")
   const [registerCode, setRegisterCodeInput] = useState(() => getRegisterCode())
   const operators = loadPosOperators()
 
@@ -140,6 +143,7 @@ export function PosSecuritySettingsPanel() {
         role: operator.role,
         pin: newPin,
         ...(currentPin ? { currentPin } : {}),
+        ...(approverUser && approverPin ? { approverUsername: approverUser, approverPin } : {}),
       })
       if (result.status === "rejected") {
         toast.error(`Master menolak: ${result.message}`)
@@ -153,6 +157,7 @@ export function PosSecuritySettingsPanel() {
       await setPosPin(pinUser, newPin, { skipMaster: true })
       setNewPin("")
       setCurrentPin("")
+      setApproverPin("")
       if (result.status === "ok") {
         toast.success(`PIN POS untuk ${pinUser} diperbarui lokal & terdaftar di master`)
       } else {
@@ -382,6 +387,25 @@ export function PosSecuritySettingsPanel() {
                 <Label htmlFor="pos-pin-current">PIN lama (wajib di kasir)</Label>
                 <Input type="password" autoComplete="off" id="pos-pin-current" inputMode="numeric" maxLength={6} value={currentPin} onChange={(e) => setCurrentPin(e.target.value.replace(/\D/g, ""))} className="w-36" />
               </div>
+            ) : null}
+            {isLanSlaveDevice() && !canManage ? (
+              <>
+                <div className="grid min-w-44 gap-2">
+                  <Label htmlFor="pos-pin-approver">Penyetuju (user/PIN baru)</Label>
+                  <Select value={approverUser} onValueChange={setApproverUser}>
+                    <SelectTrigger id="pos-pin-approver"><SelectValue placeholder="Pilih manager" /></SelectTrigger>
+                    <SelectContent>
+                      {operators.filter((op) => isPrivilegedRole(op.role)).map((op) => (
+                        <SelectItem key={op.username} value={op.username}>{op.name}</SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="grid gap-2">
+                  <Label htmlFor="pos-pin-approver-pin">PIN penyetuju</Label>
+                  <Input type="password" autoComplete="off" id="pos-pin-approver-pin" inputMode="numeric" maxLength={6} value={approverPin} onChange={(e) => setApproverPin(e.target.value.replace(/\D/g, ""))} className="w-36" />
+                </div>
+              </>
             ) : null}
             <Button type="button" variant="outline" onClick={() => void savePin()}>Atur PIN</Button>
           </div>

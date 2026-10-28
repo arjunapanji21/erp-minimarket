@@ -1,5 +1,5 @@
 import { Body, Controller, Get, Param, Post, Put, Query, Req, Res, UseGuards } from "@nestjs/common";
-import { DeviceAuthGuard, requestDevice, type AuthedRequest } from "../devices/device-auth.guard";
+import { DeviceAuthGuard, requestDevice, requestUser, type AuthedRequest } from "../devices/device-auth.guard";
 import type { EntityRow } from "../database";
 import { PosService } from "./pos.service";
 
@@ -11,9 +11,18 @@ export class PosController {
   @Post("users")
   registerUser(
     @Req() request: AuthedRequest,
-    @Body() body: { username: string; name: string; role: string; pin: string; currentPin?: string },
+    @Body()
+    body: {
+      username: string;
+      name: string;
+      role: string;
+      pin: string;
+      currentPin?: string;
+      approverUsername?: string;
+      approverPin?: string;
+    },
   ) {
-    return this.pos.registerUser(requestDevice(request), body ?? ({} as never));
+    return this.pos.registerUser(requestDevice(request), body ?? ({} as never), requestUser(request));
   }
 
   @Post("pins/verify")

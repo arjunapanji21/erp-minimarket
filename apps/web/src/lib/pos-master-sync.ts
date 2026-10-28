@@ -748,6 +748,9 @@ export async function registerUserOnMaster(input: {
   role: string
   pin: string
   currentPin?: string
+  /** Slave: user/PIN baru wajib sesi manager+ atau PIN supervisor (temuan r7). */
+  approverUsername?: string
+  approverPin?: string
 }): Promise<RegisterUserResult> {
   const base = apiUrl()
   if (!base) return { status: "unreachable" }

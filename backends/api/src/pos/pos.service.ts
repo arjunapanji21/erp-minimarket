@@ -12,6 +12,7 @@ import {
 import { randomBytes, randomUUID, scryptSync, timingSafeEqual } from "node:crypto";
 import { DATA_STORE, type DataStore, type EntityRow, type WhereClause } from "../database";
 import type { AuthedDevice } from "../devices/device-auth.guard";
+import { isManagerUser, type AuthedUser } from "../auth/user-sessions.service";
 import { DEVICE_META, DevicesService } from "../devices/devices.service";
 import { STOCK_LEDGER, STOCK_MOVEMENTS, stockDeltaOf } from "../inventory/stock-ledger";
 import {
@@ -212,7 +213,16 @@ export class PosService {
 
   async registerUser(
     device: AuthedDevice,
-    input: { username: string; name: string; role: string; pin: string; currentPin?: string },
+    input: {
+      username: string;
+      name: string;
+      role: string;
+      pin: string;
+      currentPin?: string;
+      approverUsername?: string;
+      approverPin?: string;
+    },
+    sessionUser: AuthedUser | null = null,
   ): Promise<{ username: string; name: string; role: string }> {
     const username = norm(input.username);
     if (!username || !/^\d{4,6}$/.test(input.pin ?? "")) {
@@ -225,18 +235,31 @@ export class PosService {
     const existing = await this.db.get(USERS, username);
     const live = existing && !existing.deletedAt ? existing : null;
     if (device.role !== "master") {
+      // Temuan r7: perangkat kasir tidak boleh membuat user/PIN baru tanpa otorisasi.
+      // Boleh bila: sesi owner/admin/manager, PIN supervisor diverifikasi master,
+      // atau kasir yang login mengatur PIN akunnya sendiri (akun sudah ada di master).
+      const authorizedBy = await this.slaveUserAdminAuthorization(sessionUser, username, input);
       if (live) {
-        // Ganti PIN dari kasir: wajib PIN lama user itu sendiri; role tidak bisa diubah.
-        if (!input.currentPin || !(await this.verifyPin(username, input.currentPin))) {
+        // Ganti PIN: PIN lama user itu sendiri, atau reset oleh manager/supervisor; role tidak berubah.
+        const selfChange = Boolean(input.currentPin) && (await this.verifyPin(username, String(input.currentPin)));
+        const resetByManager = (authorizedBy === "manager-session" || authorizedBy === "approver-pin") && !isApproverRole(live.role);
+        if (!selfChange && !resetByManager) {
           throw new ForbiddenException(
             "Mengubah PIN pengguna yang sudah terdaftar dari perangkat kasir memerlukan PIN lama pengguna tersebut (atau lakukan di PC master)",
           );
         }
         role = norm(live.role) || "cashier";
-      } else if (role !== "cashier") {
-        throw new ForbiddenException(
-          `Perangkat kasir hanya bisa mendaftarkan pengguna baru ber-role cashier. Role "${role}" didaftarkan di PC master.`,
-        );
+      } else {
+        if (!authorizedBy) {
+          throw new ForbiddenException(
+            "Mendaftarkan user/PIN baru di perangkat kasir memerlukan login owner/admin/manager atau PIN manager. Kasir memakai akun yang sudah dibuat di PC master.",
+          );
+        }
+        if (role !== "cashier") {
+          throw new ForbiddenException(
+            `Perangkat kasir hanya bisa mendaftarkan pengguna baru ber-role cashier. Role "${role}" didaftarkan di PC master.`,
+          );
+        }
       }
     }
     const salt = randomBytes(16).toString("hex");
@@ -255,6 +278,36 @@ export class PosService {
     await this.save(USERS, user, live ? "update" : "insert", device.id);
     this.attempts.delete(username);
     return { username, name: user.name as string, role };
+  }
+
+  /** Siapa yang mengotorisasi pendaftaran user/PIN dari slave (null = tidak ada). */
+  private async slaveUserAdminAuthorization(
+    user: AuthedUser | null,
+    username: string,
+    input: { approverUsername?: string; approverPin?: string },
+  ): Promise<"manager-session" | "approver-pin" | "self-account" | null> {
+    if (isManagerUser(user)) return "manager-session";
+    const approverName = norm(input.approverUsername ?? "");
+    if (approverName && input.approverPin) {
+      const approver = await this.db.get(USERS, approverName);
+      if (
+        approver &&
+        !approver.deletedAt &&
+        isApproverRole(approver.role) &&
+        (await this.verifyPin(approverName, String(input.approverPin)))
+      ) {
+        return "approver-pin";
+      }
+      throw new ForbiddenException("PIN penyetuju tidak valid atau bukan supervisor/manager");
+    }
+    if (user) {
+      const account = await this.db.get("auth_accounts", user.accountId);
+      if (account && !account.deletedAt) {
+        const names = [account.username, account.email].map((v) => norm(String(v ?? ""))).filter(Boolean);
+        if (names.includes(username)) return "self-account";
+      }
+    }
+    return null;
   }
 
   async verifyPin(username: string, pin: string): Promise<boolean> {
