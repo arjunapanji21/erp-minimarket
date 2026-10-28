@@ -8,6 +8,12 @@
 
 export type CashLimits = { cashOutApprovalThreshold: number; cashMovementMax: number }
 
+/** Format Rupiah untuk pesan galat (tanpa desimal), mis. "Rp 10.000.000". */
+export function rupiahText(amount: number): string {
+  const n = Math.round(amount)
+  return `${n < 0 ? "-" : ""}Rp ${Math.abs(n).toLocaleString("id-ID")}`
+}
+
 export const DEFAULT_CASH_LIMITS: CashLimits = { cashOutApprovalThreshold: 500_000, cashMovementMax: 10_000_000 }
 
 export type RefundMethod = "cash" | "original"
@@ -72,14 +78,14 @@ export function evaluateCashMovement(input: {
   if (amount > limits.cashMovementMax) {
     return {
       ok: false,
-      error: `Nominal melebihi batas satu pergerakan kas (${limits.cashMovementMax.toLocaleString("id-ID")}). Ubah batas di PC master bila memang perlu.`,
+      error: `Nominal melebihi batas satu pergerakan kas (${rupiahText(limits.cashMovementMax)}). Ubah batas di PC master bila memang perlu.`,
     }
   }
   if (input.kind === "cash-out") {
     if (amount > input.drawerCash + 1e-9) {
       return {
         ok: false,
-        error: `Kas keluar melebihi perkiraan isi laci (${Math.max(0, input.drawerCash).toLocaleString("id-ID")}).`,
+        error: `Kas keluar melebihi perkiraan isi laci (${rupiahText(Math.max(0, input.drawerCash))}).`,
       }
     }
     return { ok: true, needsApproval: amount > limits.cashOutApprovalThreshold }

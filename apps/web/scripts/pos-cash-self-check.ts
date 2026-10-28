@@ -1,6 +1,6 @@
 // Self-check E08/E12: aturan kas laci. Jalankan: node scripts/pos-cash-self-check.ts
 import assert from "node:assert/strict"
-import { adoptedShiftTotals, DEFAULT_CASH_LIMITS, drawerBreakdown, evaluateCashMovement, normalizeCashLimits, refundIsCash } from "../src/lib/pos-cash-rules.ts"
+import { adoptedShiftTotals, DEFAULT_CASH_LIMITS, drawerBreakdown, evaluateCashMovement, normalizeCashLimits, refundIsCash, rupiahText } from "../src/lib/pos-cash-rules.ts"
 import { remapOutboxShiftId } from "../src/lib/pos-shift-recovery.ts"
 
 let n = 0
@@ -70,5 +70,12 @@ ok("lanjutkan shift master: kas masuk/keluar tidak dihitung dobel", () => {
   assert.deepEqual(t, { cashSalesTotal: 300_000, cashRefundTotal: 10_000, priorCashIn: 50_000, priorCashOut: 0, transactionCount: 7 })
   const b = drawerBreakdown({ id: "SHF-M", openingCash: 100_000, ...t }, [{ shiftId: "SHF-M", kind: "cash-out", amount: 25_000 }])
   assert.equal(b.expected, 100_000 + 300_000 - 10_000 + 50_000 - 25_000)
+})
+ok("pesan batas kas berformat Rupiah", () => {
+  assert.equal(rupiahText(10_000_000), "Rp 10.000.000")
+  const big = evaluateCashMovement({ kind: "cash-out", amount: 50_000_000, drawerCash: 300_000 })
+  assert.ok(!big.ok && /\(Rp 10\.000\.000\)/.test(big.error ?? ""))
+  const over = evaluateCashMovement({ kind: "cash-out", amount: 400_000, drawerCash: 361_534 })
+  assert.ok(!over.ok && /\(Rp 361\.534\)/.test(over.error ?? ""))
 })
 console.log(`pos-cash self-check: ${n} lulus`)
