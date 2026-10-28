@@ -13,7 +13,7 @@ import { randomBytes, randomUUID, scryptSync, timingSafeEqual } from "node:crypt
 import { DATA_STORE, type DataStore, type EntityRow, type WhereClause } from "../database";
 import type { AuthedDevice } from "../devices/device-auth.guard";
 import { DEVICE_META, DevicesService } from "../devices/devices.service";
-import { STOCK_LEDGER, stockDeltaOf } from "../inventory/stock-ledger";
+import { STOCK_LEDGER, STOCK_MOVEMENTS, stockDeltaOf } from "../inventory/stock-ledger";
 import {
   ALL_POS_ROLES,
   isApproverRole,
@@ -126,6 +126,9 @@ function baseFields(originDeviceId = "pos-master"): EntityRow {
   };
 }
 
+/** Lokasi penjualan (rak toko) — sama dengan DEFAULT_STOCK_LOCATIONS[0] di inventory/stock-locations. */
+const DEFAULT_STORE_LOCATION_ID = "loc-toko";
+
 type SaleLine = Record<string, unknown> & {
   productId?: string;
   sku?: string;
@@ -181,7 +184,12 @@ export class PosService {
     const envNeg = process.env.ALLOW_NEGATIVE_STOCK === "true";
     const digits = Number(row.currencyFractionDigits);
     return {
-      allowNegativeStock: row.allowNegativeStock === true || envNeg,
+      // E09: barang fisik yang terjual tetap dipotong penuh (stok boleh minus) agar
+      // selisih terlihat; master bisa mematikannya (stok berhenti di 0 + exception).
+      allowNegativeStock:
+        typeof row.allowNegativeStock === "boolean"
+          ? row.allowNegativeStock
+          : envNeg || process.env.ALLOW_NEGATIVE_STOCK !== "false",
       currencyFractionDigits: Number.isFinite(digits) ? Math.max(0, Math.min(4, digits)) : 0,
       cashOutApprovalThreshold: positiveOr(row.cashOutApprovalThreshold, DEFAULT_CASH_OUT_APPROVAL_THRESHOLD),
       cashMovementMax: positiveOr(row.cashMovementMax, DEFAULT_CASH_MOVEMENT_MAX) || DEFAULT_CASH_MOVEMENT_MAX,
@@ -1070,23 +1078,42 @@ export class PosService {
       const current = Number(fresh.quantity ?? 0) || 0;
       let deducted = baseQty;
       let nextQty = current - baseQty;
-      if (nextQty < 0 && !settings.allowNegativeStock) {
-        deducted = Math.max(0, current);
-        nextQty = current - deducted;
+      if (nextQty < 0) {
+        // E09: stok sistem kurang dari yang terjual — selalu jadi exception untuk ditinjau.
+        if (!settings.allowNegativeStock) {
+          deducted = Math.max(0, current);
+          nextQty = current - deducted;
+        }
         reviewReasons.push(`stok-kurang:${String(item.id)}`);
         exceptions.push(
           this.exception(device, "stock-shortage", {
             saleId: id,
+            saleNo: sale.saleNo ?? null,
             productId: item.id,
             name: item.name ?? null,
             requestedBaseQty: baseQty,
             availableBaseQty: Math.max(0, current),
-            shortBy: baseQty - deducted,
+            shortBy: baseQty - Math.max(0, current),
+            recordedNegative: nextQty < 0,
           }),
         );
       }
       if (deducted > 0 || nextQty !== current) {
         await this.writeStock(fresh, nextQty, device.id);
+      }
+      if (deducted > 0) {
+        // E10: penjualan tercatat di kartu stok (sudah diterapkan → tandai di ledger).
+        await this.postPosMovement(device.id, {
+          id: `pos-${id}-${finalLines.length}`,
+          type: "sales_out",
+          item: fresh,
+          quantity: deducted,
+          before: current,
+          after: nextQty,
+          unit: String(line.baseUnit ?? fresh.unit ?? "pcs"),
+          refNumber: String(sale.saleNo ?? id),
+          notes: `Penjualan POS ${String(sale.saleNo ?? id)} (${String(sale.cashierUsername ?? "-")})`,
+        });
       }
       finalLines.push({ ...line, stockDeducted: deducted });
     }
@@ -1156,6 +1183,65 @@ export class PosService {
       await this.writeStock(item, after, deviceId);
       await this.db.put(STOCK_LEDGER, { ...ledger, status: "applied", before, after });
       return { applied: true, quantity: after };
+    });
+  }
+
+  /**
+   * E10: baris `stock_movements` untuk mutasi stok POS. Qty sudah diubah oleh
+   * POS, jadi id-nya langsung dicatat di `_stock_ledger` (tidak diterapkan dua kali
+   * saat baris ini kembali lewat sync klien).
+   */
+  private async postPosMovement(
+    deviceId: string,
+    input: {
+      id: string;
+      type: "sales_out" | "sales_return_in";
+      item: EntityRow;
+      quantity: number;
+      before: number;
+      after: number;
+      unit: string;
+      refNumber: string;
+      notes: string;
+    },
+  ): Promise<void> {
+    if (await this.db.get(STOCK_MOVEMENTS, input.id)) return;
+    const now = new Date().toISOString();
+    const out = input.type === "sales_out";
+    const row: EntityRow = {
+      ...baseFields(deviceId),
+      id: input.id,
+      _kind: "movement",
+      date: now.slice(0, 10),
+      type: input.type,
+      itemId: String(input.item.id),
+      sku: String(input.item.sku ?? ""),
+      name: String(input.item.name ?? ""),
+      unit: input.unit,
+      quantity: input.quantity,
+      fromLocationId: out ? DEFAULT_STORE_LOCATION_ID : "",
+      toLocationId: out ? "" : DEFAULT_STORE_LOCATION_ID,
+      locationId: DEFAULT_STORE_LOCATION_ID,
+      refNumber: input.refNumber,
+      transferId: "",
+      notes: input.notes,
+      source: "pos",
+    };
+    await this.save(STOCK_MOVEMENTS, row, "insert", deviceId);
+    await this.db.put(STOCK_LEDGER, {
+      id: input.id,
+      createdAt: now,
+      updatedAt: now,
+      version: 1,
+      deletedAt: null,
+      originDeviceId: deviceId,
+      itemId: String(input.item.id),
+      type: input.type,
+      delta: out ? -input.quantity : input.quantity,
+      refNumber: input.refNumber,
+      status: "applied-by-pos",
+      before: input.before,
+      after: input.after,
     });
   }
 
@@ -1260,14 +1346,26 @@ export class PosService {
       for (const ex of review.exceptions) await this.save(EXCEPTIONS, ex, "insert", device.id);
       // Kembalikan stok sebesar yang benar-benar dipotong.
       const lines = Array.isArray(sale.lines) ? (sale.lines as SaleLine[]) : [];
-      for (const line of lines) {
+      for (const [index, line] of lines.entries()) {
         const back = Number(line.stockDeducted ?? line.baseQuantity ?? 0);
         if (!(back > 0)) continue;
         const item = line.inventoryId
           ? await this.db.get(INVENTORY, String(line.inventoryId))
           : await this.findInventoryItem(line);
         if (!item) continue;
-        await this.writeStock(item, (Number(item.quantity ?? 0) || 0) + back, device.id);
+        const before = Number(item.quantity ?? 0) || 0;
+        await this.writeStock(item, before + back, device.id);
+        await this.postPosMovement(device.id, {
+          id: `pos-${id}-${status}-${index}`,
+          type: "sales_return_in",
+          item,
+          quantity: back,
+          before,
+          after: before + back,
+          unit: String(line.baseUnit ?? item.unit ?? "pcs"),
+          refNumber: String(sale.saleNo ?? id),
+          notes: `${status === "voided" ? "Void" : "Refund"} POS ${String(sale.saleNo ?? id)}`,
+        });
       }
       return updated;
     });
@@ -1377,7 +1475,21 @@ export class PosService {
           const item = line.inventoryId
             ? await this.db.get(INVENTORY, String(line.inventoryId))
             : await this.findInventoryItem(line);
-          if (item) await this.writeStock(item, (Number(item.quantity ?? 0) || 0) + restore, device.id);
+          if (item) {
+            const beforeQty = Number(item.quantity ?? 0) || 0;
+            await this.writeStock(item, beforeQty + restore, device.id);
+            await this.postPosMovement(device.id, {
+              id: `pos-${returnId}-${idx}`,
+              type: "sales_return_in",
+              item,
+              quantity: restore,
+              before: beforeQty,
+              after: beforeQty + restore,
+              unit: String(line.baseUnit ?? item.unit ?? "pcs"),
+              refNumber: String(sale.saleNo ?? saleId),
+              notes: `Retur POS ${String(sale.saleNo ?? saleId)}`,
+            });
+          }
         }
       }
       const fully = saleLines.every((l, i) => nextReturned[i] + 1e-9 >= (Number(l.quantity ?? 0) || 0));

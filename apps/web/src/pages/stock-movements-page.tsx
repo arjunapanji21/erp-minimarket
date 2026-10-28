@@ -101,6 +101,7 @@ function movementTypeTx(
   if (type === "transfer_in") return tx("Transfer in", "Transfer masuk")
   if (type === "adjustment") return tx("Adjustment", "Penyesuaian")
   if (type === "sales_out") return tx("Sales out", "Penjualan keluar")
+  if (type === "sales_return_in") return tx("Sales return in", "Retur/void penjualan masuk")
   if (type === "production_out") return tx("Production out", "Produksi keluar")
   if (type === "production_in") return tx("Production in", "Produksi masuk")
   if (type === "purchase_in") return tx("Purchase in (GRN)", "Pembelian masuk (GRN)")
@@ -121,7 +122,7 @@ function MovementBadge({ type }: { type: StockMovement["type"] }) {
   const label = movementTypeTx(type, tx)
   if (type === "adjustment")
     return <Badge variant="outline" className="gap-1 border-sky-500/25 bg-sky-500/10 px-1.5 text-sky-700 dark:text-sky-400">{label}</Badge>
-  return type === "transfer_in" || type === "production_in"
+  return type === "transfer_in" || type === "production_in" || type === "sales_return_in"
     ? <Badge variant="outline" className="gap-1 border-emerald-500/25 bg-emerald-500/10 px-1.5 text-emerald-700 dark:text-emerald-400">{label}</Badge>
     : <Badge variant="outline" className="gap-1 border-amber-500/25 bg-amber-500/10 px-1.5 text-amber-700 dark:text-amber-400">{label}</Badge>
 }

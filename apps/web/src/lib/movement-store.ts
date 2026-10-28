@@ -26,6 +26,7 @@ export type MovementType =
   | "transfer_in"
   | "adjustment"
   | "sales_out"
+  | "sales_return_in"
   | "production_out"
   | "production_in"
   | "purchase_in"
@@ -102,6 +103,7 @@ export const MOVEMENT_TYPES: { label: string; value: MovementType }[] = [
   { label: "Transfer in", value: "transfer_in" },
   { label: "Adjustment", value: "adjustment" },
   { label: "Sales out", value: "sales_out" },
+  { label: "Sales return in (POS void/refund)", value: "sales_return_in" },
   { label: "Production out", value: "production_out" },
   { label: "Production in", value: "production_in" },
   { label: "Purchase in (GRN)", value: "purchase_in" },
@@ -138,6 +140,7 @@ function isMovementType(v: unknown): v is MovementType {
     v === "transfer_in" ||
     v === "adjustment" ||
     v === "sales_out" ||
+    v === "sales_return_in" ||
     v === "production_out" ||
     v === "production_in" ||
     v === "purchase_in" ||

@@ -1072,6 +1072,26 @@ export function PosPage() {
       .reduce((sum, line) => sum + line.baseQuantity, 0)
   }
 
+  /**
+   * E09: produk yang qty di keranjang (satuan dasar, semua baris) melebihi stok
+   * sistem. Tidak memblokir (barang fisik ada di tangan pelanggan), tapi tampil
+   * terus di keranjang & dialog bayar, dan master mencatat stok minus + exception.
+   */
+  const shortStock = React.useMemo(() => {
+    const need = new Map<string, { product: Product; base: number }>()
+    for (const line of cartDetails) {
+      const cur = need.get(line.productId)
+      need.set(line.productId, { product: line.product, base: (cur?.base ?? 0) + line.baseQuantity })
+    }
+    const short = new Map<string, { name: string; onHand: number; need: number; unit: string }>()
+    for (const [id, { product, base }] of need) {
+      if (base > product.stock) {
+        short.set(id, { name: product.name, onHand: product.stock, need: base, unit: product.unit })
+      }
+    }
+    return short
+  }, [cartDetails])
+
   const itemCount = cartDetails.reduce((sum, line) => sum + line.quantity, 0)
   const subtotal = cartDetails.reduce((sum, line) => sum + line.lineTotal, 0)
   // Member & promo: satu promo terbaik per transaksi (kode yang diterapkan
@@ -2692,6 +2712,16 @@ export function PosPage() {
                   {promoLineIds.has(line.productId) ? (
                     <Badge variant="secondary" className="ml-1.5 align-middle">Promo</Badge>
                   ) : null}
+                  {shortStock.has(line.productId) ? (
+                    <Badge
+                      variant="outline"
+                      data-testid="cart-line-short"
+                      className="ml-1.5 border-amber-500/40 bg-amber-500/10 align-middle text-amber-700 dark:text-amber-400"
+                      title={tx("Exceeds system stock — will be recorded as negative stock", "Melebihi stok sistem — akan tercatat stok minus")}
+                    >
+                      {tx("Low stock", "Stok kurang")} ({shortStock.get(line.productId)?.onHand})
+                    </Badge>
+                  ) : null}
                 </p>
                 {sellableUnits(line.product).length > 1 ? (
                   <Select
@@ -3256,11 +3286,24 @@ export function PosPage() {
           <DialogHeader className="shrink-0 border-b px-6 py-4 text-start">
             <DialogTitle>{tx("Complete sale", "Selesaikan Penjualan")}</DialogTitle>
             <DialogDescription>
-              {tx("Confirm payment for", "Konfirmasi pembayaran untuk")} {itemCount} item
-              {itemCount === 1 ? "" : "s"} totaling{" "}
-              {formatMoney(total, currencySettings)}.
+              {tx(
+                `Confirm payment for ${itemCount} item${itemCount === 1 ? "" : "s"} totaling ${formatMoney(total, currencySettings)}.`,
+                `Konfirmasi pembayaran ${itemCount} item senilai ${formatMoney(total, currencySettings)}.`,
+              )}
             </DialogDescription>
           </DialogHeader>
+          {shortStock.size > 0 ? (
+            <div
+              data-testid="checkout-short-stock"
+              className="mx-6 mt-3 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-300"
+            >
+              {tx("Selling beyond system stock:", "Jual melebihi stok sistem:")}{" "}
+              {[...shortStock.values()]
+                .map((s) => `${s.name} (${tx("stock", "stok")} ${s.onHand}, ${tx("sold", "dijual")} ${s.need} ${s.unit})`)
+                .join("; ")}
+              . {tx("Stock will go negative and be flagged for review.", "Stok akan tercatat minus dan masuk Pengecualian POS untuk dicek.")}
+            </div>
+          ) : null}
 
           <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-6 py-4">
             <div className="grid gap-2 rounded-lg border p-3">

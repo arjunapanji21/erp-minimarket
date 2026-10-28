@@ -20,6 +20,8 @@ const DIRECTION: Record<string, 1 | -1 | "signed"> = {
   purchase_out: -1,
   production_out: -1,
   sales_out: -1,
+  /** Void/refund/retur POS: stok kembali (E10). */
+  sales_return_in: 1,
   adjustment: "signed",
 };
 
