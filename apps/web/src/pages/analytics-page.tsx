@@ -199,7 +199,7 @@ export function AnalyticsPage() {
                 </CardTitle>
               </CardHeader>
               <CardContent>
-                <Badge>{tx("Gross sales total", "Total penjualan kotor")}</Badge>
+                <Badge>{tx("Net sales (after returns)", "Penjualan bersih (setelah retur)")}</Badge>
               </CardContent>
             </Card>
             <Card>
