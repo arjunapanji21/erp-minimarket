@@ -23,6 +23,7 @@ import {
   UserRoundIcon,
 } from "lucide-react"
 import { toast } from "sonner"
+import { createWedgeBuffer, isTypingTarget } from "@/lib/pos-scanner-wedge"
 import { cartWatchKey, diffCartAgainstCatalog, type CartWatchSnapshot } from "@/lib/pos-cart-watch"
 import { BarcodeScannerDialog } from "@/components/barcode-scanner-dialog"
 import { ShellMainContent } from "@/components/shell-main-content"
@@ -845,6 +846,42 @@ export function PosPage() {
       }
     })()
   }, [])
+
+  // E18: setelah bayar / dialog ditutup, fokus kembali ke kolom cari agar scan berikutnya langsung masuk.
+  const anyPosDialogOpen = checkoutOpen || heldOpen || scannerOpen || unitPickProduct !== null
+  React.useEffect(() => {
+    if (anyPosDialogOpen || locked) return
+    const timer = window.setTimeout(() => {
+      if (!isTypingTarget(document.activeElement)) searchInputRef.current?.focus()
+    }, 150)
+    return () => window.clearTimeout(timer)
+  }, [anyPosDialogOpen, locked])
+
+  // E18: scanner keyboard-wedge ditangkap global (fokus di luar kolom cari).
+  const handleScanRef = React.useRef<(code: string) => boolean>(() => false)
+  React.useEffect(() => {
+    handleScanRef.current = handleScan
+  })
+  React.useEffect(() => {
+    if (locked) return
+    const wedge = createWedgeBuffer()
+    function onKey(event: KeyboardEvent) {
+      if (event.ctrlKey || event.metaKey || event.altKey) return
+      if (isTypingTarget(document.activeElement)) {
+        wedge.reset()
+        return
+      }
+      // Dialog terbuka (bayar, PIN, dll.) — jangan tambah item diam-diam.
+      if (document.querySelector('[role="dialog"], [role="alertdialog"]')) return
+      const code = wedge.feed(event.key, event.timeStamp || performance.now())
+      if (code) {
+        event.preventDefault()
+        handleScanRef.current(code)
+      }
+    }
+    window.addEventListener("keydown", onKey, true)
+    return () => window.removeEventListener("keydown", onKey, true)
+  }, [locked])
 
   React.useEffect(() => {
     if (locked) return
