@@ -1,4 +1,4 @@
-import { roundMoney } from "@/lib/currency-settings"
+import { formatMoney, roundMoney } from "@/lib/currency-settings"
 import { isSeedBlank } from "@/lib/seed-profile"
 import { syncStorageKeyToNest } from "@/lib/business-collections"
 import { businessDate } from "@/lib/business-day"
@@ -483,7 +483,15 @@ export function evaluatePromo(
   const now = options.now ?? new Date()
   const status = promoStatus(promo, options.today ?? dayString(0))
   if (status !== "active") {
-    return { ...base, reason: `Promo ${PROMO_STATUS_LABELS[status].toLowerCase()}.` }
+    const statusReason: Record<Exclude<PromoStatus, "active">, string> = {
+      inactive: "Promo sedang nonaktif.",
+      scheduled: "Promo belum dimulai.",
+      expired: "Promo sudah berakhir.",
+      exhausted: promo.code
+        ? `Kode ${promo.code} sudah terpakai / kuota habis (voucher sekali pakai).`
+        : "Kuota promo sudah habis.",
+    }
+    return { ...base, reason: statusReason[status] }
   }
   if (!isWithinSchedule(promo, now)) {
     return { ...base, reason: "Promo tidak berlaku pada hari/jam ini." }
@@ -507,7 +515,7 @@ export function evaluatePromo(
       return {
         ...base,
         eligibleSubtotal: qualifyingSubtotal,
-        reason: `Belanja belum mencapai syarat ${promo.minSubtotal} untuk promo ini.`,
+        reason: `Belanja belum mencapai minimal ${formatMoney(promo.minSubtotal)} untuk promo ini.`,
       }
     }
     if (promo.minQty > 0 && qualifyingQty < promo.minQty) {
@@ -595,7 +603,7 @@ export function evaluatePromo(
   if (promo.minSubtotal > 0 && eligibleSubtotal < promo.minSubtotal) {
     return {
       ...base,
-      reason: `Belanja item yang memenuhi syarat belum mencapai minimum ${promo.minSubtotal}.`,
+      reason: `Belanja item yang memenuhi syarat belum mencapai minimal ${formatMoney(promo.minSubtotal)}.`,
     }
   }
 
