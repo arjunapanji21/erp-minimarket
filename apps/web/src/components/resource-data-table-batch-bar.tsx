@@ -14,6 +14,7 @@ import {
   TooltipTrigger,
 } from "@starter/ui/tooltip"
 import type { ResourceTableFeatures } from "@/components/resource-data-table"
+import { ConfirmDialog } from "@/components/confirm-dialog"
 
 type ResourceDataTableBatchBarProps<TData extends RowData> = {
   table: Table<ResourceTableFeatures, TData>
@@ -117,9 +118,13 @@ export function ResourceDataTableDefaultBatchActions<
   const count = selectedRows.length
   const ids = selectedRows.map((row) => getRowId(row.original))
 
+  const [confirmOpen, setConfirmOpen] = React.useState(false)
+
   function handleDelete() {
     if (onBatchDelete) {
-      onBatchDelete(ids)
+      // E17: hapus massal selalu lewat konfirmasi.
+      setConfirmOpen(true)
+      return
     } else {
       toast.message(
         `Delete ${count} ${entityName}${count > 1 ? "s" : ""} (coming soon)`,
@@ -129,6 +134,17 @@ export function ResourceDataTableDefaultBatchActions<
   }
 
   return (
+    <>
+    <ConfirmDialog
+      open={confirmOpen}
+      onOpenChange={setConfirmOpen}
+      title={`Hapus ${count} data terpilih?`}
+      description="Data yang dihapus hilang dari daftar dan tersinkron ke semua kasir. Tindakan ini tercatat di audit."
+      onConfirm={() => {
+        onBatchDelete?.(ids)
+        clearSelection()
+      }}
+    />
     <Tooltip>
       <TooltipTrigger asChild>
         <Button
@@ -146,5 +162,6 @@ export function ResourceDataTableDefaultBatchActions<
         {count > 1 ? "s" : ""}
       </TooltipContent>
     </Tooltip>
+    </>
   )
 }

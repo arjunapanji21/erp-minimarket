@@ -1,6 +1,7 @@
 "use client"
 
 import { useEffect, useMemo, useState, type FormEvent } from "react"
+import { ConfirmDialog } from "@/components/confirm-dialog"
 import {
   AlertTriangleIcon,
   ArchiveIcon,
@@ -570,11 +571,19 @@ export function InventoryPage() {
     resetForm()
   }
 
+  const [pendingDelete, setPendingDelete] = useState<InventoryItem | null>(null)
+
+  /** E17: hapus Item Master selalu lewat dialog konfirmasi. */
   function onDelete(id: string) {
     if (isLanSlaveDevice()) {
       toast.error(tx("Items can only be deleted from the master PC.", "Item hanya bisa dihapus dari PC master."))
       return
     }
+    const target = items.find((item) => item.id === id)
+    if (target) setPendingDelete(target)
+  }
+
+  function confirmDelete(id: string) {
     const removed = items.find((item) => item.id === id)
     updateItems(items.filter((item) => item.id !== id))
     toast.success(tx("Item removed", "Item dihapus"))
@@ -596,7 +605,7 @@ export function InventoryPage() {
     const idSet = new Set(ids)
     const removed = ids.length
     updateItems(items.filter((item) => !idSet.has(item.id)))
-    toast.success(`Removed ${removed} item${removed > 1 ? "s" : ""}`)
+    toast.success(tx(`Removed ${removed} item${removed > 1 ? "s" : ""}`, `${removed} item dihapus`))
     recordAudit({
       action: "delete",
       module: "Inventory & Warehouse",
@@ -1005,6 +1014,22 @@ export function InventoryPage() {
         </p>
       ) : null}
 
+      <ConfirmDialog
+        open={pendingDelete !== null}
+        onOpenChange={(open) => {
+          if (!open) setPendingDelete(null)
+        }}
+        title={tx(`Delete item “${pendingDelete?.name ?? ""}”?`, `Hapus item “${pendingDelete?.name ?? ""}”?`)}
+        description={tx(
+          "The item disappears from POS catalogs on all cashiers; carts holding it will be warned. Sales history is kept.",
+          "Item hilang dari katalog semua kasir; keranjang yang memuatnya akan diberi peringatan. Riwayat penjualan tetap tersimpan.",
+        )}
+        confirmLabel={tx("Delete", "Hapus")}
+        cancelLabel={tx("Cancel", "Batal")}
+        onConfirm={() => {
+          if (pendingDelete) confirmDelete(pendingDelete.id)
+        }}
+      />
       <CreateSheet
         open={sheetOpen}
         onOpenChange={onSheetOpenChange}

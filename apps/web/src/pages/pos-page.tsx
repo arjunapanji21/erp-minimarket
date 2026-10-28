@@ -23,6 +23,7 @@ import {
   UserRoundIcon,
 } from "lucide-react"
 import { toast } from "sonner"
+import { cartWatchKey, diffCartAgainstCatalog, type CartWatchSnapshot } from "@/lib/pos-cart-watch"
 import { BarcodeScannerDialog } from "@/components/barcode-scanner-dialog"
 import { ShellMainContent } from "@/components/shell-main-content"
 import {
@@ -1029,6 +1030,32 @@ export function PosPage() {
     [catalogIndex, deferredQuery, category, gridLimit],
   )
   const products = searchResult.items
+
+  // E17: item dihapus / harga berubah di master saat ada di keranjang → beri tahu kasir.
+  const cartWatchRef = React.useRef<CartWatchSnapshot>({})
+  React.useEffect(() => {
+    if (catalogIndex.byId.size === 0) return
+    const result = diffCartAgainstCatalog(cartWatchRef.current, cart, (productId, unit) => {
+      const product = catalogIndex.byId.get(productId)
+      if (!product) return null
+      return { name: product.name, price: priceForUnit(product, unit || product.unit) }
+    })
+    cartWatchRef.current = { ...result.next }
+    if (result.removed.length > 0) {
+      const gone = new Set(result.removed.map((r) => r.key))
+      setCart((prev) => prev.filter((l) => !gone.has(cartWatchKey(l.productId, l.unit))))
+      toast.warning(
+        `Item dihapus dari Item Master dan dikeluarkan dari keranjang: ${result.removed.map((r) => r.name).join(", ")}`,
+        { duration: 10_000 },
+      )
+    }
+    for (const change of result.priceChanges) {
+      toast.warning(
+        `Harga ${change.name} (${change.unit}) berubah ${formatMoney(change.from, currencySettings)} → ${formatMoney(change.to, currencySettings)}. Total keranjang diperbarui.`,
+        { duration: 10_000 },
+      )
+    }
+  }, [cart, catalogIndex, currencySettings])
 
   const cartDetails = React.useMemo(() => {
     return cart
