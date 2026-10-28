@@ -199,6 +199,7 @@ export class PosController {
       currencyFractionDigits?: number;
       cashOutApprovalThreshold?: number;
       cashMovementMax?: number;
+      cashVarianceTolerance?: number;
     },
   ) {
     return this.pos.updateSettings(requestDevice(request), body ?? {});

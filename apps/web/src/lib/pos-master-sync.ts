@@ -365,6 +365,72 @@ async function fetchShiftSummary(snap: MasterShiftSnapshot): Promise<MasterShift
 let flushing = false
 
 /** Dorong outbox ke master. Mengembalikan sisa antrean (0 = semua terkirim). */
+/** Exception POS dari master (stok kurang, selisih kas, review penjualan) — E16. */
+export type MasterPosException = {
+  id: string
+  type: string
+  createdAt: string
+  status?: string
+  deviceId?: string
+  registerCode?: string | null
+  cashierUsername?: string | null
+  shiftId?: string | null
+  saleId?: string | null
+  saleNo?: string | null
+  name?: string | null
+  shortBy?: number
+  variance?: number
+  tolerance?: number
+  message?: string
+}
+
+export type MasterClosedShift = {
+  id: string
+  registerCode?: string
+  cashierUsername?: string
+  cashierName?: string
+  closedAt?: string
+  variance?: number | null
+  expectedCash?: number
+  countedCash?: number | null
+}
+
+/** Data pengecualian lintas register dari master; `null` bila master tak terjangkau. */
+export async function fetchMasterExceptionData(): Promise<{
+  exceptions: MasterPosException[]
+  closedShifts: MasterClosedShift[]
+} | null> {
+  if (!posMasterEnabled()) return null
+  try {
+    const [exceptions, closedShifts] = await Promise.all([
+      getJson<MasterPosException[]>("/pos/exceptions?limit=500"),
+      getJson<MasterClosedShift[]>("/pos/shifts?status=closed&limit=200"),
+    ])
+    return {
+      exceptions: Array.isArray(exceptions) ? exceptions : [],
+      closedShifts: Array.isArray(closedShifts) ? closedShifts : [],
+    }
+  } catch {
+    return null
+  }
+}
+
+/** Selaraskan toleransi selisih kas kebijakan POS ke pengaturan server (hanya berhasil dari master). */
+export async function pushServerPosSettings(patch: { cashVarianceTolerance?: number }): Promise<boolean> {
+  const base = apiUrl()
+  if (!base) return false
+  try {
+    const res = await fetch(`${base}/pos/settings`, {
+      method: "PUT",
+      headers: await authHeaders(),
+      body: JSON.stringify(patch),
+    })
+    return res.ok
+  } catch {
+    return false
+  }
+}
+
 export async function flushPosOutbox(): Promise<number> {
   if (!posMasterEnabled() || flushing) return loadOutbox().length
   flushing = true

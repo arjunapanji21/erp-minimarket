@@ -28,7 +28,7 @@ import {
   type PosSecurityPolicy,
 } from "@/lib/pos-security-store"
 import { getRegisterCode, setRegisterCode } from "@/lib/pos-sales-store"
-import { posMasterEnabled, registerUserOnMaster } from "@/lib/pos-master-sync"
+import { posMasterEnabled, pushServerPosSettings, registerUserOnMaster } from "@/lib/pos-master-sync"
 import { isLanSlaveDevice } from "@/lib/lan-role-store"
 import { businessDate } from "@/lib/business-day"
 
@@ -114,6 +114,8 @@ export function PosSecuritySettingsPanel() {
 
   function persist() {
     savePosPolicy(policy)
+    // E16: master memakai toleransi yang sama untuk menandai selisih kas tutup shift.
+    if (!isLanSlaveDevice()) void pushServerPosSettings({ cashVarianceTolerance: policy.cashVarianceTolerance })
     recordAudit({
       action: "settings-change",
       module: "Settings",

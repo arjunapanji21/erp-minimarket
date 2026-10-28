@@ -67,11 +67,22 @@ type ServerSettings = {
   cashOutApprovalThreshold: number;
   /** Batas wajar satu pergerakan kas (masuk/keluar) — di atas ini ditolak (E08). */
   cashMovementMax: number;
+  /** Selisih kas tutup shift di atas ini → exception "cash-variance" (E16). */
+  cashVarianceTolerance: number;
 };
 
 /** Default E08 (Rupiah): kas keluar > Rp 500.000 butuh PIN; satu pergerakan maks Rp 10 jt. */
 export const DEFAULT_CASH_OUT_APPROVAL_THRESHOLD = 500_000;
 export const DEFAULT_CASH_MOVEMENT_MAX = 10_000_000;
+/** Default toleransi selisih kas tutup shift (E16/E20): Rp 5.000. */
+export const DEFAULT_CASH_VARIANCE_TOLERANCE = 5_000;
+
+/** "Rp 1.250.000" — pesan error/exception untuk pengguna (bukan angka mentah). */
+export function rupiah(value: number): string {
+  const n = Math.round(Number(value) || 0);
+  const abs = String(Math.abs(n)).replace(/\B(?=(\d{3})+(?!\d))/g, ".");
+  return `${n < 0 ? "-" : ""}Rp ${abs}`;
+}
 
 /** Refund dibayar tunai? Dokumen lama tanpa refundMethod mengikuti metode bayar nota. */
 /** Field shift yang aman dikirim ke perangkat lain. */
@@ -193,6 +204,7 @@ export class PosService {
       currencyFractionDigits: Number.isFinite(digits) ? Math.max(0, Math.min(4, digits)) : 0,
       cashOutApprovalThreshold: positiveOr(row.cashOutApprovalThreshold, DEFAULT_CASH_OUT_APPROVAL_THRESHOLD),
       cashMovementMax: positiveOr(row.cashMovementMax, DEFAULT_CASH_MOVEMENT_MAX) || DEFAULT_CASH_MOVEMENT_MAX,
+      cashVarianceTolerance: positiveOr(row.cashVarianceTolerance, DEFAULT_CASH_VARIANCE_TOLERANCE),
     };
   }
 
@@ -532,7 +544,7 @@ export class PosService {
       // E08: batas wajar + kas keluar tidak boleh melebihi isi laci + PIN di atas ambang.
       if (rounded > settings.cashMovementMax) {
         throw new UnprocessableEntityException(
-          `Nominal ${rounded} melebihi batas satu pergerakan kas (${settings.cashMovementMax}). Pecah/setor lewat prosedur bank atau ubah batas di PC master.`,
+          `Nominal ${rupiah(rounded)} melebihi batas satu pergerakan kas (${rupiah(settings.cashMovementMax)}). Pecah/setor lewat prosedur bank atau ubah batas di PC master.`,
         );
       }
       let approverUsername: string | null = null;
@@ -540,13 +552,13 @@ export class PosService {
         const drawer = await this.serverExpectedCash(shift);
         if (rounded > drawer.expectedCash + 1e-9) {
           throw new UnprocessableEntityException(
-            `Kas keluar ${rounded} melebihi perkiraan isi laci (${roundTo(drawer.expectedCash, digits)})`,
+            `Kas keluar ${rupiah(rounded)} melebihi perkiraan isi laci (${rupiah(roundTo(drawer.expectedCash, digits))})`,
           );
         }
         if (rounded > settings.cashOutApprovalThreshold) {
           if (!input.approvalId) {
             throw new ForbiddenException(
-              `Kas keluar di atas ${settings.cashOutApprovalThreshold} wajib PIN supervisor/owner (diverifikasi master)`,
+              `Kas keluar di atas ${rupiah(settings.cashOutApprovalThreshold)} wajib PIN supervisor/owner (diverifikasi master)`,
             );
           }
           // Tanpa bypass PC master: approval wajib ada, sekali pakai, untuk movement ini.
@@ -670,6 +682,28 @@ export class PosService {
         updatedAt: now,
       };
       await this.save(SHIFTS, closed, "update", device.id);
+      const variance = closed.variance as number | null;
+      const tolerance = (await this.settings()).cashVarianceTolerance;
+      if (variance !== null && Math.abs(variance) > tolerance) {
+        // E16: selisih besar wajib muncul di Pengecualian POS / Inbox Persetujuan.
+        await this.save(
+          EXCEPTIONS,
+          this.exception(device, "cash-variance", {
+            id: `exc-variance-${id}`,
+            shiftId: id,
+            registerCode: shift.registerCode ?? null,
+            cashierUsername: shift.cashierUsername ?? null,
+            closedByUsername: closer,
+            expectedCash: server.expectedCash,
+            countedCash: counted,
+            variance,
+            tolerance,
+            message: `Selisih kas ${rupiah(variance)} (toleransi ${rupiah(tolerance)}) saat tutup shift ${String(shift.registerCode ?? id)}`,
+          }),
+          "insert",
+          device.id,
+        );
+      }
       return closed;
     });
   }
@@ -1582,6 +1616,7 @@ export class PosService {
       currencyFractionDigits?: number;
       cashOutApprovalThreshold?: number;
       cashMovementMax?: number;
+      cashVarianceTolerance?: number;
     },
   ): Promise<ServerSettings> {
     if (device.role !== "master") {
@@ -1604,6 +1639,9 @@ export class PosService {
         : {}),
       ...(Number.isFinite(Number(patch.cashMovementMax)) && Number(patch.cashMovementMax) > 0
         ? { cashMovementMax: Number(patch.cashMovementMax) }
+        : {}),
+      ...(Number.isFinite(Number(patch.cashVarianceTolerance)) && Number(patch.cashVarianceTolerance) >= 0
+        ? { cashVarianceTolerance: Number(patch.cashVarianceTolerance) }
         : {}),
       version: Number(existing.version ?? 1) + 1,
       updatedAt: new Date().toISOString(),

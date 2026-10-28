@@ -3,6 +3,7 @@
 import { Link } from "react-router-dom"
 import { Settings2Icon } from "lucide-react"
 import { ApprovalInboxPanel } from "@/components/approval-workflows-panel"
+import { PosExceptionInboxCard } from "@/components/pos-exceptions-panel"
 import { ShellMainContent } from "@/components/shell-main-content"
 import { useTx } from "@/lib/i18n"
 import { Button } from "@starter/ui/button"
@@ -28,6 +29,7 @@ export function ApprovalInboxPage() {
           </Link>
         </Button>
       </div>
+      <PosExceptionInboxCard />
       <ApprovalInboxPanel />
     </ShellMainContent>
   )

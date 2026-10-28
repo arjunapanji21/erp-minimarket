@@ -720,6 +720,9 @@ async function main() {
     // + kas masuk 20000 − kas keluar 5000
     const expected = 100000 + 3885 + 50000 + 20000 - 5000;
     check("expectedCash dihitung server", closed.status === 201 && closed.body.expectedCash === expected && closed.body.variance === 103885 - expected && closed.body.clientExpectedCash === 1, closed.body);
+    const excAfterClose = await call("GET", "/pos/exceptions", master);
+    const varExc = (excAfterClose.body as any[]).find((e) => e.type === "cash-variance" && e.shiftId === "shift-1");
+    check("E16: selisih kas di atas toleransi → exception cash-variance (format Rupiah)", varExc?.variance === 103885 - expected && varExc?.tolerance === 5000 && /Rp 65\.000/.test(varExc?.message ?? ""), varExc ?? excAfterClose.body);
     const afterClose = await call("POST", "/pos/sales", slave1, sale({ register: reg1, shiftId: "shift-1", no: "3001", lines: [line("mie", 1, 3500)] }));
     check("penjualan ke shift tertutup ditolak", afterClose.status === 409, afterClose);
 
@@ -832,6 +835,8 @@ async function main() {
     const retList = await call("GET", "/pos/returns?saleId=sale-9001", master);
     check("daftar retur per nota", Array.isArray(retList.body) && retList.body.length === 2, retList.body?.length);
     const retClose = await call("POST", "/pos/shifts/shift-ret/close", master, { countedCash: 0, closedByUsername: "kasir1" });
+    const excRet = await call("GET", "/pos/exceptions", master);
+    check("E16: tutup shift tanpa selisih tidak membuat exception", !(excRet.body as any[]).some((e) => e.type === "cash-variance" && e.shiftId === "shift-ret"), excRet.body?.length);
     check("expectedCash shift = 21.600 − 3.150 − 18.450 = 0", retClose.status === 201 && retClose.body.expectedCash === 0, retClose.body);
 
     // Retur keesokan hari: nota dari shift yang sudah ditutup, uang keluar dari laci shift aktif.
