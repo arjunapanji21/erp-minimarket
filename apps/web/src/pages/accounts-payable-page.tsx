@@ -533,7 +533,7 @@ export function AccountsPayablePage() {
   function onSaveVendor(event: FormEvent) {
     event.preventDefault()
     if (!vendorForm.name.trim()) {
-      toast.error("Name is required")
+      toast.error("Nama wajib diisi")
       return
     }
 
@@ -544,7 +544,7 @@ export function AccountsPayablePage() {
         return
       }
       commitStore(result)
-      toast.success("Vendor updated")
+      toast.success("Pemasok diperbarui")
     } else {
       const vendor = createApVendor(vendorForm)
       commitStore({
@@ -591,7 +591,7 @@ export function AccountsPayablePage() {
   function onSaveBill(event: FormEvent) {
     event.preventDefault()
     if (!billForm.number.trim()) {
-      toast.error("Bill number is required")
+      toast.error("Nomor tagihan wajib diisi")
       return
     }
     if (!billForm.vendorId) {
@@ -620,7 +620,7 @@ export function AccountsPayablePage() {
         return
       }
       commitStore(result)
-      toast.success("Bill updated")
+      toast.success("Tagihan diperbarui")
     } else {
       const bill = createApBill({
         number: billForm.number,
@@ -992,8 +992,7 @@ export function AccountsPayablePage() {
                 Utang Usaha
               </h2>
               <p className="text-sm text-muted-foreground">
-                Vendor balances, bills, and payments — stored offline in
-                localStorage.
+                Saldo pemasok, tagihan, dan pembayaran.
               </p>
             </div>
             <div className="flex flex-wrap gap-2">

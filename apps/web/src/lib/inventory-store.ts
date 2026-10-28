@@ -78,7 +78,7 @@ export const INVENTORY_STATUSES: {
   { label: "Tersedia", value: "in_stock" },
   { label: "Stok menipis", value: "low_stock" },
   { label: "Stok habis", value: "out_of_stock" },
-  { label: "Archived", value: "archived" },
+  { label: "Diarsipkan", value: "archived" },
 ]
 
 export function categoryLabel(category: InventoryCategory): string {

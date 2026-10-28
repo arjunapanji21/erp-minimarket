@@ -95,14 +95,14 @@ export const SALES_ORDER_STATUSES: { label: string; value: SalesOrderStatus }[] 
   { label: "Dikonfirmasi", value: "confirmed" },
   { label: "Terkirim Sebagian", value: "partially_delivered" },
   { label: "Terkirim", value: "delivered" },
-  { label: "Completed", value: "completed" },
-  { label: "Cancelled", value: "cancelled" },
+  { label: "Selesai", value: "completed" },
+  { label: "Dibatalkan", value: "cancelled" },
 ]
 
 export const PAYMENT_STATUSES: { label: string; value: PaymentStatus }[] = [
   { label: "Belum dibayar", value: "unpaid" },
   { label: "Sebagian", value: "partial" },
-  { label: "Paid", value: "paid" },
+  { label: "Lunas", value: "paid" },
 ]
 
 export const SALES_ORDER_OWNERS = [
@@ -585,7 +585,7 @@ export function updatePaymentStatus(store: SalesOrderStore, id: string, paymentS
 export function deleteSalesOrder(store: SalesOrderStore, id: string): SalesOrderStore | { error: string } {
   const existing = store.orders.find((o) => o.id === id)
   if (!existing) return { error: "Pesanan penjualan tidak ditemukan" }
-  if (existing.status === "completed") return { error: "Completed sales orders cannot be deleted" }
+  if (existing.status === "completed") return { error: "Pesanan penjualan yang selesai tidak bisa dihapus" }
   if (existing.fulfillmentApplied) return { error: "Pesanan penjualan terkirim yang stoknya sudah dipotong tidak bisa dihapus" }
   return { orders: store.orders.filter((o) => o.id !== id) }
 }

@@ -109,9 +109,9 @@ export const LEAVE_TYPES: { label: string; value: LeaveType }[] = [
 ]
 export const LEAVE_STATUSES: { label: string; value: LeaveStatus }[] = [
   { label: "Pending", value: "pending" },
-  { label: "Approved", value: "approved" },
+  { label: "Disetujui", value: "approved" },
   { label: "Rejected", value: "rejected" },
-  { label: "Cancelled", value: "cancelled" },
+  { label: "Dibatalkan", value: "cancelled" },
 ]
 
 export function attendanceStatusLabel(s: AttendanceStatus): string {

@@ -568,7 +568,7 @@ export function PurchaseOrdersPage() {
         return
       }
       commitStore(result)
-      toast.success("Purchase order updated")
+      toast.success("Pesanan pembelian diperbarui")
     } else {
       const created = createPurchaseOrder({
         number: form.number,
@@ -627,7 +627,7 @@ export function PurchaseOrdersPage() {
     }
     commitStore(next)
     if (removed === 0) {
-      toast.error("No POs could be deleted")
+      toast.error("Tidak ada PO yang bisa dihapus")
       return
     }
     toast.success(`${removed} PO dihapus`)
@@ -686,7 +686,7 @@ export function PurchaseOrdersPage() {
       return false
     }
     commitStore(result)
-    toast.success("PO cancelled")
+    toast.success("PO dibatalkan")
     return true
   }
 

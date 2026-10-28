@@ -268,7 +268,7 @@ export function HelpPage() {
               <CardHeader>
                 <CardTitle className="text-base">Permintaan terbaru</CardTitle>
                 <CardDescription>
-                  Stored only on this device via localStorage.
+                  Hanya tersimpan di perangkat ini.
                 </CardDescription>
               </CardHeader>
               <CardContent className="grid gap-3">

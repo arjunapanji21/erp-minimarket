@@ -76,9 +76,9 @@ export const BUDGET_STATUSES: { label: string; value: BudgetStatus }[] = [
 export const EXPENSE_STATUSES: { label: string; value: ExpenseStatus }[] = [
   { label: "Draft", value: "draft" },
   { label: "Pending", value: "pending" },
-  { label: "Approved", value: "approved" },
+  { label: "Disetujui", value: "approved" },
   { label: "Rejected", value: "rejected" },
-  { label: "Paid", value: "paid" },
+  { label: "Lunas", value: "paid" },
 ]
 
 export const PAID_FROM_FALLBACKS = ["Cash", "Bank", "Other"] as const

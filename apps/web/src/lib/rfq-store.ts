@@ -69,7 +69,7 @@ export const RFQ_STATUSES: {
   { label: "Terkirim", value: "sent" },
   { label: "Diterima", value: "received" },
   { label: "Ada pemenang", value: "awarded" },
-  { label: "Cancelled", value: "cancelled" },
+  { label: "Dibatalkan", value: "cancelled" },
 ]
 
 export function rfqStatusLabel(status: RfqStatus): string {
@@ -485,7 +485,7 @@ export function createRequestForQuotation(input: {
   notes?: string
 }): RequestForQuotation | { error: string } {
   const number = input.number.trim()
-  if (!number) return { error: "RFQ number is required" }
+  if (!number) return { error: "Nomor RFQ wajib diisi" }
 
   const invitees = normalizeInvitees(input.invitees)
   if (invitees.length === 0) {
@@ -550,7 +550,7 @@ export function updateRequestForQuotation(
   }
 
   const number = input.number.trim()
-  if (!number) return { error: "RFQ number is required" }
+  if (!number) return { error: "Nomor RFQ wajib diisi" }
 
   const duplicate = store.rfqs.some(
     (item) =>
@@ -606,7 +606,7 @@ export function deleteRequestForQuotation(
   const existing = store.rfqs.find((item) => item.id === id)
   if (!existing) return { error: "RFQ tidak ditemukan" }
   if (existing.status === "awarded") {
-    return { error: "Awarded RFQs cannot be deleted" }
+    return { error: "RFQ yang sudah ada pemenangnya tidak bisa dihapus" }
   }
   return {
     rfqs: store.rfqs.filter((item) => item.id !== id),
@@ -649,7 +649,7 @@ export function recordVendorQuote(
   }
 
   const vendorName = input.vendorName.trim()
-  if (!vendorName) return { error: "Vendor name is required" }
+  if (!vendorName) return { error: "Nama pemasok wajib diisi" }
   if (!existing.invitees.some((name) => name === vendorName)) {
     return { error: "Pemasok harus ada di daftar undangan" }
   }

@@ -102,7 +102,7 @@ export const REVIEW_STATUSES: { label: string; value: ReviewStatus }[] = [
 ]
 export const TEMPLATE_STATUSES: { label: string; value: TemplateStatus }[] = [
   { label: "Active", value: "active" },
-  { label: "Archived", value: "archived" },
+  { label: "Diarsipkan", value: "archived" },
 ]
 
 export function periodTypeLabel(t: PeriodType): string {

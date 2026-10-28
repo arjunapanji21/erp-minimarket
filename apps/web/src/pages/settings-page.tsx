@@ -257,7 +257,7 @@ function buildSettingsNavGroups(billingEnabled: boolean): {
       label: "Sistem & Akses",
       items: [
         { id: "users", label: "Pengguna & Peran", icon: <UserCogIcon /> },
-        { id: "approvals", label: "Approval Workflows", icon: <WorkflowIcon /> },
+        { id: "approvals", label: "Alur Persetujuan", icon: <WorkflowIcon /> },
         { id: "audit", label: "Log Audit", icon: <FileTextIcon /> },
         { id: "store-policy", label: "Kebijakan & Keamanan Toko", icon: <ShieldIcon /> },
         { id: "pos-security", label: "Keamanan POS", icon: <ShieldCheckIcon /> },
@@ -1283,7 +1283,7 @@ export function SettingsPage() {
               <form className="space-y-8" onSubmit={persistCompanyProfile}>
                 <div className="flex max-w-xl flex-col gap-4 sm:flex-row sm:items-start">
                   <div className="flex size-20 shrink-0 items-center justify-center overflow-hidden rounded-xl border bg-muted">
-                    <AppLogo className="size-16" alt="Current app logo" />
+                    <AppLogo className="size-16" alt="Logo aplikasi saat ini" />
                   </div>
                   <div className="min-w-0 flex-1 space-y-3">
                     <div className="space-y-1">
@@ -1442,7 +1442,7 @@ export function SettingsPage() {
           {tab === "approvals" ? (
             <div className="space-y-6">
               <div className="space-y-1">
-                <h3 className="text-lg font-medium">Approval Workflows</h3>
+                <h3 className="text-lg font-medium">Alur Persetujuan</h3>
                 <p className="text-muted-foreground text-sm">
                   Atur rantai persetujuan bertingkat untuk pembelian, biaya, dan penawaran penjualan. Permintaan yang menunggu ada di{" "}
                   <Link
@@ -1532,7 +1532,7 @@ export function SettingsPage() {
                 </div>
 
                 <div className="space-y-3">
-                  <h4 className="text-sm font-medium">In-app</h4>
+                  <h4 className="text-sm font-medium">Di aplikasi</h4>
                   <NotificationPrefRow
                     id="in-app-mentions"
                     label="Sebutan"

@@ -80,7 +80,7 @@ export const QUOTATION_STATUSES: { label: string; value: QuotationStatus }[] = [
   { label: "Terkirim", value: "sent" },
   { label: "Diterima", value: "accepted" },
   { label: "Ditolak", value: "rejected" },
-  { label: "Expired", value: "expired" },
+  { label: "Kedaluwarsa", value: "expired" },
   { label: "Dikonversi", value: "converted" },
 ]
 
@@ -491,7 +491,7 @@ export type QuotationInput = {
 
 function buildFields(input: QuotationInput, currency: CurrencyCode): Omit<SalesQuotation, "id" | "status" | "updatedAt"> | { error: string } {
   const number = input.number.trim()
-  if (!number) return { error: "Quotation number is required" }
+  if (!number) return { error: "Nomor penawaran wajib diisi" }
   if (!input.customerName.trim() && !input.company.trim()) return { error: "Nama pelanggan atau perusahaan wajib diisi" }
   const date = (input.date || today()).slice(0, 10)
   const validUntil = (input.validUntil || addDays(date, 14)).slice(0, 10)
@@ -543,7 +543,7 @@ export function deleteQuotation(store: QuotationStore, id: string): QuotationSto
   const existing = store.quotations.find((q) => q.id === id)
   if (!existing) return { error: "Penawaran tidak ditemukan" }
   if (existing.status === "accepted" || existing.status === "converted") {
-    return { error: `${quotationStatusLabel(existing.status)} quotations cannot be deleted` }
+    return { error: `Penawaran berstatus ${quotationStatusLabel(existing.status)} tidak bisa dihapus` }
   }
   return { quotations: store.quotations.filter((q) => q.id !== id) }
 }

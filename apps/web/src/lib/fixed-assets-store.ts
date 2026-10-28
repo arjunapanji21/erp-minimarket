@@ -512,7 +512,7 @@ export function addFaCategory(
   input: { name: string; defaultUsefulLifeMonths?: number },
 ): FaStore | { error: string } {
   const name = input.name.trim()
-  if (!name) return { error: "Category name is required" }
+  if (!name) return { error: "Nama kategori wajib diisi" }
   if (
     store.categories.some(
       (category) => category.name.toLowerCase() === name.toLowerCase(),
@@ -604,8 +604,8 @@ export function upsertFaAsset(
   const currency = loadCurrencySettings().code
   const code = input.code.trim()
   const name = input.name.trim()
-  if (!code) return { error: "Asset code is required" }
-  if (!name) return { error: "Asset name is required" }
+  if (!code) return { error: "Kode aset wajib diisi" }
+  if (!name) return { error: "Nama aset wajib diisi" }
   if (!store.categories.some((category) => category.id === input.categoryId)) {
     return { error: "Pilih kategori yang valid" }
   }
@@ -633,7 +633,7 @@ export function upsertFaAsset(
   }
 
   const acquisitionDate = input.acquisitionDate.slice(0, 10)
-  if (!acquisitionDate) return { error: "Acquisition date is required" }
+  if (!acquisitionDate) return { error: "Tanggal perolehan wajib diisi" }
 
   if (input.id) {
     const existing = store.assets.find((item) => item.id === input.id)
@@ -766,7 +766,7 @@ export function previewDepreciationRun(
 ): { lines: FaDepreciationLine[]; totalAmount: number } | { error: string } {
   const normalized = period.slice(0, 7)
   if (!/^\d{4}-\d{2}$/.test(normalized)) {
-    return { error: "Period must be YYYY-MM" }
+    return { error: "Periode harus berformat YYYY-MM" }
   }
   if (store.depreciationRuns.some((run) => run.period === normalized)) {
     return { error: `Penyusutan sudah dicatat untuk ${normalized}` }

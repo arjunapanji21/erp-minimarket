@@ -92,7 +92,7 @@ export const AR_INVOICE_STATUSES: {
   { label: "Draft", value: "draft" },
   { label: "Terkirim", value: "sent" },
   { label: "Sebagian", value: "partial" },
-  { label: "Paid", value: "paid" },
+  { label: "Lunas", value: "paid" },
   { label: "Lewat jatuh tempo", value: "overdue" },
 ]
 
@@ -741,7 +741,7 @@ export function recordArPayment(
     return { error: "Kirim faktur sebelum mencatat pembayaran" }
   }
   if (invoice.status === "paid" || invoiceOutstanding(invoice) <= 0) {
-    return { error: "Invoice is already paid" }
+    return { error: "Faktur sudah lunas" }
   }
 
   const amount = Math.abs(Number(input.amount) || 0)

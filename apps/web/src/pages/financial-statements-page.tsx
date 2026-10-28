@@ -242,7 +242,7 @@ export function FinancialStatementsPage() {
   const periodLabel = formatPeriodLabel(period)
 
   function onPrint() {
-    toast.message("Opening print dialog…", {
+    toast.message("Membuka dialog cetak…", {
       description: "Gunakan dialog cetak untuk tata letak laporan yang rapi.",
     })
     window.setTimeout(() => {
@@ -536,7 +536,7 @@ export function FinancialStatementsPage() {
                     </Card>
                     <Card size="sm">
                       <CardHeader className="pb-2">
-                        <CardDescription>Closing cash</CardDescription>
+                        <CardDescription>Kas akhir</CardDescription>
                         <CardTitle className="text-lg tabular-nums">
                           {formatMoney(cashFlow.closingCash, {
                             code: cashFlow.currency,

@@ -387,7 +387,7 @@ export function CashBankPage() {
   function onSaveAccount(event: FormEvent) {
     event.preventDefault()
     if (!form.name.trim()) {
-      toast.error("Name is required")
+      toast.error("Nama wajib diisi")
       return
     }
 
@@ -405,7 +405,7 @@ export function CashBankPage() {
         return
       }
       commitStore(result)
-      toast.success("Account updated")
+      toast.success("Akun diperbarui")
     } else {
       const balance = Math.max(0, Number(form.balance) || 0)
       const account = createCashBankAccount({
@@ -505,7 +505,7 @@ export function CashBankPage() {
         ? "Setoran dicatat"
         : movementMode === "withdrawal"
           ? "Penarikan dicatat"
-          : "Transfer recorded",
+          : "Transfer dicatat",
     )
   }
 
@@ -1052,7 +1052,7 @@ export function CashBankPage() {
         title={editingId ? "Ubah akun" : "Akun baru"}
         description={
           editingId
-            ? "Update account details. Balance changes via deposit, withdraw, or transfer."
+            ? "Ubah detail akun. Saldo berubah lewat setoran, penarikan, atau transfer."
             : "Tambah laci kas atau rekening bank ke buku kas."
         }
         footer={
@@ -1209,7 +1209,7 @@ export function CashBankPage() {
                 ? "Catat setoran"
                 : movementMode === "withdrawal"
                   ? "Catat penarikan"
-                  : "Record transfer"}
+                  : "Catat transfer"}
             </DialogTitle>
             <DialogDescription>
               {movementMode === "transfer"

@@ -94,19 +94,19 @@ export type MovementSummary = {
 export const TRANSFER_STATUSES: { label: string; value: TransferStatus }[] = [
   { label: "Draft", value: "draft" },
   { label: "Dalam perjalanan", value: "in_transit" },
-  { label: "Completed", value: "completed" },
-  { label: "Cancelled", value: "cancelled" },
+  { label: "Selesai", value: "completed" },
+  { label: "Dibatalkan", value: "cancelled" },
 ]
 
 export const MOVEMENT_TYPES: { label: string; value: MovementType }[] = [
-  { label: "Transfer out", value: "transfer_out" },
-  { label: "Transfer in", value: "transfer_in" },
+  { label: "Transfer keluar", value: "transfer_out" },
+  { label: "Transfer masuk", value: "transfer_in" },
   { label: "Penyesuaian", value: "adjustment" },
   { label: "Penjualan keluar", value: "sales_out" },
-  { label: "Sales return in (POS void/refund)", value: "sales_return_in" },
+  { label: "Retur penjualan masuk (void/refund POS)", value: "sales_return_in" },
   { label: "Produksi keluar", value: "production_out" },
   { label: "Produksi masuk", value: "production_in" },
-  { label: "Purchase in (GRN)", value: "purchase_in" },
+  { label: "Pembelian masuk (penerimaan barang)", value: "purchase_in" },
   { label: "Purchase out (GRN reverse)", value: "purchase_out" },
 ]
 
@@ -667,7 +667,7 @@ export function createTransfer(store: MovementStore, input: TransferInput): Move
 
 export function updateTransfer(store: MovementStore, id: string, input: TransferInput): MovementStore | { error: string } {
   const existing = store.transfers.find((t) => t.id === id)
-  if (!existing) return { error: "Transfer not found" }
+  if (!existing) return { error: "Transfer tidak ditemukan" }
   if (existing.status !== "draft") return { error: "Hanya transfer draf yang bisa diubah" }
   const error = validateTransferInput(store, input, id)
   if (error) return { error }
@@ -683,15 +683,15 @@ export function updateTransfer(store: MovementStore, id: string, input: Transfer
 
 export function deleteTransfer(store: MovementStore, id: string): MovementStore | { error: string } {
   const existing = store.transfers.find((t) => t.id === id)
-  if (!existing) return { error: "Transfer not found" }
-  if (!canDeleteTransfer(existing.status)) return { error: `${transferStatusLabel(existing.status)} transfers cannot be deleted` }
+  if (!existing) return { error: "Transfer tidak ditemukan" }
+  if (!canDeleteTransfer(existing.status)) return { error: `Transfer berstatus ${transferStatusLabel(existing.status)} tidak bisa dihapus` }
   return { ...store, transfers: store.transfers.filter((t) => t.id !== id) }
 }
 
 /** draft → in_transit. Books `transfer_out` ledger entries at the source. Global item qty is unchanged. */
 export function sendTransfer(store: MovementStore, id: string): MovementStore | { error: string } {
   const existing = store.transfers.find((t) => t.id === id)
-  if (!existing) return { error: "Transfer not found" }
+  if (!existing) return { error: "Transfer tidak ditemukan" }
   if (existing.status !== "draft") return { error: "Hanya transfer draf yang bisa dikirim" }
   if (existing.lines.length === 0) return { error: "Tambahkan minimal satu baris item sebelum mengirim" }
   const sent: StockTransfer = { ...existing, status: "in_transit", updatedAt: nowIso() }
@@ -704,7 +704,7 @@ export function sendTransfer(store: MovementStore, id: string): MovementStore | 
 /** in_transit → completed. Books `transfer_in` ledger entries at the destination. Global item qty is unchanged. */
 export function receiveTransfer(store: MovementStore, id: string): MovementStore | { error: string } {
   const existing = store.transfers.find((t) => t.id === id)
-  if (!existing) return { error: "Transfer not found" }
+  if (!existing) return { error: "Transfer tidak ditemukan" }
   if (existing.status !== "in_transit") return { error: "Hanya transfer dalam perjalanan yang bisa diterima" }
   const done: StockTransfer = { ...existing, status: "completed", updatedAt: nowIso() }
   return {
@@ -715,8 +715,8 @@ export function receiveTransfer(store: MovementStore, id: string): MovementStore
 
 export function cancelTransfer(store: MovementStore, id: string): MovementStore | { error: string } {
   const existing = store.transfers.find((t) => t.id === id)
-  if (!existing) return { error: "Transfer not found" }
-  if (!canCancelTransfer(existing.status)) return { error: `Cannot cancel a ${transferStatusLabel(existing.status).toLowerCase()} transfer` }
+  if (!existing) return { error: "Transfer tidak ditemukan" }
+  if (!canCancelTransfer(existing.status)) return { error: `Transfer berstatus ${transferStatusLabel(existing.status).toLowerCase()} tidak bisa dibatalkan` }
   const cancelled: StockTransfer = { ...existing, status: "cancelled", updatedAt: nowIso() }
   // In-transit goods never arrived: book them back into the source so the ledger balances.
   const reversal = existing.status === "in_transit"

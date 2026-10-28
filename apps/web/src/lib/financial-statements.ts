@@ -678,7 +678,7 @@ export function buildCashFlow(
     },
     {
       id: "close_cash",
-      label: "Closing cash",
+      label: "Kas akhir",
       amount: closingCash,
       role: "total",
     },

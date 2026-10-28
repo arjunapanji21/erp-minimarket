@@ -476,7 +476,7 @@ export function VendorManagementPage() {
         return
       }
       commitStore(result)
-      toast.success("Vendor updated")
+      toast.success("Pemasok diperbarui")
     } else {
       const created = createVendor(store, input)
       if ("error" in created) {

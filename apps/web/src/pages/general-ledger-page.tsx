@@ -454,11 +454,11 @@ export function GeneralLedgerPage() {
   function onSaveAccount(event: FormEvent) {
     event.preventDefault()
     if (!accountForm.code.trim()) {
-      toast.error("Code is required")
+      toast.error("Kode wajib diisi")
       return
     }
     if (!accountForm.name.trim()) {
-      toast.error("Name is required")
+      toast.error("Nama wajib diisi")
       return
     }
 
@@ -469,7 +469,7 @@ export function GeneralLedgerPage() {
         return
       }
       commitStore(result)
-      toast.success("Account updated")
+      toast.success("Akun diperbarui")
     } else {
       const result = addGlAccount(store, accountForm)
       if ("error" in result) {
@@ -490,7 +490,7 @@ export function GeneralLedgerPage() {
       return
     }
     commitStore(result)
-    toast.success("Account deleted")
+    toast.success("Akun dihapus")
   }
 
   function onBulkDeleteAccounts(ids: string[]) {
@@ -508,7 +508,7 @@ export function GeneralLedgerPage() {
     }
     commitStore(next)
     toast.success(
-      deleted === 1 ? "Account deleted" : `${deleted} accounts deleted`,
+      deleted === 1 ? "Akun dihapus" : `${deleted} akun dihapus`,
     )
   }
 
@@ -532,7 +532,7 @@ export function GeneralLedgerPage() {
     }
     commitStore(result)
     toast.success(
-      editingJournalId ? "Journal entry updated" : "Jurnal dibuat",
+      editingJournalId ? "Jurnal diperbarui" : "Jurnal dibuat",
     )
     setJournalSheetOpen(false)
     resetJournalForm()
@@ -555,7 +555,7 @@ export function GeneralLedgerPage() {
       return
     }
     commitStore(result)
-    toast.success("Journal entry deleted")
+    toast.success("Jurnal dihapus")
   }
 
   function onBulkDeleteJournals(ids: string[]) {
@@ -568,14 +568,14 @@ export function GeneralLedgerPage() {
       deleted += 1
     }
     if (deleted === 0) {
-      toast.error("Only draft entries can be deleted")
+      toast.error("Hanya jurnal draf yang bisa dihapus")
       return
     }
     commitStore(next)
     toast.success(
       deleted === 1
-        ? "Journal entry deleted"
-        : `${deleted} draft entries deleted`,
+        ? "Jurnal dihapus"
+        : `${deleted} jurnal draf dihapus`,
     )
   }
 
@@ -880,8 +880,7 @@ export function GeneralLedgerPage() {
                 Buku Besar
               </h2>
               <p className="text-sm text-muted-foreground">
-                Chart of accounts, journal entries, and trial balance — stored
-                offline in localStorage.
+                Bagan akun, jurnal, dan neraca saldo.
               </p>
             </div>
             <div className="flex flex-wrap gap-2">
@@ -1040,8 +1039,7 @@ export function GeneralLedgerPage() {
                     Bagan Akun
                   </h3>
                   <p className="text-sm text-muted-foreground">
-                    Account balances from posted journal entries in workspace
-                    currency ({currencySettings.code}).
+                    Saldo akun dari jurnal terposting dalam mata uang toko ({currencySettings.code}).
                   </p>
                 </div>
                 <ResourceDataTable

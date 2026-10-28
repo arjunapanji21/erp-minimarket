@@ -73,7 +73,7 @@ export const PO_STATUSES: {
   { label: "Sebagian", value: "partial" },
   { label: "Diterima", value: "received" },
   { label: "Ditutup", value: "closed" },
-  { label: "Cancelled", value: "cancelled" },
+  { label: "Dibatalkan", value: "cancelled" },
 ]
 
 export function poStatusLabel(status: PoStatus): string {
@@ -491,8 +491,8 @@ export function createPurchaseOrder(input: {
 }): PurchaseOrder | { error: string } {
   const number = input.number.trim()
   const vendor = input.vendor.trim()
-  if (!number) return { error: "PO number is required" }
-  if (!vendor) return { error: "Vendor is required" }
+  if (!number) return { error: "Nomor PO wajib diisi" }
+  if (!vendor) return { error: "Pemasok wajib diisi" }
 
   const currency = isCurrencyCode(input.currency)
     ? input.currency
@@ -554,8 +554,8 @@ export function updatePurchaseOrder(
 
   const number = input.number.trim()
   const vendor = input.vendor.trim()
-  if (!number) return { error: "PO number is required" }
-  if (!vendor) return { error: "Vendor is required" }
+  if (!number) return { error: "Nomor PO wajib diisi" }
+  if (!vendor) return { error: "Pemasok wajib diisi" }
 
   const duplicate = store.orders.some(
     (item) =>
@@ -611,7 +611,7 @@ export function deletePurchaseOrder(
     existing.status === "partial"
   ) {
     return {
-      error: `${poStatusLabel(existing.status)} POs cannot be deleted`,
+      error: `PO berstatus ${poStatusLabel(existing.status)} tidak bisa dihapus`,
     }
   }
   return {

@@ -112,9 +112,9 @@ export type PayrollStore = {
 
 export const PAYROLL_RUN_STATUSES: { label: string; value: PayrollRunStatus }[] = [
   { label: "Draft", value: "draft" },
-  { label: "Approved", value: "approved" },
-  { label: "Paid", value: "paid" },
-  { label: "Cancelled", value: "cancelled" },
+  { label: "Disetujui", value: "approved" },
+  { label: "Lunas", value: "paid" },
+  { label: "Dibatalkan", value: "cancelled" },
 ]
 
 export function payrollRunStatusLabel(s: PayrollRunStatus): string {

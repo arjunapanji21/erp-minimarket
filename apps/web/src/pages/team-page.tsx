@@ -252,12 +252,12 @@ export function TeamPage({ embedded = false }: { embedded?: boolean } = {}) {
   function onSaveRole(event: FormEvent) {
     event.preventDefault()
     const name = roleName.trim()
-    if (!name) { toast.error("Role name is required"); return }
+    if (!name) { toast.error("Nama peran wajib diisi"); return }
     const duplicate = roles.some((r) => r.name.toLowerCase() === name.toLowerCase() && r.id !== editingRoleId)
     if (duplicate) { toast.error("Peran dengan nama ini sudah ada"); return }
     if (editingRoleId) {
       updateRoles(roles.map((r) => (r.id === editingRoleId ? { ...r, name, description: roleDescription.trim(), permissions: rolePermissions } : r)))
-      toast.success("Role updated")
+      toast.success("Peran diperbarui")
     } else {
       let id = slugifyRoleName(name)
       if (roles.some((r) => r.id === id)) id = `${id}-${crypto.randomUUID().slice(0, 4)}`
@@ -272,7 +272,7 @@ export function TeamPage({ embedded = false }: { embedded?: boolean } = {}) {
     const count = userCountByRole.get(roleDef.id) ?? 0
     if (count > 0) { toast.error(`Peran tidak bisa dihapus: ${count} pengguna memakainya`); return }
     updateRoles(roles.filter((r) => r.id !== roleDef.id))
-    toast.success("Role deleted")
+    toast.success("Peran dihapus")
   }
 
   const queryFiltered = useMemo(() => {
@@ -387,21 +387,21 @@ export function TeamPage({ embedded = false }: { embedded?: boolean } = {}) {
       .join(" ")
 
     if (!username.trim()) {
-      toast.error("Username is required")
+      toast.error("Username wajib diisi")
       return
     }
     if (!displayName) {
-      toast.error("Name is required")
+      toast.error("Nama wajib diisi")
       return
     }
     if (!email.trim()) {
-      toast.error("Email is required")
+      toast.error("Email wajib diisi")
       return
     }
 
     if (dialogMode === "create") {
       if (!password.trim()) {
-        toast.error("Password is required")
+        toast.error("Kata sandi wajib diisi")
         return
       }
       if (password.length < 8) {
@@ -527,7 +527,7 @@ export function TeamPage({ embedded = false }: { embedded?: boolean } = {}) {
       toast.success(
         password
           ? "Pengguna diperbarui — bisa masuk dengan kata sandi baru"
-          : "User updated",
+          : "Pengguna diperbarui",
       )
       recordAudit({
         action: "update",

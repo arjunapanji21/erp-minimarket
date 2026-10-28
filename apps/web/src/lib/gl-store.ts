@@ -644,8 +644,8 @@ export function addGlAccount(
 ): GlStore | { error: string } {
   const code = input.code.trim()
   const name = input.name.trim()
-  if (!code) return { error: "Account code is required" }
-  if (!name) return { error: "Account name is required" }
+  if (!code) return { error: "Kode akun wajib diisi" }
+  if (!name) return { error: "Nama akun wajib diisi" }
   if (store.accounts.some((account) => account.code === code)) {
     return { error: "Kode akun sudah ada" }
   }
@@ -695,7 +695,7 @@ export function upsertGlJournal(
 ): GlStore | { error: string } {
   const currency = loadCurrencySettings().code
   const number = input.number.trim()
-  if (!number) return { error: "Journal number is required" }
+  if (!number) return { error: "Nomor jurnal wajib diisi" }
 
   const lines = input.lines
     .map((line) =>
@@ -807,7 +807,7 @@ export function deleteGlJournal(
   const existing = store.journals.find((item) => item.id === id)
   if (!existing) return { error: "Jurnal tidak ditemukan" }
   if (existing.status === "posted") {
-    return { error: "Posted entries cannot be deleted" }
+    return { error: "Jurnal terposting tidak bisa dihapus" }
   }
   return {
     ...store,

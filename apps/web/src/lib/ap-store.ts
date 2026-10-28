@@ -92,7 +92,7 @@ export const AP_BILL_STATUSES: {
   { label: "Draft", value: "draft" },
   { label: "Diterima", value: "received" },
   { label: "Sebagian", value: "partial" },
-  { label: "Paid", value: "paid" },
+  { label: "Lunas", value: "paid" },
   { label: "Lewat jatuh tempo", value: "overdue" },
 ]
 
@@ -741,7 +741,7 @@ export function recordApPayment(
     return { error: "Tandai tagihan diterima sebelum mencatat pembayaran" }
   }
   if (bill.status === "paid" || billOutstanding(bill) <= 0) {
-    return { error: "Bill is already paid" }
+    return { error: "Tagihan sudah lunas" }
   }
 
   const amount = Math.abs(Number(input.amount) || 0)

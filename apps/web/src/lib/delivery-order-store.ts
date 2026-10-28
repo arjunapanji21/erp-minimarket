@@ -95,7 +95,7 @@ export const DO_STATUSES: { label: string; value: DoStatus }[] = [
   { label: "Draft", value: "draft" },
   { label: "Dikirim", value: "shipped" },
   { label: "Terkirim", value: "delivered" },
-  { label: "Cancelled", value: "cancelled" },
+  { label: "Dibatalkan", value: "cancelled" },
 ]
 
 export function doStatusLabel(status: DoStatus): string {
@@ -464,7 +464,7 @@ function buildOrder(input: DoInput, lines: DoLine[]): Omit<DeliveryOrder, "id" |
 }
 
 export function createDeliveryOrder(store: DoStore, input: DoInput): DeliveryOrder | { error: string } {
-  if (!input.number.trim()) return { error: "DO number is required" }
+  if (!input.number.trim()) return { error: "Nomor surat jalan wajib diisi" }
   if (!input.customerName.trim() && !input.company.trim()) return { error: "Nama pelanggan atau perusahaan wajib diisi" }
   if (store.orders.some((o) => o.number.trim().toLowerCase() === input.number.trim().toLowerCase())) {
     return { error: "Nomor surat jalan sudah ada" }
@@ -478,7 +478,7 @@ export function updateDeliveryOrder(store: DoStore, id: string, input: DoInput):
   const existing = store.orders.find((o) => o.id === id)
   if (!existing) return { error: "Surat jalan tidak ditemukan" }
   if (existing.status !== "draft") return { error: "Hanya surat jalan draf yang bisa diubah" }
-  if (!input.number.trim()) return { error: "DO number is required" }
+  if (!input.number.trim()) return { error: "Nomor surat jalan wajib diisi" }
   if (!input.customerName.trim() && !input.company.trim()) return { error: "Nama pelanggan atau perusahaan wajib diisi" }
   if (store.orders.some((o) => o.id !== id && o.number.trim().toLowerCase() === input.number.trim().toLowerCase())) {
     return { error: "Nomor surat jalan sudah ada" }

@@ -51,7 +51,7 @@ export type TimesheetStore = { entries: TimesheetEntry[] }
 export const TIMESHEET_STATUSES: { label: string; value: TimesheetStatus }[] = [
   { label: "Draft", value: "draft" },
   { label: "Submitted", value: "submitted" },
-  { label: "Approved", value: "approved" },
+  { label: "Disetujui", value: "approved" },
   { label: "Rejected", value: "rejected" },
 ]
 export const TIMESHEET_WORK_TYPES: { label: string; value: TimesheetWorkType }[] = [

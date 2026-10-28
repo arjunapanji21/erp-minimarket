@@ -533,7 +533,7 @@ export function AccountsReceivablePage() {
   function onSaveCustomer(event: FormEvent) {
     event.preventDefault()
     if (!customerForm.name.trim()) {
-      toast.error("Name is required")
+      toast.error("Nama wajib diisi")
       return
     }
 
@@ -591,7 +591,7 @@ export function AccountsReceivablePage() {
   function onSaveInvoice(event: FormEvent) {
     event.preventDefault()
     if (!invoiceForm.number.trim()) {
-      toast.error("Invoice number is required")
+      toast.error("Nomor faktur wajib diisi")
       return
     }
     if (!invoiceForm.customerId) {
@@ -620,7 +620,7 @@ export function AccountsReceivablePage() {
         return
       }
       commitStore(result)
-      toast.success("Invoice updated")
+      toast.success("Faktur diperbarui")
     } else {
       const invoice = createArInvoice({
         number: invoiceForm.number,
@@ -992,8 +992,7 @@ export function AccountsReceivablePage() {
                 Piutang Usaha
               </h2>
               <p className="text-sm text-muted-foreground">
-                Customer balances, invoices, and collections — stored offline in
-                localStorage.
+                Saldo pelanggan, faktur, dan penagihan.
               </p>
             </div>
             <div className="flex flex-wrap gap-2">

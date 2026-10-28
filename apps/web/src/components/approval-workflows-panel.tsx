@@ -218,7 +218,7 @@ function ApprovalPanel({ mode }: { mode: "config" | "inbox" }) {
     const conflict = wfActive ? anyActiveWorkflowFor(store, input.documentType, editingId ?? undefined) : null
     const result = editingId ? updateWorkflow(store, editingId, input) : createWorkflow(store, input)
     if ("error" in result) { toast.error(result.error); return }
-    commit(result, editingId ? "Workflow updated" : "Workflow created")
+    commit(result, editingId ? "Alur persetujuan diperbarui" : "Alur persetujuan dibuat")
     recordAudit({
       action: editingId ? "update" : "create",
       module: "Settings",
@@ -290,7 +290,7 @@ function ApprovalPanel({ mode }: { mode: "config" | "inbox" }) {
         title: tx("Approval request", "Permintaan persetujuan"),
         body: wf
           ? `${created.title} · ${created.requester} → ${wf.name}`
-          : `${created.title} · ${created.requester} (no workflow)`,
+          : `${created.title} · ${created.requester} (tanpa alur)`,
         category: "system",
       })
     }
@@ -487,7 +487,7 @@ function ApprovalPanel({ mode }: { mode: "config" | "inbox" }) {
 
   const workflowsTable = (
     <>
-      {filteredWorkflows.length === 0 ? <p className="text-muted-foreground py-8 text-center text-sm">No workflows match.</p> : (
+      {filteredWorkflows.length === 0 ? <p className="text-muted-foreground py-8 text-center text-sm">Tidak ada alur yang cocok.</p> : (
         <div className="rounded-lg border"><Table>
           <TableHeader><TableRow><TableHead>Nama</TableHead><TableHead>Dokumen</TableHead><TableHead>Pemicu</TableHead><TableHead>Langkah</TableHead><TableHead>Status</TableHead><TableHead>Diperbarui</TableHead><TableHead className="text-right">Aksi</TableHead></TableRow></TableHeader>
           <TableBody>{filteredWorkflows.map((w) => (
@@ -539,8 +539,8 @@ function ApprovalPanel({ mode }: { mode: "config" | "inbox" }) {
             <Button size="sm" variant="outline" asChild><Link to="/approval-inbox">Buka Persetujuan{counts.pendingActionable ? ` (${counts.pendingActionable})` : ""}</Link></Button>
           </div>
           <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
-            <p className="text-sm font-medium">Workflows <Badge variant="secondary" className="ms-1 h-5 px-1.5 text-[10px]">{store.workflows.length}</Badge></p>
-            <Button size="sm" onClick={openCreateWorkflow}><PlusIcon /> New Workflow</Button>
+            <p className="text-sm font-medium">Alur Persetujuan <Badge variant="secondary" className="ms-1 h-5 px-1.5 text-[10px]">{store.workflows.length}</Badge></p>
+            <Button size="sm" onClick={openCreateWorkflow}><PlusIcon /> Alur Baru</Button>
           </div>
           {filtersRow}
           <div className="mt-3">{workflowsTable}</div>
@@ -667,7 +667,7 @@ function ApprovalPanel({ mode }: { mode: "config" | "inbox" }) {
       </Dialog>
 
       {/* workflow create/edit */}
-      <CreateSheet open={wfSheet} onOpenChange={setWfSheet} title={editingId ? "Edit workflow" : "New workflow"} description="Langkah berurutan — setiap langkah harus menyetujui sebelum langkah berikutnya diminta." footer={<CreateSheetSubmit form="awf-form"><PlusIcon />{editingId ? "Simpan perubahan" : "Create workflow"}</CreateSheetSubmit>}>
+      <CreateSheet open={wfSheet} onOpenChange={setWfSheet} title={editingId ? "Ubah alur" : "Alur baru"} description="Langkah berurutan — setiap langkah harus menyetujui sebelum langkah berikutnya diminta." footer={<CreateSheetSubmit form="awf-form"><PlusIcon />{editingId ? "Simpan perubahan" : "Buat alur"}</CreateSheetSubmit>}>
         <form id="awf-form" className="space-y-4" onSubmit={submitWorkflow}>
           <div className="grid gap-2"><Label htmlFor="awf-name">Nama</Label><Input id="awf-name" value={wfName} onChange={(e) => setWfName(e.target.value)} placeholder="Persetujuan Pembelian" required /></div>
           <div className="grid gap-2"><Label>Jenis dokumen</Label>

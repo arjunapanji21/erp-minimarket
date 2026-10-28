@@ -612,7 +612,7 @@ export function SalesQuotationsPage() {
         const eff = effectiveQuotationStatus(row.original)
         return (
           <span className={cn("tabular-nums text-muted-foreground", soon && "font-medium text-amber-700 dark:text-amber-400", eff === "expired" && "text-destructive")}>
-            {row.original.validUntil}{soon ? "· segera" : eff === "expired" ? " · expired" : ""}
+            {row.original.validUntil}{soon ? "· segera" : eff === "expired" ? "· kedaluwarsa" : ""}
           </span>
         )
       },
@@ -649,7 +649,7 @@ export function SalesQuotationsPage() {
               {canAcceptOrRejectQuotation(item) ? <DropdownMenuItem onClick={() => onAccept(item.id)}><CheckCircle2Icon className="size-3.5" />Terima</DropdownMenuItem> : null}
               {canAcceptOrRejectQuotation(item) ? <DropdownMenuItem onClick={() => onReject(item.id)}><XCircleIcon className="size-3.5" />Tolak</DropdownMenuItem> : null}
               {canConvertQuotationToSalesOrder(item, salesOrders) ? <DropdownMenuItem disabled={convertingId !== null} onClick={() => onConvert(item)}><ShoppingCartIcon className="size-3.5" />Jadikan Pesanan Penjualan</DropdownMenuItem> : null}
-              {(eff === "draft" || eff === "sent") && item.status !== "expired" ? <DropdownMenuItem onClick={() => onExpire(item.id)}><TimerOffIcon className="size-3.5" />Mark expired</DropdownMenuItem> : null}
+              {(eff === "draft" || eff === "sent") && item.status !== "expired" ? <DropdownMenuItem onClick={() => onExpire(item.id)}><TimerOffIcon className="size-3.5" />Tandai kedaluwarsa</DropdownMenuItem> : null}
               {item.status === "sent" || item.status === "rejected" || item.status === "expired" ? <DropdownMenuItem onClick={() => onReopen(item.id)}><RotateCcwIcon className="size-3.5" />Buka lagi sebagai draf</DropdownMenuItem> : null}
               <DropdownMenuSeparator />
               <DropdownMenuItem variant="destructive" disabled={item.status === "accepted" || item.status === "converted"} onClick={() => onDelete(item.id)}>Hapus</DropdownMenuItem>
@@ -894,7 +894,7 @@ export function SalesQuotationsPage() {
               {canSendQuotation(editingQuotation) ? <Button type="button" variant="outline" size="sm" onClick={() => onSend(editingId)}><SendIcon />Kirim</Button> : null}
               {canAcceptOrRejectQuotation(editingQuotation) ? <Button type="button" variant="outline" size="sm" onClick={() => onAccept(editingId)}><CheckCircle2Icon />Terima</Button> : null}
               {canAcceptOrRejectQuotation(editingQuotation) ? <Button type="button" variant="outline" size="sm" onClick={() => onReject(editingId)}><XCircleIcon />Tolak</Button> : null}
-              {(effectiveQuotationStatus(editingQuotation) === "draft" || effectiveQuotationStatus(editingQuotation) === "sent") && editingQuotation.status !== "expired" ? <Button type="button" variant="outline" size="sm" onClick={() => onExpire(editingId)}><TimerOffIcon />Mark expired</Button> : null}
+              {(effectiveQuotationStatus(editingQuotation) === "draft" || effectiveQuotationStatus(editingQuotation) === "sent") && editingQuotation.status !== "expired" ? <Button type="button" variant="outline" size="sm" onClick={() => onExpire(editingId)}><TimerOffIcon />Tandai kedaluwarsa</Button> : null}
               {editingQuotation.status === "sent" || editingQuotation.status === "rejected" || editingQuotation.status === "expired" ? <Button type="button" variant="outline" size="sm" onClick={() => onReopen(editingId)}><RotateCcwIcon />Buka lagi sebagai draf</Button> : null}
               {canConvertQuotationToSalesOrder(editingQuotation, salesOrders) ? <Button type="button" variant="outline" size="sm" disabled={convertingId !== null} onClick={() => onConvert(editingQuotation)}><ShoppingCartIcon />Jadikan Pesanan Penjualan</Button> : null}
             </div>

@@ -200,7 +200,7 @@ function SmartSearchDialog() {
                 {item.moduleId
                   ? item.breadcrumbs[0] ?? "ERP"
                   : item.section === "secondary"
-                    ? "App"
+                    ? "Aplikasi"
                     : "ERP"}
               </CommandShortcut>
             </CommandItem>

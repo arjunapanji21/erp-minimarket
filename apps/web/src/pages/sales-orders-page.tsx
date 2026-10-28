@@ -263,8 +263,8 @@ export function SalesOrdersPage() {
   }
   const onConfirm = (id: string) => run(id, confirmSalesOrder, "Pesanan penjualan dikonfirmasi")
   const onDelivered = (id: string) => run(id, markDelivered, "Terkirim — stok dipotong dan mutasi penjualan dicatat")
-  const onComplete = (id: string) => run(id, completeSalesOrder, "Sales order completed")
-  const onCancel = (id: string) => run(id, cancelSalesOrder, "Sales order cancelled")
+  const onComplete = (id: string) => run(id, completeSalesOrder, "Pesanan penjualan selesai")
+  const onCancel = (id: string) => run(id, cancelSalesOrder, "Pesanan penjualan dibatalkan")
   const onReopen = (id: string) => run(id, reopenSalesOrder, "Pesanan penjualan dibuka lagi")
   function onDelete(id: string) { const r = deleteSalesOrder(store, id); if ("error" in r) { toast.error(r.error); return } commit(r); toast.success("Pesanan penjualan dihapus") }
   function onBulkDelete(ids: string[]) {
@@ -314,7 +314,7 @@ export function SalesOrdersPage() {
     { label: "Pesanan Bulan Ini", value: String(summary.thisMonthCount), hint: `${money(summary.thisMonthValue, currencySettings.code)} dipesan`, icon: ClipboardListIcon },
     { label: "Nilai Pesanan Terbuka", value: money(summary.openValue, currencySettings.code), hint: `${summary.openCount} dikonfirmasi / terkirim sebagian`, icon: CheckCircle2Icon },
     { label: "Menunggu Pengiriman", value: String(summary.awaitingDeliveryCount), hint: "Dikonfirmasi atau terkirim sebagian", icon: TruckIcon },
-    { label: "Terkirim Bulan Ini", value: money(summary.deliveredThisMonthValue, currencySettings.code), hint: `${summary.deliveredThisMonthCount} delivered / completed`, icon: PackageCheckIcon },
+    { label: "Terkirim Bulan Ini", value: money(summary.deliveredThisMonthValue, currencySettings.code), hint: `${summary.deliveredThisMonthCount} terkirim / selesai`, icon: PackageCheckIcon },
   ]
 
   return (
@@ -340,7 +340,7 @@ export function SalesOrdersPage() {
 
       <CreateSheet open={sheetOpen} onOpenChange={onSheetOpenChange}
         title={editingId ? (formReadOnly ? "Lihat pesanan penjualan" : canFulfill && !isDraftEdit ? "Penuhi pesanan penjualan" : "Ubah pesanan penjualan") : "Pesanan penjualan baru"}
-        description={formReadOnly ? "Hanya lihat." : canFulfill && !isDraftEdit ? "Delivered quantities and payment." : "Header, penawaran, dan item."}
+        description={formReadOnly ? "Hanya lihat." : canFulfill && !isDraftEdit ? "Qty terkirim dan pembayaran." : "Header, penawaran, dan item."}
         footer={formReadOnly ? <Button type="button" variant="outline" className="w-full" onClick={() => onSheetOpenChange(false)}>Tutup</Button> : <CreateSheetSubmit form="so-form"><PlusIcon />{editingId ? (canFulfill && !isDraftEdit ? "Simpan pemenuhan" : "Simpan perubahan") : "Buat pesanan penjualan"}</CreateSheetSubmit>}>
         <form id="so-form" className="grid min-w-0 gap-4" onSubmit={onSave}>
           <div className="grid grid-cols-2 gap-3 [&>*]:min-w-0">

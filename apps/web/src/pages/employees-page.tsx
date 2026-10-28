@@ -222,7 +222,7 @@ export function EmployeesPage() {
     const title = form.title.trim()
     const department = form.department.trim()
     if (!name) {
-      toast.error("Name is required")
+      toast.error("Nama wajib diisi")
       return
     }
     if (!title) {
@@ -230,7 +230,7 @@ export function EmployeesPage() {
       return
     }
     if (!department) {
-      toast.error("Department is required")
+      toast.error("Departemen wajib diisi")
       return
     }
 

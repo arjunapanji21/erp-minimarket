@@ -446,7 +446,7 @@ export function RequestForQuotationPage() {
         return
       }
       commitStore(result)
-      toast.success("RFQ updated")
+      toast.success("RFQ diperbarui")
     } else {
       const created = createRequestForQuotation({
         number: form.number,
@@ -528,7 +528,7 @@ export function RequestForQuotationPage() {
       return false
     }
     commitStore(result)
-    toast.success("RFQ cancelled")
+    toast.success("RFQ dibatalkan")
     return true
   }
 

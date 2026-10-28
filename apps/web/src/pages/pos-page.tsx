@@ -3326,14 +3326,14 @@ export function PosPage() {
                   size="icon"
                   variant="outline"
                   className="shrink-0"
-                  aria-label="Scan barcode"
-                  title="Scan barcode"
+                  aria-label="Pindai barcode"
+                  title="Pindai barcode"
                   onClick={() => setScannerOpen(true)}
                 >
                   <ScanBarcodeIcon />
                 </Button>
               </TooltipTrigger>
-              <TooltipContent>Scan barcode</TooltipContent>
+              <TooltipContent>Pindai barcode</TooltipContent>
             </Tooltip>
           </div>
 

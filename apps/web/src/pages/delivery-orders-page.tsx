@@ -519,7 +519,7 @@ export function DeliveryOrdersPage() {
   ]), [store.orders]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const summaryCards = [
-    { label: "Deliveries Today", value: String(summary.todayCount), hint: `${summary.thisMonthCount} deliveries this month`, icon: TruckIcon },
+    { label: "Deliveries Today", value: String(summary.todayCount), hint: `${summary.thisMonthCount} pengiriman bulan ini`, icon: TruckIcon },
     { label: "Dalam Perjalanan", value: String(summary.inTransitCount), hint: "dikirim, menunggu konfirmasi diterima", icon: FileTextIcon },
     { label: "Menunggu Dikirim", value: String(summary.pendingShipmentCount), hint: "draf surat jalan untuk dikirim", icon: PlusIcon },
     { label: "Terkirim Bulan Ini", value: String(summary.deliveredThisMonthCount), hint: "dikonfirmasi diterima pelanggan", icon: PackageCheckIcon },

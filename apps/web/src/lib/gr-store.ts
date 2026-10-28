@@ -69,7 +69,7 @@ export const GR_STATUSES: {
 }[] = [
   { label: "Draft", value: "draft" },
   { label: "Terposting", value: "posted" },
-  { label: "Cancelled", value: "cancelled" },
+  { label: "Dibatalkan", value: "cancelled" },
 ]
 
 export function grStatusLabel(status: GrStatus): string {

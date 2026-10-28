@@ -323,7 +323,7 @@ export function BarcodeScannerDialog({
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <ScanBarcodeIcon className="size-5" />
-            Scan barcode
+            Pindai barcode
           </DialogTitle>
           <DialogDescription>
             Pindai barcode produk untuk menambahkannya ke keranjang, atau ketik kodenya.
@@ -395,7 +395,7 @@ export function BarcodeScannerDialog({
                 ref={manualInputRef}
                 value={manualCode}
                 onChange={(event) => setManualCode(event.target.value)}
-                placeholder="SKU / barcode, then Enter"
+                placeholder="SKU / barcode, lalu Enter"
                 autoComplete="off"
                 autoCapitalize="off"
                 spellCheck={false}

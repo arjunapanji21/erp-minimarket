@@ -382,7 +382,7 @@ export function PurchaseRequisitionsPage() {
         return
       }
       commitStore(result)
-      toast.success("Purchase requisition updated")
+      toast.success("Permintaan pembelian diperbarui")
     } else {
       const created = createPurchaseRequisition({
         number: form.number,
@@ -462,7 +462,7 @@ export function PurchaseRequisitionsPage() {
       return false
     }
     commitStore(result)
-    toast.success("PR approved")
+    toast.success("PR disetujui")
     return true
   }
 
@@ -479,7 +479,7 @@ export function PurchaseRequisitionsPage() {
 
   function onConvertToPo(requisition: PurchaseRequisition) {
     if (!canConvertPrToPo(requisition.status)) {
-      toast.error("Only approved PRs can be converted to a PO")
+      toast.error("Hanya PR yang disetujui yang bisa dikonversi menjadi PO")
       return
     }
     toast.message("Konversi ke PO segera hadir", {
@@ -689,7 +689,7 @@ export function PurchaseRequisitionsPage() {
               <CardHeader className="pb-2">
                 <CardDescription className="flex items-center gap-1.5">
                   <CheckCircle2Icon className="size-3.5" />
-                  Approved this month
+                  Disetujui bulan ini
                 </CardDescription>
                 <CardTitle className="text-2xl tabular-nums">
                   {summary.approvedThisMonthCount}

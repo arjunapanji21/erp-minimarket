@@ -59,7 +59,7 @@ export const PR_STATUSES: {
 }[] = [
   { label: "Draft", value: "draft" },
   { label: "Submitted", value: "submitted" },
-  { label: "Approved", value: "approved" },
+  { label: "Disetujui", value: "approved" },
   { label: "Ditolak", value: "rejected" },
   { label: "Sudah dipesan", value: "ordered" },
 ]
@@ -461,9 +461,9 @@ export function createPurchaseRequisition(input: {
   const number = input.number.trim()
   const requester = input.requester.trim()
   const department = input.department.trim()
-  if (!number) return { error: "PR number is required" }
-  if (!requester) return { error: "Requester is required" }
-  if (!department) return { error: "Department is required" }
+  if (!number) return { error: "Nomor PR wajib diisi" }
+  if (!requester) return { error: "Pemohon wajib diisi" }
+  if (!department) return { error: "Departemen wajib diisi" }
 
   const currency = isCurrencyCode(input.currency)
     ? input.currency
@@ -522,9 +522,9 @@ export function updatePurchaseRequisition(
   const number = input.number.trim()
   const requester = input.requester.trim()
   const department = input.department.trim()
-  if (!number) return { error: "PR number is required" }
-  if (!requester) return { error: "Requester is required" }
-  if (!department) return { error: "Department is required" }
+  if (!number) return { error: "Nomor PR wajib diisi" }
+  if (!requester) return { error: "Pemohon wajib diisi" }
+  if (!department) return { error: "Departemen wajib diisi" }
 
   const duplicate = store.requisitions.some(
     (item) =>
@@ -582,7 +582,7 @@ export function deletePurchaseRequisition(
   const existing = store.requisitions.find((item) => item.id === id)
   if (!existing) return { error: "Permintaan pembelian tidak ditemukan" }
   if (existing.status === "ordered") {
-    return { error: "Ordered PRs cannot be deleted" }
+    return { error: "PR yang sudah dipesan tidak bisa dihapus" }
   }
   return {
     requisitions: store.requisitions.filter((item) => item.id !== id),

@@ -260,27 +260,27 @@ export function createWorkflow(store: ApprovalStore, input: WorkflowInput): Appr
   return { ...store, workflows }
 }
 export function updateWorkflow(store: ApprovalStore, id: string, input: WorkflowInput): ApprovalStore | { error: string } {
-  if (!store.workflows.some((w) => w.id === id)) return { error: "Workflow not found" }
+  if (!store.workflows.some((w) => w.id === id)) return { error: "Alur persetujuan tidak ditemukan" }
   const error = validateWorkflowInput(input); if (error) return { error }
   let workflows = store.workflows.map((w) => w.id === id ? { ...w, name: input.name.trim(), documentType: input.documentType, condition: input.condition.type === "min-amount" ? { type: "min-amount" as const, threshold: Math.max(0, input.condition.threshold) } : { type: "always" as const }, steps: input.steps.map((s, i) => ({ ...s, id: w.steps[i]?.id ?? createId("stp"), name: s.name.trim() })), status: input.status, updatedAt: nowIso() } : w)
   if (input.status === "active") workflows = enforceOneActivePerDocType(workflows, id, input.documentType)
   return { ...store, workflows }
 }
 export function setWorkflowStatus(store: ApprovalStore, id: string, status: WorkflowStatus): ApprovalStore | { error: string } {
-  const wf = store.workflows.find((w) => w.id === id); if (!wf) return { error: "Workflow not found" }
+  const wf = store.workflows.find((w) => w.id === id); if (!wf) return { error: "Alur persetujuan tidak ditemukan" }
   let workflows = store.workflows.map((w) => (w.id === id ? { ...w, status, updatedAt: nowIso() } : w))
   if (status === "active") workflows = enforceOneActivePerDocType(workflows, id, wf.documentType)
   return { ...store, workflows }
 }
 export function deleteWorkflow(store: ApprovalStore, id: string): ApprovalStore | { error: string } {
-  if (!store.workflows.some((w) => w.id === id)) return { error: "Workflow not found" }
+  if (!store.workflows.some((w) => w.id === id)) return { error: "Alur persetujuan tidak ditemukan" }
   return { ...store, workflows: store.workflows.filter((w) => w.id !== id) }
 }
 
 /* ------------------------------ requests ------------------------------- */
 export type RequestInput = { title: string; documentType: ApprovalDocType; amount?: number; requester: string }
 export function createRequest(store: ApprovalStore, input: RequestInput): ApprovalStore | { error: string } {
-  if (!input.title.trim()) return { error: "Request title is required" }
+  if (!input.title.trim()) return { error: "Judul permintaan wajib diisi" }
   if (!input.requester.trim()) return { error: "Pilih pemohon" }
   if (input.amount != null && (!Number.isFinite(input.amount) || input.amount < 0)) return { error: "Nominal harus 0 atau lebih" }
   const wf = activeWorkflowFor(store, input.documentType, input.amount)

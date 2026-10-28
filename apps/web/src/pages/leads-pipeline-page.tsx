@@ -610,7 +610,7 @@ export function LeadsPipelinePage() {
     toast.success(
       stage === "won"
         ? `“${lead.name}” ditandai menang`
-        : `Moved to ${leadStageLabel(stage)}`,
+        : `Dipindah ke ${leadStageLabel(stage)}`,
     )
   }
 
@@ -1291,7 +1291,7 @@ export function LeadsPipelinePage() {
           {editingId && editingLead ? (
             <div className="grid gap-3 rounded-lg border p-3">
               <p className="text-xs text-muted-foreground">
-                Dibuat {editingLead.createdAt} · Updated{" "}
+                Dibuat {editingLead.createdAt} · Diperbarui{" "}
                 {editingLead.updatedAt.slice(0, 10)}
                 {editingLead.closedAt
                   ? `· Ditutup ${editingLead.closedAt}`

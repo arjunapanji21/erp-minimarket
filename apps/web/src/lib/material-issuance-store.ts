@@ -80,7 +80,7 @@ export type WorkOrderLike = {
 export const MATERIAL_ISSUANCE_STATUSES: { label: string; value: MaterialIssuanceStatus }[] = [
   { label: "Draft", value: "draft" },
   { label: "Issued", value: "issued" },
-  { label: "Cancelled", value: "cancelled" },
+  { label: "Dibatalkan", value: "cancelled" },
 ]
 
 export const MATERIAL_ISSUANCE_TYPES: { label: string; value: MaterialIssuanceType }[] = [

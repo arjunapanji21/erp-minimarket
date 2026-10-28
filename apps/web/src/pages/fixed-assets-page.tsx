@@ -541,7 +541,7 @@ export function FixedAssetsPage() {
         return
       }
       commitStore(result)
-      toast.success("Category updated")
+      toast.success("Kategori diperbarui")
     } else {
       const result = addFaCategory(store, {
         name: categoryForm.name,
@@ -566,7 +566,7 @@ export function FixedAssetsPage() {
       return
     }
     commitStore(result)
-    toast.success("Category deleted")
+    toast.success("Kategori dihapus")
   }
 
   function openDepRun() {
@@ -906,7 +906,7 @@ export function FixedAssetsPage() {
                 onClick={() => openCreateCategory()}
               >
                 <TagsIcon />
-                Categories
+                Kategori
               </Button>
               <Button
                 variant="outline"
@@ -1260,7 +1260,7 @@ export function FixedAssetsPage() {
       <CreateSheet
         open={categorySheetOpen}
         onOpenChange={onCategorySheetOpenChange}
-        title={editingCategoryId ? "Ubah kategori" : "Categories"}
+        title={editingCategoryId ? "Ubah kategori" : "Kategori"}
         description="Kategori aset opsional dengan umur manfaat bawaan."
         footer={
           <CreateSheetSubmit form="fa-category-form">

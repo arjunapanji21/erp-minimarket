@@ -90,8 +90,8 @@ export const STOCK_TAKING_STATUSES: {
 }[] = [
   { label: "Draft", value: "draft" },
   { label: "Sedang dihitung", value: "counting" },
-  { label: "Completed", value: "completed" },
-  { label: "Cancelled", value: "cancelled" },
+  { label: "Selesai", value: "completed" },
+  { label: "Dibatalkan", value: "cancelled" },
 ]
 
 export function stockTakingStatusLabel(status: StockTakingStatus): string {
@@ -508,7 +508,7 @@ export function deleteStockTakingSession(
   const existing = store.sessions.find((s) => s.id === id)
   if (!existing) return { error: "Sesi tidak ditemukan" }
   if (!canDeleteSession(existing.status))
-    return { error: `${stockTakingStatusLabel(existing.status)} sessions cannot be deleted` }
+    return { error: `Sesi berstatus ${stockTakingStatusLabel(existing.status)} tidak bisa dihapus` }
   return { sessions: store.sessions.filter((s) => s.id !== id) }
 }
 

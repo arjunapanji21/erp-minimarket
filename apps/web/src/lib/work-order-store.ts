@@ -81,8 +81,8 @@ export type WorkOrderStore = { orders: WorkOrder[] }
 export const WORK_ORDER_STATUSES: { label: string; value: WorkOrderStatus }[] = [
   { label: "Draft", value: "draft" },
   { label: "In Progress", value: "in_progress" },
-  { label: "Completed", value: "completed" },
-  { label: "Cancelled", value: "cancelled" },
+  { label: "Selesai", value: "completed" },
+  { label: "Dibatalkan", value: "cancelled" },
 ]
 
 export const WORK_ORDER_OWNERS = [

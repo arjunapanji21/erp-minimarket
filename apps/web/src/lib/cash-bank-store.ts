@@ -74,8 +74,8 @@ export const CASH_BANK_MOVEMENT_TYPES: {
 }[] = [
   { label: "Setoran", value: "deposit" },
   { label: "Penarikan", value: "withdrawal" },
-  { label: "Transfer in", value: "transfer_in" },
-  { label: "Transfer out", value: "transfer_out" },
+  { label: "Transfer masuk", value: "transfer_in" },
+  { label: "Transfer keluar", value: "transfer_out" },
 ]
 
 export function accountTypeLabel(type: CashBankAccountType): string {
@@ -588,7 +588,7 @@ export function recordTransfer(
   const to = store.accounts.find((item) => item.id === input.toAccountId)
   if (!from || !to) return { error: "Akun tidak ditemukan" }
   if (from.status === "closed" || to.status === "closed") {
-    return { error: "Cannot transfer involving a closed account" }
+    return { error: "Tidak bisa transfer yang melibatkan akun yang sudah ditutup" }
   }
   if (from.currency !== to.currency) {
     return { error: "Transfer requires the same currency" }
