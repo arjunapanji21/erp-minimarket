@@ -41,6 +41,7 @@ export function LanRoleSettingsPanel() {
   const [paired, setPaired] = useState(() => Boolean(loadLanDeviceToken()))
   const [busy, setBusy] = useState(false)
   const [sidecarHealth, setSidecarHealth] = useState<string | null>(null)
+  const [masterAddresses, setMasterAddresses] = useState<string[]>([])
   const [outboxPending, setOutboxPending] = useState(() => posOutboxPendingCount())
   const [outboxDead, setOutboxDead] = useState(() => posOutboxDeadCount())
 
@@ -67,7 +68,11 @@ export function LanRoleSettingsPanel() {
     if (role !== "master") {
       setPairingCode("")
       setPairingExpiresAt(null)
+      return
     }
+    // Tampilkan IP LAN master tanpa harus klik — kasir perlu IP ini saat pairing.
+    void checkSidecarHealth(true)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [role])
 
   async function generatePairingCode() {
@@ -122,34 +127,35 @@ export function LanRoleSettingsPanel() {
     }
   }
 
-  async function checkSidecarHealth() {
+  async function checkSidecarHealth(silent = false) {
     setBusy(true)
     setSidecarHealth(null)
     try {
+      let body: { status?: string; time?: string; lanAddresses?: string[] }
       if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
         const { invoke } = await import("@tauri-apps/api/core")
-        const body = await invoke<{ status?: string; time?: string }>("get_sidecar_health")
-        const label = body?.status === "ok"
-          ? tx("Sidecar OK", "Sidecar OK") + (body.time ? ` · ${body.time}` : "")
-          : JSON.stringify(body)
-        setSidecarHealth(label)
-        toast.success(label)
+        body = await invoke<typeof body>("get_sidecar_health")
       } else {
         const base = resolveLanApiBaseUrl() ?? "http://127.0.0.1:8787"
         const res = await fetch(`${base}/health`)
         if (!res.ok) throw new Error(`HTTP ${res.status}`)
-        const body = (await res.json()) as { status?: string; time?: string }
-        const label = tx("API OK", "API OK") + (body.time ? ` · ${body.time}` : "")
-        setSidecarHealth(label)
-        toast.success(label)
+        body = (await res.json()) as typeof body
       }
+      if (body?.status !== "ok") throw new Error(tx("Local server is not healthy", "Server lokal tidak sehat"))
+      setMasterAddresses(Array.isArray(body.lanAddresses) ? body.lanAddresses : [])
+      const at = body.time
+        ? new Date(body.time).toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit", second: "2-digit", timeZone: "Asia/Jakarta" }) + " WIB"
+        : ""
+      const label = tx("Local server running", "Server lokal berjalan") + (at ? ` · ${at}` : "")
+      setSidecarHealth(label)
+      if (!silent) toast.success(label)
     } catch (error) {
-      const msg =
-        error instanceof Error
-          ? error.message
-          : tx("Sidecar / API unreachable", "Sidecar / API tidak terjangkau")
+      const msg = tx(
+        "Local server is not responding — restart the app on this master PC.",
+        "Server lokal tidak merespons — tutup lalu buka lagi aplikasi di PC master ini.",
+      ) + (error instanceof Error && error.message ? ` (${error.message})` : "")
       setSidecarHealth(msg)
-      toast.error(msg)
+      if (!silent) toast.error(msg)
     } finally {
       setBusy(false)
     }
@@ -307,7 +313,7 @@ export function LanRoleSettingsPanel() {
       {role === "master" ? (
         <div className="grid gap-3">
           <div className="grid gap-2 rounded-lg border p-3">
-            <Label>{tx("Nest sidecar (SoT)", "Sidecar Nest (SoT)")}</Label>
+            <Label>{tx("Master local server", "Server lokal master")}</Label>
             <div className="flex flex-wrap items-center gap-2">
               <Button
                 type="button"
@@ -316,16 +322,24 @@ export function LanRoleSettingsPanel() {
                 disabled={busy}
                 onClick={() => void checkSidecarHealth()}
               >
-                {tx("Check /health", "Cek /health")}
+                {tx("Check connection", "Cek koneksi")}
               </Button>
               {sidecarHealth ? (
                 <span className="text-xs text-muted-foreground tabular-nums">{sidecarHealth}</span>
               ) : null}
             </div>
+            {masterAddresses.length ? (
+              <p className="text-sm">
+                {tx("Enter this IP on each cashier PC:", "Isi IP ini di setiap PC kasir:")}{" "}
+                {masterAddresses.map((ip) => (
+                  <code key={ip} className="bg-muted me-1 rounded px-1.5 py-0.5 font-mono">{ip}</code>
+                ))}
+              </p>
+            ) : null}
             <p className="text-xs text-muted-foreground">
               {tx(
-                "Master must keep the Nest sidecar running (KIT_API_ENTRY or bundled api/main.js + Node on PATH).",
-                "Master wajib menjalankan sidecar Nest (KIT_API_ENTRY atau api/main.js terbundel + Node di PATH).",
+                "Keep this master PC on and the app open while cashiers are selling.",
+                "Biarkan PC master ini menyala dan aplikasi tetap terbuka selama kasir berjualan.",
               )}
             </p>
           </div>

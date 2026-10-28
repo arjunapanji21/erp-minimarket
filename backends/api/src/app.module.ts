@@ -1,3 +1,4 @@
+import { networkInterfaces } from "node:os";
 import { Controller, Get, Module } from "@nestjs/common";
 import { createDataStore, DATA_STORE } from "./database";
 import { DeviceAuthGuard } from "./devices/device-auth.guard";
@@ -15,11 +16,22 @@ import { AdminController } from "./admin/admin.controller";
 import { UserSessionsService } from "./auth/user-sessions.service";
 import { StockLocationsSeeder } from "./inventory/stock-locations";
 
+/** IPv4 LAN (non-loopback) PC ini — ditampilkan di master agar kasir tahu IP yang diisi di slave. */
+export function lanIPv4Addresses(): string[] {
+  const out: string[] = [];
+  for (const list of Object.values(networkInterfaces())) {
+    for (const a of list ?? []) {
+      if (a.family === "IPv4" && !a.internal && !a.address.startsWith("169.254.")) out.push(a.address);
+    }
+  }
+  return [...new Set(out)];
+}
+
 @Controller()
 class SystemController {
   @Get("health")
   health() {
-    return { status: "ok", service: "@starter/api", time: new Date().toISOString() };
+    return { status: "ok", service: "@starter/api", time: new Date().toISOString(), lanAddresses: lanIPv4Addresses() };
   }
 
   /** Kapabilitas backend (kontrak: modul memeriksa kapabilitas, bukan jenis backend). */
