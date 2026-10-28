@@ -12,7 +12,6 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@starter/ui/select"
-import { DbBackupPanel } from "@/components/db-backup-panel"
 import { publishAndBackup } from "@/lib/cloud-publish"
 import {
   loadCloudRelaySettings,
@@ -149,7 +148,6 @@ export function CloudPublishSettingsPanel() {
         </CardContent>
       </Card>
 
-      <DbBackupPanel />
     </div>
   )
 }

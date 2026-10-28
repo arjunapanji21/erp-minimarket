@@ -277,6 +277,10 @@ function LayoutConfig() {
 function DirConfig() {
   const { defaultDir, dir, setDir } = useDirection()
 
+  // Bahasa yang didukung (ID/EN) selalu kiri-ke-kanan: opsi arah hanya muncul bila
+  // perangkat terlanjur diset kanan-ke-kiri, agar bisa dikembalikan.
+  if (dir !== "rtl" && defaultDir !== "rtl") return null
+
   return (
     <div>
       <SectionTitle

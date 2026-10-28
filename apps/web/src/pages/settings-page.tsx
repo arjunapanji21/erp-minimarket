@@ -20,6 +20,7 @@ import {
   NetworkIcon,
   PrinterIcon,
   CloudUploadIcon,
+  DatabaseBackupIcon,
   RulerIcon,
   LayoutGridIcon,
   ShieldCheckIcon,
@@ -104,6 +105,7 @@ import { AttendanceGeofenceSettingsPanel } from "@/components/hr/attendance-geof
 import { LanRoleSettingsPanel } from "@/components/lan-role-settings-panel";
 import { ErpModulesSettingsPanel } from "@/components/erp-modules-settings-panel";
 import { CloudPublishSettingsPanel } from "@/components/cloud-publish-settings-panel";
+import { DbBackupPanel } from "@/components/db-backup-panel";
 import { OutletsSettingsPanel } from "@/components/outlets-settings-panel";
 import { useIsErpModuleEnabled } from "@/hooks/use-enabled-erp-modules";
 
@@ -130,6 +132,7 @@ type SettingsTab =
   | "attendance-location"
   | "lan"
   | "cloud"
+  | "backup"
   | "printing";
 
 /** Same order as NAV_GROUPS below (Personal → Company → System → This Device). */
@@ -152,6 +155,7 @@ const SETTINGS_TABS: SettingsTab[] = [
   "pos-exceptions",
   "lan",
   "cloud",
+  "backup",
   "printing",
 ];
 
@@ -273,6 +277,7 @@ function buildSettingsNavGroups(billingEnabled: boolean): {
       items: [
         { id: "lan", label: "Peran LAN", icon: <NetworkIcon /> },
         { id: "cloud", label: "Publikasi Cloud", icon: <CloudUploadIcon /> },
+        { id: "backup", label: "Backup & Pemulihan", icon: <DatabaseBackupIcon /> },
         { id: "printing", label: "Pencetakan", icon: <PrinterIcon /> },
       ],
     },
@@ -1759,6 +1764,7 @@ export function SettingsPage() {
           {tab === "lan" ? <LanRoleSettingsPanel /> : null}
 
           {tab === "cloud" ? <CloudPublishSettingsPanel /> : null}
+          {tab === "backup" ? <DbBackupPanel /> : null}
 
           {tab === "printing" ? <PrintSettingsPanel /> : null}
         </div>

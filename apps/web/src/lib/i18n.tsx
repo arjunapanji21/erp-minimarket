@@ -195,6 +195,7 @@ const ID: StringTable = {
   "settings.tab.pos-exceptions": "Pengecualian POS",
   "settings.tab.lan": "Peran LAN",
   "settings.tab.cloud": "Publikasi Cloud",
+  "settings.tab.backup": "Backup & Pemulihan",
   "settings.tab.printing": "Pencetakan",
   // Dasbor
   "dashboard.title": "Dasbor",
@@ -340,6 +341,7 @@ const EN: StringTable = {
   "settings.tab.pos-exceptions": "POS Exceptions",
   "settings.tab.lan": "LAN Role",
   "settings.tab.cloud": "Cloud Publish",
+  "settings.tab.backup": "Backup & Restore",
   "settings.tab.printing": "Printing",
   "dashboard.title": "Dashboard",
   "dashboard.welcome": "Welcome back",
