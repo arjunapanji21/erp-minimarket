@@ -3,6 +3,7 @@
  */
 
 import { createAuthAccount, hasAnyAuthAccount } from "@/lib/auth-accounts"
+import { validateOwner, validateStoreName } from "@/lib/setup-validation"
 import { setSession } from "@/lib/auth"
 import { saveCompanyProfile } from "@/lib/company-info"
 import { createOutlet } from "@/lib/outlets-store"
@@ -96,7 +97,16 @@ function writeOwnerTeamMember(input: {
 
 export async function completeSetup(input: SetupWizardInput): Promise<void> {
   const companyName = input.companyName.trim()
-  if (!companyName) throw new Error("Nama usaha wajib diisi")
+  const nameError = validateStoreName(companyName)
+  if (nameError) throw new Error(nameError)
+  const ownerErrors = validateOwner({
+    ownerName: input.ownerName,
+    ownerEmail: input.ownerEmail,
+    password: input.password,
+    password2: input.password,
+  })
+  const firstOwnerError = Object.values(ownerErrors)[0]
+  if (firstOwnerError) throw new Error(firstOwnerError)
 
   ensureTrialStarted()
 
