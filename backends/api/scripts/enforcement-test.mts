@@ -273,6 +273,45 @@ async function main() {
     });
     check("sync push slave ke auth_accounts ditolak", pushAcc.body?.rejected?.length === 1, pushAcc.body);
 
+    console.log("Mutasi stok back office → qty master (E06)");
+    await call("POST", "/collections/inventory", master, {
+      id: "beras", name: "Beras 5kg", sku: "BERAS", unit: "pcs", sellPrice: 70000, quantity: 10, conversions: [],
+    });
+    const mv = (id: string, type: string, quantity: number, extra: Record<string, unknown> = {}) => ({
+      id, _kind: "movement", date: "2026-10-28", type, itemId: "beras", sku: "BERAS", name: "Beras 5kg", unit: "pcs",
+      quantity, fromLocationId: "", toLocationId: "warehouse", locationId: "warehouse", refNumber: "GR-0001", transferId: "gr-1", ...extra,
+    });
+    const qtyOf = async (id: string) => (await call("GET", `/collections/inventory/${id}`, master)).body?.quantity;
+    const gr = await call("POST", "/collections/stock_movements", master, mv("mov-gr-1", "purchase_in", 24));
+    check("posting GR (purchase_in) menambah qty master", gr.status === 201 && (await qtyOf("beras")) === 34, await qtyOf("beras"));
+    const grAgain = await call("POST", "/collections/stock_movements", master, mv("mov-gr-1", "purchase_in", 24));
+    check("kirim ulang mutasi yang sama tidak menambah dua kali", grAgain.status === 201 && (await qtyOf("beras")) === 34, await qtyOf("beras"));
+    const grPut = await call("PUT", "/collections/stock_movements/mov-gr-1", master, { quantity: 99 });
+    check("ubah baris mutasi lama tidak menerapkan ulang stok", grPut.status === 200 && (await qtyOf("beras")) === 34, await qtyOf("beras"));
+    const curBeras = await call("GET", "/collections/inventory/beras", master);
+    const adjPush = await call("POST", "/sync/push", master, {
+      changes: [
+        { changeId: "c-adj-1", entity: "stock_movements", entityId: "mov-adj-1", operation: "insert",
+          payload: mv("mov-adj-1", "adjustment", -4, { refNumber: "ADJ-1" }), version: 1, originDeviceId: "x", changedAt: new Date().toISOString() },
+        { changeId: "c-adj-1", entity: "stock_movements", entityId: "mov-adj-1", operation: "insert",
+          payload: mv("mov-adj-1", "adjustment", -4, { refNumber: "ADJ-1" }), version: 1, originDeviceId: "x", changedAt: new Date().toISOString() },
+      ],
+    });
+    check("penyesuaian (signed) lewat sync push mengurangi qty sekali", adjPush.status === 201 && (await qtyOf("beras")) === 30, { adj: adjPush.body, qty: await qtyOf("beras") });
+    const afterAdj = await call("GET", "/collections/inventory/beras", master);
+    check("versi item naik & tersebar (sync_log)", afterAdj.body.version > curBeras.body.version, afterAdj.body);
+    await call("POST", "/collections/stock_movements", master, mv("mov-grrev-1", "purchase_out", 24));
+    check("reverse GR (purchase_out) mengurangi qty", (await qtyOf("beras")) === 6, await qtyOf("beras"));
+    await call("POST", "/collections/stock_movements", master, mv("mov-tr-1", "transfer_in", 5));
+    await call("POST", "/collections/stock_movements", master, { ...mv("trf-1", "transfer_in", 5), _kind: "transfer" });
+    check("transfer antar lokasi tidak mengubah stok global", (await qtyOf("beras")) === 6, await qtyOf("beras"));
+    const orphan = await call("POST", "/collections/stock_movements", master, { ...mv("mov-orphan", "purchase_in", 3), itemId: "tidak-ada" });
+    check("mutasi untuk item tak dikenal diterima tanpa merusak stok", orphan.status === 201, orphan);
+    const qtyOverwrite = await call("PUT", "/collections/inventory/beras", master, { quantity: 500, name: "Beras 5 kg" });
+    check("snapshot klien tetap tidak bisa menimpa qty", qtyOverwrite.body.quantity === 6, qtyOverwrite.body);
+    const ledger = await call("GET", "/collections/_stock_ledger", master);
+    check("ledger mutasi internal tidak terbuka lewat REST", ledger.status === 403, ledger);
+
     console.log("User, PIN & approval (B10)");
     const mgr = await call("POST", "/pos/users", slave1, { username: "kasir1", name: "Kasir 1", role: "manager", pin: "1111" });
     check("slave tidak bisa mendaftar sebagai manager", mgr.status === 403, mgr);

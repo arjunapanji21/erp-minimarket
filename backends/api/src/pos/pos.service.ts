@@ -13,6 +13,7 @@ import { randomBytes, randomUUID, scryptSync, timingSafeEqual } from "node:crypt
 import { DATA_STORE, type DataStore, type EntityRow, type WhereClause } from "../database";
 import type { AuthedDevice } from "../devices/device-auth.guard";
 import { DEVICE_META, DevicesService } from "../devices/devices.service";
+import { STOCK_LEDGER, stockDeltaOf } from "../inventory/stock-ledger";
 import {
   ALL_POS_ROLES,
   isApproverRole,
@@ -1020,12 +1021,56 @@ export class PosService {
     return stored;
   }
 
+  /**
+   * E06: terapkan baris `stock_movements` BARU (GR/penyesuaian/opname/produksi/
+   * pengiriman SO) sebagai delta ke qty Item Master. Tepat sekali per id mutasi
+   * (`_stock_ledger`), diserialkan dengan penjualan POS (antrian yang sama).
+   * Item belum ada di master → dilewati: item baru dibuat dengan qty lokal klien.
+   */
+  async applyStockMovement(
+    row: EntityRow,
+    deviceId: string,
+  ): Promise<{ applied: boolean; reason?: string; quantity?: number }> {
+    const effect = stockDeltaOf(row);
+    if (!effect) return { applied: false, reason: "no-stock-effect" };
+    const movementId = String(row.id ?? "");
+    if (!movementId) return { applied: false, reason: "no-id" };
+    return this.exclusive(async () => {
+      if (await this.db.get(STOCK_LEDGER, movementId)) return { applied: false, reason: "already-applied" };
+      const now = new Date().toISOString();
+      const item = await this.db.get(INVENTORY, effect.itemId);
+      const ledger: EntityRow = {
+        id: movementId,
+        createdAt: now,
+        updatedAt: now,
+        version: 1,
+        deletedAt: null,
+        originDeviceId: deviceId,
+        itemId: effect.itemId,
+        type: effect.type,
+        delta: effect.delta,
+        refNumber: row.refNumber ?? null,
+      };
+      if (!item || item.deletedAt) {
+        await this.db.put(STOCK_LEDGER, { ...ledger, status: "skipped", reason: "item-not-found" });
+        return { applied: false, reason: "item-not-found" };
+      }
+      const before = Number(item.quantity ?? 0) || 0;
+      const after = before + effect.delta;
+      await this.writeStock(item, after, deviceId);
+      await this.db.put(STOCK_LEDGER, { ...ledger, status: "applied", before, after });
+      return { applied: true, quantity: after };
+    });
+  }
+
   private async writeStock(item: EntityRow, nextQty: number, deviceId: string): Promise<void> {
     const updated: EntityRow = {
       ...item,
       quantity: nextQty,
       status:
-        nextQty <= 0
+        item.status === "archived"
+          ? "archived"
+          : nextQty <= 0
           ? "out_of_stock"
           : nextQty <= Number(item.lowStockThreshold ?? 0)
             ? "low_stock"

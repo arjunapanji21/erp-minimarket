@@ -537,6 +537,29 @@ export function normalizeMovement(raw: Partial<StockMovement> & { id: string }):
   }
 }
 
+/**
+ * E06: catat penyesuaian qty manual (dialog Sesuaikan stok / edit qty item /
+ * impor CSV) sebagai mutasi `adjustment`; master menerapkan delta-nya ke stok.
+ */
+export function recordStockAdjustments(input: {
+  refNumber: string
+  notes?: string
+  lines: Array<{ itemId: string; sku: string; name: string; unit: string; quantity: number }>
+}): number {
+  const entries = adjustmentMovementsFor({
+    date: today(),
+    locationId: "warehouse",
+    refNumber: input.refNumber,
+    refId: input.refNumber,
+    notes: input.notes,
+    lines: input.lines,
+  })
+  if (entries.length === 0) return 0
+  const store = loadMovementStore()
+  persistMovementStore({ ...store, movements: [...entries, ...store.movements] })
+  return entries.length
+}
+
 export function persistMovementStore(store: MovementStore) {
   localStorage.setItem(MOVEMENT_STORAGE_KEY, JSON.stringify(store))
   syncStorageKeyToNest(MOVEMENT_STORAGE_KEY, store)

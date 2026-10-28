@@ -89,6 +89,8 @@ import {
 } from "@/lib/inventory-store"
 import { UnitCombobox } from "@/components/unit-combobox"
 import { recordAudit } from "@/lib/audit-store"
+import { recordStockAdjustments } from "@/lib/movement-store"
+import { quantityAdjustmentLines } from "@/lib/stock-adjustment"
 import { pushNotification } from "@/lib/notifications-inbox"
 import { normalizeUnitCode, unitLabel } from "@/lib/unit-master-store"
 import { cn } from "@/lib/utils"
@@ -502,8 +504,7 @@ export function InventoryPage() {
     }
 
     if (editingId) {
-      updateItems(
-        items.map((item) =>
+      const nextItems = items.map((item) =>
           item.id === editingId
             ? {
                 ...item,
@@ -526,8 +527,14 @@ export function InventoryPage() {
                 updatedAt: businessDate(new Date()),
               }
             : item,
-        ),
       )
+      updateItems(nextItems)
+      // E06: qty diubah di form → mutasi penyesuaian agar stok master ikut berubah.
+      recordStockAdjustments({
+        refNumber: `ADJ-${sku}`,
+        notes: tx("Item form quantity edit", "Ubah qty di form item"),
+        lines: quantityAdjustmentLines(items, nextItems),
+      })
       toast.success(tx("Item updated", "Item diperbarui"))
       recordAudit({
         action: "update",
@@ -689,6 +696,12 @@ export function InventoryPage() {
         return
       }
       setItems(result.items)
+      // E06: SKU yang diperbarui dengan qty berbeda → mutasi penyesuaian.
+      recordStockAdjustments({
+        refNumber: "ADJ-IMPORT",
+        notes: tx("CSV import quantity update", "Impor CSV memperbarui qty"),
+        lines: quantityAdjustmentLines(items, result.items),
+      })
       setImportOpen(false)
       setImportPreview(null)
       setImportFileText(null)
@@ -749,6 +762,12 @@ export function InventoryPage() {
     updateItems(
       items.map((item) => (item.id === adjustItem.id ? next : item)),
     )
+    // E06: kirim delta ke master sebagai mutasi penyesuaian (qty snapshot diabaikan server).
+    recordStockAdjustments({
+      refNumber: `ADJ-${adjustItem.sku}`,
+      notes: tx("Manual stock adjustment", "Penyesuaian stok manual"),
+      lines: [{ itemId: adjustItem.id, sku: adjustItem.sku, name: adjustItem.name, unit: adjustItem.unit, quantity: delta }],
+    })
     setAdjustOpen(false)
     setAdjustItem(null)
     toast.success(

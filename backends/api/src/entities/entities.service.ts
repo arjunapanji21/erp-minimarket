@@ -3,6 +3,8 @@ import { collectionHasSecrets, stripSecretFields } from "../access/collection-po
 import { randomUUID } from "node:crypto";
 import { DATA_STORE, type DataStore } from "../database";
 import { withPriceHistory } from "../pos/pos-rules";
+import { PosService } from "../pos/pos.service";
+import { STOCK_MOVEMENTS } from "../inventory/stock-ledger";
 
 async function logChange(
   db: DataStore,
@@ -43,7 +45,10 @@ function stripBase(input: Record<string, unknown>): Record<string, unknown> {
 
 @Injectable()
 export class EntitiesService {
-  constructor(@Inject(DATA_STORE) private readonly db: DataStore) {}
+  constructor(
+    @Inject(DATA_STORE) private readonly db: DataStore,
+    private readonly pos: PosService,
+  ) {}
 
   /** originDeviceId = perangkat terautentikasi (bukan klaim klien). */
   private deviceOf(input: Record<string, unknown>, deviceId?: string): string {
@@ -74,8 +79,13 @@ export class EntitiesService {
       deletedAt: null,
       originDeviceId: this.deviceOf(input, deviceId),
     } as Entity;
+    // Mutasi stok hanya diterapkan saat baris BARU tiba (bukan saat klien
+    // mengirim ulang baris lama yang sudah ada di master).
+    const isNewMovement =
+      collection === STOCK_MOVEMENTS && !(await this.db.get(collection, entity.id));
     await this.db.put(collection, entity);
     await logChange(this.db, collection, entity, "insert");
+    if (isNewMovement) await this.pos.applyStockMovement(entity, entity.originDeviceId);
     return entity;
   }
 

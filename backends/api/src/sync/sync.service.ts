@@ -10,6 +10,8 @@ import {
 import type { AuthedDevice } from "../devices/device-auth.guard";
 import { DATA_STORE, type DataStore } from "../database";
 import { withPriceHistory } from "../pos/pos-rules";
+import { PosService } from "../pos/pos.service";
+import { STOCK_MOVEMENTS } from "../inventory/stock-ledger";
 
 type SyncChange = {
   changeId: string;
@@ -24,7 +26,10 @@ type SyncChange = {
 
 @Injectable()
 export class SyncService {
-  constructor(@Inject(DATA_STORE) private readonly db: DataStore) {}
+  constructor(
+    @Inject(DATA_STORE) private readonly db: DataStore,
+    private readonly pos: PosService,
+  ) {}
 
   async push(device: AuthedDevice, changes: SyncChange[]) {
     const deviceId = device.id;
@@ -90,6 +95,10 @@ export class SyncService {
         originDeviceId: deviceId,
         changedAt: change.changedAt || new Date().toISOString(),
       });
+      // E06: mutasi stok baru (GR/penyesuaian/opname) → delta qty Item Master.
+      if (change.entity === STOCK_MOVEMENTS && !existing && change.operation !== "delete") {
+        await this.pos.applyStockMovement(stored, deviceId);
+      }
       accepted.push(change.changeId);
     }
 
