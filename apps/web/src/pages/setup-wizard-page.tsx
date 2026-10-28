@@ -349,7 +349,7 @@ export function SetupWizardPage() {
               </p>
             </div>
 
-            <form
+            <form noValidate
               className="mt-6 grid gap-3"
               onSubmit={(e) => {
                 e.preventDefault()
