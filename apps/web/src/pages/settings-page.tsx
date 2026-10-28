@@ -21,6 +21,7 @@ import {
   PrinterIcon,
   CloudUploadIcon,
   RulerIcon,
+  LayoutGridIcon,
   ShieldCheckIcon,
   StoreIcon,
   TriangleAlertIcon,
@@ -99,6 +100,7 @@ import { PosExceptionsPanel } from "@/components/pos-exceptions-panel";
 import { UnitMasterSettingsPanel } from "@/components/unit-master-settings-panel";
 import { AttendanceGeofenceSettingsPanel } from "@/components/hr/attendance-geofence-settings-panel";
 import { LanRoleSettingsPanel } from "@/components/lan-role-settings-panel";
+import { ErpModulesSettingsPanel } from "@/components/erp-modules-settings-panel";
 import { CloudPublishSettingsPanel } from "@/components/cloud-publish-settings-panel";
 import { OutletsSettingsPanel } from "@/components/outlets-settings-panel";
 import { useIsErpModuleEnabled } from "@/hooks/use-enabled-erp-modules";
@@ -121,6 +123,7 @@ type SettingsTab =
   | "pos-security"
   | "pos-exceptions"
   | "units"
+  | "modules"
   | "attendance-location"
   | "lan"
   | "cloud"
@@ -136,6 +139,7 @@ const SETTINGS_TABS: SettingsTab[] = [
   "license",
   "tax-currency",
   "units",
+  "modules",
   "attendance-location",
   "users",
   "approvals",
@@ -154,7 +158,6 @@ const SETTINGS_TAB_ALIASES: Record<string, SettingsTab> = {
   branding: "company",
   tax: "tax-currency",
   billing: "license",
-  modules: "users",
   currency: "tax-currency",
 };
 
@@ -238,6 +241,7 @@ function buildSettingsNavGroups(billingEnabled: boolean): {
           icon: <CircleDollarSignIcon />,
         },
         { id: "units", label: "Units", icon: <RulerIcon /> },
+        { id: "modules", label: "Modules", icon: <LayoutGridIcon /> },
         {
           id: "attendance-location",
           label: "Attendance Location",
@@ -1725,6 +1729,8 @@ export function SettingsPage() {
           ) : null}
 
           {tab === "units" ? <UnitMasterSettingsPanel /> : null}
+
+          {tab === "modules" ? <ErpModulesSettingsPanel /> : null}
 
           {tab === "attendance-location" && hrEnabled ? (
             <AttendanceGeofenceSettingsPanel />

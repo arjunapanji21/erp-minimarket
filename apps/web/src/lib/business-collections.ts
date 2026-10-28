@@ -81,6 +81,23 @@ export const ACTIVE_COLLECTION_BINDINGS: CollectionBinding[] = [
     },
   },
   arrayBinding("roles", "starter.roles"),
+  /** Modul aktif (E05) — pengaturan toko, ditulis dari PC master; slave mengikuti. */
+  {
+    collection: "erp_modules",
+    storageKey: "starter.erp.modules",
+    shape: "raw",
+    toRows: (c) => {
+      const row = (c && typeof c === "object" ? c : {}) as Record<string, unknown>
+      return [{ id: "modules", ...row }]
+    },
+    fromRows: (rows) => {
+      const row = rows[0]
+      if (!row) return null
+      const rest = stripBase(row)
+      delete rest.id
+      return rest
+    },
+  },
   // print_settings sengaja TIDAK disinkronkan: printer, mode cetak & lebar kertas
   // berbeda per PC kasir (B29) — disimpan lokal di perangkat masing-masing.
   /** Status lisensi master (kunci + HWID master) — slave mengikuti (ADR-008, B08). */
@@ -566,6 +583,7 @@ const HYDRATE_EVENTS: Record<string, string> = {
   "starter.settings.approvals": "approvals-updated",
   "starter.settings.audit-logs": "audit-log-updated",
   "starter.license.master-status": "starter:license",
+  "starter.erp.modules": "erp-modules-changed",
 }
 
 function localCacheNonEmpty(storageKey: string): boolean {

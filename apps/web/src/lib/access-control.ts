@@ -43,6 +43,8 @@ const SETTINGS_TAB_PERMISSION: Record<
   units: "settings:settings-home",
   "attendance-location": "settings:settings-home",
   users: "settings:user-management",
+  /** Aktif/nonaktif modul toko (E05) — owner/admin. */
+  modules: "settings:user-management",
   approvals: "settings:settings-home",
   audit: "settings:settings-home",
   "pos-security": "settings:settings-home",

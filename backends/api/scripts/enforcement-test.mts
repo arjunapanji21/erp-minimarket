@@ -213,6 +213,16 @@ async function main() {
     check("slave tidak bisa menulis auth_accounts", slaveWriteAcc.status === 403, slaveWriteAcc);
     const slaveDelAcc = await call("DELETE", "/collections/auth_accounts/acc-owner", slave1);
     check("slave tidak bisa menghapus auth_accounts", slaveDelAcc.status === 403, slaveDelAcc);
+    // E05: modul toko hanya diatur dari PC master (slave mengikuti), meski sesi owner di slave.
+    const modSlave = await call("POST", "/collections/erp_modules", slave1, { id: "modules", procurement: false }, BASE, ownerLogin.body?.sessionToken);
+    check("slave tidak bisa mengubah modul toko (E05)", modSlave.status === 403, modSlave);
+    const modMaster = await call("POST", "/collections/erp_modules", master, { id: "modules", procurement: true, finance: true });
+    const modRead = await call("GET", "/collections/erp_modules", slave1);
+    check(
+      "master mengatur modul; slave membaca (E05)",
+      modMaster.status === 201 && modRead.status === 200 && modRead.body?.[0]?.finance === true,
+      { modMaster, modRead },
+    );
     const meta = await call("GET", "/collections/_device_meta", slave1);
     check("koleksi internal _device_meta tertutup", meta.status === 403, meta);
     const posWrite = await call("POST", "/collections/pos_sales", slave1, { id: "x" });

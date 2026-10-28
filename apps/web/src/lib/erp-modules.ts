@@ -194,7 +194,8 @@ export const ERP_MODULES: ErpModule[] = [
     id: "procurement",
     label: "Procurement & Purchasing",
     description: "Requisitions, RFQs, POs, receipts, and vendors.",
-    defaultEnabled: false,
+    // Minimarket wajib bisa PO/terima barang dari pemasok (E05).
+    defaultEnabled: true,
     items: [
       {
         id: "pr",
