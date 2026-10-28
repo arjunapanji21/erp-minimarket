@@ -44,8 +44,9 @@ export function loadLoyaltyConfig(): LoyaltyConfig {
   }
 }
 
+/** Simpan dari editor owner — menandai program loyalti sebagai "diatur pengguna" (r8). */
 export function saveLoyaltyConfig(config: LoyaltyConfig): LoyaltyConfig {
-  const next = normalizeLoyaltyConfig(config)
+  const next = normalizeLoyaltyConfig({ ...config, configured: config.configured !== false })
   localStorage.setItem(LOYALTY_STORAGE_KEY, JSON.stringify(next))
   try {
     window.dispatchEvent(new Event(LOYALTY_UPDATED_EVENT))
@@ -363,7 +364,8 @@ export function applySaleToMember(
   const member = members.find((entry) => entry.id === memberId)
   if (!member) return { members, pointsEarned: 0 }
   const earned = pointsEarnedFor(input.total, memberTier(member))
-  const redeemed = Math.min(Math.max(0, Math.floor(input.pointsRedeemed)), member.points)
+  // r8: program belum diatur → tidak ada penukaran (poin lama tetap utuh).
+  const redeemed = loadLoyaltyConfig().configured ? Math.min(Math.max(0, Math.floor(input.pointsRedeemed)), member.points) : 0
   return {
     pointsEarned: earned,
     members: members.map((entry) =>

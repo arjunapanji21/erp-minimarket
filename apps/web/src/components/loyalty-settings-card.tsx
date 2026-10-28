@@ -49,7 +49,11 @@ export function LoyaltySettingsCard({ onChange }: { onChange?: () => void }) {
         return
       }
     }
-    const next = saveLoyaltyConfig(draft)
+    if (!(draft.spendPerPoint > 0) || !(draft.pointValue > 0)) {
+      toast.error("Belanja per poin dan nilai poin harus lebih dari 0.")
+      return
+    }
+    const next = saveLoyaltyConfig({ ...draft, configured: true })
     setConfig(next)
     setOpen(false)
     recordAudit({
@@ -62,9 +66,31 @@ export function LoyaltySettingsCard({ onChange }: { onChange?: () => void }) {
     onChange?.()
   }
 
+  function disable() {
+    const next = saveLoyaltyConfig({ ...config, configured: false })
+    setConfig(next)
+    setOpen(false)
+    recordAudit({
+      action: "settings-change",
+      module: "Point of Sale",
+      entity: "Aturan loyalti member",
+      details: "Program loyalti dinonaktifkan (belum diatur). Poin member yang ada tetap tersimpan.",
+    })
+    toast.success("Program loyalti dinonaktifkan — poin member tetap tersimpan")
+    onChange?.()
+  }
+
   return (
     <Card size="sm" data-testid="loyalty-settings">
       <CardContent className="flex flex-wrap items-center justify-between gap-3 py-1 text-xs text-muted-foreground">
+        {!config.configured ? (
+          <div className="grid gap-0.5" data-testid="loyalty-unset">
+            <span className="font-medium text-foreground">Program loyalti belum diatur</span>
+            <span>
+              Member belum mendapat atau menukar poin. Atur nilai poin dan tier agar sesuai toko Anda — poin member yang sudah ada tetap tersimpan.
+            </span>
+          </div>
+        ) : (
         <div className="flex flex-wrap gap-x-6 gap-y-1">
           <span>
             <span className="font-medium text-foreground">Poin</span>: belanja {formatMoney(config.spendPerPoint, currency)} = 1 poin · 1 poin ={" "}
@@ -77,6 +103,7 @@ export function LoyaltySettingsCard({ onChange }: { onChange?: () => void }) {
             </span>
           ))}
         </div>
+        )}
         <Button
           type="button"
           size="sm"
@@ -89,14 +116,17 @@ export function LoyaltySettingsCard({ onChange }: { onChange?: () => void }) {
           }}
           data-testid="loyalty-settings-edit"
         >
-          <Settings2Icon /> Atur poin & tier
+          <Settings2Icon /> {config.configured ? "Atur poin & tier" : "Atur program loyalti"}
         </Button>
       </CardContent>
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent className="sm:max-w-lg">
           <DialogHeader>
             <DialogTitle>Aturan loyalti member</DialogTitle>
-            <DialogDescription>Berlaku untuk semua kasir setelah tersinkron. Nilai dalam Rupiah.</DialogDescription>
+            <DialogDescription>
+              Berlaku untuk semua kasir setelah tersinkron. Nilai dalam Rupiah.
+              {!config.configured ? " Angka di bawah hanya contoh — ubah sesuai toko Anda lalu simpan untuk mengaktifkan." : ""}
+            </DialogDescription>
           </DialogHeader>
           <div className="grid gap-3">
             <div className="grid grid-cols-2 gap-3">
@@ -154,6 +184,11 @@ export function LoyaltySettingsCard({ onChange }: { onChange?: () => void }) {
             ))}
           </div>
           <DialogFooter>
+            {config.configured ? (
+              <Button type="button" variant="ghost" className="mr-auto" onClick={disable} data-testid="loyalty-settings-disable">
+                Nonaktifkan program
+              </Button>
+            ) : null}
             <Button type="button" variant="outline" onClick={() => setOpen(false)}>
               Batal
             </Button>

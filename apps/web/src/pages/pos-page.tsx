@@ -138,6 +138,8 @@ import {
 import {
   applySaleToMember,
   createMember,
+  loadLoyaltyConfig,
+  LOYALTY_UPDATED_EVENT,
   loadMembers,
   memberTier,
   persistMembers,
@@ -705,6 +707,17 @@ export function PosPage() {
   const [appliedPromoId, setAppliedPromoId] = React.useState<string | null>(null)
   const [promoMessage, setPromoMessage] = React.useState<{ ok: boolean; text: string } | null>(null)
   const [redeemPointsInput, setRedeemPointsInput] = React.useState("")
+  // r8: loyalti default "belum diatur" → tanpa poin diperoleh/ditukar sampai owner mengatur.
+  const [loyaltyConfig, setLoyaltyConfig] = React.useState(() => loadLoyaltyConfig())
+  React.useEffect(() => {
+    const onChange = () => setLoyaltyConfig(loadLoyaltyConfig())
+    window.addEventListener(LOYALTY_UPDATED_EVENT, onChange)
+    window.addEventListener("storage", onChange)
+    return () => {
+      window.removeEventListener(LOYALTY_UPDATED_EVENT, onChange)
+      window.removeEventListener("storage", onChange)
+    }
+  }, [])
   const [quickMemberOpen, setQuickMemberOpen] = React.useState(false)
   const [quickMemberName, setQuickMemberName] = React.useState("")
   const [quickMemberPhone, setQuickMemberPhone] = React.useState("")
@@ -1223,10 +1236,10 @@ export function PosPage() {
   const discountAmount = promoDiscount > 0 ? promoDiscount : manualDiscountAmount
   // Penukaran poin member: potongan setelah promo/diskon manual.
   const redeemPointsRequested = Math.max(0, Math.floor(Number(redeemPointsInput) || 0))
-  const redeemPoints = selectedMember
+  const redeemPoints = selectedMember && loyaltyConfig.configured
     ? Math.min(redeemPointsRequested, selectedMember.points)
     : 0
-  const redeemValueRaw = calcPointsRedeemValue(redeemPoints)
+  const redeemValueRaw = calcPointsRedeemValue(redeemPoints, loyaltyConfig)
   const redeemValue = Math.min(
     redeemValueRaw,
     Math.max(0, subtotal - discountAmount),
@@ -1236,7 +1249,7 @@ export function PosPage() {
   const tax = computeTax(taxableSubtotal, taxSettings)
   const total = roundCurrency(taxableSubtotal + tax, currencySettings)
   const pointsEarnedPreview = selectedMember
-    ? pointsEarnedFor(total, memberTier(selectedMember))
+    ? pointsEarnedFor(total, memberTier(selectedMember), loyaltyConfig)
     : 0
   const tenderedValue = parseAmountInput(tendered, currencySettings)
   const tenderedFilled =
@@ -3464,9 +3477,14 @@ export function PosPage() {
                   <p className="text-xs text-muted-foreground tabular-nums">
                     {selectedMember.code} · {selectedMember.points.toLocaleString()} poin · transaksi ini +{pointsEarnedPreview} poin
                   </p>
+                  {!loyaltyConfig.configured ? (
+                    <p className="mt-2 text-xs text-muted-foreground" data-testid="pos-loyalty-unset">
+                      Program loyalti belum diatur — poin belum diperoleh/ditukar. Owner dapat mengaturnya di halaman Member.
+                    </p>
+                  ) : (
                   <div className="mt-2 flex items-end gap-2">
                     <div className="grid flex-1 gap-1">
-                      <Label htmlFor="pos-redeem-points">Tukar poin (100 = {formatMoney(1, currencySettings)})</Label>
+                      <Label htmlFor="pos-redeem-points">Tukar poin (1 poin = {formatMoney(loyaltyConfig.pointValue, currencySettings)})</Label>
                       <Input
                         id="pos-redeem-points"
                         type="number"
@@ -3486,6 +3504,7 @@ export function PosPage() {
                       Maks
                     </Button>
                   </div>
+                  )}
                 </div>
               ) : (
                 <div className="grid gap-1.5">
