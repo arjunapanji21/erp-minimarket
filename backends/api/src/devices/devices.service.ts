@@ -33,6 +33,12 @@ const DEFAULT_MAX_DEVICES = 8;
 /** Kode pairing slave: sekali pakai, kedaluwarsa 10 menit (B17). */
 const PAIRING_CODE_TTL_MS = 10 * 60_000;
 const MAX_ACTIVE_PAIRING_CODES = 5;
+/** Batas token master aktif (nama berbeda, mis. webview + alat admin lokal). */
+const MAX_MASTER_TOKENS = 5;
+
+function nameKey(name: unknown): string {
+  return String(name ?? "").trim().toLowerCase();
+}
 
 type PairThrottle = { fails: number[]; lockUntil: number; level: number };
 
@@ -61,36 +67,54 @@ export class DevicesService implements OnModuleInit {
   }
 
   /** Perangkat aktif + metanya, terbaru dulu. */
-  private async activeDevicesWithMeta(): Promise<{ id: string; createdAt: string; role: DeviceRole; meta: EntityRow | null }[]> {
+  private async activeDevicesWithMeta(): Promise<
+    { id: string; name: string; createdAt: string; role: DeviceRole; meta: EntityRow | null }[]
+  > {
     const devices = (await this.db.listDevices()).filter((d) => !d.revoked_at);
     const metas = await this.db.all(DEVICE_META);
     const byId = new Map(metas.map((m) => [String(m.id), m]));
-    return devices
+    // Terbaru dulu; urutan stabil (dibalik dulu) agar created_at kembar tetap terbaru dulu.
+    return [...devices]
+      .reverse()
       .map((d) => {
         const meta = byId.get(d.id) ?? null;
-        return { id: d.id, createdAt: String(d.created_at ?? ""), role: (meta?.role === "master" ? "master" : "slave") as DeviceRole, meta };
+        return {
+          id: d.id,
+          name: d.name,
+          createdAt: String(d.created_at ?? ""),
+          role: (meta?.role === "master" ? "master" : "slave") as DeviceRole,
+          meta,
+        };
       })
       .sort((a, b) => (a.createdAt < b.createdAt ? 1 : a.createdAt > b.createdAt ? -1 : 0));
   }
 
   /**
-   * Hanya satu token master aktif: yang terbaru dipertahankan, sisanya dicabut
-   * dan kode register (K1) dipindahkan ke token yang tersisa. Aman diulang.
+   * Token master dobel (data lama): per nama perangkat hanya token terbaru yang
+   * aktif (kode register-nya dipertahankan), dan total token master dibatasi
+   * MAX_MASTER_TOKENS (yang tertua dicabut). Aman diulang (idempoten).
    */
   async dedupeMasterTokens(): Promise<number> {
     const masters = (await this.activeDevicesWithMeta()).filter((d) => d.role === "master");
-    if (masters.length <= 1) return 0;
-    const [keep, ...stale] = masters;
-    const keepRegister =
-      (typeof keep.meta?.registerCode === "string" && keep.meta.registerCode) ||
-      stale.map((d) => d.meta?.registerCode).find((c): c is string => typeof c === "string" && c.length > 0) ||
-      null;
-    for (const device of stale) {
-      await this.db.revokeDevice(device.id);
-      await this.setMeta(device.id, { registerCode: null, replacedBy: keep.id });
+    const keepByName = new Map<string, (typeof masters)[number]>();
+    const stale: { device: (typeof masters)[number]; keepId: string }[] = [];
+    for (const device of masters) {
+      const key = nameKey(device.name);
+      const keep = keepByName.get(key);
+      if (!keep) keepByName.set(key, device);
+      else stale.push({ device, keepId: keep.id });
     }
-    if (keepRegister && keep.meta?.registerCode !== keepRegister) {
-      await this.setMeta(keep.id, { registerCode: keepRegister });
+    const kept = [...keepByName.values()];
+    for (const extra of kept.slice(MAX_MASTER_TOKENS)) stale.push({ device: extra, keepId: kept[0].id });
+    for (const { device, keepId } of stale) {
+      await this.db.revokeDevice(device.id);
+      const keep = masters.find((m) => m.id === keepId);
+      const register = device.meta?.registerCode;
+      if (keep && !keep.meta?.registerCode && typeof register === "string" && register) {
+        await this.setMeta(keep.id, { registerCode: register });
+        keep.meta = { ...(keep.meta ?? {}), registerCode: register };
+      }
+      await this.setMeta(device.id, { registerCode: null, replacedBy: keepId });
     }
     return stale.length;
   }
@@ -276,9 +300,10 @@ export class DevicesService implements OnModuleInit {
     const deviceId = randomUUID();
     const token = randomBytes(32).toString("hex");
     const deviceName = (name || "Perangkat").slice(0, 60);
-    // Pairing master idempoten: token baru MENGGANTIKAN token master lama
-    // (hanya satu yang aktif) dan mewarisi kode register-nya (K1).
-    const previousMasters = role === "master" ? active.filter((d) => d.role === "master") : [];
+    // Pairing master idempoten: token baru MENGGANTIKAN token master lama dengan
+    // nama perangkat yang sama (mis. webview "Master") dan mewarisi register-nya (K1).
+    const previousMasters =
+      role === "master" ? active.filter((d) => d.role === "master" && nameKey(d.name) === nameKey(deviceName)) : [];
     const inheritedRegister = previousMasters
       .map((d) => d.meta?.registerCode)
       .find((c): c is string => typeof c === "string" && c.length > 0);
@@ -289,6 +314,7 @@ export class DevicesService implements OnModuleInit {
     await this.db.addDevice(deviceId, deviceName, hashToken(token));
     const registerCode = inheritedRegister ?? (await this.allocateRegisterCode(role, registerHint));
     await this.setMeta(deviceId, { role, registerCode, name: deviceName });
+    if (role === "master") await this.dedupeMasterTokens();
     const state = this.throttleFor(remoteAddress);
     state.level = 0;
     state.fails = [];

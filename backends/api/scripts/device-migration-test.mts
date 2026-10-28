@@ -66,8 +66,9 @@ async function main() {
     const token = randomBytes(32).toString("hex");
     tokens[id] = token;
     const at = new Date(Date.UTC(2026, 9, 1, 8, minute)).toISOString();
-    db.prepare("INSERT INTO devices (id, name, token_hash, created_at, revoked_at) VALUES (?, ?, ?, ?, NULL)").run(id, role === "master" ? "Master" : "Kasir", sha(token), at);
-    const meta = { id, role, registerCode: reg, name: id, createdAt: at, updatedAt: at, version: 1, deletedAt: null, originDeviceId: "server" };
+    const devName = role === "master" ? "Master" : role === "master-tool" ? "Alat Admin" : "Kasir";
+    db.prepare("INSERT INTO devices (id, name, token_hash, created_at, revoked_at) VALUES (?, ?, ?, ?, NULL)").run(id, devName, sha(token), at);
+    const meta = { id, role: role === "master-tool" ? "master" : role, registerCode: reg, name: id, createdAt: at, updatedAt: at, version: 1, deletedAt: null, originDeviceId: "server" };
     db.prepare("INSERT INTO entities (collection, id, data, version, deleted_at, updated_at) VALUES ('_device_meta', ?, ?, 1, NULL, ?)").run(id, JSON.stringify(meta), at);
   };
   add("m-1", "master", "K1", 1);
@@ -75,6 +76,7 @@ async function main() {
   add("s-1", "slave", "K3", 3);
   add("m-3", "master", "K4", 4);
   add("m-4", "master", "K5", 5);
+  add("tool-1", "master-tool", "K6", 6);
   db.close();
 
   child = await start(dbFile);
@@ -88,8 +90,8 @@ async function main() {
     const slave = await me(tokens["s-1"]);
     check("slave tidak tersentuh migrasi", slave.status === 200 && slave.body.role === "slave" && slave.body.registerCode === "K3", slave);
     const list = await (await fetch(`${BASE}/devices`, { headers: { "x-device-token": tokens["m-4"] } })).json();
-    const activeMasters = list.filter((d: any) => d.role === "master" && !d.revoked_at);
-    check("tepat satu master aktif", activeMasters.length === 1 && activeMasters[0].id === "m-4", activeMasters);
+    const activeMasters = list.filter((d: any) => d.role === "master" && !d.revoked_at).map((d: any) => d.id).sort();
+    check("satu token master aktif per nama (Master → m-4, Alat Admin tetap)", JSON.stringify(activeMasters) === JSON.stringify(["m-4", "tool-1"]), activeMasters);
     check("kode register master dipertahankan", newest.body?.registerCode === "K5", newest.body);
   } finally {
     await stop(child);

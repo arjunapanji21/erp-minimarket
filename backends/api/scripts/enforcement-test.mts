@@ -303,11 +303,20 @@ async function main() {
     }
     check("pairing master berulang tetap sukses & register tetap K1", rePair.status === 201 && rePair.body.role === "master" && rePair.body.registerCode === "K1", rePair.body);
     master = rePair.body.token as string;
+    const tool = await call("POST", "/devices/pair", null, { code: MASTER_CODE, name: "Alat Admin" });
+    const masterAfterTool = await call("GET", "/devices/me", rePair.body.token);
+    check("pairing master bernama lain tidak mencabut token webview 'Master'", tool.status === 201 && masterAfterTool.status === 200, masterAfterTool.status);
+    if (tool.status === 201) {
+      const toolAgain = await call("POST", "/devices/pair", null, { code: MASTER_CODE, name: "Alat Admin" });
+      const toolOld = await call("GET", "/devices/me", tool.body.token);
+      check("pairing ulang nama yang sama menggantikan tokennya sendiri", toolAgain.status === 201 && toolOld.status === 401, toolOld.status);
+      await call("DELETE", `/devices/${toolAgain.body.deviceId}`, rePair.body.token);
+    }
     const oldMasterMe = await call("GET", "/devices/me", oldMasterToken);
     check("token master lama digantikan (401)", oldMasterMe.status === 401, oldMasterMe.status);
     const devs = await call("GET", "/devices", master);
     const activeMasters = (devs.body ?? []).filter((d: any) => d.role === "master" && !d.revoked_at);
-    check("hanya satu token master aktif", devs.status === 200 && activeMasters.length === 1 && activeMasters[0].id === rePair.body.deviceId, activeMasters);
+    check("hanya satu token master aktif (alat admin dicabut)", devs.status === 200 && activeMasters.length === 1 && activeMasters[0].id === rePair.body.deviceId, activeMasters);
     const activeSlaveCount = (devs.body ?? []).filter((d: any) => d.role === "slave" && !d.revoked_at).length;
     const extra: string[] = [];
     for (let i = activeSlaveCount; i < 8; i++) {

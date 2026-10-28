@@ -22,6 +22,7 @@ const REGISTER_CODE_KEY = "starter.pos.register-code"
 let masterRoleCheck: Promise<string | null> | null = null
 let autoPairDelayMs = 0
 let autoPairNextAt = 0
+let autoPairInFlight: Promise<string | null> | null = null
 
 
 /** Port default sidecar Nest di PC master. */
@@ -362,17 +363,24 @@ export async function ensureLanDeviceToken(): Promise<string | null> {
   // Backoff eksponensial auto-pair master (B28): jangan banjiri sidecar yang belum siap.
   const now = Date.now()
   if (now < autoPairNextAt) return null
-  try {
-    const code = await resolveMasterPairingCode()
-    const data = await pairWithMaster({ code, name: "Master" })
-    autoPairDelayMs = 0
-    autoPairNextAt = 0
-    return data.token
-  } catch {
-    autoPairDelayMs = Math.min(Math.max(autoPairDelayMs * 2, 2_000), 300_000)
-    autoPairNextAt = Date.now() + autoPairDelayMs
-    return null
-  }
+  // Satu pairing sekaligus: panggilan paralel saat boot memakai hasil yang sama
+  // (pairing master menggantikan token "Master" sebelumnya di server).
+  autoPairInFlight ??= (async () => {
+    try {
+      const code = await resolveMasterPairingCode()
+      const data = await pairWithMaster({ code, name: "Master" })
+      autoPairDelayMs = 0
+      autoPairNextAt = 0
+      return data.token
+    } catch {
+      autoPairDelayMs = Math.min(Math.max(autoPairDelayMs * 2, 2_000), 300_000)
+      autoPairNextAt = Date.now() + autoPairDelayMs
+      return null
+    } finally {
+      autoPairInFlight = null
+    }
+  })()
+  return autoPairInFlight
 }
 
 
