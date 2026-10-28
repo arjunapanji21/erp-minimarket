@@ -123,6 +123,27 @@ async function main() {
     const kept = await call("GET", "/collections/stock_locations", token);
     check("instalasi lama dengan lokasi sendiri: tidak diubah", JSON.stringify(ids(kept.body)) === JSON.stringify(["loc-cabang"]), kept.body);
     await stop(child);
+
+    // 4) R9-04: item baru dengan qty awal → mutasi "saldo awal" (informatif, tanpa ubah qty).
+    const ob = join(dir, "opening.db");
+    child = await start(ob);
+    token = await masterToken();
+    const created = await call("POST", "/collections/inventory", token, { id: "itm-ob", sku: "OB-1", name: "Item Saldo Awal", quantity: 25, unit: "pcs", price: 1000 });
+    await call("POST", "/collections/inventory", token, { id: "itm-zero", sku: "OB-0", name: "Item Nol", quantity: 0, unit: "pcs", price: 1000 });
+    const moves = await call("GET", "/collections/stock_movements", token);
+    const opening = (moves.body ?? []).filter((m: any) => m.type === "opening_balance");
+    check("item baru qty 25: tercatat 1 mutasi saldo awal qty 25", created.status === 201 && opening.length === 1 && opening[0].itemId === "itm-ob" && Number(opening[0].quantity) === 25, opening);
+    const item = await call("GET", "/collections/inventory/itm-ob", token);
+    check("saldo awal tidak menggandakan qty (tetap 25)", Number(item.body?.quantity) === 25, item.body?.quantity);
+    // Baris saldo awal kembali lewat sync klien → tidak diterapkan sebagai delta.
+    const echo = await call("POST", "/sync/push", token, { changes: [{ changeId: "echo-ob", entity: "stock_movements", entityId: opening[0]?.id, operation: "update", payload: opening[0], version: Number(opening[0]?.version ?? 1) + 1, changedAt: new Date().toISOString() }] });
+    const after = await call("GET", "/collections/inventory/itm-ob", token);
+    check("echo sync baris saldo awal tidak mengubah qty", echo.status < 300 && Number(after.body?.quantity) === 25, { echo: echo.status, qty: after.body?.quantity });
+    const pushNew = await call("POST", "/sync/push", token, { changes: [{ changeId: "new-ob", entity: "inventory", entityId: "itm-sync", operation: "insert", payload: { id: "itm-sync", sku: "OB-2", name: "Item Sync", quantity: 7, unit: "pcs", price: 500 }, version: 1, changedAt: new Date().toISOString() }] });
+    const moves2 = await call("GET", "/collections/stock_movements", token);
+    const op2 = (moves2.body ?? []).filter((m: any) => m.type === "opening_balance" && m.itemId === "itm-sync");
+    check("item baru lewat sync juga dapat saldo awal", pushNew.status < 300 && op2.length === 1 && Number(op2[0].quantity) === 7, { push: pushNew.body, op2 });
+    await stop(child);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

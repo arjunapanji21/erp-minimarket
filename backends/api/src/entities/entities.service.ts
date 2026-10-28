@@ -81,11 +81,12 @@ export class EntitiesService {
     } as Entity;
     // Mutasi stok hanya diterapkan saat baris BARU tiba (bukan saat klien
     // mengirim ulang baris lama yang sudah ada di master).
-    const isNewMovement =
-      collection === STOCK_MOVEMENTS && !(await this.db.get(collection, entity.id));
+    const isNewRow = !(await this.db.get(collection, entity.id));
+    const isNewMovement = collection === STOCK_MOVEMENTS && isNewRow;
     await this.db.put(collection, entity);
     await logChange(this.db, collection, entity, "insert");
     if (isNewMovement) await this.pos.applyStockMovement(entity, entity.originDeviceId);
+    if (collection === "inventory" && isNewRow) await this.pos.recordOpeningBalance(entity, entity.originDeviceId);
     return entity;
   }
 

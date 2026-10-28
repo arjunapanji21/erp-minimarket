@@ -1,5 +1,6 @@
 "use client"
 
+import { movementQtySign } from "@/lib/stock-adjustment"
 import { StockLocationSelect } from "@/components/stock-location-select"
 import { currentActorName, defaultTransferLocations } from "@/lib/stock-locations"
 import { useEffect, useMemo, useState, type FormEvent } from "react"
@@ -105,6 +106,7 @@ function movementTypeTx(
   if (type === "production_out") return tx("Production out", "Produksi keluar")
   if (type === "production_in") return tx("Production in", "Produksi masuk")
   if (type === "purchase_in") return tx("Purchase in (GRN)", "Pembelian masuk (GRN)")
+  if (type === "opening_balance") return tx("Opening balance", "Saldo awal")
   return tx("Purchase out (GRN reverse)", "Pembelian keluar (balik GRN)")
 }
 
@@ -122,7 +124,7 @@ function MovementBadge({ type }: { type: StockMovement["type"] }) {
   const label = movementTypeTx(type, tx)
   if (type === "adjustment")
     return <Badge variant="outline" className="gap-1 border-sky-500/25 bg-sky-500/10 px-1.5 text-sky-700 dark:text-sky-400">{label}</Badge>
-  return type === "transfer_in" || type === "production_in" || type === "sales_return_in"
+  return type === "transfer_in" || type === "production_in" || type === "sales_return_in" || type === "opening_balance"
     ? <Badge variant="outline" className="gap-1 border-emerald-500/25 bg-emerald-500/10 px-1.5 text-emerald-700 dark:text-emerald-400">{label}</Badge>
     : <Badge variant="outline" className="gap-1 border-amber-500/25 bg-amber-500/10 px-1.5 text-amber-700 dark:text-amber-400">{label}</Badge>
 }
@@ -403,7 +405,7 @@ export function StockMovementsPage() {
           header: ({ column }) => <ResourceColumnHeader column={column} title={tx("Qty", "Jml")} />,
           cell: ({ row }) => {
             const m = row.original
-            const sign = m.type === "adjustment" ? (m.quantity < 0 ? "−" : "+") : m.type === "transfer_out" ? "−" : "+"
+            const sign = movementQtySign(m.type, m.quantity)
             return (
               <span className="tabular-nums text-muted-foreground">
                 {sign}{Math.abs(m.quantity)} {m.unit}

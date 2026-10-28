@@ -29,3 +29,12 @@ export function quantityAdjustmentLines(before: QtyItem[], after: QtyItem[]): Ad
   }
   return lines
 }
+
+/** Jenis mutasi yang mengurangi stok (tanda "−" di riwayat mutasi). */
+const OUTFLOW_TYPES = new Set(["transfer_out", "sales_out", "production_out", "purchase_out"])
+
+/** Tanda qty untuk tampilan riwayat mutasi: penyesuaian mengikuti tanda selisih. */
+export function movementQtySign(type: string, quantity: number): "+" | "−" {
+  if (type === "adjustment") return quantity < 0 ? "−" : "+"
+  return OUTFLOW_TYPES.has(type) ? "−" : "+"
+}

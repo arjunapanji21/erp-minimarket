@@ -1421,6 +1421,58 @@ export class PosService {
     });
   }
 
+  /**
+   * R9-04: item baru yang dibuat dengan qty awal (input manual/impor) dicatat sebagai
+   * mutasi informatif `opening_balance` agar kartu stok bisa ditelusuri dari nol.
+   * Tidak mengubah qty (tidak ada di DIRECTION) dan idempoten per item (id tetap).
+   */
+  async recordOpeningBalance(item: EntityRow, deviceId: string): Promise<boolean> {
+    const itemId = String(item?.id ?? "").trim();
+    const quantity = Number(item?.quantity ?? 0);
+    if (!itemId || !Number.isFinite(quantity) || quantity === 0 || item.deletedAt) return false;
+    const id = `opening-${itemId}`;
+    return this.exclusive(async () => {
+      if (await this.db.get(STOCK_MOVEMENTS, id)) return false;
+      const now = new Date().toISOString();
+      const row: EntityRow = {
+        ...baseFields(deviceId),
+        id,
+        _kind: "movement",
+        date: now.slice(0, 10),
+        type: "opening_balance",
+        itemId,
+        sku: String(item.sku ?? ""),
+        name: String(item.name ?? ""),
+        unit: String(item.unit ?? ""),
+        quantity,
+        fromLocationId: "",
+        toLocationId: DEFAULT_STORE_LOCATION_ID,
+        locationId: DEFAULT_STORE_LOCATION_ID,
+        refNumber: "SALDO-AWAL",
+        transferId: "",
+        notes: "Saldo awal saat item dibuat",
+        source: "opening",
+      };
+      await this.save(STOCK_MOVEMENTS, row, "insert", deviceId);
+      await this.db.put(STOCK_LEDGER, {
+        id,
+        createdAt: now,
+        updatedAt: now,
+        version: 1,
+        deletedAt: null,
+        originDeviceId: deviceId,
+        itemId,
+        type: "opening_balance",
+        delta: quantity,
+        refNumber: "SALDO-AWAL",
+        status: "opening-balance",
+        before: 0,
+        after: quantity,
+      });
+      return true;
+    });
+  }
+
   private async writeStock(item: EntityRow, nextQty: number, deviceId: string): Promise<void> {
     const updated: EntityRow = {
       ...item,

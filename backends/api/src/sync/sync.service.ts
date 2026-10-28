@@ -125,6 +125,10 @@ export class SyncService {
       if (change.entity === STOCK_MOVEMENTS && !existing && change.operation !== "delete") {
         await this.pos.applyStockMovement(stored, deviceId);
       }
+      // R9-04: item baru dengan qty awal → mutasi informatif "saldo awal".
+      if (change.entity === "inventory" && !existing && change.operation !== "delete") {
+        await this.pos.recordOpeningBalance(stored, deviceId);
+      }
       accepted.push(change.changeId);
     }
 
