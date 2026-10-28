@@ -180,6 +180,23 @@ if (
   errors.push("secrets wajib di-strip (SECRET_KEYS di collection-policy) + includeSecrets hanya untuk master")
 }
 
+// 17) Sidecar memakai API + Node BAWAAN (E01): resource dipetakan ke <resource_dir>/api
+// dan <resource_dir>/node — tempat yang dicari sidecar.rs. Glob "resources/api/**/*"
+// mempertahankan path relatif (<resource_dir>/resources/api) sehingga dulu tak terpakai.
+try {
+  const tauriConf = JSON.parse(read("apps/web/src-tauri/tauri.conf.json"))
+  const res = tauriConf?.bundle?.resources
+  const mapped = res && !Array.isArray(res) && typeof res === "object" ? res : null
+  if (!mapped || mapped["resources/api/"] !== "api/" || mapped["resources/node/"] !== "node/") {
+    errors.push('tauri.conf.json bundle.resources wajib memetakan {"resources/api/": "api/", "resources/node/": "node/"} (E01)')
+  }
+} catch (e) {
+  errors.push(`tauri.conf.json: ${e instanceof Error ? e.message : e}`)
+}
+if (!sidecarRs.includes("bundled_api_entry") || !sidecarRs.includes("bundled_node_bin")) {
+  errors.push("sidecar.rs wajib mencari api/main.js & node bawaan di resource_dir (E01)")
+}
+
 if (errors.length) {
   console.error("assert-go-live FAILED:")
   for (const e of errors) console.error(" -", e)

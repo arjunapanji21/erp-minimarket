@@ -94,9 +94,37 @@ jobs:
         env:
           VITE_LICENSE_PUBLIC_KEY_B64URL: ${{ secrets.VITE_LICENSE_PUBLIC_KEY_B64URL }}
 
+      - name: Rust unit tests (sidecar resolves bundled API + Node, E01)
+        working-directory: apps/web/src-tauri
+        run: cargo test --lib sidecar
+
       - name: Build Tauri Windows installer
         working-directory: apps/web
         run: pnpm tauri:build
+
+      # E01: installer wajib membawa API + Node sendiri (PC toko tidak punya Node).
+      - name: Verify bundled API + Node (E01)
+        shell: bash
+        run: |
+          set -euo pipefail
+          REL=apps/web/src-tauri/target/release
+          test -f "$REL/api/main.js"
+          test -d "$REL/api/node_modules/@nestjs/core"
+          test -f "$REL/node/node.exe"
+          NSIS=$(ls $REL/bundle/nsis/*.exe | head -1)
+          7z l "$NSIS" > nsis-list.txt
+          grep -qiE 'api[\\/]main\.js' nsis-list.txt
+          grep -qiE 'node[\\/]node\.exe' nsis-list.txt
+          echo "Installer berisi api/main.js + node/node.exe"
+          # Smoke test: jalankan API dengan Node BAWAAN (bukan Node runner) di folder rilis.
+          export PORT=18787 DATABASE_KIND=sqlite DATABASE_FILE="$RUNNER_TEMP/smoke.db" REQUIRE_DEVICE_TOKEN=true PAIRING_CODE=12345678
+          "$REL/node/node.exe" "$REL/api/main.js" > "$RUNNER_TEMP/sidecar.log" 2>&1 &
+          PID=$!
+          for i in $(seq 1 60); do curl -fsS http://127.0.0.1:18787/health && break; sleep 1; done
+          curl -fsS http://127.0.0.1:18787/health | grep -q '"ok"' || { cat "$RUNNER_TEMP/sidecar.log"; exit 1; }
+          "$REL/node/node.exe" --version
+          kill $PID || true
+          echo "Bundled Node menjalankan API OK"
 
       - name: Upload NSIS / MSI artifacts
         uses: actions/upload-artifact@v4
