@@ -1,5 +1,6 @@
 "use client"
 
+import { paymentTermsLabel } from "@/lib/vendor-store"
 import { useEffect, useMemo, useState, type FormEvent } from "react"
 import {
   BanIcon,
@@ -767,7 +768,7 @@ export function CustomerManagementPage() {
             <ResourceColumnHeader column={column} title="Termin Pembayaran" />
           ),
           cell: ({ row }) => (
-            <span className="tabular-nums text-muted-foreground">{row.original.paymentTerms}</span>
+            <span className="tabular-nums text-muted-foreground">{paymentTermsLabel(row.original.paymentTerms)}</span>
           ),
         }),
         columnHelper.accessor("creditLimit", {
@@ -904,7 +905,7 @@ export function CustomerManagementPage() {
           cell: ({ row }) => <span className="tabular-nums">{row.original.ordersCount}</span>,
         }),
         performanceColumnHelper.accessor("deliveriesCount", {
-          header: ({ column }) => <ResourceColumnHeader column={column} title="Deliveries" />,
+          header: ({ column }) => <ResourceColumnHeader column={column} title="Pengiriman" />,
           cell: ({ row }) => <span className="tabular-nums">{row.original.deliveriesCount}</span>,
         }),
         performanceColumnHelper.display({

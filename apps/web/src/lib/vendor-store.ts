@@ -40,16 +40,16 @@ export type VendorSummary = {
 export const VENDOR_STATUSES: { label: string; value: VendorStatus }[] = [
   { label: "Aktif", value: "active" },
   { label: "Ditahan", value: "on-hold" },
-  { label: "Blacklisted", value: "blacklisted" },
+  { label: "Daftar hitam", value: "blacklisted" },
 ]
 
 export const VENDOR_CATEGORIES: { label: string; value: string }[] = [
   { label: "Perdagangan Umum", value: "General Trading" },
   { label: "TI & Peralatan", value: "IT & Equipment" },
-  { label: "Office Supplies", value: "Office Supplies" },
-  { label: "Packaging", value: "Packaging" },
+  { label: "Perlengkapan Kantor", value: "Office Supplies" },
+  { label: "Kemasan", value: "Packaging" },
   { label: "Percetakan & Pemasaran", value: "Printing & Marketing" },
-  { label: "Safety & PPE", value: "Safety & PPE" },
+  { label: "K3 & APD", value: "Safety & PPE" },
   { label: "Jasa", value: "Services" },
   { label: "Logistik", value: "Logistics" },
 ]
@@ -62,6 +62,16 @@ export const VENDOR_PAYMENT_TERMS: { label: string; value: string }[] = [
   { label: "Tempo 45 hari", value: "NET 45" },
   { label: "Tempo 60 hari", value: "NET 60" },
 ]
+
+/** Label kategori pemasok (nilai tersimpan = kunci Inggris; nilai bebas ditampilkan apa adanya). */
+export function vendorCategoryLabel(value: string): string {
+  return VENDOR_CATEGORIES.find((item) => item.value === value)?.label ?? value
+}
+
+/** Label termin pembayaran ("NET 30" → "Tempo 30 hari"). */
+export function paymentTermsLabel(value: string): string {
+  return VENDOR_PAYMENT_TERMS.find((item) => item.value === value)?.label ?? value
+}
 
 export function vendorStatusLabel(status: VendorStatus): string {
   return VENDOR_STATUSES.find((item) => item.value === status)?.label ?? status

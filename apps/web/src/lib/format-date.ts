@@ -27,3 +27,17 @@ export function formatTanggal(value: string | null | undefined): string {
   }
   return raw
 }
+
+/** "baru saja" / "5 mnt lalu" / "2 jam lalu" / "3 hr lalu", lalu tanggal (≥ 30 hari). */
+export function formatWaktuRelatif(iso: string, now: Date = new Date()): string {
+  const t = Date.parse(iso)
+  if (Number.isNaN(t)) return "—"
+  const minutes = Math.floor((now.getTime() - t) / 60_000)
+  if (minutes < 1) return "baru saja"
+  if (minutes < 60) return `${minutes} mnt lalu`
+  const hours = Math.floor(minutes / 60)
+  if (hours < 24) return `${hours} jam lalu`
+  const days = Math.floor(hours / 24)
+  if (days < 30) return `${days} hr lalu`
+  return formatTanggal(new Date(t + WIB_OFFSET_MS).toISOString().slice(0, 10))
+}

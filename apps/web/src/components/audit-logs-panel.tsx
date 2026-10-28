@@ -1,5 +1,6 @@
 "use client"
 
+import { translateKnownLabel } from "@/lib/i18n"
 import { useEffect, useMemo, useState, type ReactNode } from "react"
 import {
   ActivityIcon,
@@ -124,6 +125,9 @@ function RowButton({ onClick, children, className }: { onClick: () => void; chil
 
 const columnHelper = createResourceColumnHelper<AuditEntry>()
 
+/** Nama modul audit tersimpan dalam bahasa Inggris (kunci data) — tampilkan versi Indonesia. */
+const moduleLabel = (module: string) => translateKnownLabel(module, "id")
+
 export function AuditLogsPanel() {
   const [localEntries, setEntries] = useState<AuditEntry[]>(() => loadEntries())
   // Riwayat lama (di luar 500 terbaru) dimuat per halaman dari master (B31).
@@ -183,7 +187,7 @@ export function AuditLogsPanel() {
     () =>
       [...new Set(entries.map((e) => e.module))]
         .sort()
-        .map((module) => ({ label: module, value: module })),
+        .map((module) => ({ label: moduleLabel(module), value: module })),
     [entries],
   )
   const actionFacets = useMemo(() => computeFacetCounts(filtered, (e) => e.action), [filtered])
@@ -321,7 +325,7 @@ export function AuditLogsPanel() {
           header: ({ column }) => <ResourceColumnHeader column={column} title="Modul" />,
           cell: ({ row }) => (
             <RowButton onClick={() => setSelected(row.original)}>
-              <span className="text-muted-foreground">{row.original.module}</span>
+              <span className="text-muted-foreground">{moduleLabel(row.original.module)}</span>
             </RowButton>
           ),
         }),
@@ -437,7 +441,7 @@ export function AuditLogsPanel() {
           <SheetHeader>
             <SheetTitle>Detail kejadian</SheetTitle>
             <SheetDescription>
-              {selected ? `${auditActionLabel(selected.action)} · ${selected.module}` : ""}
+              {selected ? `${auditActionLabel(selected.action)} · ${moduleLabel(selected.module)}` : ""}
             </SheetDescription>
           </SheetHeader>
           {selected ? (
@@ -465,7 +469,7 @@ export function AuditLogsPanel() {
                 </div>
                 <div>
                   <dt className="text-xs text-muted-foreground">Modul</dt>
-                  <dd>{selected.module}</dd>
+                  <dd>{moduleLabel(selected.module)}</dd>
                 </div>
                 <div>
                   <dt className="text-xs text-muted-foreground">Entitas</dt>

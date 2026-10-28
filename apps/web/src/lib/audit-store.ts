@@ -1,4 +1,5 @@
 import { resolveCurrentRole } from "@/lib/access-control"
+import { formatTanggal, formatWaktuRelatif } from "@/lib/format-date"
 import { getSession } from "@/lib/auth"
 import { syncStorageKeyToNest } from "@/lib/business-collections"
 import {
@@ -457,34 +458,14 @@ export function summarizeAuditEntries(
   }
 }
 
-/** "just now" / "5 min ago" / "2 h ago" / "3 d ago", then a locale date. */
+/** Waktu relatif berbahasa Indonesia ("2 jam lalu"). */
 export function formatRelativeTime(iso: string, now: Date = new Date()): string {
-  const diffMs = now.getTime() - new Date(iso).getTime()
-  if (Number.isNaN(diffMs)) return "—"
-  const minutes = Math.floor(diffMs / 60_000)
-  if (minutes < 1) return "just now"
-  if (minutes < 60) return `${minutes} min ago`
-  const hours = Math.floor(minutes / 60)
-  if (hours < 24) return `${hours} h ago`
-  const days = Math.floor(hours / 24)
-  if (days < 30) return `${days} d ago`
-  return new Date(iso).toLocaleDateString(undefined, {
-    year: "numeric",
-    month: "short",
-    day: "numeric",
-  })
+  return formatWaktuRelatif(iso, now)
 }
 
+/** Stempel waktu audit dalam WIB ("29 Okt 2026 14.05 WIB"). */
 export function formatAuditTimestamp(iso: string): string {
-  const d = new Date(iso)
-  if (Number.isNaN(d.getTime())) return iso
-  return d.toLocaleString(undefined, {
-    year: "numeric",
-    month: "short",
-    day: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  })
+  return formatTanggal(iso)
 }
 
 const AUDIT_ACTION_LABELS_ID: Record<string, string> = {

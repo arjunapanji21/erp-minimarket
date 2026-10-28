@@ -67,7 +67,7 @@ export const INVENTORY_CATEGORIES: {
   { label: "Minuman", value: "beverages" },
   { label: "Makanan", value: "food" },
   { label: "Merchandise", value: "merch" },
-  { label: "Supplies", value: "supplies" },
+  { label: "Perlengkapan", value: "supplies" },
   { label: "Peralatan", value: "equipment" },
 ]
 

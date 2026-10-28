@@ -1,5 +1,6 @@
 "use client"
 
+import { paymentTermsLabel, vendorCategoryLabel } from "@/lib/vendor-store"
 import { useEffect, useMemo, useState, type FormEvent } from "react"
 import {
   BanIcon,
@@ -562,7 +563,7 @@ export function VendorManagementPage() {
             <ResourceColumnHeader column={column} title="Kategori" />
           ),
           cell: ({ row }) => (
-            <span className="text-muted-foreground">{row.original.category}</span>
+            <span className="text-muted-foreground">{vendorCategoryLabel(row.original.category)}</span>
           ),
         }),
         columnHelper.display({
@@ -601,7 +602,7 @@ export function VendorManagementPage() {
           ),
           cell: ({ row }) => (
             <span className="tabular-nums text-muted-foreground">
-              {row.original.paymentTerms}
+              {paymentTermsLabel(row.original.paymentTerms)}
             </span>
           ),
         }),
@@ -713,7 +714,7 @@ export function VendorManagementPage() {
             <ResourceColumnHeader column={column} title="Kategori" />
           ),
           cell: ({ row }) => (
-            <span className="text-muted-foreground">{row.original.category}</span>
+            <span className="text-muted-foreground">{vendorCategoryLabel(row.original.category)}</span>
           ),
         }),
         performanceColumnHelper.accessor("rating", {
@@ -855,7 +856,7 @@ export function VendorManagementPage() {
               <CardHeader className="pb-2">
                 <CardDescription className="flex items-center gap-1.5">
                   <BanIcon className="size-3.5" />
-                  On hold / Blacklisted
+                  Ditahan / Daftar hitam
                 </CardDescription>
                 <CardTitle className="text-2xl tabular-nums">
                   {summary.onHoldCount + summary.blacklistedCount}

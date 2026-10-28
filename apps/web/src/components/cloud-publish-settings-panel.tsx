@@ -76,7 +76,7 @@ export function CloudPublishSettingsPanel() {
           {!isMaster ? (
             <p className="rounded-lg border border-amber-500/25 bg-amber-500/10 p-3 text-xs text-amber-700 dark:text-amber-400">
               Perangkat ini slave. Publish cloud hanya dari PC master (IP master kosong di
-              Settings → LAN Role).
+              Pengaturan → Peran LAN).
             </p>
           ) : null}
 

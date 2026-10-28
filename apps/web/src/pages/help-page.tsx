@@ -46,27 +46,27 @@ const FAQ = [
   {
     id: "master-slave",
     title: "Master dan slave kasir — bagaimana caranya?",
-    body: "Satu PC master (IP master kosong) menjalankan Nest+SQLite. Kasir lain isi IP master di Settings → Peran LAN, masukkan kode pairing 8 digit, lalu login dengan akun yang dibuat di master.",
+    body: "Satu PC master (IP master dikosongkan) menyimpan data toko. Di PC kasir lain, buka Pengaturan → Peran LAN, isi IP master (tampil di PC master pada menu yang sama), masukkan kode pairing 8 digit, lalu login dengan akun yang dibuat di master.",
   },
   {
     id: "stock",
     title: "Stok beda antar kasir?",
-    body: "Qty Item Master otoritatif di master (Nest). Setelah jual, perangkat menarik ulang inventory. Buka ulang POS atau tunggu sync outbox selesai.",
+    body: "Stok yang berlaku adalah stok di PC master. Setelah transaksi, kasir mengambil ulang data stok dari master. Buka ulang POS atau tunggu antrean sinkron selesai.",
   },
   {
     id: "backup",
     title: "Di mana backup database toko?",
-    body: "Settings → Cloud → Backup SQLite master menyalin kit-master.db ke folder backups dengan nama backup_{outlet}_{yyyymmdd}_{hhiiss}.db. Cloud Publish = snapshot omzet, bukan restore DB.",
+    body: "Pengaturan → Backup & Pemulihan (di PC master) menyalin database toko ke folder backups dengan nama backup_{outlet}_{yyyymmdd}_{hhiiss}.db. Publikasi Cloud hanya mengirim ringkasan omzet, bukan pengganti backup.",
   },
   {
     id: "print",
     title: "Struk tidak keluar / potong kertas?",
-    body: "Settings → Printing: pilih printer Epson TM-U, lebar 80 mm, Auto-cut OFF, lalu Test Print. Pastikan driver Windows terpasang.",
+    body: "Pengaturan → Pencetakan: pilih printer (mis. Epson TM-U), lebar 80 mm, potong otomatis nonaktif, lalu Tes Cetak. Pastikan driver printer Windows terpasang.",
   },
   {
     id: "license",
     title: "Lisensi / mode baca saja?",
-    body: "Di Settings → Lisensi: salin HWID, minta kunci LIC1.… ke vendor, lalu tempel di kolom aktivasi. Build produksi memakai VITE_LICENSE_REQUIRED=true (uji coba 30 hari tanpa kunci). Setelah trial atau tanpa kunci valid, modul bisa readonly.",
+    body: "Di Pengaturan → Lisensi: salin ID perangkat (HWID), minta kunci lisensi ke vendor, lalu tempel di kolom aktivasi. Tanpa kunci, aplikasi berjalan masa uji coba 30 hari; setelah itu modul menjadi baca-saja sampai lisensi aktif.",
   },
 ]
 

@@ -211,7 +211,7 @@ function SidebarConfig() {
           setVariant(value as "inset" | "floating" | "sidebar")
         }
         className="grid w-full max-w-md grid-cols-3 gap-4"
-        aria-label="Select sidebar style"
+        aria-label="Pilih gaya sidebar"
         aria-describedby="sidebar-description"
       >
         {[

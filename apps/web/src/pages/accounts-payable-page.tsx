@@ -1316,7 +1316,7 @@ export function AccountsPayablePage() {
                   company: e.target.value,
                 }))
               }
-              placeholder="e.g. PaperTrail Office Supplies"
+              placeholder="mis. CV Sumber Kertas"
             />
           </div>
           <div className="grid gap-2">
