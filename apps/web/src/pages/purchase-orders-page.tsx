@@ -1,5 +1,6 @@
 "use client"
 
+import { formatTanggal } from "@/lib/format-date"
 import { useEffect, useMemo, useState, type FormEvent } from "react"
 import {
   CheckCircle2Icon,
@@ -723,7 +724,7 @@ export function PurchaseOrdersPage() {
           ),
           cell: ({ row }) => (
             <span className="tabular-nums text-muted-foreground">
-              {row.original.date}
+              {formatTanggal(row.original.date)}
             </span>
           ),
         }),

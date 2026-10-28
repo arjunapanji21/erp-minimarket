@@ -1,5 +1,6 @@
 "use client"
 
+import { formatTanggal } from "@/lib/format-date"
 import { StockLocationSelect } from "@/components/stock-location-select"
 import { currentActorName, defaultCountLocationId } from "@/lib/stock-locations"
 import { useEffect, useMemo, useState, type FormEvent } from "react"
@@ -446,7 +447,7 @@ export function StockTakingPage() {
         }),
         columnHelper.accessor("date", {
           header: ({ column }) => <ResourceColumnHeader column={column} title={tx("Date", "Tanggal")} />,
-          cell: ({ row }) => <span className="tabular-nums text-muted-foreground">{row.original.date}</span>,
+          cell: ({ row }) => <span className="tabular-nums text-muted-foreground">{formatTanggal(row.original.date)}</span>,
         }),
         columnHelper.accessor("locationId", {
           header: ({ column }) => <ResourceColumnHeader column={column} title={tx("Location", "Lokasi")} />,

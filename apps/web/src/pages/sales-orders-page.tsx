@@ -1,5 +1,6 @@
 "use client"
 
+import { formatTanggal } from "@/lib/format-date"
 import { useEffect, useMemo, useState, type FormEvent } from "react"
 import {
   CheckCircle2Icon, ClipboardListIcon, DownloadIcon, EllipsisVerticalIcon, PackageCheckIcon,
@@ -288,8 +289,8 @@ export function SalesOrdersPage() {
     columnHelper.display({ id: "customer", header: ({ column }) => <ResourceColumnHeader column={column} title="Pelanggan" />, cell: ({ row }) => (
       <div className="flex min-w-40 flex-col gap-0.5"><span className="font-medium">{row.original.company || row.original.customerName || "—"}</span>{row.original.company && row.original.customerName ? <span className="text-xs text-muted-foreground">{row.original.customerName}</span> : null}{row.original.quotationNumber ? <span className="text-xs text-muted-foreground">Dari {row.original.quotationNumber}</span> : null}</div>
     ) }),
-    columnHelper.accessor("date", { header: ({ column }) => <ResourceColumnHeader column={column} title="Tanggal" />, cell: ({ row }) => <span className="tabular-nums text-muted-foreground">{row.original.date}</span> }),
-    columnHelper.accessor("deliveryDate", { header: ({ column }) => <ResourceColumnHeader column={column} title="Pengiriman" />, cell: ({ row }) => <span className="tabular-nums text-muted-foreground">{row.original.deliveryDate}</span> }),
+    columnHelper.accessor("date", { header: ({ column }) => <ResourceColumnHeader column={column} title="Tanggal" />, cell: ({ row }) => <span className="tabular-nums text-muted-foreground">{formatTanggal(row.original.date)}</span> }),
+    columnHelper.accessor("deliveryDate", { header: ({ column }) => <ResourceColumnHeader column={column} title="Pengiriman" />, cell: ({ row }) => <span className="tabular-nums text-muted-foreground">{formatTanggal(row.original.deliveryDate)}</span> }),
     columnHelper.accessor("status", { header: ({ column }) => <ResourceColumnHeader column={column} title="Status" />, cell: ({ row }) => <div className="flex flex-col items-start gap-1"><StatusBadge status={row.original.status} /><span className="text-xs text-muted-foreground">{paymentStatusLabel(row.original.paymentStatus)}</span></div> }),
     columnHelper.display({ id: "fulfillment", header: ({ column }) => <ResourceColumnHeader column={column} title="Terpenuhi" />, cell: ({ row }) => { const ordered = row.original.lines.reduce((s, l) => s + l.quantity, 0); const delivered = row.original.lines.reduce((s, l) => s + l.deliveredQty, 0); return <span className="tabular-nums text-muted-foreground">{delivered}/{ordered}</span> } }),
     columnHelper.display({ id: "total", header: ({ column }) => <ResourceColumnHeader column={column} title="Total" />, cell: ({ row }) => <span className="font-medium tabular-nums">{money(salesOrderTotal(row.original), row.original.currency)}</span> }),

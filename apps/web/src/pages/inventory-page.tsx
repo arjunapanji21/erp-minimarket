@@ -1,5 +1,6 @@
 "use client"
 
+import { formatTanggal } from "@/lib/format-date"
 import { useEffect, useMemo, useState, type FormEvent } from "react"
 import { ConfirmDialog } from "@/components/confirm-dialog"
 import {
@@ -877,7 +878,7 @@ export function InventoryPage() {
           ),
           cell: ({ row }) => (
             <span className="tabular-nums text-muted-foreground">
-              {row.original.updatedAt}
+              {formatTanggal(row.original.updatedAt)}
             </span>
           ),
         }),

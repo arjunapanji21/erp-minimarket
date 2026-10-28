@@ -1,5 +1,6 @@
 "use client"
 
+import { formatTanggal } from "@/lib/format-date"
 import { movementQtySign } from "@/lib/stock-adjustment"
 import { StockLocationSelect } from "@/components/stock-location-select"
 import { currentActorName, defaultTransferLocations } from "@/lib/stock-locations"
@@ -316,7 +317,7 @@ export function StockMovementsPage() {
         }),
         transferColumnHelper.accessor("date", {
           header: ({ column }) => <ResourceColumnHeader column={column} title={tx("Date", "Tanggal")} />,
-          cell: ({ row }) => <span className="tabular-nums text-muted-foreground">{row.original.date}</span>,
+          cell: ({ row }) => <span className="tabular-nums text-muted-foreground">{formatTanggal(row.original.date)}</span>,
         }),
         transferColumnHelper.display({
           id: "route",
@@ -374,7 +375,7 @@ export function StockMovementsPage() {
       movementColumnHelper.columns([
         movementColumnHelper.accessor("date", {
           header: ({ column }) => <ResourceColumnHeader column={column} title={tx("Date", "Tanggal")} />,
-          cell: ({ row }) => <span className="tabular-nums text-muted-foreground">{row.original.date}</span>,
+          cell: ({ row }) => <span className="tabular-nums text-muted-foreground">{formatTanggal(row.original.date)}</span>,
         }),
         movementColumnHelper.accessor("name", {
           header: ({ column }) => <ResourceColumnHeader column={column} title={tx("Item", "Item")} />,

@@ -1,5 +1,6 @@
 "use client"
 
+import { formatTanggal } from "@/lib/format-date"
 import { useEffect, useMemo, useState, type FormEvent } from "react"
 import { createPortal } from "react-dom"
 import {
@@ -827,7 +828,7 @@ export function LeadsPipelinePage() {
           ),
           cell: ({ row }) => (
             <span className="tabular-nums text-muted-foreground">
-              {row.original.createdAt}
+              {formatTanggal(row.original.createdAt)}
             </span>
           ),
         }),

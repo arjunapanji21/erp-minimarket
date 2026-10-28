@@ -1,5 +1,6 @@
 "use client"
 
+import { formatTanggal } from "@/lib/format-date"
 import { useEffect, useMemo, useState, type FormEvent } from "react"
 import {
   AlarmClockIcon,
@@ -603,7 +604,7 @@ export function SalesQuotationsPage() {
     }),
     columnHelper.accessor("date", {
       header: ({ column }) => <ResourceColumnHeader column={column} title="Tanggal" />,
-      cell: ({ row }) => <span className="tabular-nums text-muted-foreground">{row.original.date}</span>,
+      cell: ({ row }) => <span className="tabular-nums text-muted-foreground">{formatTanggal(row.original.date)}</span>,
     }),
     columnHelper.accessor("validUntil", {
       header: ({ column }) => <ResourceColumnHeader column={column} title="Berlaku Sampai" />,
@@ -612,7 +613,7 @@ export function SalesQuotationsPage() {
         const eff = effectiveQuotationStatus(row.original)
         return (
           <span className={cn("tabular-nums text-muted-foreground", soon && "font-medium text-amber-700 dark:text-amber-400", eff === "expired" && "text-destructive")}>
-            {row.original.validUntil}{soon ? "· segera" : eff === "expired" ? "· kedaluwarsa" : ""}
+            {formatTanggal(row.original.validUntil)}{soon ? "· segera" : eff === "expired" ? "· kedaluwarsa" : ""}
           </span>
         )
       },

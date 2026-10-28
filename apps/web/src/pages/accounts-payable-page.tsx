@@ -1,5 +1,6 @@
 "use client"
 
+import { formatTanggal } from "@/lib/format-date"
 import { useEffect, useMemo, useState, type FormEvent } from "react"
 import {
   AlertTriangleIcon,
@@ -899,7 +900,7 @@ export function AccountsPayablePage() {
             return (
               <div className="flex flex-col gap-0.5">
                 <span className="tabular-nums text-muted-foreground">
-                  {row.original.dueDate}
+                  {formatTanggal(row.original.dueDate)}
                 </span>
                 {outstanding > 0 && row.original.status !== "draft" ? (
                   <span
