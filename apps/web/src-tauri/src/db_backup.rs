@@ -158,6 +158,8 @@ pub fn restore_master_db(app: tauri::AppHandle, filename: String) -> Result<Stri
             fs::copy(&dest, &safety).map_err(|e| format!("Gagal membuat cadangan pra-restore: {e}"))?;
         }
     }
+    // R10: watchdog dijeda agar tidak menjalankan sidecar di tengah penyalinan.
+    crate::watchdog::set_paused(true);
     let was_running = crate::stop_sidecar(&app);
     let copy_result = fs::copy(&src, &dest).map_err(|e| format!("Gagal restore: {e}"));
     if copy_result.is_ok() {
@@ -169,6 +171,7 @@ pub fn restore_master_db(app: tauri::AppHandle, filename: String) -> Result<Stri
     if was_running {
         start_sidecar(&app);
     }
+    crate::watchdog::set_paused(false);
     copy_result?;
     Ok(dest.to_string_lossy().into_owned())
 }

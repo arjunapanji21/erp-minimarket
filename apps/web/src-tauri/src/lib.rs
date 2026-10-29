@@ -5,6 +5,7 @@ mod machine_id;
 mod pairing;
 mod print;
 mod sidecar;
+mod watchdog;
 
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
@@ -35,8 +36,11 @@ fn sidecar_log_stdio() -> (Stdio, Stdio) {
         let logs = dir.join("logs");
         std::fs::create_dir_all(&logs).ok()?;
         let path = logs.join("api-sidecar.log");
-        // Rotasi sederhana: >5 MB → .1
+        // Rotasi: >5 MB → .1 → .2 → .3 (R10: simpan 3 generasi untuk paket support).
         if std::fs::metadata(&path).map(|m| m.len() > 5 * 1024 * 1024).unwrap_or(false) {
+            let _ = std::fs::remove_file(logs.join("api-sidecar.log.3"));
+            let _ = std::fs::rename(logs.join("api-sidecar.log.2"), logs.join("api-sidecar.log.3"));
+            let _ = std::fs::rename(logs.join("api-sidecar.log.1"), logs.join("api-sidecar.log.2"));
             let _ = std::fs::rename(&path, logs.join("api-sidecar.log.1"));
         }
         let file = std::fs::OpenOptions::new().create(true).append(true).open(&path).ok()?;
@@ -111,6 +115,8 @@ pub(crate) fn spawn_api_sidecar(resource_dir: Option<PathBuf>) -> Option<Child> 
         // E02: stdin = pipe milik app; tertutup saat app mati apa pun sebabnya → API berhenti.
         .env("KIT_PARENT_STDIN", "1")
         .env("KIT_PARENT_PID", std::process::id().to_string())
+        // R10: versi aplikasi → backup otomatis sebelum migrasi versi baru + paket support.
+        .env("KIT_APP_VERSION", env!("CARGO_PKG_VERSION"))
         .stdin(Stdio::piped())
         .stdout(stdout)
         .stderr(stderr)
@@ -170,6 +176,64 @@ pub(crate) fn stop_sidecar(app: &tauri::AppHandle) -> bool {
     }
 }
 
+/// R10: satu putaran watchdog — dipanggil berkala dari thread latar.
+fn watchdog_tick(app: &tauri::AppHandle, wd: &mut watchdog::State) {
+    if watchdog::take_reset_request() {
+        wd.reset();
+    }
+    let existing_db = db_backup::db_path().map(|p| p.is_file()).unwrap_or(false);
+    let should_run = lan_role::should_start_sidecar(existing_db) && !watchdog::is_paused();
+    let Some(state) = app.try_state::<SidecarProcess>() else {
+        return;
+    };
+    let child_alive = match state.child.lock() {
+        Ok(mut guard) => guard.as_mut().map(|c| matches!(c.try_wait(), Ok(None))),
+        Err(_) => return,
+    };
+    let healthy = should_run && sidecar::get_sidecar_health().is_ok();
+    match wd.decide(should_run, child_alive, healthy, std::time::Instant::now()) {
+        watchdog::Action::Nothing => {}
+        watchdog::Action::Respawn => {
+            log::warn!("Watchdog: sidecar API tidak berjalan — dijalankan ulang otomatis");
+            ensure_sidecar_running(app);
+        }
+        watchdog::Action::RestartHung => {
+            log::warn!("Watchdog: sidecar API tidak menjawab /health — dimatikan & dijalankan ulang");
+            stop_sidecar(app);
+            ensure_sidecar_running(app);
+        }
+        watchdog::Action::GiveUp => {
+            log::error!(
+                "Watchdog: sidecar API gagal hidup {} kali dalam 10 menit — berhenti mencoba. Buka Pengaturan → Cek & Perbaiki Sistem",
+                watchdog::MAX_RESTARTS
+            );
+        }
+    }
+}
+
+/// R10: "Jalankan ulang layanan" dari Cek & Perbaiki Sistem (hanya proses milik aplikasi ini).
+#[tauri::command]
+fn restart_sidecar(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
+    watchdog::set_paused(true);
+    watchdog::request_reset();
+    let stopped = stop_sidecar(&app);
+    ensure_sidecar_running(&app);
+    watchdog::set_paused(false);
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while std::time::Instant::now() < until {
+        if sidecar::get_sidecar_health().is_ok() {
+            return Ok(serde_json::json!({ "restarted": true, "stopped": stopped, "healthy": true }));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(300));
+    }
+    let port = sidecar::health_port();
+    Err(if sidecar::port_in_use(port) {
+        format!("Layanan belum menjawab; port {port} dipakai proses lain. Tutup aplikasi lain yang memakai port itu lalu coba lagi.")
+    } else {
+        "Layanan tidak mau hidup. Ekspor paket support dan kirim ke teknisi.".to_string()
+    })
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app = tauri::Builder::default()
@@ -181,6 +245,7 @@ pub fn run() {
             lan_role::get_lan_device_role,
             lan_role::set_lan_device_role,
             sidecar::get_sidecar_health,
+            restart_sidecar,
             db_backup::backup_master_db,
             db_backup::restore_master_db,
             db_backup::list_master_backups,
@@ -204,6 +269,16 @@ pub fn run() {
             app.handle().manage(SidecarProcess {
                 child: Mutex::new(child),
                 resource_dir,
+            });
+            // R10: watchdog — sidecar mati/macet dijalankan ulang tanpa teknisi.
+            let handle = app.handle().clone();
+            std::thread::spawn(move || {
+                let mut wd = watchdog::State::default();
+                std::thread::sleep(std::time::Duration::from_secs(20));
+                loop {
+                    watchdog_tick(&handle, &mut wd);
+                    std::thread::sleep(watchdog::TICK);
+                }
             });
             Ok(())
         })
