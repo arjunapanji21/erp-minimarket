@@ -74,6 +74,7 @@ import {
   type ValuationStore,
 } from "@/lib/valuation-store"
 import { cn } from "@/lib/utils"
+import { businessDate } from "@/lib/business-day"
 
 /* ── Row shapes for the report tables ─────────────────────────────── */
 type SummaryRow = { id: string; label: string; skuCount: number; units: number; value: number; share: number }
@@ -494,7 +495,7 @@ export function ValuationsReportsPage() {
   // Report-defining choices (group-by dimension, movement period) are kept;
   // search text, facet filters and table pagination are ignored.
   function onExportCsv() {
-    const stamp = new Date().toISOString().slice(0, 10)
+    const stamp = businessDate(new Date())
     if (activeTab === "valuation") {
       downloadCsv(`valuation-${stamp}.csv`,
         [tx("SKU", "SKU"), tx("Item", "Item"), tx("Category", "Kategori"), tx("Qty on Hand", "Qty di tangan"), tx("Unit", "Satuan"), tx("Unit Cost", "Biaya satuan"), tx("Method", "Metode"), tx("Total Value", "Nilai total"), tx("Status", "Status")],

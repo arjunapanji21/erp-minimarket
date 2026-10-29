@@ -16,7 +16,10 @@ import {
   LICENSE_PUBLIC_KEY_B64URL,
 } from "./config"
 
-export const TRIAL_STARTED_KEY = "starter.trial.startedAt"
+import { TRIAL_STARTED_KEY } from "./entitlements-keys"
+import { readMasterLicenseStatus } from "./master-license"
+
+export { TRIAL_STARTED_KEY }
 export const TRIAL_DAYS = 30
 /** Feature lisensi yang mengizinkan lebih dari 1 outlet. */
 export const MULTI_OUTLET_FEATURE = "multi-outlet"
@@ -103,8 +106,17 @@ export function readVerifiedLicense(hwid: string | null): {
   payload: LicensePayload | null
   status: LicenseStatus | null
 } {
+  // Slave: verifikasi kunci master terhadap HWID master (B08).
+  if (isLanSlaveDevice()) {
+    const master = readMasterLicenseStatus()
+    if (master?.licenseKey) {
+      hwid = master.hwid
+    }
+  }
   if (!isLicenseConfigured() || !hwid) return { payload: null, status: null }
-  const key = readStoredLicenseKey()
+  const key = isLanSlaveDevice()
+    ? (readMasterLicenseStatus()?.licenseKey ?? readStoredLicenseKey())
+    : readStoredLicenseKey()
   if (!key) return { payload: null, status: null }
   const result = verifyLicense(key, {
     publicKey: LICENSE_PUBLIC_KEY_B64URL,
@@ -139,7 +151,10 @@ export function resolveEntitlements(input: {
   const canAddOutlet = hasValidLicense && multi
   const maxOutlets = canAddOutlet ? Number.POSITIVE_INFINITY : 1
 
-  const started = getTrialStartedAt() ?? ensureTrialStarted()
+  const slave = isLanSlaveDevice()
+  const master = slave ? readMasterLicenseStatus() : null
+  // Slave mengikuti masa diam master; sebelum pernah sync, pakai jendela lokal.
+  const started = master?.trialStartedAt ?? getTrialStartedAt() ?? ensureTrialStarted()
   const trialEnds = started + TRIAL_DAYS * 86_400
   const trialDaysRemaining = hasValidLicense
     ? null
@@ -148,11 +163,11 @@ export function resolveEntitlements(input: {
   // Tanpa public key (dev lokal): jangan kunci readonly agar developer tidak terkunci.
   // Build produksi (.env.production) menanam public key → trial 30 hari lalu readonly
   // sampai kunci LIC1… diaktifkan (menghapus trial / mengisi edisi+expiry dari payload).
-  // Slave LAN: jangan kunci hari-31 mandiri — ikuti operasional master (P0 B08).
+  // Slave LAN: ikuti lisensi/masa diam master (ADR-008, B08) — tidak punya trial sendiri.
   let mode: LicenseAccessMode = "full"
-  if (isLicenseConfigured() && !isLanSlaveDevice()) {
+  if (isLicenseConfigured()) {
     if (hasValidLicense) mode = "full"
-    else if (isWithinSilentWindow()) mode = "full"
+    else if (nowSec() < trialEnds) mode = "full"
     else mode = "readonly"
   }
 

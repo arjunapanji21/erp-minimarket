@@ -1,14 +1,19 @@
-import { Inject, Injectable } from "@nestjs/common";
+import { ConflictException, Inject, Injectable } from "@nestjs/common";
+import { collectionHasSecrets, stripSecretFields } from "../access/collection-policy";
 import { randomUUID } from "node:crypto";
-import { DATA_STORE, type DataStore } from "../database";
+import { DATA_STORE, putAndLog, type DataStore } from "../database";
+import { withPriceHistory } from "../pos/pos-rules";
+import { PosService } from "../pos/pos.service";
+import { STOCK_MOVEMENTS } from "../inventory/stock-ledger";
 
-async function logChange(
+/** R10: entitas + log sinkron dalam satu transaksi SQLite (tahan mati listrik). */
+async function saveWithChange(
   db: DataStore,
   collection: string,
   entity: Entity,
   operation: "insert" | "update" | "delete",
 ): Promise<void> {
-  await db.appendChange({
+  await putAndLog(db, collection, entity, {
     changeId: `srv-${randomUUID()}`,
     collection,
     entityId: entity.id,
@@ -31,17 +36,6 @@ type Entity = Record<string, unknown> & {
 
 const BASE_KEYS = ["id", "createdAt", "updatedAt", "version", "deletedAt", "originDeviceId"];
 
-/** Jangan expose hash/salt ke GET generik kecuali includeSecrets (B11). */
-const SECRET_KEYS = new Set([
-  "salt",
-  "hash",
-  "pinSalt",
-  "pinHash",
-  "password",
-  "passwordHash",
-  "pin",
-]);
-
 function stripBase(input: Record<string, unknown>): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(input)) {
@@ -50,33 +44,26 @@ function stripBase(input: Record<string, unknown>): Record<string, unknown> {
   return out;
 }
 
-function stripSecrets(row: Entity): Entity {
-  const out: Record<string, unknown> = { ...row };
-  for (const key of SECRET_KEYS) {
-    if (key in out) delete out[key];
-  }
-  return out as Entity;
-}
-
-function collectionNeedsSecretStrip(collection: string): boolean {
-  return (
-    collection === "auth_accounts" ||
-    collection === "pos_users" ||
-    collection === "users"
-  );
-}
-
 @Injectable()
 export class EntitiesService {
-  constructor(@Inject(DATA_STORE) private readonly db: DataStore) {}
+  constructor(
+    @Inject(DATA_STORE) private readonly db: DataStore,
+    private readonly pos: PosService,
+  ) {}
 
-  private deviceOf(input: Record<string, unknown>): string {
+  /** originDeviceId = perangkat terautentikasi (bukan klaim klien). */
+  private deviceOf(input: Record<string, unknown>, deviceId?: string): string {
+    if (deviceId && deviceId !== "anonymous") return deviceId;
     return typeof input.originDeviceId === "string" && input.originDeviceId
       ? input.originDeviceId
       : "server";
   }
 
-  async create(collection: string, input: Record<string, unknown>): Promise<Entity> {
+  async create(
+    collection: string,
+    input: Record<string, unknown>,
+    deviceId?: string,
+  ): Promise<Entity> {
     const now = new Date().toISOString();
     // Terima id klien (LAN offline-first / sync) bila valid; else UUID server.
     const clientId =
@@ -91,13 +78,22 @@ export class EntitiesService {
       updatedAt: now,
       version: 1,
       deletedAt: null,
-      originDeviceId: this.deviceOf(input),
+      originDeviceId: this.deviceOf(input, deviceId),
     } as Entity;
-    await this.db.put(collection, entity);
-    await logChange(this.db, collection, entity, "insert");
+    // Mutasi stok hanya diterapkan saat baris BARU tiba (bukan saat klien
+    // mengirim ulang baris lama yang sudah ada di master).
+    const isNewRow = !(await this.db.get(collection, entity.id));
+    const isNewMovement = collection === STOCK_MOVEMENTS && isNewRow;
+    await saveWithChange(this.db, collection, entity, "insert");
+    if (isNewMovement) await this.pos.applyStockMovement(entity, entity.originDeviceId);
+    if (collection === "inventory" && isNewRow) await this.pos.recordOpeningBalance(entity, entity.originDeviceId);
     return entity;
   }
 
+  /**
+   * Daftar berhalaman + filter di SQL (B31). Tanpa `limit` tetap mengembalikan
+   * semua baris (kompatibel dengan hydrate katalog), tetapi tanpa scan JS.
+   */
   async list(
     collection: string,
     query: {
@@ -105,25 +101,28 @@ export class EntitiesService {
       includeDeleted?: boolean;
       limit?: number;
       offset?: number;
+      order?: "asc" | "desc";
       includeSecrets?: boolean;
     },
   ): Promise<Entity[]> {
-    let rows = (await this.db.all(collection)) as Entity[];
-    if (!query.includeDeleted) rows = rows.filter((row) => row.deletedAt === null);
-    if (query.search) {
-      const q = query.search.toLowerCase();
-      rows = rows.filter((row) =>
-        Object.values(row).some(
-          (value) => typeof value === "string" && value.toLowerCase().includes(q),
-        ),
-      );
-    }
-    if (query.offset) rows = rows.slice(query.offset);
-    if (typeof query.limit === "number") rows = rows.slice(0, query.limit);
-    if (collectionNeedsSecretStrip(collection) && !query.includeSecrets) {
-      rows = rows.map(stripSecrets);
+    let rows = (await this.db.find(collection, {}, {
+      includeDeleted: query.includeDeleted,
+      search: query.search?.trim() || undefined,
+      limit: typeof query.limit === "number" && Number.isFinite(query.limit) ? Math.min(query.limit, 5000) : undefined,
+      offset: query.offset,
+      order: query.order,
+    })) as Entity[];
+    if (collectionHasSecrets(collection) && !query.includeSecrets) {
+      rows = rows.map((row) => stripSecretFields(row));
     }
     return rows;
+  }
+
+  async count(collection: string, query: { search?: string; includeDeleted?: boolean }): Promise<number> {
+    return this.db.count(collection, {}, {
+      includeDeleted: query.includeDeleted,
+      search: query.search?.trim() || undefined,
+    });
   }
 
   async getById(
@@ -133,36 +132,50 @@ export class EntitiesService {
   ): Promise<Entity | null> {
     const row = (await this.db.get(collection, id)) as Entity | null;
     if (!row) return null;
-    if (collectionNeedsSecretStrip(collection) && !opts?.includeSecrets) {
-      return stripSecrets(row);
+    if (collectionHasSecrets(collection) && !opts?.includeSecrets) {
+      return stripSecretFields(row);
     }
     return row;
   }
 
-  async update(collection: string, id: string, input: Record<string, unknown>): Promise<Entity | null> {
+  async update(
+    collection: string,
+    id: string,
+    input: Record<string, unknown>,
+    deviceId?: string,
+  ): Promise<Entity | null> {
     const existing = await this.getById(collection, id, { includeSecrets: true });
-    if (!existing || existing.deletedAt !== null) return null;
+    if (!existing) return null;
+    const undelete = existing.deletedAt !== null && input.deletedAt === null;
+    if (existing.deletedAt !== null && !undelete) return null;
+    // Optimistic concurrency (B06): klien yang menyertakan versi basi ditolak.
+    if (typeof input.version === "number" && input.version < existing.version) {
+      throw new ConflictException(
+        `Versi basi untuk ${collection}/${id} (klien v${input.version}, server v${existing.version}) — muat ulang data`,
+      );
+    }
     const stripped = stripBase(input);
     // Stok Item Master hanya diubah lewat POS adjust — tolak overwrite dari sync UI.
     if (collection === "inventory" && "quantity" in stripped) {
       delete stripped.quantity;
     }
-    const next: Entity = {
+    delete stripped.priceHistory;
+    let next: Entity = {
       ...existing,
       ...stripped,
       id: existing.id,
       createdAt: existing.createdAt,
       updatedAt: new Date().toISOString(),
       version: existing.version + 1,
-      deletedAt: existing.deletedAt,
-      originDeviceId: this.deviceOf(input),
+      deletedAt: undelete ? null : existing.deletedAt,
+      originDeviceId: this.deviceOf(input, deviceId),
     };
-    await this.db.put(collection, next);
-    await logChange(this.db, collection, next, "update");
+    if (collection === "inventory") next = withPriceHistory(existing, next, next.updatedAt) as Entity;
+    await saveWithChange(this.db, collection, next, "update");
     return next;
   }
 
-  async remove(collection: string, id: string): Promise<Entity | null> {
+  async remove(collection: string, id: string, deviceId?: string): Promise<Entity | null> {
     const existing = await this.getById(collection, id, { includeSecrets: true });
     if (!existing || existing.deletedAt !== null) return null;
     const next: Entity = {
@@ -170,9 +183,9 @@ export class EntitiesService {
       updatedAt: new Date().toISOString(),
       version: existing.version + 1,
       deletedAt: new Date().toISOString(),
+      originDeviceId: this.deviceOf({}, deviceId),
     };
-    await this.db.put(collection, next);
-    await logChange(this.db, collection, next, "delete");
+    await saveWithChange(this.db, collection, next, "delete");
     return next;
   }
 }

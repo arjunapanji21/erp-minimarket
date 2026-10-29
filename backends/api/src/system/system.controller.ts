@@ -1,0 +1,198 @@
+import { Body, Controller, ForbiddenException, Get, Headers, HttpCode, Post, Put, Query, Req, Res, UseGuards } from "@nestjs/common";
+import { DeviceAuthGuard, isLoopbackAddress, remoteAddressOf, type AuthedRequest } from "../devices/device-auth.guard";
+import { SystemService } from "./system.service";
+
+type OwnerBody = { ownerUsername?: string; ownerPin?: string };
+type ZipResponse = { setHeader(name: string, value: string): void; status(code: number): ZipResponse; send(body: Buffer): void };
+
+/**
+ * R10 "Cek & Perbaiki Sistem" — dari Pengaturan (PC master maupun kasir yang terhubung).
+ * Wajib token perangkat + sesi pemilik (`x-system-token`, didapat dari PIN pemilik).
+ */
+@Controller("system")
+@UseGuards(DeviceAuthGuard)
+export class SystemController {
+  constructor(private readonly system: SystemService) {}
+
+  @Post("auth")
+  @HttpCode(200)
+  auth(@Body() body: OwnerBody) {
+    return this.system.issueToken(body?.ownerUsername, body?.ownerPin);
+  }
+
+  @Post("check")
+  @HttpCode(200)
+  async check(@Headers("x-system-token") token: string, @Body() body: { clientTime?: string; full?: boolean }) {
+    this.system.resolveToken(token);
+    return this.system.runChecks(body?.clientTime, Boolean(body?.full));
+  }
+
+  @Get("diagnostics")
+  diagnostics(@Headers("x-system-token") token: string, @Query("clientTime") clientTime?: string) {
+    this.system.resolveToken(token);
+    return this.system.diagnostics(clientTime);
+  }
+
+  @Post("backup")
+  @HttpCode(200)
+  backup(@Headers("x-system-token") token: string, @Body() body: { reason?: string }) {
+    return this.system.backupNow(this.system.resolveToken(token), String(body?.reason ?? "sebelum perbaikan").slice(0, 60));
+  }
+
+  @Get("backups")
+  backups(@Headers("x-system-token") token: string) {
+    this.system.resolveToken(token);
+    return this.system.listBackups();
+  }
+
+  @Post("reconcile")
+  @HttpCode(200)
+  async reconcile(@Headers("x-system-token") token: string, @Body() body: { apply?: boolean; ownerPin?: string }) {
+    const actor = this.system.resolveToken(token);
+    if (!body?.apply) return this.system.reconcilePlan();
+    return this.system.reconcileApply(actor, body.ownerPin);
+  }
+
+  @Post("clock/ack")
+  @HttpCode(200)
+  clockAck(@Headers("x-system-token") token: string) {
+    return this.system.acknowledgeClock(this.system.resolveToken(token));
+  }
+
+  @Post("report")
+  @HttpCode(200)
+  report(@Headers("x-system-token") token: string, @Body() body: { report?: unknown }) {
+    return this.system.saveReport(this.system.resolveToken(token), body?.report ?? null);
+  }
+
+  @Post("support-bundle")
+  @HttpCode(200)
+  async supportBundle(@Headers("x-system-token") token: string, @Body() body: { client?: unknown }, @Res() res: ZipResponse) {
+    const actor = this.system.resolveToken(token);
+    const out = await this.system.supportBundle(body?.client ?? null, actor);
+    res.setHeader("content-type", "application/zip");
+    res.setHeader("content-disposition", `attachment; filename="${out.file}"`);
+    res.setHeader("x-bundle-entries", out.entries.join(","));
+    res.status(200).send(out.zip);
+  }
+
+  @Get("settings")
+  settings(@Headers("x-system-token") token: string) {
+    this.system.resolveToken(token);
+    return this.system.settingsView();
+  }
+
+  @Put("settings")
+  updateSettings(@Headers("x-system-token") token: string, @Body() body: { extraBackupDir?: string | null }) {
+    return this.system.updateSettings(this.system.resolveToken(token), body ?? {});
+  }
+}
+
+function assertLoopback(req: unknown): void {
+  if (!isLoopbackAddress(remoteAddressOf(req as AuthedRequest))) {
+    throw new ForbiddenException("Menu darurat hanya bisa dipakai langsung di PC master");
+  }
+}
+
+/**
+ * R10 jalur darurat (layar login / layar error) — hanya dari PC master sendiri (loopback),
+ * tanpa token perangkat sehingga tetap berfungsi saat database rusak. PIN pemilik
+ * diverifikasi di database aktif, atau di backup sehat bila database rusak.
+ */
+@Controller("system/emergency")
+export class SystemEmergencyController {
+  constructor(private readonly system: SystemService) {}
+
+  @Get("status")
+  async status(@Req() req: unknown, @Query("clientTime") clientTime?: string) {
+    assertLoopback(req);
+    const d = await this.system.diagnostics(clientTime);
+    return { version: d.version, serverTime: d.serverTime, db: { state: d.db.health.state, ok: d.db.health.ok }, backups: d.backups.latest, clock: d.clock };
+  }
+
+  @Post("auth")
+  @HttpCode(200)
+  auth(@Req() req: unknown, @Body() body: OwnerBody) {
+    assertLoopback(req);
+    return this.system.issueToken(body?.ownerUsername, body?.ownerPin);
+  }
+
+  @Post("check")
+  @HttpCode(200)
+  check(@Req() req: unknown, @Headers("x-system-token") token: string, @Body() body: { clientTime?: string; full?: boolean }) {
+    assertLoopback(req);
+    this.system.resolveToken(token);
+    return this.system.runChecks(body?.clientTime, Boolean(body?.full));
+  }
+
+  @Get("backups")
+  backups(@Req() req: unknown, @Headers("x-system-token") token: string) {
+    assertLoopback(req);
+    this.system.resolveToken(token);
+    return this.system.listBackups();
+  }
+
+  @Post("backup")
+  @HttpCode(200)
+  backup(@Req() req: unknown, @Headers("x-system-token") token: string) {
+    assertLoopback(req);
+    return this.system.backupNow(this.system.resolveToken(token), "darurat");
+  }
+
+  /** Aksi berisiko: wajib token sesi + PIN pemilik diketik ulang. */
+  @Post("restore")
+  @HttpCode(200)
+  restore(@Req() req: unknown, @Headers("x-system-token") token: string, @Body() body: { name?: string } & OwnerBody) {
+    assertLoopback(req);
+    const actor = this.system.resolveToken(token);
+    return this.system.restore(body?.name, actor.username, body?.ownerPin);
+  }
+
+  @Post("reconcile")
+  @HttpCode(200)
+  async reconcile(@Req() req: unknown, @Headers("x-system-token") token: string, @Body() body: { apply?: boolean; ownerPin?: string }) {
+    assertLoopback(req);
+    const actor = this.system.resolveToken(token);
+    if (!body?.apply) return this.system.reconcilePlan();
+    return this.system.reconcileApply(actor, body.ownerPin);
+  }
+
+  @Post("clock/ack")
+  @HttpCode(200)
+  clockAck(@Req() req: unknown, @Headers("x-system-token") token: string) {
+    assertLoopback(req);
+    return this.system.acknowledgeClock(this.system.resolveToken(token));
+  }
+
+  @Get("settings")
+  settings(@Req() req: unknown, @Headers("x-system-token") token: string) {
+    assertLoopback(req);
+    this.system.resolveToken(token);
+    return this.system.settingsView();
+  }
+
+  @Put("settings")
+  updateSettings(@Req() req: unknown, @Headers("x-system-token") token: string, @Body() body: { extraBackupDir?: string | null }) {
+    assertLoopback(req);
+    return this.system.updateSettings(this.system.resolveToken(token), body ?? {});
+  }
+
+  @Post("report")
+  @HttpCode(200)
+  report(@Req() req: unknown, @Headers("x-system-token") token: string, @Body() body: { report?: unknown }) {
+    assertLoopback(req);
+    return this.system.saveReport(this.system.resolveToken(token), body?.report ?? null);
+  }
+
+  @Post("support-bundle")
+  @HttpCode(200)
+  async supportBundle(@Req() req: unknown, @Headers("x-system-token") token: string, @Body() body: { client?: unknown }, @Res() res: ZipResponse) {
+    assertLoopback(req);
+    const actor = this.system.resolveToken(token);
+    const out = await this.system.supportBundle(body?.client ?? null, actor);
+    res.setHeader("content-type", "application/zip");
+    res.setHeader("content-disposition", `attachment; filename="${out.file}"`);
+    res.setHeader("x-bundle-entries", out.entries.join(","));
+    res.status(200).send(out.zip);
+  }
+}

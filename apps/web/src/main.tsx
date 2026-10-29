@@ -1,32 +1,9 @@
-import { StrictMode } from 'react'
-import { createRoot } from 'react-dom/client'
-import './index.css'
-import App from './App.tsx'
-import { purgeDemoStorageIfNeeded } from '@/lib/purge-demo-storage'
-import { hydrateAllBusinessCollections } from '@/lib/business-collections'
-import { ensureTrialStarted } from '@/lib/licensing/entitlements'
+/**
+ * Entry tipis: siapkan penyimpanan IndexedDB (data besar) SEBELUM modul store
+ * mana pun membaca localStorage, lalu muat aplikasi (code-split).
+ */
+import { initBigStorage } from '@/lib/big-storage'
 
-purgeDemoStorageIfNeeded()
-ensureTrialStarted()
-
-async function boot() {
-  try {
-    await hydrateAllBusinessCollections()
-  } catch (error) {
-    console.warn('[boot] hydrate Nest gagal — pakai cache lokal:', error)
-  }
-  try {
-    const { hydratePosSalesFromMaster } = await import('@/lib/pos-master-sync')
-    await hydratePosSalesFromMaster()
-  } catch (error) {
-    console.warn('[boot] hydrate POS sales gagal — pakai ledger lokal:', error)
-  }
-
-  createRoot(document.getElementById('root')!).render(
-    <StrictMode>
-      <App />
-    </StrictMode>,
-  )
-}
-
-void boot()
+void initBigStorage()
+  .catch(() => false)
+  .then(() => import('./app-main'))

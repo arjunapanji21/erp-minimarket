@@ -8,6 +8,7 @@ import {
 } from "@/lib/currency-settings"
 import { loadLeadStore, type Lead } from "@/lib/lead-store"
 import { syncStorageKeyToNest } from "@/lib/business-collections"
+import { businessDate } from "@/lib/business-day"
 
 export const QUOTATION_STORAGE_KEY = "starter.sales.quotations"
 
@@ -76,11 +77,11 @@ export type QuotationSummary = {
 
 export const QUOTATION_STATUSES: { label: string; value: QuotationStatus }[] = [
   { label: "Draft", value: "draft" },
-  { label: "Sent", value: "sent" },
-  { label: "Accepted", value: "accepted" },
-  { label: "Rejected", value: "rejected" },
-  { label: "Expired", value: "expired" },
-  { label: "Converted", value: "converted" },
+  { label: "Terkirim", value: "sent" },
+  { label: "Diterima", value: "accepted" },
+  { label: "Ditolak", value: "rejected" },
+  { label: "Kedaluwarsa", value: "expired" },
+  { label: "Dikonversi", value: "converted" },
 ]
 
 export const QUOTATION_OWNERS = [
@@ -103,7 +104,7 @@ export function formatQuotationMoney(amount: number, currency: CurrencyCode): st
 }
 
 function today(): string {
-  return new Date().toISOString().slice(0, 10)
+  return businessDate(new Date())
 }
 function nowIso(): string {
   return new Date().toISOString()
@@ -112,7 +113,7 @@ function addDays(dateStr: string, days: number): string {
   const d = new Date(`${dateStr.slice(0, 10)}T12:00:00`)
   if (Number.isNaN(d.getTime())) return dateStr
   d.setDate(d.getDate() + days)
-  return d.toISOString().slice(0, 10)
+  return businessDate(d)
 }
 function createId(prefix = "qt"): string {
   return `${prefix}_${Math.random().toString(36).slice(2, 10)}${Date.now().toString(36).slice(-4)}`
@@ -448,7 +449,7 @@ export function sortQuotationsNewestFirst(quotations: SalesQuotation[]): SalesQu
 }
 
 export function summarizeQuotations(quotations: SalesQuotation[], ref = new Date()): QuotationSummary {
-  const refDate = ref.toISOString().slice(0, 10)
+  const refDate = businessDate(ref)
   const thisMonth = quotations.filter((q) => isSameMonth(q.date, ref))
   const pending = quotations.filter((q) => effectiveQuotationStatus(q, refDate) === "sent")
   const accepted = quotations.filter((q) => q.status === "accepted" || q.status === "converted")
@@ -490,17 +491,17 @@ export type QuotationInput = {
 
 function buildFields(input: QuotationInput, currency: CurrencyCode): Omit<SalesQuotation, "id" | "status" | "updatedAt"> | { error: string } {
   const number = input.number.trim()
-  if (!number) return { error: "Quotation number is required" }
-  if (!input.customerName.trim() && !input.company.trim()) return { error: "Customer name or company is required" }
+  if (!number) return { error: "Nomor penawaran wajib diisi" }
+  if (!input.customerName.trim() && !input.company.trim()) return { error: "Nama pelanggan atau perusahaan wajib diisi" }
   const date = (input.date || today()).slice(0, 10)
   const validUntil = (input.validUntil || addDays(date, 14)).slice(0, 10)
-  if (validUntil < date) return { error: "Valid until must be on or after the quotation date" }
+  if (validUntil < date) return { error: "Tanggal berlaku harus sama atau setelah tanggal penawaran" }
   const lines: QuotationLine[] = []
   for (const l of input.lines) {
     const n = normalizeLine(l, currency)
     if (n) lines.push(n)
   }
-  if (lines.length === 0) return { error: "Add at least one line item" }
+  if (lines.length === 0) return { error: "Tambahkan minimal satu baris item" }
   return {
     number,
     date,
@@ -528,10 +529,10 @@ export function createQuotation(input: QuotationInput): SalesQuotation | { error
 
 export function updateQuotation(store: QuotationStore, id: string, input: QuotationInput): QuotationStore | { error: string } {
   const existing = store.quotations.find((q) => q.id === id)
-  if (!existing) return { error: "Quotation not found" }
-  if (existing.status !== "draft") return { error: "Only draft quotations can be edited — reopen it to draft first" }
+  if (!existing) return { error: "Penawaran tidak ditemukan" }
+  if (existing.status !== "draft") return { error: "Hanya penawaran draf yang bisa diubah — buka lagi ke draf terlebih dahulu" }
   const duplicate = store.quotations.some((q) => q.id !== id && q.number.trim().toLowerCase() === input.number.trim().toLowerCase())
-  if (duplicate) return { error: "Quotation number already exists" }
+  if (duplicate) return { error: "Nomor penawaran sudah ada" }
   const currency = isCurrencyCode(input.currency) ? input.currency : existing.currency
   const fields = buildFields(input, currency)
   if ("error" in fields) return fields
@@ -540,27 +541,27 @@ export function updateQuotation(store: QuotationStore, id: string, input: Quotat
 
 export function deleteQuotation(store: QuotationStore, id: string): QuotationStore | { error: string } {
   const existing = store.quotations.find((q) => q.id === id)
-  if (!existing) return { error: "Quotation not found" }
+  if (!existing) return { error: "Penawaran tidak ditemukan" }
   if (existing.status === "accepted" || existing.status === "converted") {
-    return { error: `${quotationStatusLabel(existing.status)} quotations cannot be deleted` }
+    return { error: `Penawaran berstatus ${quotationStatusLabel(existing.status)} tidak bisa dihapus` }
   }
   return { quotations: store.quotations.filter((q) => q.id !== id) }
 }
 
 function setStatus(store: QuotationStore, id: string, next: QuotationStatus, allowedFrom: QuotationStatus[]): QuotationStore | { error: string } {
   const existing = store.quotations.find((q) => q.id === id)
-  if (!existing) return { error: "Quotation not found" }
+  if (!existing) return { error: "Penawaran tidak ditemukan" }
   if (!allowedFrom.includes(existing.status)) {
-    return { error: `Cannot move ${quotationStatusLabel(existing.status)} quotation to ${quotationStatusLabel(next)}` }
+    return { error: `Penawaran berstatus ${quotationStatusLabel(existing.status)} tidak bisa dipindah ke ${quotationStatusLabel(next)}` }
   }
   return { quotations: store.quotations.map((q) => (q.id === id ? { ...q, status: next, updatedAt: nowIso() } : q)) }
 }
 
 export function sendQuotation(store: QuotationStore, id: string): QuotationStore | { error: string } {
   const existing = store.quotations.find((q) => q.id === id)
-  if (!existing) return { error: "Quotation not found" }
-  if (existing.lines.length === 0) return { error: "Add at least one line item before sending" }
-  if (effectiveQuotationStatus(existing) === "expired") return { error: "Validity has passed — extend Valid until before sending" }
+  if (!existing) return { error: "Penawaran tidak ditemukan" }
+  if (existing.lines.length === 0) return { error: "Tambahkan minimal satu baris item sebelum mengirim" }
+  if (effectiveQuotationStatus(existing) === "expired") return { error: "Masa berlaku sudah lewat — perpanjang tanggal berlaku sebelum mengirim" }
   return setStatus(store, id, "sent", ["draft"])
 }
 export function acceptQuotation(store: QuotationStore, id: string): QuotationStore | { error: string } {

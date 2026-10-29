@@ -59,7 +59,7 @@ export type BomStore = { boms: Bom[] }
 export const BOM_STATUSES: { label: string; value: BomStatus }[] = [
   { label: "Draft", value: "draft" },
   { label: "Active", value: "active" },
-  { label: "Archived", value: "archived" },
+  { label: "Diarsipkan", value: "archived" },
 ]
 
 export function bomStatusLabel(status: BomStatus): string {

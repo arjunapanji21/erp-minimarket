@@ -46,27 +46,27 @@ const FAQ = [
   {
     id: "master-slave",
     title: "Master dan slave kasir — bagaimana caranya?",
-    body: "Satu PC master (IP master kosong) menjalankan Nest+SQLite. Kasir lain isi IP master di Settings → Peran LAN, masukkan kode pairing 8 digit, lalu login dengan akun yang dibuat di master.",
+    body: "Satu PC master (IP master dikosongkan) menyimpan data toko. Di PC kasir lain, buka Pengaturan → Peran LAN, isi IP master (tampil di PC master pada menu yang sama), masukkan kode pairing 8 digit, lalu login dengan akun yang dibuat di master.",
   },
   {
     id: "stock",
     title: "Stok beda antar kasir?",
-    body: "Qty Item Master otoritatif di master (Nest). Setelah jual, perangkat menarik ulang inventory. Buka ulang POS atau tunggu sync outbox selesai.",
+    body: "Stok yang berlaku adalah stok di PC master. Setelah transaksi, kasir mengambil ulang data stok dari master. Buka ulang POS atau tunggu antrean sinkron selesai.",
   },
   {
     id: "backup",
     title: "Di mana backup database toko?",
-    body: "Settings → Cloud → Backup SQLite master menyalin kit-master.db ke folder backups dengan nama backup_{outlet}_{yyyymmdd}_{hhiiss}.db. Cloud Publish = snapshot omzet, bukan restore DB.",
+    body: "Pengaturan → Backup & Pemulihan (di PC master) menyalin database toko ke folder backups dengan nama backup_{outlet}_{yyyymmdd}_{hhiiss}.db. Publikasi Cloud hanya mengirim ringkasan omzet, bukan pengganti backup.",
   },
   {
     id: "print",
     title: "Struk tidak keluar / potong kertas?",
-    body: "Settings → Printing: pilih printer Epson TM-U, lebar 80 mm, Auto-cut OFF, lalu Test Print. Pastikan driver Windows terpasang.",
+    body: "Pengaturan → Pencetakan: pilih printer (mis. Epson TM-U), lebar 80 mm, potong otomatis nonaktif, lalu Tes Cetak. Pastikan driver printer Windows terpasang.",
   },
   {
     id: "license",
     title: "Lisensi / mode baca saja?",
-    body: "Di Settings → Lisensi: salin HWID, minta kunci LIC1.… ke vendor, lalu tempel di kolom aktivasi. Build produksi memakai VITE_LICENSE_REQUIRED=true (uji coba 30 hari tanpa kunci). Setelah trial atau tanpa kunci valid, modul bisa readonly.",
+    body: "Di Pengaturan → Lisensi: salin ID perangkat (HWID), minta kunci lisensi ke vendor, lalu tempel di kolom aktivasi. Tanpa kunci, aplikasi berjalan masa uji coba 30 hari; setelah itu modul menjadi baca-saja sampai lisensi aktif.",
   },
 ]
 
@@ -124,11 +124,11 @@ export function HelpPage() {
   function onSubmitTicket(event: FormEvent) {
     event.preventDefault()
     if (!subject.trim()) {
-      toast.error("Subject is required")
+      toast.error("Subjek wajib diisi")
       return
     }
     if (!message.trim()) {
-      toast.error("Message is required")
+      toast.error("Pesan wajib diisi")
       return
     }
 
@@ -146,7 +146,7 @@ export function HelpPage() {
     setSubject("")
     setMessage("")
     setTopic("offline")
-    toast.success("Help request saved locally")
+    toast.success("Permintaan bantuan disimpan di perangkat ini")
   }
 
   return (
@@ -160,7 +160,7 @@ export function HelpPage() {
         </div>
         <Badge variant="secondary" className="w-fit">
           <CircleHelpIcon className="size-3.5" />
-          {tickets.length} saved request{tickets.length === 1 ? "" : "s"}
+          {tickets.length} permintaan tersimpan
         </Badge>
       </div>
 
@@ -170,7 +170,7 @@ export function HelpPage() {
           className="pl-8"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
-          placeholder="Search FAQ…"
+          placeholder="Cari FAQ…"
         />
       </div>
 
@@ -179,10 +179,10 @@ export function HelpPage() {
           <CardHeader>
             <CardTitle className="flex items-center gap-2">
               <BookOpenIcon className="size-4" />
-              Frequently asked
+              Pertanyaan umum
             </CardTitle>
             <CardDescription>
-              Quick answers for offline sync, theme, and platform apps.
+              Jawaban singkat seputar sinkron offline, tema, dan aplikasi.
             </CardDescription>
           </CardHeader>
           <CardContent className="grid gap-4">
@@ -207,48 +207,48 @@ export function HelpPage() {
             <CardHeader>
               <CardTitle className="flex items-center gap-2">
                 <LifeBuoyIcon className="size-4" />
-                Contact support
+                Hubungi dukungan
               </CardTitle>
               <CardDescription>
-                Saves a ticket to localStorage — useful for demos and QA notes.
+                Menyimpan catatan bantuan di perangkat ini untuk diteruskan ke tim dukungan.
               </CardDescription>
             </CardHeader>
             <form onSubmit={onSubmitTicket}>
               <CardContent className="grid gap-4">
                 <div className="grid gap-2">
-                  <Label>Topic</Label>
+                  <Label>Topik</Label>
                   <Select
                     value={topic}
                     onValueChange={(value) => setTopic(value as TicketTopic)}
                   >
                     <SelectTrigger className="w-full">
-                      <SelectValue placeholder="Topic" />
+                      <SelectValue placeholder="Topik" />
                     </SelectTrigger>
                     <SelectContent>
-                      <SelectItem value="sync">LAN / Sync master</SelectItem>
+                      <SelectItem value="sync">LAN / Sinkron master</SelectItem>
                       <SelectItem value="offline">Offline / SQLite</SelectItem>
                       <SelectItem value="ui">UI / Layout</SelectItem>
-                      <SelectItem value="account">Account</SelectItem>
-                      <SelectItem value="other">Other</SelectItem>
+                      <SelectItem value="account">Akun</SelectItem>
+                      <SelectItem value="other">Lainnya</SelectItem>
                     </SelectContent>
                   </Select>
                 </div>
                 <div className="grid gap-2">
-                  <Label htmlFor="help-subject">Subject</Label>
+                  <Label htmlFor="help-subject">Judul</Label>
                   <Input
                     id="help-subject"
                     value={subject}
                     onChange={(e) => setSubject(e.target.value)}
-                    placeholder="Short summary"
+                    placeholder="Ringkasan singkat"
                   />
                 </div>
                 <div className="grid gap-2">
-                  <Label htmlFor="help-message">Message</Label>
+                  <Label htmlFor="help-message">Pesan</Label>
                   <textarea
                     id="help-message"
                     value={message}
                     onChange={(e) => setMessage(e.target.value)}
-                    placeholder="What happened, and what did you expect?"
+                    placeholder="Apa yang terjadi, dan apa yang Anda harapkan?"
                     rows={5}
                     className="border-input bg-transparent placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-ring/50 dark:bg-input/30 flex w-full rounded-lg border px-2.5 py-2 text-sm outline-none focus-visible:ring-3"
                   />
@@ -257,7 +257,7 @@ export function HelpPage() {
               <CardFooter>
                 <Button type="submit" className="w-full">
                   <MessageSquareIcon />
-                  Save help request
+                  Simpan permintaan bantuan
                 </Button>
               </CardFooter>
             </form>
@@ -266,9 +266,9 @@ export function HelpPage() {
           {tickets.length > 0 ? (
             <Card>
               <CardHeader>
-                <CardTitle className="text-base">Recent requests</CardTitle>
+                <CardTitle className="text-base">Permintaan terbaru</CardTitle>
                 <CardDescription>
-                  Stored only on this device via localStorage.
+                  Hanya tersimpan di perangkat ini.
                 </CardDescription>
               </CardHeader>
               <CardContent className="grid gap-3">

@@ -26,3 +26,10 @@ apps/web/src-tauri/resources/api/**
 .license-keys/
 tools/license-generator/*.private*
 *.license-private-key.txt
+
+# Database runtime (SQLite sidecar/master, cadangan) — jangan di-commit
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3

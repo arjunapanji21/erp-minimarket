@@ -46,6 +46,7 @@ import {
   loadTimesheetStore, TIMESHEET_STORAGE_KEY, type TimesheetEntry,
 } from "@/lib/timesheet-store"
 import { downloadCsv } from "@/lib/valuation-store"
+import { businessDate } from "@/lib/business-day"
 
 const reviewHelper = createResourceColumnHelper<PerformanceReview>()
 const summaryHelper = createResourceColumnHelper<EmployeeScoreSummary>()
@@ -377,7 +378,7 @@ export function PerformancePage() {
   }
 
   function onExportCsv() {
-    const stamp = new Date().toISOString().slice(0, 10)
+    const stamp = businessDate(new Date())
     if (activeTab === "summary") {
       downloadCsv(`performance-score-summary-${stamp}.csv`,
         ["Employee", "Department", "Finalized Reviews", "Average Score (/5)", "Latest Score (/5)", "Latest Rating", "Latest Period", "Trend Delta"],

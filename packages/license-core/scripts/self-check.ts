@@ -5,7 +5,7 @@
  *           · private key salah gagal · product beda gagal · malformed gagal
  */
 import assert from 'node:assert/strict'
-import { getLicenseStatus, normalizeHwid, verifyLicense } from '../src/index.ts'
+import { decodeRequestCode, encodeRequestCode, getLicenseStatus, normalizeHwid, verifyLicense } from '../src/index.ts'
 import { generateKeyPair, signLicense } from '../src/vendor.ts'
 
 const now = 1_800_000_000 // fixed clock agar deterministik
@@ -80,6 +80,27 @@ check('malformed → malformed (kosong / acak / kepanjangan)', () => {
       reason: 'malformed',
     })
   }
+})
+
+check('R10 kode permintaan: roundtrip + data lisensi lama', () => {
+  const code = encodeRequestCode({ hwid, reason: 'hardware-change', licensee: 'PT Uji', edition: 'Pro', previousExpiresAt: now + 100, createdAt: now })
+  assert.ok(code.startsWith('REQ1.'))
+  const back = decodeRequestCode(code)
+  assert.equal(back.ok, true)
+  if (back.ok) {
+    assert.equal(back.request.hwid, hwid)
+    assert.equal(back.request.licensee, 'PT Uji')
+    assert.equal(back.request.reason, 'hardware-change')
+  }
+  assert.ok(!code.includes('LIC1'), 'kode permintaan tidak memuat kunci lama')
+})
+
+check('R10 kode permintaan: salah salin terdeteksi / bukan REQ1', () => {
+  const code = encodeRequestCode({ hwid, reason: 'reinstall', createdAt: now })
+  const broken = code.slice(0, 10) + (code[10] === 'A' ? 'B' : 'A') + code.slice(11)
+  assert.equal(decodeRequestCode(broken).ok, false)
+  assert.equal(decodeRequestCode('LIC1.a.b').ok, false)
+  assert.equal(decodeRequestCode(` ${code.slice(0, 20)}\n${code.slice(20)} `).ok, true)
 })
 
 console.log(`\nSemua ${passed} skenario LOLOS. Contoh key valid:\n${validKey}`)

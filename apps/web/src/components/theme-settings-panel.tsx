@@ -65,10 +65,10 @@ export function ThemeSettingsPanel() {
           variant="destructive"
           className="w-full sm:w-auto"
           onClick={handleReset}
-          aria-label="Reset all settings to default values"
+          aria-label="Kembalikan semua pengaturan ke bawaan"
         >
           <RotateCcwIcon />
-          Reset
+          Atur ulang
         </Button>
       </div>
     </div>
@@ -127,13 +127,13 @@ function ConfigRadioItem({
     <RadioGroupPrimitive.Item
       value={item.value}
       className="group outline-none transition duration-200 ease-in"
-      aria-label={`Select ${item.label.toLowerCase()}`}
+      aria-label={`Pilih ${item.label.toLowerCase()}`}
       aria-describedby={`${item.value}-description`}
     >
       <div
         className="relative rounded-[6px] ring-[1px] ring-border group-data-[state=checked]:shadow-2xl group-data-[state=checked]:ring-primary group-focus-visible:ring-2"
         role="img"
-        aria-label={`${item.label} option preview`}
+        aria-label={`Pratinjau opsi ${item.label}`}
       >
         <CircleCheckIcon className="absolute top-0 right-0 size-5 translate-x-1/2 -translate-y-1/2 fill-primary stroke-white group-data-[state=unchecked]:hidden" />
         <item.icon
@@ -167,28 +167,28 @@ function ThemeConfig() {
   return (
     <div>
       <SectionTitle
-        title="Theme"
+        title="Tema"
         showReset={mounted && theme !== "system"}
         onReset={() => setTheme("system")}
-        resetAriaLabel="Reset theme preference to default"
+        resetAriaLabel="Kembalikan preferensi tema ke bawaan"
       />
       <RadioGroupPrimitive.Root
         value={mounted ? (theme ?? "system") : "system"}
         onValueChange={setTheme}
         className="grid w-full max-w-md grid-cols-3 gap-4"
-        aria-label="Select theme preference"
+        aria-label="Pilih preferensi tema"
         aria-describedby="theme-description"
       >
         {[
-          { value: "system", label: "System", icon: IconThemeSystem },
-          { value: "light", label: "Light", icon: IconThemeLight },
-          { value: "dark", label: "Dark", icon: IconThemeDark },
+          { value: "system", label: "Sistem", icon: IconThemeSystem },
+          { value: "light", label: "Terang", icon: IconThemeLight },
+          { value: "dark", label: "Gelap", icon: IconThemeDark },
         ].map((item) => (
           <ConfigRadioItem key={item.value} item={item} isTheme />
         ))}
       </RadioGroupPrimitive.Root>
       <p id="theme-description" className="sr-only">
-        Choose between system preference, light mode, or dark mode
+        Pilih antara mengikuti sistem, mode terang, atau mode gelap
       </p>
     </div>
   )
@@ -203,7 +203,7 @@ function SidebarConfig() {
         title="Sidebar"
         showReset={variant !== defaultVariant}
         onReset={() => setVariant(defaultVariant)}
-        resetAriaLabel="Reset sidebar style to default"
+        resetAriaLabel="Kembalikan gaya sidebar ke bawaan"
       />
       <RadioGroupPrimitive.Root
         value={variant}
@@ -211,19 +211,19 @@ function SidebarConfig() {
           setVariant(value as "inset" | "floating" | "sidebar")
         }
         className="grid w-full max-w-md grid-cols-3 gap-4"
-        aria-label="Select sidebar style"
+        aria-label="Pilih gaya sidebar"
         aria-describedby="sidebar-description"
       >
         {[
           { value: "inset", label: "Inset", icon: IconSidebarInset },
-          { value: "floating", label: "Floating", icon: IconSidebarFloating },
+          { value: "floating", label: "Mengambang", icon: IconSidebarFloating },
           { value: "sidebar", label: "Sidebar", icon: IconSidebarSidebar },
         ].map((item) => (
           <ConfigRadioItem key={item.value} item={item} />
         ))}
       </RadioGroupPrimitive.Root>
       <p id="sidebar-description" className="sr-only">
-        Choose between inset, floating, or standard sidebar layout
+        Pilih tata letak sidebar: inset, mengambang, atau standar
       </p>
     </div>
   )
@@ -237,13 +237,13 @@ function LayoutConfig() {
   return (
     <div>
       <SectionTitle
-        title="Layout"
+        title="Tata letak"
         showReset={radioState !== "default"}
         onReset={() => {
           setOpen(true)
           setCollapsible(defaultCollapsible)
         }}
-        resetAriaLabel="Reset layout options to default"
+        resetAriaLabel="Kembalikan opsi tata letak ke bawaan"
       />
       <RadioGroupPrimitive.Root
         value={radioState}
@@ -256,19 +256,19 @@ function LayoutConfig() {
           setCollapsible(value as SidebarCollapsible)
         }}
         className="grid w-full max-w-md grid-cols-3 gap-4"
-        aria-label="Select layout style"
+        aria-label="Pilih gaya tata letak"
         aria-describedby="layout-description"
       >
         {[
-          { value: "default", label: "Default", icon: IconLayoutDefault },
-          { value: "icon", label: "Compact", icon: IconLayoutCompact },
-          { value: "offcanvas", label: "Full layout", icon: IconLayoutFull },
+          { value: "default", label: "Bawaan", icon: IconLayoutDefault },
+          { value: "icon", label: "Ringkas", icon: IconLayoutCompact },
+          { value: "offcanvas", label: "Tata letak penuh", icon: IconLayoutFull },
         ].map((item) => (
           <ConfigRadioItem key={item.value} item={item} />
         ))}
       </RadioGroupPrimitive.Root>
       <p id="layout-description" className="sr-only">
-        Choose between default expanded, compact icon-only, or full layout mode
+        Pilih mode tata letak: bawaan (lebar), ringkas (ikon saja), atau penuh
       </p>
     </div>
   )
@@ -277,32 +277,36 @@ function LayoutConfig() {
 function DirConfig() {
   const { defaultDir, dir, setDir } = useDirection()
 
+  // Bahasa yang didukung (ID/EN) selalu kiri-ke-kanan: opsi arah hanya muncul bila
+  // perangkat terlanjur diset kanan-ke-kiri, agar bisa dikembalikan.
+  if (dir !== "rtl" && defaultDir !== "rtl") return null
+
   return (
     <div>
       <SectionTitle
-        title="Direction"
+        title="Arah"
         showReset={dir !== defaultDir}
         onReset={() => setDir(defaultDir)}
-        resetAriaLabel="Reset text direction to default"
+        resetAriaLabel="Kembalikan arah teks ke bawaan"
       />
       <RadioGroupPrimitive.Root
         value={dir}
         onValueChange={(value) => setDir(value as "ltr" | "rtl")}
         className="grid w-full max-w-md grid-cols-2 gap-4"
-        aria-label="Select site direction"
+        aria-label="Pilih arah tampilan"
         aria-describedby="direction-description"
       >
         {[
           {
             value: "ltr",
-            label: "Left to Right",
+            label: "Kiri ke Kanan",
             icon: (props: SVGProps<SVGSVGElement>) => (
               <IconDir dir="ltr" {...props} />
             ),
           },
           {
             value: "rtl",
-            label: "Right to Left",
+            label: "Kanan ke Kiri",
             icon: (props: SVGProps<SVGSVGElement>) => (
               <IconDir dir="rtl" {...props} />
             ),
@@ -312,7 +316,7 @@ function DirConfig() {
         ))}
       </RadioGroupPrimitive.Root>
       <p id="direction-description" className="sr-only">
-        Choose between left-to-right or right-to-left site direction
+        Pilih arah tampilan kiri-ke-kanan atau kanan-ke-kiri
       </p>
     </div>
   )
@@ -351,7 +355,7 @@ function ColorConfig() {
 
   return (
     <div className="space-y-3">
-      <SectionTitle title="Colors" />
+      <SectionTitle title="Warna" />
       <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 xl:grid-cols-4">
         {SOLID_THEME_COLORS.map((color) => {
           const selected = active === color.id

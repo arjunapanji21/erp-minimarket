@@ -1,4 +1,5 @@
 import { resolveCurrentRole } from "@/lib/access-control"
+import { formatTanggal, formatWaktuRelatif } from "@/lib/format-date"
 import { getSession } from "@/lib/auth"
 import { syncStorageKeyToNest } from "@/lib/business-collections"
 import {
@@ -162,7 +163,7 @@ export function getCurrentActor(): AuditActor {
   }
 }
 
-function normalizeEntry(raw: unknown): AuditEntry | null {
+export function normalizeEntry(raw: unknown): AuditEntry | null {
   if (!raw || typeof raw !== "object") return null
   const e = raw as Partial<AuditEntry>
   if (typeof e.id !== "string" || typeof e.at !== "string") return null
@@ -222,6 +223,42 @@ function emitAuditUpdated() {
   }
 }
 
+/**
+ * Audit log di master bersifat append-only (tidak bisa dihapus dari perangkat).
+ * "Hapus"/"Kosongkan" di perangkat = sembunyikan dari tampilan perangkat ini;
+ * tetap tersembunyi setelah hydrate ulang dari master. Tidak disinkron.
+ */
+const AUDIT_HIDDEN_KEY = "starter.settings.audit-logs.hidden"
+const AUDIT_HIDDEN_ID_LIMIT = 5000
+type AuditHidden = { before?: string; ids?: string[] }
+
+function loadHidden(): AuditHidden {
+  try {
+    const raw = localStorage.getItem(AUDIT_HIDDEN_KEY)
+    const parsed = raw ? (JSON.parse(raw) as AuditHidden) : {}
+    return parsed && typeof parsed === "object" ? parsed : {}
+  } catch {
+    return {}
+  }
+}
+
+function saveHidden(next: AuditHidden): void {
+  try {
+    localStorage.setItem(AUDIT_HIDDEN_KEY, JSON.stringify(next))
+  } catch {
+    /* ignore */
+  }
+}
+
+/** Buang entri yang disembunyikan di perangkat ini (juga untuk halaman dari master). */
+export function withoutHiddenAuditEntries<T extends { id: string; at: string }>(entries: T[]): T[] {
+  const hidden = loadHidden()
+  const ids = new Set(hidden.ids ?? [])
+  const before = hidden.before ?? ""
+  if (!before && ids.size === 0) return entries
+  return entries.filter((e) => !ids.has(e.id) && !(before && e.at < before))
+}
+
 /** Semua entri, newest first. Tanpa seed demo. */
 export function loadEntries(): AuditEntry[] {
   try {
@@ -238,7 +275,7 @@ export function loadEntries(): AuditEntry[] {
     if (cleaned.length !== entries.length) {
       return persistEntries(cleaned)
     }
-    return [...cleaned].sort((a, b) => b.at.localeCompare(a.at))
+    return withoutHiddenAuditEntries([...cleaned]).sort((a, b) => b.at.localeCompare(a.at))
   } catch {
     return []
   }
@@ -295,6 +332,8 @@ function readRawEntries(): AuditEntry[] {
 export function deleteEntries(ids: string[]): AuditEntry[] {
   const idSet = new Set(ids.filter(Boolean))
   if (idSet.size === 0) return loadEntries()
+  const hidden = loadHidden()
+  saveHidden({ ...hidden, ids: [...idSet, ...(hidden.ids ?? [])].slice(0, AUDIT_HIDDEN_ID_LIMIT) })
   const remaining = readRawEntries().filter((e) => !idSet.has(e.id))
   const next = persistEntries(remaining)
   emitAuditUpdated()
@@ -309,8 +348,8 @@ export function deleteEntries(ids: string[]): AuditEntry[] {
       entity: "Audit Log",
       details:
         idSet.size === 1
-          ? "Deleted 1 audit event."
-          : `Deleted ${idSet.size} audit events.`,
+          ? "Hid 1 audit event on this device (master keeps the full log)."
+          : `Hid ${idSet.size} audit events on this device (master keeps the full log).`,
       metadata: { deletedIds: [...idSet].slice(0, 50), count: idSet.size },
     }
     const withMeta = persistEntries([metaEntry, ...next])
@@ -321,9 +360,12 @@ export function deleteEntries(ids: string[]): AuditEntry[] {
 }
 
 /**
- * Kosongkan log, lalu catat satu entri “Audit logs cleared”.
+ * Kosongkan tampilan log di perangkat ini, lalu catat satu entri.
+ * Master tetap menyimpan semua (append-only); tidak muncul lagi setelah hydrate.
  */
 export function clearLogs(): AuditEntry[] {
+  const clearedAt = new Date().toISOString()
+  saveHidden({ ...loadHidden(), before: clearedAt })
   try {
     localStorage.removeItem(AUDIT_LOG_KEY)
   } catch {
@@ -331,12 +373,12 @@ export function clearLogs(): AuditEntry[] {
   }
   const cleared: AuditEntry = {
     id: newEntryId(),
-    at: new Date().toISOString(),
+    at: clearedAt,
     actor: getCurrentActor(),
     action: "settings-change",
     module: "Settings",
     entity: "Audit Log",
-    details: "Audit logs cleared.",
+    details: "Audit log view cleared on this device (master keeps the full log).",
   }
   const next = persistEntries([cleared])
   emitAuditUpdated()
@@ -416,37 +458,40 @@ export function summarizeAuditEntries(
   }
 }
 
-/** "just now" / "5 min ago" / "2 h ago" / "3 d ago", then a locale date. */
+/** Waktu relatif berbahasa Indonesia ("2 jam lalu"). */
 export function formatRelativeTime(iso: string, now: Date = new Date()): string {
-  const diffMs = now.getTime() - new Date(iso).getTime()
-  if (Number.isNaN(diffMs)) return "—"
-  const minutes = Math.floor(diffMs / 60_000)
-  if (minutes < 1) return "just now"
-  if (minutes < 60) return `${minutes} min ago`
-  const hours = Math.floor(minutes / 60)
-  if (hours < 24) return `${hours} h ago`
-  const days = Math.floor(hours / 24)
-  if (days < 30) return `${days} d ago`
-  return new Date(iso).toLocaleDateString(undefined, {
-    year: "numeric",
-    month: "short",
-    day: "numeric",
-  })
+  return formatWaktuRelatif(iso, now)
 }
 
+/** Stempel waktu audit dalam WIB ("29 Okt 2026 14.05 WIB"). */
 export function formatAuditTimestamp(iso: string): string {
-  const d = new Date(iso)
-  if (Number.isNaN(d.getTime())) return iso
-  return d.toLocaleString(undefined, {
-    year: "numeric",
-    month: "short",
-    day: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  })
+  return formatTanggal(iso)
 }
 
+const AUDIT_ACTION_LABELS_ID: Record<string, string> = {
+  create: "Buat",
+  update: "Ubah",
+  delete: "Hapus",
+  approve: "Setujui",
+  reject: "Tolak",
+  login: "Masuk",
+  logout: "Keluar",
+  export: "Ekspor",
+  print: "Cetak",
+  activate: "Aktivasi",
+  "status-change": "Ubah status",
+  "settings-change": "Ubah pengaturan",
+}
+
+/** Label aksi audit — Bahasa Indonesia bawaan; Inggris bila UI diset English. */
 export function auditActionLabel(action: string): string {
+  let lang = "id"
+  try {
+    lang = typeof localStorage !== "undefined" && localStorage.getItem("starter.ui-language") === "en" ? "en" : "id"
+  } catch {
+    /* non-browser */
+  }
+  if (lang === "id" && AUDIT_ACTION_LABELS_ID[action]) return AUDIT_ACTION_LABELS_ID[action]
   return action
     .split("-")
     .map((part) => (part ? part[0]!.toUpperCase() + part.slice(1) : part))

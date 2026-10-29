@@ -1,5 +1,6 @@
 "use client"
 
+import { formatTanggal } from "@/lib/format-date"
 import { useEffect, useMemo, useState, type FormEvent } from "react"
 import { useTx } from "@/lib/i18n"
 import {
@@ -99,6 +100,8 @@ import {
   type PurchaseOrder,
 } from "@/lib/po-store"
 import { unitLabel } from "@/lib/unit-master-store"
+import { businessDate } from "@/lib/business-day"
+import { useLatestHandlers } from "@/lib/use-latest-handlers"
 
 const columnHelper = createResourceColumnHelper<GoodsReceipt>()
 
@@ -134,7 +137,7 @@ function emptyGrForm(number = ""): GrFormState {
     number,
     poKey: NONE_PO,
     vendor: "",
-    date: new Date().toISOString().slice(0, 10),
+    date: businessDate(new Date()),
     status: "draft",
     notes: "",
     lines: [],
@@ -638,7 +641,7 @@ export function GoodsReceiptPage() {
     }
     toast.success(
       tx(
-        `Removed ${removed} receipt${removed > 1 ? "s" : ""}`,
+        `${removed} penerimaan dihapus`,
         `${removed} penerimaan dihapus`,
       ),
     )
@@ -716,6 +719,7 @@ export function GoodsReceiptPage() {
     return [...map.values()]
   }, [receivablePos, form.poKey, form.vendor, form.date])
 
+  const rowActions = useLatestHandlers({ onDelete, openEdit, onPost, onReverse, onCancel })
   const columns = useMemo(
     () =>
       columnHelper.columns([
@@ -728,7 +732,7 @@ export function GoodsReceiptPage() {
             <button
               type="button"
               className="font-medium text-left hover:underline"
-              onClick={() => openEdit(row.original)}
+              onClick={() => rowActions.openEdit(row.original)}
             >
               {row.original.number}
             </button>
@@ -760,7 +764,7 @@ export function GoodsReceiptPage() {
           ),
           cell: ({ row }) => (
             <span className="tabular-nums text-muted-foreground">
-              {row.original.date}
+              {formatTanggal(row.original.date)}
             </span>
           ),
         }),
@@ -799,25 +803,25 @@ export function GoodsReceiptPage() {
                   </Button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end" className="w-52">
-                  <DropdownMenuItem onClick={() => openEdit(item)}>
+                  <DropdownMenuItem onClick={() => rowActions.openEdit(item)}>
                     {canEditGr(item.status)
                       ? tx("Edit", "Edit")
                       : tx("View details", "Lihat detail")}
                   </DropdownMenuItem>
                   {canPostGr(item.status) ? (
-                    <DropdownMenuItem onClick={() => onPost(item.id)}>
+                    <DropdownMenuItem onClick={() => rowActions.onPost(item.id)}>
                       <ClipboardCheckIcon className="size-3.5" />
                       {tx("Post receipt", "Posting penerimaan")}
                     </DropdownMenuItem>
                   ) : null}
                   {canReverseGr(item.status) ? (
-                    <DropdownMenuItem onClick={() => onReverse(item.id)}>
+                    <DropdownMenuItem onClick={() => rowActions.onReverse(item.id)}>
                       <XCircleIcon className="size-3.5" />
                       {tx("Reverse & void", "Batalkan & reverse stok")}
                     </DropdownMenuItem>
                   ) : null}
                   {canCancelGr(item.status) ? (
-                    <DropdownMenuItem onClick={() => onCancel(item.id)}>
+                    <DropdownMenuItem onClick={() => rowActions.onCancel(item.id)}>
                       <XCircleIcon className="size-3.5" />
                       {tx("Cancel draft", "Batalkan draft")}
                     </DropdownMenuItem>
@@ -826,7 +830,7 @@ export function GoodsReceiptPage() {
                   <DropdownMenuItem
                     variant="destructive"
                     disabled={!canDeleteGr(item.status)}
-                    onClick={() => onDelete(item.id)}
+                    onClick={() => rowActions.onDelete(item.id)}
                   >
                     {tx("Delete", "Hapus")}
                   </DropdownMenuItem>
@@ -836,7 +840,7 @@ export function GoodsReceiptPage() {
           },
         }),
       ]),
-    [store.receipts, tx],
+    [store.receipts, tx, rowActions],
   )
 
   return (
@@ -933,7 +937,7 @@ export function GoodsReceiptPage() {
                 "Search GR, PO, vendor, item…",
                 "Cari GR, PO, vendor, item…",
               )}
-              batchEntityName="receipt"
+              batchEntityName="penerimaan"
               onBatchDelete={onBulkDelete}
               addLabel={tx("New receipt", "Penerimaan baru")}
               onAddClick={openCreate}
@@ -1199,7 +1203,7 @@ export function GoodsReceiptPage() {
                         }
                       >
                         <Trash2Icon className="size-3.5" />
-                        <span className="sr-only">Remove line</span>
+                        <span className="sr-only">Hapus baris</span>
                       </Button>
                     ) : null}
                   </div>

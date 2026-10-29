@@ -47,24 +47,24 @@ export type CustomerSummary = {
 }
 
 export const CUSTOMER_STATUSES: { label: string; value: CustomerStatus }[] = [
-  { label: "Active", value: "active" },
-  { label: "Inactive", value: "inactive" },
-  { label: "Blocked", value: "blocked" },
+  { label: "Aktif", value: "active" },
+  { label: "Nonaktif", value: "inactive" },
+  { label: "Diblokir", value: "blocked" },
 ]
 
 export const CUSTOMER_TYPES: { label: string; value: CustomerType }[] = [
-  { label: "Retail", value: "retail" },
-  { label: "Wholesale", value: "wholesale" },
-  { label: "Corporate", value: "corporate" },
+  { label: "Eceran", value: "retail" },
+  { label: "Grosir", value: "wholesale" },
+  { label: "Korporat", value: "corporate" },
   { label: "Distributor", value: "distributor" },
-  { label: "Individual", value: "individual" },
+  { label: "Perorangan", value: "individual" },
 ]
 
 export const CUSTOMER_PAYMENT_TERMS: { label: string; value: string }[] = [
-  { label: "Cash on Delivery", value: "COD" },
-  { label: "Net 14", value: "NET 14" },
-  { label: "Net 30", value: "NET 30" },
-  { label: "Net 45", value: "NET 45" },
+  { label: "Bayar di Tempat (COD)", value: "COD" },
+  { label: "Tempo 14 hari", value: "NET 14" },
+  { label: "Tempo 30 hari", value: "NET 30" },
+  { label: "Tempo 45 hari", value: "NET 45" },
 ]
 
 export function customerStatusLabel(status: CustomerStatus): string {
@@ -473,7 +473,7 @@ export function createCustomer(store: CustomerStore, input: CustomerInput): Cust
 
 export function updateCustomer(store: CustomerStore, id: string, input: CustomerInput): CustomerStore | { error: string } {
   const existing = store.customers.find((item) => item.id === id)
-  if (!existing) return { error: "Customer not found" }
+  if (!existing) return { error: "Pelanggan tidak ditemukan" }
   const error = validateInput(store, input, id)
   if (error) return { error }
   return {
@@ -494,13 +494,13 @@ export function updateCustomer(store: CustomerStore, id: string, input: Customer
 
 export function deleteCustomer(store: CustomerStore, id: string): CustomerStore | { error: string } {
   const existing = store.customers.find((item) => item.id === id)
-  if (!existing) return { error: "Customer not found" }
+  if (!existing) return { error: "Pelanggan tidak ditemukan" }
   return { customers: store.customers.filter((item) => item.id !== id) }
 }
 
 export function setCustomerStatus(store: CustomerStore, id: string, status: CustomerStatus): CustomerStore | { error: string } {
   const existing = store.customers.find((item) => item.id === id)
-  if (!existing) return { error: "Customer not found" }
+  if (!existing) return { error: "Pelanggan tidak ditemukan" }
   if (existing.status === status) return store
   return {
     customers: store.customers.map((item) => (item.id === id ? { ...item, status, updatedAt: nowIso() } : item)),

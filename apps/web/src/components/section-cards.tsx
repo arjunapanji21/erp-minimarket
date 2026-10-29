@@ -98,7 +98,7 @@ export function SectionCards({ range = monthToDateRange() }: SectionCardsProps) 
       value: formatMoney(summary.revenue),
       change: 0,
       summary: hasSales
-        ? tx("POS gross sales", "Omzet kotor POS")
+        ? tx("POS net sales (after returns)", "Omzet bersih POS (setelah retur)")
         : tx("No data yet", "Belum ada data"),
       detail: hasSales
         ? tx(

@@ -9,6 +9,7 @@ import {
   loadLanDeviceToken,
   resolveLanApiBaseUrl,
 } from "@/lib/lan-role-store"
+import { lanUserSessionHeaders } from "@/lib/lan-user-session"
 
 declare global {
   interface Window {
@@ -46,6 +47,8 @@ export function getKitDataClient(): ErpClient {
         backend: "http",
         apiBaseUrl: baseUrl,
         deviceToken,
+        // E14: sesi pengguna (role) dibaca saat request — ikut berganti saat login/logout.
+        extraHeaders: lanUserSessionHeaders,
       })
     : createErpClient({ backend: "memory" })
   return cached

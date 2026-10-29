@@ -1,5 +1,6 @@
 "use client"
 
+import { formatTanggal } from "@/lib/format-date"
 import { useEffect, useMemo, useState, type FormEvent } from "react"
 import {
   CheckCircle2Icon, ClipboardListIcon, DownloadIcon, EllipsisVerticalIcon, PackageCheckIcon,
@@ -37,6 +38,7 @@ import {
 } from "@/lib/sales-order-store"
 import { downloadCsv } from "@/lib/valuation-store"
 import { cn } from "@/lib/utils"
+import { businessDate } from "@/lib/business-day"
 
 const columnHelper = createResourceColumnHelper<SalesOrder>()
 const NONE_QT = "__none__"
@@ -48,8 +50,8 @@ type FormState = {
   shippingAddress: string; notes: string; lines: LineForm[]
 }
 
-function todayStr() { return new Date().toISOString().slice(0, 10) }
-function plusDays(s: string, d: number) { const dt = new Date(`${s.slice(0, 10)}T12:00:00`); if (Number.isNaN(dt.getTime())) return s; dt.setDate(dt.getDate() + d); return dt.toISOString().slice(0, 10) }
+function todayStr() { return businessDate(new Date()) }
+function plusDays(s: string, d: number) { const dt = new Date(`${s.slice(0, 10)}T12:00:00`); if (Number.isNaN(dt.getTime())) return s; dt.setDate(dt.getDate() + d); return businessDate(dt) }
 function emptyLine(): LineForm { return { key: `line_${Math.random().toString(36).slice(2, 9)}`, description: "", quantity: "1", unit: "pcs", unitPrice: "", discountPercent: "0", deliveredQty: "0" } }
 function emptyForm(currency: CurrencyCode, number = ""): FormState {
   const date = todayStr()
@@ -70,39 +72,39 @@ function PrintDoc({ order }: { order: SalesOrder }) {
   const totals = salesOrderTotals(order)
   return (
     <div data-print-root className="hidden print:block">
-      <CompanyPrintHeader title="Sales Order Confirmation" subtitle={`${order.number} · ${salesOrderStatusLabel(order.status)}`} />
+      <CompanyPrintHeader title="Konfirmasi Pesanan Penjualan" subtitle={`${order.number} · ${salesOrderStatusLabel(order.status)}`} />
       <div className="flex flex-col gap-5 text-sm">
         <div className="flex items-start justify-between gap-6">
           <div>
-            <p className="text-xs tracking-wide text-muted-foreground uppercase">Sales Order</p>
+            <p className="text-xs tracking-wide text-muted-foreground uppercase">Pesanan Penjualan</p>
             <p className="text-xl font-semibold">{order.number}</p>
-            <p className="text-xs text-muted-foreground">Date: {order.date} · Delivery: {order.deliveryDate}</p>
-            {order.quotationNumber ? <p className="text-xs text-muted-foreground">Source quotation: {order.quotationNumber}</p> : null}
-            <p className="text-xs text-muted-foreground">Payment: {paymentStatusLabel(order.paymentStatus)}</p>
+            <p className="text-xs text-muted-foreground">Tanggal: {order.date} · Pengiriman: {order.deliveryDate}</p>
+            {order.quotationNumber ? <p className="text-xs text-muted-foreground">Penawaran asal: {order.quotationNumber}</p> : null}
+            <p className="text-xs text-muted-foreground">Pembayaran: {paymentStatusLabel(order.paymentStatus)}</p>
           </div>
           <div className="text-right">
-            <p className="text-xs tracking-wide text-muted-foreground uppercase">Customer</p>
+            <p className="text-xs tracking-wide text-muted-foreground uppercase">Pelanggan</p>
             <p className="font-semibold">{order.company || order.customerName || "—"}</p>
             {order.company && order.customerName ? <p>{order.customerName}</p> : null}
             {order.shippingAddress ? <p className="text-xs whitespace-pre-line text-muted-foreground">{order.shippingAddress}</p> : null}
           </div>
         </div>
         <table className="w-full border-collapse">
-          <thead><tr className="border-b-2 text-left text-xs tracking-wide uppercase"><th className="py-2 pr-2">#</th><th className="py-2 pr-2">Description</th><th className="py-2 pr-2 text-right">Qty</th><th className="py-2 pr-2">Unit</th><th className="py-2 pr-2 text-right">Unit price</th><th className="py-2 pr-2 text-right">Disc %</th><th className="py-2 text-right">Amount</th></tr></thead>
+          <thead><tr className="border-b-2 text-left text-xs tracking-wide uppercase"><th className="py-2 pr-2">#</th><th className="py-2 pr-2">Deskripsi</th><th className="py-2 pr-2 text-right">Qty</th><th className="py-2 pr-2">Satuan</th><th className="py-2 pr-2 text-right">Harga satuan</th><th className="py-2 pr-2 text-right">Disk. %</th><th className="py-2 text-right">Jumlah</th></tr></thead>
           <tbody>{order.lines.map((l, i) => (
             <tr key={l.id} className="border-b align-top"><td className="py-2 pr-2 tabular-nums">{i + 1}</td><td className="py-2 pr-2"><span className="font-medium">{l.description}</span>{l.sku ? <span className="block text-xs text-muted-foreground">{l.sku}</span> : null}</td><td className="py-2 pr-2 text-right tabular-nums">{l.quantity}</td><td className="py-2 pr-2">{l.unit}</td><td className="py-2 pr-2 text-right tabular-nums">{money(l.unitPrice, order.currency)}</td><td className="py-2 pr-2 text-right tabular-nums">{l.discountPercent || 0}%</td><td className="py-2 text-right tabular-nums">{money(salesOrderLineTotal(l), order.currency)}</td></tr>
           ))}</tbody>
         </table>
         <div className="ms-auto flex w-72 flex-col gap-1">
           <div className="flex justify-between"><span className="text-muted-foreground">Subtotal</span><span className="tabular-nums">{money(totals.subtotal, order.currency)}</span></div>
-          {totals.discountAmount > 0 ? <div className="flex justify-between"><span className="text-muted-foreground">Discount ({order.discountPercent}%)</span><span className="tabular-nums">−{money(totals.discountAmount, order.currency)}</span></div> : null}
-          {totals.taxAmount > 0 ? <div className="flex justify-between"><span className="text-muted-foreground">Tax / PPN ({order.taxPercent}%)</span><span className="tabular-nums">{money(totals.taxAmount, order.currency)}</span></div> : null}
-          <div className="flex justify-between border-t pt-2 text-base font-semibold"><span>Grand total</span><span className="tabular-nums">{money(totals.total, order.currency)}</span></div>
-          <p className="text-xs text-muted-foreground">Currency: {order.currency} · Requested delivery {order.deliveryDate}</p>
+          {totals.discountAmount > 0 ? <div className="flex justify-between"><span className="text-muted-foreground">Diskon ({order.discountPercent}%)</span><span className="tabular-nums">−{money(totals.discountAmount, order.currency)}</span></div> : null}
+          {totals.taxAmount > 0 ? <div className="flex justify-between"><span className="text-muted-foreground">Pajak / PPN ({order.taxPercent}%)</span><span className="tabular-nums">{money(totals.taxAmount, order.currency)}</span></div> : null}
+          <div className="flex justify-between border-t pt-2 text-base font-semibold"><span>Total akhir</span><span className="tabular-nums">{money(totals.total, order.currency)}</span></div>
+          <p className="text-xs text-muted-foreground">Mata uang: {order.currency} · Permintaan kirim {order.deliveryDate}</p>
         </div>
-        {order.notes ? <div><p className="font-semibold">Notes</p><p className="whitespace-pre-line">{order.notes}</p></div> : null}
-        <p className="text-xs text-muted-foreground">Delivery Orders and AR invoices are separate steps — this confirmation does not invoice the customer.</p>
-        <div className="mt-4 flex items-end justify-between gap-6 text-xs text-muted-foreground"><p>Prepared by {order.owner || "—"}</p><div className="w-56 text-center"><div className="mb-10 border-b" /><p>Customer acknowledgement (signature / date)</p></div></div>
+        {order.notes ? <div><p className="font-semibold">Catatan</p><p className="whitespace-pre-line">{order.notes}</p></div> : null}
+        <p className="text-xs text-muted-foreground">Surat Jalan dan faktur piutang adalah langkah terpisah — konfirmasi ini tidak menagih pelanggan.</p>
+        <div className="mt-4 flex items-end justify-between gap-6 text-xs text-muted-foreground"><p>Disiapkan oleh {order.owner || "—"}</p><div className="w-56 text-center"><div className="mb-10 border-b" /><p>Tanda terima pelanggan (tanda tangan / tanggal)</p></div></div>
       </div>
     </div>
   )
@@ -206,14 +208,14 @@ export function SalesOrdersPage() {
       return { ...prev, lines: blank ? [nl] : [...prev.lines, nl] }
     })
     setPicker("")
-    if (!price) toast.message(`${item.name} has no POS sell price — enter the unit price manually`)
+    if (!price) toast.message(`${item.name} belum punya harga jual POS — isi harga satuan manual`)
   }
   function updateLine(key: string, patch: Partial<Omit<LineForm, "key">>) { setForm((p) => ({ ...p, lines: p.lines.map((l) => l.key === key ? { ...l, ...patch } : l) })) }
 
   function onSave(e: FormEvent) {
     e.preventDefault()
     if (!editingId) {
-      if (store.orders.some((o) => o.number.trim().toLowerCase() === form.number.trim().toLowerCase())) { toast.error("Sales order number already exists"); return }
+      if (store.orders.some((o) => o.number.trim().toLowerCase() === form.number.trim().toLowerCase())) { toast.error("Nomor pesanan penjualan sudah ada"); return }
       const created = createSalesOrder({
         number: form.number, date: form.date, deliveryDate: form.deliveryDate, customerName: form.customerName, company: form.company,
         quotationId: selectedQuotation?.id, quotationNumber: selectedQuotation?.number,
@@ -224,7 +226,7 @@ export function SalesOrdersPage() {
       })
       if ("error" in created) { toast.error(created.error); return }
       commit({ orders: [created, ...store.orders] })
-      if (selectedQuotation) { markQuotationConverted(selectedQuotation.id); try { setQuotations(loadQuotationStore().quotations) } catch { /* ignore */ } toast.success(`Sales order created from ${selectedQuotation.number}`) } else toast.success("Sales order created")
+      if (selectedQuotation) { markQuotationConverted(selectedQuotation.id); try { setQuotations(loadQuotationStore().quotations) } catch { /* ignore */ } toast.success(`Pesanan penjualan dibuat dari ${selectedQuotation.number}`) } else toast.success("Pesanan penjualan dibuat")
     } else if (isDraftEdit) {
       const result = updateSalesOrder(store, editingId, {
         number: form.number, date: form.date, deliveryDate: form.deliveryDate, customerName: form.customerName, company: form.company,
@@ -235,7 +237,7 @@ export function SalesOrdersPage() {
         lines: form.lines.map((l) => ({ id: l.id, itemId: l.itemId, sku: l.sku, description: l.description, quantity: Number(l.quantity) || 0, unit: l.unit || "pcs", unitPrice: Number(l.unitPrice) || 0, discountPercent: Number(l.discountPercent) || 0 })),
       })
       if ("error" in result) { toast.error(result.error); return }
-      commit(result); toast.success("Sales order updated")
+      commit(result); toast.success("Pesanan penjualan diperbarui")
     } else if (canFulfill && editingOrder) {
       const map: Record<string, number> = {}
       for (const l of form.lines) if (l.id) map[l.id] = Number(l.deliveredQty) || 0
@@ -244,11 +246,11 @@ export function SalesOrdersPage() {
       if ("error" in result) { toast.error(result.error); return }
       commit(result); refreshSources()
       const next = result.orders.find((o) => o.id === editingId)
-      if (next?.status === "delivered" && next.fulfillmentApplied && !wasApplied) toast.success("Delivered — stock deducted and sales-out movement recorded")
+      if (next?.status === "delivered" && next.fulfillmentApplied && !wasApplied) toast.success("Terkirim — stok dipotong dan mutasi penjualan dicatat")
       else toast.success("Fulfillment updated")
       if (next) openEdit(next)
       return
-    } else { toast.error("This sales order cannot be edited"); return }
+    } else { toast.error("Pesanan penjualan ini tidak bisa diubah"); return }
     setSheetOpen(false); resetForm()
   }
 
@@ -260,60 +262,60 @@ export function SalesOrdersPage() {
     if (next && editingId === id) openEdit(next)
     return true
   }
-  const onConfirm = (id: string) => run(id, confirmSalesOrder, "Sales order confirmed")
-  const onDelivered = (id: string) => run(id, markDelivered, "Delivered — stock deducted and sales-out movement recorded")
-  const onComplete = (id: string) => run(id, completeSalesOrder, "Sales order completed")
-  const onCancel = (id: string) => run(id, cancelSalesOrder, "Sales order cancelled")
-  const onReopen = (id: string) => run(id, reopenSalesOrder, "Sales order reopened")
-  function onDelete(id: string) { const r = deleteSalesOrder(store, id); if ("error" in r) { toast.error(r.error); return } commit(r); toast.success("Sales order removed") }
+  const onConfirm = (id: string) => run(id, confirmSalesOrder, "Pesanan penjualan dikonfirmasi")
+  const onDelivered = (id: string) => run(id, markDelivered, "Terkirim — stok dipotong dan mutasi penjualan dicatat")
+  const onComplete = (id: string) => run(id, completeSalesOrder, "Pesanan penjualan selesai")
+  const onCancel = (id: string) => run(id, cancelSalesOrder, "Pesanan penjualan dibatalkan")
+  const onReopen = (id: string) => run(id, reopenSalesOrder, "Pesanan penjualan dibuka lagi")
+  function onDelete(id: string) { const r = deleteSalesOrder(store, id); if ("error" in r) { toast.error(r.error); return } commit(r); toast.success("Pesanan penjualan dihapus") }
   function onBulkDelete(ids: string[]) {
     let next = store, removed = 0
     for (const id of ids) { const r = deleteSalesOrder(next, id); if ("error" in r) continue; next = r; removed++ }
     commit(next)
-    if (!removed) { toast.error("No sales orders could be deleted (completed/delivered are kept)"); return }
-    toast.success(`Removed ${removed} sales order${removed > 1 ? "s" : ""}`)
+    if (!removed) { toast.error("Tidak ada pesanan penjualan yang bisa dihapus (yang selesai/terkirim disimpan)"); return }
+    toast.success(`${removed} pesanan penjualan dihapus`)
   }
-  function onPrint(o: SalesOrder) { if (sheetOpen) onSheetOpenChange(false); setPrinting(o); toast.message("Opening print preview…", { description: `${o.number} — use the browser print dialog.` }); window.setTimeout(() => window.print(), 150) }
+  function onPrint(o: SalesOrder) { if (sheetOpen) onSheetOpenChange(false); setPrinting(o); toast.message("Membuka pratinjau cetak…", { description: `${o.number} — gunakan dialog cetak.` }); window.setTimeout(() => window.print(), 150) }
   function onExportCsv() {
-    const stamp = new Date().toISOString().slice(0, 10)
+    const stamp = businessDate(new Date())
     downloadCsv(`sales-orders-${stamp}.csv`, ["Number", "Date", "Delivery Date", "Customer", "Company", "Quotation", "Status", "Payment", "Owner", "Currency", "Subtotal", "Discount", "Tax", "Total"],
-      sorted.map((o) => { const t = salesOrderTotals(o); return [o.number, o.date, o.deliveryDate, o.customerName, o.company, o.quotationNumber ?? "", salesOrderStatusLabel(o.status), paymentStatusLabel(o.paymentStatus), o.owner, o.currency, t.subtotal, t.discountAmount, t.taxAmount, t.total] }), { title: "Sales Orders" })
-    toast.success(`Exported all ${sorted.length} sales orders`)
+      sorted.map((o) => { const t = salesOrderTotals(o); return [o.number, o.date, o.deliveryDate, o.customerName, o.company, o.quotationNumber ?? "", salesOrderStatusLabel(o.status), paymentStatusLabel(o.paymentStatus), o.owner, o.currency, t.subtotal, t.discountAmount, t.taxAmount, t.total] }), { title: "Pesanan Penjualan" })
+    toast.success(`Semua ${sorted.length} pesanan penjualan diekspor`)
   }
 
   const columns = useMemo(() => columnHelper.columns([
     ...resourceBaseColumns<SalesOrder>(),
-    columnHelper.accessor("number", { header: ({ column }) => <ResourceColumnHeader column={column} title="Order #" />, cell: ({ row }) => <button type="button" className="text-left font-medium hover:underline" onClick={() => openEdit(row.original)}>{row.original.number}</button> }),
-    columnHelper.display({ id: "customer", header: ({ column }) => <ResourceColumnHeader column={column} title="Customer" />, cell: ({ row }) => (
-      <div className="flex min-w-40 flex-col gap-0.5"><span className="font-medium">{row.original.company || row.original.customerName || "—"}</span>{row.original.company && row.original.customerName ? <span className="text-xs text-muted-foreground">{row.original.customerName}</span> : null}{row.original.quotationNumber ? <span className="text-xs text-muted-foreground">From {row.original.quotationNumber}</span> : null}</div>
+    columnHelper.accessor("number", { header: ({ column }) => <ResourceColumnHeader column={column} title="No. Pesanan" />, cell: ({ row }) => <button type="button" className="text-left font-medium hover:underline" onClick={() => openEdit(row.original)}>{row.original.number}</button> }),
+    columnHelper.display({ id: "customer", header: ({ column }) => <ResourceColumnHeader column={column} title="Pelanggan" />, cell: ({ row }) => (
+      <div className="flex min-w-40 flex-col gap-0.5"><span className="font-medium">{row.original.company || row.original.customerName || "—"}</span>{row.original.company && row.original.customerName ? <span className="text-xs text-muted-foreground">{row.original.customerName}</span> : null}{row.original.quotationNumber ? <span className="text-xs text-muted-foreground">Dari {row.original.quotationNumber}</span> : null}</div>
     ) }),
-    columnHelper.accessor("date", { header: ({ column }) => <ResourceColumnHeader column={column} title="Date" />, cell: ({ row }) => <span className="tabular-nums text-muted-foreground">{row.original.date}</span> }),
-    columnHelper.accessor("deliveryDate", { header: ({ column }) => <ResourceColumnHeader column={column} title="Delivery" />, cell: ({ row }) => <span className="tabular-nums text-muted-foreground">{row.original.deliveryDate}</span> }),
+    columnHelper.accessor("date", { header: ({ column }) => <ResourceColumnHeader column={column} title="Tanggal" />, cell: ({ row }) => <span className="tabular-nums text-muted-foreground">{formatTanggal(row.original.date)}</span> }),
+    columnHelper.accessor("deliveryDate", { header: ({ column }) => <ResourceColumnHeader column={column} title="Pengiriman" />, cell: ({ row }) => <span className="tabular-nums text-muted-foreground">{formatTanggal(row.original.deliveryDate)}</span> }),
     columnHelper.accessor("status", { header: ({ column }) => <ResourceColumnHeader column={column} title="Status" />, cell: ({ row }) => <div className="flex flex-col items-start gap-1"><StatusBadge status={row.original.status} /><span className="text-xs text-muted-foreground">{paymentStatusLabel(row.original.paymentStatus)}</span></div> }),
-    columnHelper.display({ id: "fulfillment", header: ({ column }) => <ResourceColumnHeader column={column} title="Fulfilled" />, cell: ({ row }) => { const ordered = row.original.lines.reduce((s, l) => s + l.quantity, 0); const delivered = row.original.lines.reduce((s, l) => s + l.deliveredQty, 0); return <span className="tabular-nums text-muted-foreground">{delivered}/{ordered}</span> } }),
+    columnHelper.display({ id: "fulfillment", header: ({ column }) => <ResourceColumnHeader column={column} title="Terpenuhi" />, cell: ({ row }) => { const ordered = row.original.lines.reduce((s, l) => s + l.quantity, 0); const delivered = row.original.lines.reduce((s, l) => s + l.deliveredQty, 0); return <span className="tabular-nums text-muted-foreground">{delivered}/{ordered}</span> } }),
     columnHelper.display({ id: "total", header: ({ column }) => <ResourceColumnHeader column={column} title="Total" />, cell: ({ row }) => <span className="font-medium tabular-nums">{money(salesOrderTotal(row.original), row.original.currency)}</span> }),
-    columnHelper.accessor("owner", { header: ({ column }) => <ResourceColumnHeader column={column} title="Owner" />, cell: ({ row }) => <span className="text-muted-foreground">{row.original.owner || "—"}</span> }),
+    columnHelper.accessor("owner", { header: ({ column }) => <ResourceColumnHeader column={column} title="Pemilik" />, cell: ({ row }) => <span className="text-muted-foreground">{row.original.owner || "—"}</span> }),
     columnHelper.display({ id: "actions", cell: ({ row }) => { const o = row.original; return (
-      <DropdownMenu><DropdownMenuTrigger asChild><Button variant="ghost" className="flex size-8 text-muted-foreground data-[state=open]:bg-muted" size="icon" onClick={(e) => e.stopPropagation()}><EllipsisVerticalIcon /><span className="sr-only">Open menu</span></Button></DropdownMenuTrigger>
+      <DropdownMenu><DropdownMenuTrigger asChild><Button variant="ghost" className="flex size-8 text-muted-foreground data-[state=open]:bg-muted" size="icon" onClick={(e) => e.stopPropagation()}><EllipsisVerticalIcon /><span className="sr-only">Buka menu</span></Button></DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="w-52">
-        <DropdownMenuItem onClick={() => openEdit(o)}>{canEditSalesOrder(o) || canFulfillSalesOrder(o) ? "Edit / fulfill" : "View details"}</DropdownMenuItem>
-        <DropdownMenuItem onClick={() => onPrint(o)}><PrinterIcon className="size-3.5" />Print confirmation</DropdownMenuItem>
-        {canConfirmSalesOrder(o) ? <DropdownMenuItem onClick={() => onConfirm(o.id)}><CheckCircle2Icon className="size-3.5" />Confirm</DropdownMenuItem> : null}
-        {o.status === "confirmed" || o.status === "partially_delivered" ? <DropdownMenuItem onClick={() => onDelivered(o.id)}><TruckIcon className="size-3.5" />Mark delivered</DropdownMenuItem> : null}
-        {canCompleteSalesOrder(o) ? <DropdownMenuItem onClick={() => onComplete(o.id)}><PackageCheckIcon className="size-3.5" />Complete</DropdownMenuItem> : null}
-        {o.status === "cancelled" || o.status === "completed" ? <DropdownMenuItem onClick={() => onReopen(o.id)}><RotateCcwIcon className="size-3.5" />Reopen</DropdownMenuItem> : null}
-        {canCancelSalesOrder(o) ? <DropdownMenuItem onClick={() => onCancel(o.id)}><XCircleIcon className="size-3.5" />Cancel</DropdownMenuItem> : null}
+        <DropdownMenuItem onClick={() => openEdit(o)}>{canEditSalesOrder(o) || canFulfillSalesOrder(o) ? "Ubah / penuhi" : "Lihat detail"}</DropdownMenuItem>
+        <DropdownMenuItem onClick={() => onPrint(o)}><PrinterIcon className="size-3.5" />Cetak konfirmasi</DropdownMenuItem>
+        {canConfirmSalesOrder(o) ? <DropdownMenuItem onClick={() => onConfirm(o.id)}><CheckCircle2Icon className="size-3.5" />Konfirmasi</DropdownMenuItem> : null}
+        {o.status === "confirmed" || o.status === "partially_delivered" ? <DropdownMenuItem onClick={() => onDelivered(o.id)}><TruckIcon className="size-3.5" />Tandai terkirim</DropdownMenuItem> : null}
+        {canCompleteSalesOrder(o) ? <DropdownMenuItem onClick={() => onComplete(o.id)}><PackageCheckIcon className="size-3.5" />Selesaikan</DropdownMenuItem> : null}
+        {o.status === "cancelled" || o.status === "completed" ? <DropdownMenuItem onClick={() => onReopen(o.id)}><RotateCcwIcon className="size-3.5" />Buka lagi</DropdownMenuItem> : null}
+        {canCancelSalesOrder(o) ? <DropdownMenuItem onClick={() => onCancel(o.id)}><XCircleIcon className="size-3.5" />Batal</DropdownMenuItem> : null}
         <DropdownMenuSeparator />
-        <DropdownMenuItem variant="destructive" disabled={o.status === "completed" || o.fulfillmentApplied} onClick={() => onDelete(o.id)}>Delete</DropdownMenuItem>
+        <DropdownMenuItem variant="destructive" disabled={o.status === "completed" || o.fulfillmentApplied} onClick={() => onDelete(o.id)}>Hapus</DropdownMenuItem>
       </DropdownMenuContent></DropdownMenu>
     ) } }),
   ]), [store.orders]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const cards = [
-    { label: "Orders This Month", value: String(summary.thisMonthCount), hint: `${money(summary.thisMonthValue, currencySettings.code)} ordered`, icon: ClipboardListIcon },
-    { label: "Open Orders Value", value: money(summary.openValue, currencySettings.code), hint: `${summary.openCount} confirmed / partially delivered`, icon: CheckCircle2Icon },
-    { label: "Awaiting Delivery", value: String(summary.awaitingDeliveryCount), hint: "Confirmed or partially delivered", icon: TruckIcon },
-    { label: "Delivered This Month", value: money(summary.deliveredThisMonthValue, currencySettings.code), hint: `${summary.deliveredThisMonthCount} delivered / completed`, icon: PackageCheckIcon },
+    { label: "Pesanan Bulan Ini", value: String(summary.thisMonthCount), hint: `${money(summary.thisMonthValue, currencySettings.code)} dipesan`, icon: ClipboardListIcon },
+    { label: "Nilai Pesanan Terbuka", value: money(summary.openValue, currencySettings.code), hint: `${summary.openCount} dikonfirmasi / terkirim sebagian`, icon: CheckCircle2Icon },
+    { label: "Menunggu Pengiriman", value: String(summary.awaitingDeliveryCount), hint: "Dikonfirmasi atau terkirim sebagian", icon: TruckIcon },
+    { label: "Terkirim Bulan Ini", value: money(summary.deliveredThisMonthValue, currencySettings.code), hint: `${summary.deliveredThisMonthCount} terkirim / selesai`, icon: PackageCheckIcon },
   ]
 
   return (
@@ -322,68 +324,68 @@ export function SalesOrdersPage() {
         <div className="flex flex-col gap-4 py-4 md:gap-6 md:py-6">
           <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
             <div><h2 className="text-lg font-semibold tracking-tight">{tx("Sales Orders", "Pesanan Penjualan")}</h2><p className="text-sm text-muted-foreground">{tx("Confirmed customer orders, fulfillment, and delivery — offline in localStorage.", "Pesanan pelanggan terkonfirmasi, pemenuhan, dan pengiriman — offline di penyimpanan lokal.")}</p></div>
-            <div className="flex flex-wrap gap-2"><Button variant="outline" size="sm" onClick={onExportCsv}><DownloadIcon />Export CSV</Button><Button size="sm" onClick={openCreate}><PlusIcon />New sales order</Button></div>
+            <div className="flex flex-wrap gap-2"><Button variant="outline" size="sm" onClick={onExportCsv}><DownloadIcon />Ekspor CSV</Button><Button size="sm" onClick={openCreate}><PlusIcon />Pesanan penjualan baru</Button></div>
           </div>
           <div className="grid grid-cols-1 gap-4 @xl/main:grid-cols-2 @4xl/main:grid-cols-4">
             {cards.map((c) => <Card key={c.label}><CardHeader className="pb-2"><CardDescription className="flex items-center gap-1.5"><c.icon className="size-3.5" />{c.label}</CardDescription><CardTitle className="text-2xl tabular-nums">{c.value}</CardTitle></CardHeader><CardContent><p className="text-sm text-muted-foreground">{c.hint}</p></CardContent></Card>)}
           </div>
           <div className="flex flex-col gap-3">
-            <div><h3 className="text-base font-semibold tracking-tight">Orders</h3><p className="text-sm text-muted-foreground">Convert an accepted quotation in the sheet, confirm, then record delivered quantities.</p></div>
-            <ResourceDataTable data={filtered} columns={columns} searchValue={query} onSearchChange={setQuery} searchPlaceholder="Search number, customer, company, quotation, item…" batchEntityName="sales order" onBatchDelete={onBulkDelete} addLabel="New sales order" onAddClick={openCreate}
+            <div><h3 className="text-base font-semibold tracking-tight">Pesanan</h3><p className="text-sm text-muted-foreground">Konversi penawaran yang diterima di panel, konfirmasi, lalu catat qty yang terkirim.</p></div>
+            <ResourceDataTable data={filtered} columns={columns} searchValue={query} onSearchChange={setQuery} searchPlaceholder="Cari nomor, pelanggan, perusahaan, penawaran, barang…" batchEntityName="pesanan penjualan" onBatchDelete={onBulkDelete} addLabel="Pesanan penjualan baru" onAddClick={openCreate}
               filterSlot={<div className="flex flex-wrap items-center gap-2"><DataTableFacetedFilter title="Status" options={SALES_ORDER_STATUSES} value={statusFilters} onValueChange={setStatusFilters} facets={statusFacets} />{isFiltered ? <DataTableToolbarReset onReset={() => { setQuery(""); setStatusFilters([]) }} /> : null}</div>} />
           </div>
-          <p className="text-xs text-muted-foreground">Stored in localStorage ({SALES_ORDER_STORAGE_KEY}). Full delivery deducts stock once and writes a sales-out movement; Delivery Orders &amp; AR invoices are next steps.</p>
+          <p className="text-xs text-muted-foreground">Pengiriman penuh memotong stok sekali dan mencatat mutasi penjualan; Surat Jalan &amp; faktur piutang adalah langkah berikutnya.</p>
         </div>
       </ShellMainContent>
       {printing ? <PrintDoc order={printing} /> : null}
 
       <CreateSheet open={sheetOpen} onOpenChange={onSheetOpenChange}
-        title={editingId ? (formReadOnly ? "View sales order" : canFulfill && !isDraftEdit ? "Fulfill sales order" : "Edit sales order") : "New sales order"}
-        description={formReadOnly ? "View only." : canFulfill && !isDraftEdit ? "Delivered quantities and payment." : "Header, quotation, and line items."}
-        footer={formReadOnly ? <Button type="button" variant="outline" className="w-full" onClick={() => onSheetOpenChange(false)}>Close</Button> : <CreateSheetSubmit form="so-form"><PlusIcon />{editingId ? (canFulfill && !isDraftEdit ? "Save fulfillment" : "Save changes") : "Create sales order"}</CreateSheetSubmit>}>
+        title={editingId ? (formReadOnly ? "Lihat pesanan penjualan" : canFulfill && !isDraftEdit ? "Penuhi pesanan penjualan" : "Ubah pesanan penjualan") : "Pesanan penjualan baru"}
+        description={formReadOnly ? "Hanya lihat." : canFulfill && !isDraftEdit ? "Qty terkirim dan pembayaran." : "Header, penawaran, dan item."}
+        footer={formReadOnly ? <Button type="button" variant="outline" className="w-full" onClick={() => onSheetOpenChange(false)}>Tutup</Button> : <CreateSheetSubmit form="so-form"><PlusIcon />{editingId ? (canFulfill && !isDraftEdit ? "Simpan pemenuhan" : "Simpan perubahan") : "Buat pesanan penjualan"}</CreateSheetSubmit>}>
         <form id="so-form" className="grid min-w-0 gap-4" onSubmit={onSave}>
           <div className="grid grid-cols-2 gap-3 [&>*]:min-w-0">
-            <div className="grid min-w-0 gap-2"><Label htmlFor="so-number">Number</Label><Input id="so-number" className="min-w-0" value={form.number} onChange={(e) => setForm((p) => ({ ...p, number: e.target.value }))} placeholder="SO-1008" disabled={!isDraftEdit} /></div>
-            <div className="grid min-w-0 gap-2"><Label>Currency</Label><Select value={form.currency} onValueChange={(v) => setForm((p) => ({ ...p, currency: v as CurrencyCode }))} disabled={!isDraftEdit}><SelectTrigger className="w-full min-w-0"><SelectValue /></SelectTrigger><SelectContent className="max-w-[min(24rem,calc(100vw-2rem))]">{CURRENCY_OPTIONS.map((o) => <SelectItem key={o.code} value={o.code}>{o.code}</SelectItem>)}</SelectContent></Select></div>
+            <div className="grid min-w-0 gap-2"><Label htmlFor="so-number">Nomor</Label><Input id="so-number" className="min-w-0" value={form.number} onChange={(e) => setForm((p) => ({ ...p, number: e.target.value }))} placeholder="SO-1008" disabled={!isDraftEdit} /></div>
+            <div className="grid min-w-0 gap-2"><Label>Mata uang</Label><Select value={form.currency} onValueChange={(v) => setForm((p) => ({ ...p, currency: v as CurrencyCode }))} disabled={!isDraftEdit}><SelectTrigger className="w-full min-w-0"><SelectValue /></SelectTrigger><SelectContent className="max-w-[min(24rem,calc(100vw-2rem))]">{CURRENCY_OPTIONS.map((o) => <SelectItem key={o.code} value={o.code}>{o.code}</SelectItem>)}</SelectContent></Select></div>
           </div>
 
           <div className="grid min-w-0 gap-2">
-            <Label>Source quotation (accepted only)</Label>
+            <Label>Penawaran asal (hanya yang diterima)</Label>
             <Select value={form.quotationId} onValueChange={onQuotationChange} disabled={!isDraftEdit}>
-              <SelectTrigger className="w-full min-w-0" title={selectedQuotation ? `${selectedQuotation.number} · ${selectedQuotation.company || selectedQuotation.customerName}` : undefined}><SelectValue placeholder="None" /></SelectTrigger>
-              <SelectContent className="max-w-[min(24rem,calc(100vw-2rem))]"><SelectItem value={NONE_QT}>None</SelectItem>{convertibleQuotations.map((q) => <SelectItem key={q.id} value={q.id} title={`${q.number} · ${q.company || q.customerName}`}>{truncateLabel(`${q.number} · ${q.company || q.customerName}`)}</SelectItem>)}</SelectContent>
+              <SelectTrigger className="w-full min-w-0" title={selectedQuotation ? `${selectedQuotation.number} · ${selectedQuotation.company || selectedQuotation.customerName}` : undefined}><SelectValue placeholder="Tidak ada" /></SelectTrigger>
+              <SelectContent className="max-w-[min(24rem,calc(100vw-2rem))]"><SelectItem value={NONE_QT}>Tidak ada</SelectItem>{convertibleQuotations.map((q) => <SelectItem key={q.id} value={q.id} title={`${q.number} · ${q.company || q.customerName}`}>{truncateLabel(`${q.number} · ${q.company || q.customerName}`)}</SelectItem>)}</SelectContent>
             </Select>
             {selectedQuotation ? <p className="truncate text-xs text-muted-foreground" title={`${selectedQuotation.number} · ${selectedQuotation.company || selectedQuotation.customerName}`}>{selectedQuotation.number} · {truncateLabel(selectedQuotation.company || selectedQuotation.customerName)} — prefills lines &amp; totals</p> : null}
           </div>
 
           <div className="grid grid-cols-2 gap-3 [&>*]:min-w-0">
-            <div className="grid min-w-0 gap-2"><Label htmlFor="so-company">Company</Label><Input id="so-company" value={form.company} onChange={(e) => setForm((p) => ({ ...p, company: e.target.value }))} placeholder="Company name" disabled={!isDraftEdit} list={isDraftEdit ? "so-company-options" : undefined} /><datalist id="so-company-options">{customerOptions.map((n) => <option key={n} value={n} />)}</datalist></div>
-            <div className="grid min-w-0 gap-2"><Label htmlFor="so-customer">Customer Name</Label><Input id="so-customer" value={form.customerName} onChange={(e) => setForm((p) => ({ ...p, customerName: e.target.value }))} placeholder="Contact person" disabled={!isDraftEdit} list={isDraftEdit ? "so-customer-options" : undefined} /><datalist id="so-customer-options">{contactOptions.map((n) => <option key={n} value={n} />)}</datalist></div>
+            <div className="grid min-w-0 gap-2"><Label htmlFor="so-company">Perusahaan</Label><Input id="so-company" value={form.company} onChange={(e) => setForm((p) => ({ ...p, company: e.target.value }))} placeholder="Nama perusahaan" disabled={!isDraftEdit} list={isDraftEdit ? "so-company-options" : undefined} /><datalist id="so-company-options">{customerOptions.map((n) => <option key={n} value={n} />)}</datalist></div>
+            <div className="grid min-w-0 gap-2"><Label htmlFor="so-customer">Nama pelanggan</Label><Input id="so-customer" value={form.customerName} onChange={(e) => setForm((p) => ({ ...p, customerName: e.target.value }))} placeholder="Narahubung" disabled={!isDraftEdit} list={isDraftEdit ? "so-customer-options" : undefined} /><datalist id="so-customer-options">{contactOptions.map((n) => <option key={n} value={n} />)}</datalist></div>
           </div>
 
           <div className="grid grid-cols-2 gap-3 [&>*]:min-w-0">
-            <div className="grid min-w-0 gap-2"><Label htmlFor="so-date">Order Date</Label><Input id="so-date" type="date" value={form.date} onChange={(e) => setForm((p) => ({ ...p, date: e.target.value }))} disabled={!isDraftEdit} /></div>
-            <div className="grid min-w-0 gap-2"><Label htmlFor="so-delivery">Delivery Date</Label><Input id="so-delivery" type="date" value={form.deliveryDate} onChange={(e) => setForm((p) => ({ ...p, deliveryDate: e.target.value }))} disabled={!isDraftEdit} /></div>
+            <div className="grid min-w-0 gap-2"><Label htmlFor="so-date">Tanggal pesanan</Label><Input id="so-date" type="date" value={form.date} onChange={(e) => setForm((p) => ({ ...p, date: e.target.value }))} disabled={!isDraftEdit} /></div>
+            <div className="grid min-w-0 gap-2"><Label htmlFor="so-delivery">Tanggal kirim</Label><Input id="so-delivery" type="date" value={form.deliveryDate} onChange={(e) => setForm((p) => ({ ...p, deliveryDate: e.target.value }))} disabled={!isDraftEdit} /></div>
           </div>
 
           <div className="grid grid-cols-2 gap-3 [&>*]:min-w-0">
-            <div className="grid min-w-0 gap-2"><Label htmlFor="so-owner">Owner</Label><Input id="so-owner" value={form.owner} onChange={(e) => setForm((p) => ({ ...p, owner: e.target.value }))} placeholder="Assignee" disabled={!isDraftEdit} list="so-owner-options" /><datalist id="so-owner-options">{SALES_ORDER_OWNERS.map((o) => <option key={o} value={o} />)}</datalist></div>
-            <div className="grid min-w-0 gap-2"><Label>Payment</Label><Select value={form.paymentStatus} onValueChange={(v) => setForm((p) => ({ ...p, paymentStatus: v as PaymentStatus }))} disabled={formReadOnly}><SelectTrigger className="w-full min-w-0"><SelectValue /></SelectTrigger><SelectContent>{PAYMENT_STATUSES.map((o) => <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>)}</SelectContent></Select><p className="truncate text-xs text-muted-foreground">Manual hint — AR invoices stay in Finance.</p></div>
+            <div className="grid min-w-0 gap-2"><Label htmlFor="so-owner">Pemilik</Label><Input id="so-owner" value={form.owner} onChange={(e) => setForm((p) => ({ ...p, owner: e.target.value }))} placeholder="Penanggung jawab" disabled={!isDraftEdit} list="so-owner-options" /><datalist id="so-owner-options">{SALES_ORDER_OWNERS.map((o) => <option key={o} value={o} />)}</datalist></div>
+            <div className="grid min-w-0 gap-2"><Label>Pembayaran</Label><Select value={form.paymentStatus} onValueChange={(v) => setForm((p) => ({ ...p, paymentStatus: v as PaymentStatus }))} disabled={formReadOnly}><SelectTrigger className="w-full min-w-0"><SelectValue /></SelectTrigger><SelectContent>{PAYMENT_STATUSES.map((o) => <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>)}</SelectContent></Select><p className="truncate text-xs text-muted-foreground">Petunjuk manual — faktur piutang tetap di modul Keuangan.</p></div>
           </div>
 
-          {editingOrder ? <div className="flex items-center gap-2"><span className="text-xs text-muted-foreground">Status</span><StatusBadge status={editingOrder.status} />{editingOrder.fulfillmentApplied ? <span className="truncate text-xs text-muted-foreground">Stock deducted on delivery</span> : null}</div> : null}
+          {editingOrder ? <div className="flex items-center gap-2"><span className="text-xs text-muted-foreground">Status</span><StatusBadge status={editingOrder.status} />{editingOrder.fulfillmentApplied ? <span className="truncate text-xs text-muted-foreground">Stok dipotong saat terkirim</span> : null}</div> : null}
 
-          <div className="grid min-w-0 gap-2"><Label htmlFor="so-address">Shipping Address</Label><Textarea id="so-address" className="max-h-20 min-w-0 resize-y overflow-y-auto" value={form.shippingAddress} onChange={(e) => setForm((p) => ({ ...p, shippingAddress: e.target.value }))} placeholder="Delivery address" rows={2} disabled={!isDraftEdit} /></div>
-          <div className="grid min-w-0 gap-2"><Label htmlFor="so-notes">Notes</Label><Textarea id="so-notes" className="max-h-20 min-w-0 resize-y overflow-y-auto" value={form.notes} onChange={(e) => setForm((p) => ({ ...p, notes: e.target.value }))} placeholder="Optional notes" rows={2} disabled={!isDraftEdit} /></div>
+          <div className="grid min-w-0 gap-2"><Label htmlFor="so-address">Alamat pengiriman</Label><Textarea id="so-address" className="max-h-20 min-w-0 resize-y overflow-y-auto" value={form.shippingAddress} onChange={(e) => setForm((p) => ({ ...p, shippingAddress: e.target.value }))} placeholder="Alamat pengiriman" rows={2} disabled={!isDraftEdit} /></div>
+          <div className="grid min-w-0 gap-2"><Label htmlFor="so-notes">Catatan</Label><Textarea id="so-notes" className="max-h-20 min-w-0 resize-y overflow-y-auto" value={form.notes} onChange={(e) => setForm((p) => ({ ...p, notes: e.target.value }))} placeholder="Catatan (opsional)" rows={2} disabled={!isDraftEdit} /></div>
 
           <div className="grid min-w-0 gap-3">
-            <div className="flex items-center justify-between"><Label>Line items</Label>{isDraftEdit ? <Button type="button" variant="outline" size="sm" onClick={() => setForm((p) => ({ ...p, lines: [...p.lines, emptyLine()] }))}><PlusIcon />Add line</Button> : null}</div>
+            <div className="flex items-center justify-between"><Label>Rincian barang</Label>{isDraftEdit ? <Button type="button" variant="outline" size="sm" onClick={() => setForm((p) => ({ ...p, lines: [...p.lines, emptyLine()] }))}><PlusIcon />Tambah baris</Button> : null}</div>
             {isDraftEdit ? <>
               <div className="flex min-w-0 gap-2">
-                <Select value={picker} onValueChange={setPicker}><SelectTrigger className="w-full min-w-0"><SelectValue placeholder="Pick an inventory item…" /></SelectTrigger><SelectContent className="max-w-[min(24rem,calc(100vw-2rem))]">{inventoryItems.filter((i) => i.status !== "archived").map((item) => <SelectItem key={item.id} value={item.id} title={`${item.sku} · ${item.name} (${item.unit})`}>{truncateLabel(`${item.sku} · ${item.name}`)}</SelectItem>)}</SelectContent></Select>
-                <Button type="button" variant="outline" className="shrink-0" disabled={!picker} onClick={() => addInventoryItem(picker)}>Add item</Button>
+                <Select value={picker} onValueChange={setPicker}><SelectTrigger className="w-full min-w-0"><SelectValue placeholder="Pilih barang persediaan…" /></SelectTrigger><SelectContent className="max-w-[min(24rem,calc(100vw-2rem))]">{inventoryItems.filter((i) => i.status !== "archived").map((item) => <SelectItem key={item.id} value={item.id} title={`${item.sku} · ${item.name} (${item.unit})`}>{truncateLabel(`${item.sku} · ${item.name}`)}</SelectItem>)}</SelectContent></Select>
+                <Button type="button" variant="outline" className="shrink-0" disabled={!picker} onClick={() => addInventoryItem(picker)}>Tambah barang</Button>
               </div>
-              <p className="truncate text-xs text-muted-foreground">POS price if matched; otherwise enter price manually.</p>
+              <p className="truncate text-xs text-muted-foreground">Harga POS bila cocok; selain itu isi harga manual.</p>
             </> : null}
 
             {form.lines.map((line, index) => {
@@ -392,44 +394,44 @@ export function SalesOrdersPage() {
               const overStock = stockItem && qtyNum > stockItem.quantity
               return (
               <div key={line.key} className="grid min-w-0 gap-2 rounded-lg border p-3">
-                <div className="flex min-w-0 items-center justify-between gap-2"><span className="min-w-0 truncate text-xs font-medium text-muted-foreground" title={line.sku || undefined}>Line {index + 1}{line.sku ? ` · ${line.sku}` : ""}</span>{isDraftEdit && form.lines.length > 1 ? <Button type="button" variant="ghost" size="icon" className="size-7 text-muted-foreground" onClick={() => setForm((p) => ({ ...p, lines: p.lines.filter((l) => l.key !== line.key) }))}><Trash2Icon className="size-3.5" /><span className="sr-only">Remove line</span></Button> : null}</div>
-                <Input value={line.description} onChange={(e) => updateLine(line.key, { description: e.target.value })} placeholder="Item or description" disabled={!isDraftEdit} />
+                <div className="flex min-w-0 items-center justify-between gap-2"><span className="min-w-0 truncate text-xs font-medium text-muted-foreground" title={line.sku || undefined}>Baris {index + 1}{line.sku ? ` · ${line.sku}` : ""}</span>{isDraftEdit && form.lines.length > 1 ? <Button type="button" variant="ghost" size="icon" className="size-7 text-muted-foreground" onClick={() => setForm((p) => ({ ...p, lines: p.lines.filter((l) => l.key !== line.key) }))}><Trash2Icon className="size-3.5" /><span className="sr-only">Hapus baris</span></Button> : null}</div>
+                <Input value={line.description} onChange={(e) => updateLine(line.key, { description: e.target.value })} placeholder="Barang atau deskripsi" disabled={!isDraftEdit} />
                 <div className="grid grid-cols-4 gap-2 [&>*]:min-w-0">
                   <div className="grid min-w-0 gap-1.5"><Label className="text-xs">Qty</Label><Input type="number" min={0} step="any" inputMode="decimal" value={line.quantity} onChange={(e) => updateLine(line.key, { quantity: e.target.value })} disabled={!isDraftEdit} /></div>
-                  <div className="grid gap-1.5"><Label className="text-xs">Unit</Label><Input value={line.unit} onChange={(e) => updateLine(line.key, { unit: e.target.value })} placeholder="pcs" disabled={!isDraftEdit} /></div>
-                  <div className="grid gap-1.5"><Label className="text-xs">Unit price</Label><Input type="number" min={0} step="any" inputMode="decimal" value={line.unitPrice} onChange={(e) => updateLine(line.key, { unitPrice: e.target.value })} placeholder="0" disabled={!isDraftEdit} /></div>
-                  <div className="grid gap-1.5"><Label className="text-xs">Disc %</Label><Input type="number" min={0} max={100} step="any" inputMode="decimal" value={line.discountPercent} onChange={(e) => updateLine(line.key, { discountPercent: e.target.value })} disabled={!isDraftEdit} /></div>
+                  <div className="grid gap-1.5"><Label className="text-xs">Satuan</Label><Input value={line.unit} onChange={(e) => updateLine(line.key, { unit: e.target.value })} placeholder="pcs" disabled={!isDraftEdit} /></div>
+                  <div className="grid gap-1.5"><Label className="text-xs">Harga satuan</Label><Input type="number" min={0} step="any" inputMode="decimal" value={line.unitPrice} onChange={(e) => updateLine(line.key, { unitPrice: e.target.value })} placeholder="0" disabled={!isDraftEdit} /></div>
+                  <div className="grid gap-1.5"><Label className="text-xs">Disk. %</Label><Input type="number" min={0} max={100} step="any" inputMode="decimal" value={line.discountPercent} onChange={(e) => updateLine(line.key, { discountPercent: e.target.value })} disabled={!isDraftEdit} /></div>
                 </div>
-                {canFulfill ? <div className="grid grid-cols-2 gap-2"><div className="grid gap-1.5"><Label className="text-xs">Delivered qty</Label><Input type="number" min={0} max={qtyNum || undefined} step="any" inputMode="decimal" value={line.deliveredQty} onChange={(e) => updateLine(line.key, { deliveredQty: e.target.value })} disabled={Boolean(editingOrder?.fulfillmentApplied)} /></div><p className="self-end truncate text-xs text-muted-foreground">Ordered {qtyNum} {line.unit}</p></div> : null}
-                <p className={cn("truncate text-xs tabular-nums", overStock ? "text-amber-700 dark:text-amber-400" : "text-muted-foreground")} title={stockItem ? `Stock ${stockItem.quantity} ${stockItem.unit}` : undefined}>
-                  Line total: {money(salesOrderLineTotal({ id: line.key, itemId: line.itemId, sku: line.sku, description: line.description, quantity: qtyNum, unit: line.unit, unitPrice: Number(line.unitPrice) || 0, discountPercent: Number(line.discountPercent) || 0, deliveredQty: Number(line.deliveredQty) || 0 }), form.currency)}{stockItem ? ` · Stock: ${stockItem.quantity}${overStock ? " — exceeds stock" : ""}` : " · No stock match"}
+                {canFulfill ? <div className="grid grid-cols-2 gap-2"><div className="grid gap-1.5"><Label className="text-xs">Delivered qty</Label><Input type="number" min={0} max={qtyNum || undefined} step="any" inputMode="decimal" value={line.deliveredQty} onChange={(e) => updateLine(line.key, { deliveredQty: e.target.value })} disabled={Boolean(editingOrder?.fulfillmentApplied)} /></div><p className="self-end truncate text-xs text-muted-foreground">Dipesan {qtyNum} {line.unit}</p></div> : null}
+                <p className={cn("truncate text-xs tabular-nums", overStock ? "text-amber-700 dark:text-amber-400" : "text-muted-foreground")} title={stockItem ? `Stok ${stockItem.quantity} ${stockItem.unit}` : undefined}>
+                  Total baris: {money(salesOrderLineTotal({ id: line.key, itemId: line.itemId, sku: line.sku, description: line.description, quantity: qtyNum, unit: line.unit, unitPrice: Number(line.unitPrice) || 0, discountPercent: Number(line.discountPercent) || 0, deliveredQty: Number(line.deliveredQty) || 0 }), form.currency)}{stockItem ? `· Stok: ${stockItem.quantity}${overStock ? " — exceeds stock" : ""}` : "· Tidak cocok dengan stok"}
                 </p>
               </div>
             )})}
 
             <div className="grid grid-cols-2 gap-3 [&>*]:min-w-0">
-              <div className="grid min-w-0 gap-2"><Label htmlFor="so-discount">Global Discount %</Label><Input id="so-discount" type="number" min={0} max={100} step="any" inputMode="decimal" value={form.discountPercent} onChange={(e) => setForm((p) => ({ ...p, discountPercent: e.target.value }))} disabled={!isDraftEdit} /></div>
-              <div className="grid min-w-0 gap-2"><Label htmlFor="so-tax">Tax / PPN %</Label><Input id="so-tax" type="number" min={0} max={100} step="any" inputMode="decimal" value={form.taxPercent} onChange={(e) => setForm((p) => ({ ...p, taxPercent: e.target.value }))} disabled={!isDraftEdit} /><p className="truncate text-xs text-muted-foreground">11% PPN default · 0 = no tax</p></div>
+              <div className="grid min-w-0 gap-2"><Label htmlFor="so-discount">Diskon Global %</Label><Input id="so-discount" type="number" min={0} max={100} step="any" inputMode="decimal" value={form.discountPercent} onChange={(e) => setForm((p) => ({ ...p, discountPercent: e.target.value }))} disabled={!isDraftEdit} /></div>
+              <div className="grid min-w-0 gap-2"><Label htmlFor="so-tax">Pajak / PPN %</Label><Input id="so-tax" type="number" min={0} max={100} step="any" inputMode="decimal" value={form.taxPercent} onChange={(e) => setForm((p) => ({ ...p, taxPercent: e.target.value }))} disabled={!isDraftEdit} /><p className="truncate text-xs text-muted-foreground">PPN 11% bawaan · 0 = tanpa pajak</p></div>
             </div>
             <div className="grid min-w-0 gap-1.5 rounded-lg border bg-muted/40 px-3 py-2 text-sm">
-              <div className="flex min-w-0 justify-between gap-2"><span className="min-w-0 truncate text-muted-foreground">Subtotal (after line discounts)</span><span className="shrink-0 tabular-nums">{money(formTotals.subtotal, form.currency)}</span></div>
-              <div className="flex min-w-0 justify-between gap-2"><span className="min-w-0 truncate text-muted-foreground">Global discount</span><span className="shrink-0 tabular-nums">−{money(formTotals.discountAmount, form.currency)}</span></div>
-              <div className="flex min-w-0 justify-between gap-2"><span className="min-w-0 truncate text-muted-foreground">Tax ({form.taxPercent || 0}%)</span><span className="shrink-0 tabular-nums">{money(formTotals.taxAmount, form.currency)}</span></div>
-              <div className="flex min-w-0 justify-between gap-2 border-t pt-1.5 font-medium"><span>Grand total</span><span className="shrink-0 tabular-nums">{money(formTotals.total, form.currency)}</span></div>
+              <div className="flex min-w-0 justify-between gap-2"><span className="min-w-0 truncate text-muted-foreground">Subtotal (setelah diskon baris)</span><span className="shrink-0 tabular-nums">{money(formTotals.subtotal, form.currency)}</span></div>
+              <div className="flex min-w-0 justify-between gap-2"><span className="min-w-0 truncate text-muted-foreground">Diskon global</span><span className="shrink-0 tabular-nums">−{money(formTotals.discountAmount, form.currency)}</span></div>
+              <div className="flex min-w-0 justify-between gap-2"><span className="min-w-0 truncate text-muted-foreground">Pajak ({form.taxPercent || 0}%)</span><span className="shrink-0 tabular-nums">{money(formTotals.taxAmount, form.currency)}</span></div>
+              <div className="flex min-w-0 justify-between gap-2 border-t pt-1.5 font-medium"><span>Total akhir</span><span className="shrink-0 tabular-nums">{money(formTotals.total, form.currency)}</span></div>
             </div>
           </div>
 
           {editingId && editingOrder ? (
             <div className="flex flex-wrap gap-2 border-t pt-3">
-              <Button type="button" variant="outline" size="sm" onClick={() => onPrint(editingOrder)}><PrinterIcon />Print</Button>
-              {canConfirmSalesOrder(editingOrder) ? <Button type="button" variant="outline" size="sm" onClick={() => onConfirm(editingId)}><CheckCircle2Icon />Confirm</Button> : null}
-              {editingOrder.status === "confirmed" || editingOrder.status === "partially_delivered" ? <Button type="button" variant="outline" size="sm" onClick={() => onDelivered(editingId)}><TruckIcon />Mark delivered</Button> : null}
-              {canCompleteSalesOrder(editingOrder) ? <Button type="button" variant="outline" size="sm" onClick={() => onComplete(editingId)}><PackageCheckIcon />Complete</Button> : null}
-              {editingOrder.status === "cancelled" || editingOrder.status === "completed" ? <Button type="button" variant="outline" size="sm" onClick={() => onReopen(editingId)}><RotateCcwIcon />Reopen</Button> : null}
-              {canCancelSalesOrder(editingOrder) ? <Button type="button" variant="outline" size="sm" onClick={() => onCancel(editingId)}><XCircleIcon />Cancel</Button> : null}
+              <Button type="button" variant="outline" size="sm" onClick={() => onPrint(editingOrder)}><PrinterIcon />Cetak</Button>
+              {canConfirmSalesOrder(editingOrder) ? <Button type="button" variant="outline" size="sm" onClick={() => onConfirm(editingId)}><CheckCircle2Icon />Konfirmasi</Button> : null}
+              {editingOrder.status === "confirmed" || editingOrder.status === "partially_delivered" ? <Button type="button" variant="outline" size="sm" onClick={() => onDelivered(editingId)}><TruckIcon />Tandai terkirim</Button> : null}
+              {canCompleteSalesOrder(editingOrder) ? <Button type="button" variant="outline" size="sm" onClick={() => onComplete(editingId)}><PackageCheckIcon />Selesaikan</Button> : null}
+              {editingOrder.status === "cancelled" || editingOrder.status === "completed" ? <Button type="button" variant="outline" size="sm" onClick={() => onReopen(editingId)}><RotateCcwIcon />Buka lagi</Button> : null}
+              {canCancelSalesOrder(editingOrder) ? <Button type="button" variant="outline" size="sm" onClick={() => onCancel(editingId)}><XCircleIcon />Batal</Button> : null}
             </div>
           ) : null}
-          <p className="truncate text-xs text-muted-foreground" title="Confirm validates stock. Full delivery deducts stock once; partial delivery does not.">Confirm validates stock · full delivery deducts stock once.</p>
+          <p className="truncate text-xs text-muted-foreground" title="Konfirmasi memeriksa stok. Pengiriman penuh memotong stok sekali; pengiriman sebagian tidak.">Konfirmasi memeriksa stok · pengiriman penuh memotong stok sekali.</p>
         </form>
       </CreateSheet>
     </div>

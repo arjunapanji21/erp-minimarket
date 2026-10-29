@@ -1,5 +1,6 @@
 import { isSeedBlank } from "@/lib/seed-profile"
 import { syncStorageKeyToNest } from "@/lib/business-collections"
+import { businessDate } from "@/lib/business-day"
 
 export const PROJECTS_KEY = "starter.projects"
 
@@ -524,7 +525,7 @@ function normalizeMilestone(raw: unknown, index: number): ProjectMilestone | nul
     dueDate:
       typeof row.dueDate === "string"
         ? row.dueDate
-        : new Date().toISOString().slice(0, 10),
+        : businessDate(new Date()),
     status,
     progress: clampProgress(row.progress),
     description:
@@ -632,7 +633,7 @@ export function normalizeProject(raw: unknown, index = 0): Project | null {
     updatedAt:
       typeof row.updatedAt === "string"
         ? row.updatedAt
-        : new Date().toISOString().slice(0, 10),
+        : businessDate(new Date()),
     brief:
       typeof row.brief === "string"
         ? row.brief
@@ -718,7 +719,7 @@ export function createEmptyProject(input: {
     ownerId: ownerUser.id,
     status: input.status,
     progress: input.status === "done" ? 100 : 0,
-    updatedAt: new Date().toISOString().slice(0, 10),
+    updatedAt: businessDate(new Date()),
     brief: "",
     specSummary: "",
     docs: [],

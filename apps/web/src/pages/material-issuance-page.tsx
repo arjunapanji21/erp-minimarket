@@ -52,6 +52,7 @@ import {
 } from "@/lib/work-order-store"
 import { downloadCsv } from "@/lib/valuation-store"
 import { cn } from "@/lib/utils"
+import { businessDate } from "@/lib/business-day"
 
 const columnHelper = createResourceColumnHelper<MaterialIssuance>()
 const NONE_WO = "__none__"
@@ -78,7 +79,7 @@ function truncateLabel(text: string, max = 36): string {
 function emptyForm(number = ""): FormState {
   return {
     number, type: "work-order", workOrderId: NONE_WO,
-    date: new Date().toISOString().slice(0, 10),
+    date: businessDate(new Date()),
     issuedBy: "Warehouse Admin", receivedBy: "", notes: "", lines: [],
   }
 }
@@ -378,7 +379,7 @@ export function MaterialIssuancePage() {
     window.setTimeout(() => { window.print() }, 150)
   }
   function onExportCsv() {
-    const stamp = new Date().toISOString().slice(0, 10)
+    const stamp = businessDate(new Date())
     downloadCsv(`material-issuances-${stamp}.csv`,
       ["Number", "Date", "Type", "Work Order", "Product", "Issued By", "Received By", "Status", "Items", "Total Qty", "Notes"],
       sorted.map((d) => [

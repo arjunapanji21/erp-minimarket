@@ -63,6 +63,7 @@ import {
   type ProjectStatus,
 } from "@/lib/projects"
 import { cn } from "@/lib/utils"
+import { useLatestHandlers } from "@/lib/use-latest-handlers"
 
 const AVATAR_GROUP_MAX = 3
 
@@ -156,7 +157,7 @@ function ProjectAssigneesField({
               </Avatar>
               <span className="min-w-0 flex-1 truncate text-sm">{user.name}</span>
               {isOwner ? (
-                <span className="text-xs text-muted-foreground">Owner</span>
+                <span className="text-xs text-muted-foreground">Pemilik</span>
               ) : null}
             </label>
           )
@@ -284,6 +285,7 @@ export function ProjectsPage() {
     toast.success(`Removed ${removed} project${removed > 1 ? "s" : ""}`)
   }
 
+  const rowActions = useLatestHandlers({ onDelete })
   const columns = useMemo(
     () =>
       columnHelper.columns([
@@ -313,7 +315,7 @@ export function ProjectsPage() {
         }),
         columnHelper.accessor("owner", {
           header: ({ column }) => (
-            <ResourceColumnHeader column={column} title="Owner" />
+            <ResourceColumnHeader column={column} title="Pemilik" />
           ),
           cell: ({ row }) => row.original.owner,
         }),
@@ -358,7 +360,7 @@ export function ProjectsPage() {
         }),
         columnHelper.accessor("updatedAt", {
           header: ({ column }) => (
-            <ResourceColumnHeader column={column} title="Updated" />
+            <ResourceColumnHeader column={column} title="Diperbarui" />
           ),
           cell: ({ row }) => (
             <span className="tabular-nums text-muted-foreground">
@@ -378,7 +380,7 @@ export function ProjectsPage() {
                   onClick={(event) => event.stopPropagation()}
                 >
                   <EllipsisVerticalIcon />
-                  <span className="sr-only">Open menu</span>
+                  <span className="sr-only">Buka menu</span>
                 </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end" className="w-36">
@@ -395,7 +397,7 @@ export function ProjectsPage() {
                 <DropdownMenuSeparator />
                 <DropdownMenuItem
                   variant="destructive"
-                  onClick={() => onDelete(row.original.id)}
+                  onClick={() => rowActions.onDelete(row.original.id)}
                 >
                   Delete
                 </DropdownMenuItem>
@@ -404,7 +406,7 @@ export function ProjectsPage() {
           ),
         }),
       ]),
-    [navigate, projects],
+    [navigate, projects, rowActions],
   )
 
   return (
@@ -468,7 +470,7 @@ export function ProjectsPage() {
           onSubmit={onAddProject}
         >
           <div className="grid gap-2">
-            <Label htmlFor="project-name">Name</Label>
+            <Label htmlFor="project-name">Nama</Label>
             <Input
               id="project-name"
               value={name}
@@ -477,7 +479,7 @@ export function ProjectsPage() {
             />
           </div>
           <div className="grid gap-2">
-            <Label>Owner</Label>
+            <Label>Pemilik</Label>
             <Select value={ownerId} onValueChange={onOwnerChange}>
               <SelectTrigger className="w-full">
                 <SelectValue placeholder="Select owner" />
@@ -507,9 +509,9 @@ export function ProjectsPage() {
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value="planned">Planned</SelectItem>
-                <SelectItem value="active">Active</SelectItem>
+                <SelectItem value="active">Aktif</SelectItem>
                 <SelectItem value="paused">Paused</SelectItem>
-                <SelectItem value="done">Done</SelectItem>
+                <SelectItem value="done">Selesai</SelectItem>
               </SelectContent>
             </Select>
           </div>

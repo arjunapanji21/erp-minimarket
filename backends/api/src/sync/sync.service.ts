@@ -1,5 +1,21 @@
 import { Inject, Injectable } from "@nestjs/common";
-import { DATA_STORE, type DataStore } from "../database";
+import {
+  assertCollectionDeletable,
+  assertCollectionWritable,
+  isAppendOnlyForSlave,
+  isSoftDeletePayload,
+  collectionHasSecrets,
+  hiddenCollectionsFor,
+  isReservedCollection,
+  mayReadCollection,
+  stripSecretFields,
+} from "../access/collection-policy";
+import type { AuthedDevice } from "../devices/device-auth.guard";
+import type { AuthedUser } from "../auth/user-sessions.service";
+import { DATA_STORE, putAndLog, type DataStore } from "../database";
+import { withPriceHistory } from "../pos/pos-rules";
+import { PosService } from "../pos/pos.service";
+import { STOCK_MOVEMENTS } from "../inventory/stock-ledger";
 
 type SyncChange = {
   changeId: string;
@@ -14,9 +30,13 @@ type SyncChange = {
 
 @Injectable()
 export class SyncService {
-  constructor(@Inject(DATA_STORE) private readonly db: DataStore) {}
+  constructor(
+    @Inject(DATA_STORE) private readonly db: DataStore,
+    private readonly pos: PosService,
+  ) {}
 
-  async push(deviceId: string, changes: SyncChange[]) {
+  async push(device: AuthedDevice, changes: SyncChange[], user: AuthedUser | null = null) {
+    const deviceId = device.id;
     const accepted: string[] = [];
     const rejected: { changeId: string; reason: string }[] = [];
 
@@ -26,48 +46,139 @@ export class SyncService {
         accepted.push(change.changeId);
         continue;
       }
+      const entityName = String(change.entity ?? "");
+      if (isReservedCollection(entityName) || !/^[a-z0-9_]{1,64}$/.test(entityName)) {
+        rejected.push({ changeId: change.changeId, reason: `Koleksi ${entityName} internal server` });
+        continue;
+      }
       const existing = (await this.db.get(change.entity, change.entityId)) as
         | (Record<string, unknown> & { version: number })
         | null;
+      // Log append-only dari slave: kirim ulang/ubah baris lama = no-op (E14).
+      if (
+        existing &&
+        change.operation !== "delete" &&
+        isAppendOnlyForSlave(entityName) &&
+        !isSoftDeletePayload(change.payload)
+      ) {
+        try {
+          assertCollectionWritable(entityName, device, user, "insert");
+          accepted.push(change.changeId);
+        } catch (error) {
+          rejected.push({ changeId: change.changeId, reason: error instanceof Error ? error.message : "forbidden" });
+        }
+        continue;
+      }
+      try {
+        const op = change.operation === "delete" ? "delete" : existing ? "update" : "insert";
+        assertCollectionWritable(entityName, device, user, op);
+        if (change.operation === "delete" || isSoftDeletePayload(change.payload)) {
+          assertCollectionDeletable(entityName, device, user);
+        }
+      } catch (error) {
+        rejected.push({
+          changeId: change.changeId,
+          reason: error instanceof Error ? error.message : "forbidden",
+        });
+        continue;
+      }
       if (existing && Number(existing.version) >= Number(change.version)) {
         rejected.push({ changeId: change.changeId, reason: "stale-version" });
         continue;
       }
-      const payload = { ...change.payload, id: change.entityId };
-      await this.db.put(change.entity, payload);
-      await this.db.appendChange({
+      // Merge (B20): payload parsial tidak menghapus field lain; inventory.quantity
+      // hanya diubah lewat POS/penyesuaian stok di master.
+      const incoming: Record<string, unknown> = { ...(change.payload ?? {}) };
+      if (change.entity === "inventory" && existing) delete incoming.quantity;
+      delete incoming.priceHistory;
+      const now = new Date().toISOString();
+      const payload: Record<string, unknown> =
+        change.operation === "delete"
+          ? { ...(existing ?? {}), id: change.entityId, deletedAt: change.changedAt || now }
+          : {
+              createdAt: now,
+              deletedAt: null,
+              ...(existing ?? {}),
+              ...incoming,
+              id: change.entityId,
+            };
+      payload.version = Number(change.version);
+      payload.updatedAt = change.changedAt || now;
+      payload.originDeviceId = deviceId;
+      const stored =
+        change.entity === "inventory" && existing && change.operation !== "delete"
+          ? withPriceHistory(existing, payload, now)
+          : payload;
+      await putAndLog(this.db, change.entity, stored, {
         changeId: change.changeId,
         collection: change.entity,
         entityId: change.entityId,
         operation: change.operation,
         payload,
         version: Number(change.version),
-        originDeviceId: change.originDeviceId || deviceId,
+        originDeviceId: deviceId,
         changedAt: change.changedAt || new Date().toISOString(),
       });
+      // E06: mutasi stok baru (GR/penyesuaian/opname) → delta qty Item Master.
+      if (change.entity === STOCK_MOVEMENTS && !existing && change.operation !== "delete") {
+        await this.pos.applyStockMovement(stored, deviceId);
+      }
+      // R9-04: item baru dengan qty awal → mutasi informatif "saldo awal".
+      if (change.entity === "inventory" && !existing && change.operation !== "delete") {
+        await this.pos.recordOpeningBalance(stored, deviceId);
+      }
       accepted.push(change.changeId);
     }
 
-    const { nextCursor } = await this.db.changesSince(0);
+    const nextCursor = await this.db.latestCursor();
     return { acceptedChangeIds: accepted, rejected, cursor: String(nextCursor) };
   }
 
-  async pull(deviceId: string, sinceCursor?: string) {
+  async pull(
+    device: AuthedDevice,
+    sinceCursor?: string,
+    limit?: string,
+    entities?: string,
+    user: AuthedUser | null = null,
+  ) {
+    const deviceId = device.id;
     const cursor = Number(sinceCursor ?? 0) || 0;
-    const { rows, nextCursor } = await this.db.changesSince(cursor, deviceId);
+    // Filter koleksi opsional (refresh harga/stok berkala di slave).
+    const collections = (entities ?? "")
+      .split(",")
+      .map((name) => name.trim())
+      .filter((name) => /^[a-z0-9_]{1,64}$/.test(name))
+      .slice(0, 50);
+    const { rows, nextCursor, hasMore } = await this.db.changesSince(
+      cursor,
+      deviceId,
+      Number(limit) || 1000,
+      collections.length ? collections : undefined,
+      hiddenCollectionsFor(device, user),
+    );
     return {
-      changes: rows.map((row) => ({
+      changes: rows
+        // E14: data sensitif (akun, audit) tidak ikut tersebar ke PC kasir tanpa sesi manager.
+        .filter((row) => !isReservedCollection(row.collection) && mayReadCollection(row.collection, device, user))
+        .map((row) => ({
         changeId: row.change_id,
         entity: row.collection,
         entityId: row.entity_id,
         operation: row.operation,
-        payload: JSON.parse(row.payload),
+        payload: collectionHasSecrets(row.collection)
+          ? stripSecretFields(JSON.parse(row.payload) as Record<string, unknown>)
+          : JSON.parse(row.payload),
         version: row.version,
         originDeviceId: row.origin_device_id,
         changedAt: row.changed_at,
       })),
       nextCursor: String(nextCursor),
-      hasMore: false,
+      hasMore,
     };
+  }
+
+  /** Cursor terbaru — perangkat baru mulai dari sini setelah hydrate penuh. */
+  async cursor() {
+    return { cursor: String(await this.db.latestCursor()) };
   }
 }

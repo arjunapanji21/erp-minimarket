@@ -1,28 +1,73 @@
 mod db_backup;
 mod lan_role;
+mod local_store;
 mod machine_id;
 mod pairing;
 mod print;
 mod sidecar;
+mod watchdog;
 
-use std::process::{Child, Command};
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
 use tauri::Manager;
 
-struct SidecarProcess(Mutex<Option<Child>>);
+/// Proses sidecar Nest milik aplikasi ini + resource dir untuk spawn ulang
+/// (dipakai restore DB: hentikan → salin → jalankan lagi, B32).
+pub(crate) struct SidecarProcess {
+    pub(crate) child: Mutex<Option<Child>>,
+    pub(crate) resource_dir: Option<PathBuf>,
+}
+
+/// Windows: jangan munculkan jendela konsol hitam untuk node.exe (B09).
+#[cfg(windows)]
+fn hide_console(cmd: &mut Command) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    cmd.creation_flags(CREATE_NO_WINDOW);
+}
+
+#[cfg(not(windows))]
+fn hide_console(_cmd: &mut Command) {}
+
+/// stdout/stderr sidecar → `<data>/logs/api-sidecar.log` (log produksi, B33).
+fn sidecar_log_stdio() -> (Stdio, Stdio) {
+    let opened = db_backup::data_dir().ok().and_then(|dir| {
+        let logs = dir.join("logs");
+        std::fs::create_dir_all(&logs).ok()?;
+        let path = logs.join("api-sidecar.log");
+        // Rotasi: >5 MB → .1 → .2 → .3 (R10: simpan 3 generasi untuk paket support).
+        if std::fs::metadata(&path).map(|m| m.len() > 5 * 1024 * 1024).unwrap_or(false) {
+            let _ = std::fs::remove_file(logs.join("api-sidecar.log.3"));
+            let _ = std::fs::rename(logs.join("api-sidecar.log.2"), logs.join("api-sidecar.log.3"));
+            let _ = std::fs::rename(logs.join("api-sidecar.log.1"), logs.join("api-sidecar.log.2"));
+            let _ = std::fs::rename(&path, logs.join("api-sidecar.log.1"));
+        }
+        let file = std::fs::OpenOptions::new().create(true).append(true).open(&path).ok()?;
+        let err = file.try_clone().ok()?;
+        Some((Stdio::from(file), Stdio::from(err)))
+    });
+    opened.unwrap_or_else(|| (Stdio::null(), Stdio::null()))
+}
 
 /// Mode LAN (Fase D): jalankan backend kanonis (@starter/api) sebagai
 /// sidecar Node bila perangkat ini master.
-/// Satu build master+slave — peran di UI: IP master kosong = master.
-/// Override eksplisit: KIT_MODE=slave menonaktifkan sidecar; KIT_MODE=master
-/// memaksa sidecar. Default (KIT_MODE kosong) = master (sidecar aktif).
+/// Satu build master+slave. Peran dari file `lan-role.txt` (ditulis wizard / saat
+/// boot oleh UI): master → sidecar jalan; slave → tidak; belum dipilih → TIDAK
+/// jalan (kecuali instalasi lama yang sudah punya DB master; UI lalu menyamakan
+/// perannya saat boot, slave lama otomatis berhenti). Override: KIT_MODE=master|slave.
 ///
 /// Produksi: set `KIT_API_ENTRY` ke `backends/api/dist/main.js`, atau bundel
 /// file itu ke resource Tauri sebagai `api/main.js` (lihat DEPLOYMENT.md).
-fn spawn_api_sidecar(resource_dir: Option<std::path::PathBuf>) -> Option<Child> {
-    // Slave (KIT_MODE atau lan-role.txt dari UI) tidak menjalankan Nest lokal.
-    if lan_role::is_slave_device() {
-        log::info!("LAN role=slave — sidecar Nest tidak dijalankan");
+pub(crate) fn spawn_api_sidecar(resource_dir: Option<PathBuf>) -> Option<Child> {
+    // B09: slave tidak menjalankan Nest; PC baru menunggu wizard memilih peran
+    // (tidak listen di LAN sebelum itu). Instalasi lama dengan DB master tetap jalan.
+    let existing_db = db_backup::db_path().map(|p| p.is_file()).unwrap_or(false);
+    if !lan_role::should_start_sidecar(existing_db) {
+        log::info!(
+            "Sidecar Nest tidak dijalankan (peran: {})",
+            lan_role::read_lan_role()
+        );
         return None;
     }
     let entry = match sidecar::resolve_api_entry(resource_dir.clone()) {
@@ -35,30 +80,46 @@ fn spawn_api_sidecar(resource_dir: Option<std::path::PathBuf>) -> Option<Child> 
         }
     };
     let node_bin = sidecar::resolve_node_bin(resource_dir.as_ref());
-    // SQLite file: KIT_API_DB, else %APPDATA%/LUNAKERAS ERP/kit-master.db (Windows)
-    // atau ./kit-master.db di platform lain.
-    let default_db = std::env::var("APPDATA")
-        .ok()
-        .map(|appdata| {
-            let dir = std::path::PathBuf::from(appdata).join("LUNAKERAS ERP");
-            let _ = std::fs::create_dir_all(&dir);
-            dir.join("kit-master.db").to_string_lossy().into_owned()
-        })
-        .unwrap_or_else(|| "kit-master.db".into());
+    // SQLite file: KIT_API_DB, else <data>/kit-master.db — %APPDATA%/LUNAKERAS ERP
+    // (Windows) atau ~/.local/share/LUNAKERAS ERP; sama dengan backup/restore.
+    // Tidak pernah relatif ke cwd (dulu membuat kit-master.db di repo).
+    let db_file = match db_backup::db_path() {
+        Ok(path) => path.to_string_lossy().into_owned(),
+        Err(error) => {
+            log::error!("API sidecar: folder data tidak tersedia: {error}");
+            return None;
+        }
+    };
     // Pairing code wajib non-kosong saat REQUIRE_DEVICE_TOKEN (produksi LAN).
     let pairing_code = pairing::ensure_pairing_code();
     log::info!("LAN pairing code siap ({} digit)", pairing_code.len());
     log::info!("API sidecar node binary: {node_bin}");
-    let child = Command::new(&node_bin)
+    // E02: sidecar yatim dari sesi sebelumnya (crash/force-quit) masih memegang port.
+    let port = sidecar::health_port();
+    if !sidecar::reclaim_port(port, &pairing_code, std::time::Duration::from_secs(6)) {
+        log::error!(
+            "API sidecar: port {port} dipakai proses lain (bukan sidecar ERP ini) — tutup aplikasi itu atau set KIT_API_PORT"
+        );
+        return None;
+    }
+    let (stdout, stderr) = sidecar_log_stdio();
+    let mut cmd = Command::new(&node_bin);
+    hide_console(&mut cmd);
+    let child = cmd
         .arg(&entry)
-        .env("PORT", std::env::var("KIT_API_PORT").unwrap_or_else(|_| "8787".into()))
+        .env("PORT", port.to_string())
         .env("DATABASE_KIND", "sqlite")
-        .env(
-            "DATABASE_FILE",
-            std::env::var("KIT_API_DB").unwrap_or(default_db),
-        )
+        .env("DATABASE_FILE", db_file)
         .env("REQUIRE_DEVICE_TOKEN", "true")
         .env("PAIRING_CODE", pairing_code)
+        // E02: stdin = pipe milik app; tertutup saat app mati apa pun sebabnya → API berhenti.
+        .env("KIT_PARENT_STDIN", "1")
+        .env("KIT_PARENT_PID", std::process::id().to_string())
+        // R10: versi aplikasi → backup otomatis sebelum migrasi versi baru + paket support.
+        .env("KIT_APP_VERSION", env!("CARGO_PKG_VERSION"))
+        .stdin(Stdio::piped())
+        .stdout(stdout)
+        .stderr(stderr)
         .spawn();
     match child {
         Ok(child) => {
@@ -72,10 +133,141 @@ fn spawn_api_sidecar(resource_dir: Option<std::path::PathBuf>) -> Option<Child> 
     }
 }
 
+/// Jalankan sidecar bila belum berjalan (dipanggil saat wizard memilih Master).
+pub(crate) fn ensure_sidecar_running(app: &tauri::AppHandle) {
+    if let Some(state) = app.try_state::<SidecarProcess>() {
+        if let Ok(mut guard) = state.child.lock() {
+            let alive = match guard.as_mut() {
+                Some(child) => matches!(child.try_wait(), Ok(None)),
+                None => false,
+            };
+            if !alive {
+                *guard = spawn_api_sidecar(state.resource_dir.clone());
+            }
+        }
+    }
+}
+
+/// Hentikan sidecar milik aplikasi ini (dipakai saat peran menjadi slave / restore DB).
+pub(crate) fn stop_sidecar(app: &tauri::AppHandle) -> bool {
+    let Some(state) = app.try_state::<SidecarProcess>() else {
+        return false;
+    };
+    let Ok(mut guard) = state.child.lock() else {
+        return false;
+    };
+    match guard.take() {
+        Some(mut child) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            true
+        }
+        // E02: tidak ada child milik sesi ini, tetapi sidecar yatim bisa masih
+        // memegang port & file DB (restore / jadi slave) → minta berhenti.
+        None => {
+            let port = sidecar::health_port();
+            sidecar::port_in_use(port)
+                && sidecar::reclaim_port(
+                    port,
+                    &pairing::ensure_pairing_code(),
+                    std::time::Duration::from_secs(6),
+                )
+        }
+    }
+}
+
+/// R10: satu putaran watchdog — dipanggil berkala dari thread latar.
+fn watchdog_tick(app: &tauri::AppHandle, wd: &mut watchdog::State) {
+    if watchdog::take_reset_request() {
+        wd.reset();
+    }
+    let existing_db = db_backup::db_path().map(|p| p.is_file()).unwrap_or(false);
+    let should_run = lan_role::should_start_sidecar(existing_db) && !watchdog::is_paused();
+    let Some(state) = app.try_state::<SidecarProcess>() else {
+        return;
+    };
+    let child_alive = match state.child.lock() {
+        Ok(mut guard) => guard.as_mut().map(|c| matches!(c.try_wait(), Ok(None))),
+        Err(_) => return,
+    };
+    let healthy = should_run && sidecar::get_sidecar_health().is_ok();
+    match wd.decide(should_run, child_alive, healthy, std::time::Instant::now()) {
+        watchdog::Action::Nothing => {}
+        watchdog::Action::Respawn => {
+            log::warn!("Watchdog: sidecar API tidak berjalan — dijalankan ulang otomatis");
+            ensure_sidecar_running(app);
+        }
+        watchdog::Action::RestartHung => {
+            log::warn!("Watchdog: sidecar API tidak menjawab /health — dimatikan & dijalankan ulang");
+            stop_sidecar(app);
+            ensure_sidecar_running(app);
+        }
+        watchdog::Action::GiveUp => {
+            log::error!(
+                "Watchdog: sidecar API gagal hidup {} kali dalam 10 menit — berhenti mencoba. Buka Pengaturan → Cek & Perbaiki Sistem",
+                watchdog::MAX_RESTARTS
+            );
+        }
+    }
+}
+
+/// R10: "Jalankan ulang layanan" dari Cek & Perbaiki Sistem (hanya proses milik aplikasi ini).
+#[tauri::command]
+fn restart_sidecar(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
+    watchdog::set_paused(true);
+    watchdog::request_reset();
+    let stopped = stop_sidecar(&app);
+    ensure_sidecar_running(&app);
+    watchdog::set_paused(false);
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while std::time::Instant::now() < until {
+        if sidecar::get_sidecar_health().is_ok() {
+            return Ok(serde_json::json!({ "restarted": true, "stopped": stopped, "healthy": true }));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(300));
+    }
+    let port = sidecar::health_port();
+    Err(if sidecar::port_in_use(port) {
+        format!("Layanan belum menjawab; port {port} dipakai proses lain. Tutup aplikasi lain yang memakai port itu lalu coba lagi.")
+    } else {
+        "Layanan tidak mau hidup. Ekspor paket support dan kirim ke teknisi.".to_string()
+    })
+}
+
+/// Nama file aman untuk disimpan (tanpa folder / karakter terlarang Windows).
+pub(crate) fn safe_download_name(name: &str) -> Option<String> {
+    let cleaned: String = name
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        .collect();
+    let trimmed = cleaned.trim_start_matches('.').to_string();
+    if trimmed.is_empty() || trimmed.len() > 120 || !(trimmed.ends_with(".zip") || trimmed.ends_with(".json") || trimmed.ends_with(".txt")) {
+        None
+    } else {
+        Some(trimmed)
+    }
+}
+
+/// R10: simpan paket support ke folder Downloads pengguna (WebView tidak selalu bisa mengunduh blob).
+#[tauri::command]
+fn save_download(file_name: String, bytes: Vec<u8>) -> Result<String, String> {
+    let name = safe_download_name(&file_name).ok_or_else(|| "Nama file tidak valid".to_string())?;
+    let home = std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")).ok();
+    let downloads = home.map(|h| PathBuf::from(h).join("Downloads")).filter(|p| p.is_dir());
+    let dir = match downloads {
+        Some(d) => d,
+        None => db_backup::data_dir()?.join("support"),
+    };
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let path = dir.join(name);
+    std::fs::write(&path, bytes).map_err(|e| format!("Gagal menyimpan file: {e}"))?;
+    Ok(path.to_string_lossy().into_owned())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app = tauri::Builder::default()
-        .plugin(tauri_plugin_sql::Builder::default().build())
+        .manage(local_store::LocalStore::new())
         .invoke_handler(tauri::generate_handler![
             machine_id::get_machine_id,
             machine_id::get_hwid,
@@ -83,23 +275,42 @@ pub fn run() {
             lan_role::get_lan_device_role,
             lan_role::set_lan_device_role,
             sidecar::get_sidecar_health,
+            restart_sidecar,
+            save_download,
             db_backup::backup_master_db,
             db_backup::restore_master_db,
             db_backup::list_master_backups,
             print::list_printers,
-            print::print_raw
+            print::print_raw,
+            local_store::local_store_load_all,
+            local_store::local_store_write_batch,
+            local_store::local_store_status,
+            local_store::local_store_mark_migrated
         ])
         .setup(|app| {
-            if cfg!(debug_assertions) {
-                app.handle().plugin(
-                    tauri_plugin_log::Builder::default()
-                        .level(log::LevelFilter::Info)
-                        .build(),
-                )?;
-            }
+            // Log juga di build rilis (file di folder log aplikasi) — B33.
+            app.handle().plugin(
+                tauri_plugin_log::Builder::default()
+                    .level(log::LevelFilter::Info)
+                    .max_file_size(2_000_000)
+                    .build(),
+            )?;
             let resource_dir = app.path().resource_dir().ok();
-            app.handle()
-                .manage(SidecarProcess(Mutex::new(spawn_api_sidecar(resource_dir))));
+            let child = spawn_api_sidecar(resource_dir.clone());
+            app.handle().manage(SidecarProcess {
+                child: Mutex::new(child),
+                resource_dir,
+            });
+            // R10: watchdog — sidecar mati/macet dijalankan ulang tanpa teknisi.
+            let handle = app.handle().clone();
+            std::thread::spawn(move || {
+                let mut wd = watchdog::State::default();
+                std::thread::sleep(std::time::Duration::from_secs(20));
+                loop {
+                    watchdog_tick(&handle, &mut wd);
+                    std::thread::sleep(watchdog::TICK);
+                }
+            });
             Ok(())
         })
         .build(tauri::generate_context!())
@@ -108,7 +319,7 @@ pub fn run() {
     app.run(|app_handle, event| {
         if let tauri::RunEvent::Exit = event {
             if let Some(state) = app_handle.try_state::<SidecarProcess>() {
-                if let Ok(mut guard) = state.0.lock() {
+                if let Ok(mut guard) = state.child.lock() {
                     if let Some(mut child) = guard.take() {
                         let _ = child.kill();
                     }
@@ -116,4 +327,17 @@ pub fn run() {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::safe_download_name;
+
+    #[test]
+    fn download_names_cannot_escape_folder() {
+        assert_eq!(safe_download_name("paket-support_20261029-1500.zip").as_deref(), Some("paket-support_20261029-1500.zip"));
+        assert_eq!(safe_download_name("../../Windows/evil.zip").as_deref(), Some("Windowsevil.zip"));
+        assert_eq!(safe_download_name("C:\\x\\a.exe"), None);
+        assert_eq!(safe_download_name(""), None);
+    }
 }

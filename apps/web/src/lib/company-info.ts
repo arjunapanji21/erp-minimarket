@@ -1,3 +1,4 @@
+import { formatTanggal } from "@/lib/format-date"
 import { getLogoSrc, loadBrandingSettings } from "@/lib/branding-settings"
 
 /**
@@ -120,13 +121,7 @@ export function companyInitials(name: string): string {
 }
 
 export function formatPrintedDate(date: Date = new Date()): string {
-  return date.toLocaleString(undefined, {
-    year: "numeric",
-    month: "short",
-    day: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  })
+  return formatTanggal(date.toISOString())
 }
 
 /**
@@ -157,7 +152,7 @@ export function buildCsvPreambleRows(options?: {
   if (company.taxId) rows.push([`Tax ID / NPWP: ${company.taxId}`])
   rows.push([])
   if (options?.title?.trim()) rows.push([options.title.trim()])
-  rows.push([`Generated: ${formatPrintedDate(options?.generatedAt ?? new Date())}`])
+  rows.push([`Dibuat: ${formatPrintedDate(options?.generatedAt ?? new Date())}`])
   rows.push([])
   return rows
 }

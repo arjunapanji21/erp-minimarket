@@ -27,6 +27,7 @@ import {
   type QuotationLine,
   type SalesQuotation,
 } from "@/lib/quotation-store"
+import { businessDate } from "@/lib/business-day"
 
 export const SALES_ORDER_STORAGE_KEY = "starter.sales.orders"
 
@@ -91,17 +92,17 @@ export type SalesOrderSummary = {
 
 export const SALES_ORDER_STATUSES: { label: string; value: SalesOrderStatus }[] = [
   { label: "Draft", value: "draft" },
-  { label: "Confirmed", value: "confirmed" },
-  { label: "Partially Delivered", value: "partially_delivered" },
-  { label: "Delivered", value: "delivered" },
-  { label: "Completed", value: "completed" },
-  { label: "Cancelled", value: "cancelled" },
+  { label: "Dikonfirmasi", value: "confirmed" },
+  { label: "Terkirim Sebagian", value: "partially_delivered" },
+  { label: "Terkirim", value: "delivered" },
+  { label: "Selesai", value: "completed" },
+  { label: "Dibatalkan", value: "cancelled" },
 ]
 
 export const PAYMENT_STATUSES: { label: string; value: PaymentStatus }[] = [
-  { label: "Unpaid", value: "unpaid" },
-  { label: "Partial", value: "partial" },
-  { label: "Paid", value: "paid" },
+  { label: "Belum dibayar", value: "unpaid" },
+  { label: "Sebagian", value: "partial" },
+  { label: "Lunas", value: "paid" },
 ]
 
 export const SALES_ORDER_OWNERS = [
@@ -122,13 +123,13 @@ export function formatSalesOrderMoney(amount: number, currency: CurrencyCode): s
   return formatMoney(amount, { code: currency, locale: option.defaultLocale })
 }
 
-function today(): string { return new Date().toISOString().slice(0, 10) }
+function today(): string { return businessDate(new Date()) }
 function nowIso(): string { return new Date().toISOString() }
 function addDays(dateStr: string, days: number): string {
   const d = new Date(`${dateStr.slice(0, 10)}T12:00:00`)
   if (Number.isNaN(d.getTime())) return dateStr
   d.setDate(d.getDate() + days)
-  return d.toISOString().slice(0, 10)
+  return businessDate(d)
 }
 function createId(prefix = "so"): string {
   return `${prefix}_${Math.random().toString(36).slice(2, 10)}${Date.now().toString(36).slice(-4)}`
@@ -259,9 +260,9 @@ export function canConvertQuotationToSalesOrder(q: Pick<SalesQuotation, "id" | "
  * then calls markQuotationConverted().
  */
 export function createSalesOrderFromQuotation(q: SalesQuotation, orders: SalesOrder[]): SalesOrder | { error: string } {
-  if (q.status !== "accepted") return { error: "Only accepted quotations can be converted" }
+  if (q.status !== "accepted") return { error: "Hanya penawaran yang diterima yang bisa dikonversi" }
   const existing = findSalesOrderForQuotation(orders, q.id)
-  if (existing) return { error: `${q.number} already has sales order ${existing.number}` }
+  if (existing) return { error: `${q.number} sudah punya pesanan penjualan ${existing.number}` }
   const date = today()
   return createSalesOrder({
     number: nextSalesOrderNumber(orders), date, deliveryDate: addDays(date, 7),
@@ -509,14 +510,14 @@ export type SalesOrderInput = {
 
 function buildFields(input: SalesOrderInput, currency: CurrencyCode): Omit<SalesOrder, "id" | "status" | "fulfillmentApplied" | "updatedAt"> | { error: string } {
   const number = input.number.trim()
-  if (!number) return { error: "Sales order number is required" }
-  if (!input.customerName.trim() && !input.company.trim()) return { error: "Customer name or company is required" }
+  if (!number) return { error: "Nomor pesanan penjualan wajib diisi" }
+  if (!input.customerName.trim() && !input.company.trim()) return { error: "Nama pelanggan atau perusahaan wajib diisi" }
   const date = (input.date || today()).slice(0, 10)
   const deliveryDate = (input.deliveryDate || addDays(date, 7)).slice(0, 10)
-  if (deliveryDate < date) return { error: "Delivery date must be on or after the order date" }
+  if (deliveryDate < date) return { error: "Tanggal kirim harus sama atau setelah tanggal pesanan" }
   const lines: SalesOrderLine[] = []
   for (const l of input.lines) { const n = normalizeLine(l, currency); if (n) lines.push(n) }
-  if (lines.length === 0) return { error: "Add at least one line item" }
+  if (lines.length === 0) return { error: "Tambahkan minimal satu baris item" }
   return {
     number, date, deliveryDate,
     customerName: input.customerName.trim(), company: input.company.trim(),
@@ -539,9 +540,9 @@ export function createSalesOrder(input: SalesOrderInput): SalesOrder | { error: 
 
 export function updateSalesOrder(store: SalesOrderStore, id: string, input: SalesOrderInput): SalesOrderStore | { error: string } {
   const existing = store.orders.find((o) => o.id === id)
-  if (!existing) return { error: "Sales order not found" }
-  if (existing.status !== "draft") return { error: "Only draft sales orders can be edited — use fulfillment for confirmed orders" }
-  if (store.orders.some((o) => o.id !== id && o.number.trim().toLowerCase() === input.number.trim().toLowerCase())) return { error: "Sales order number already exists" }
+  if (!existing) return { error: "Pesanan penjualan tidak ditemukan" }
+  if (existing.status !== "draft") return { error: "Hanya pesanan penjualan draf yang bisa diubah — gunakan pemenuhan untuk pesanan yang dikonfirmasi" }
+  if (store.orders.some((o) => o.id !== id && o.number.trim().toLowerCase() === input.number.trim().toLowerCase())) return { error: "Nomor pesanan penjualan sudah ada" }
   const currency = isCurrencyCode(input.currency) ? input.currency : existing.currency
   const fields = buildFields(input, currency)
   if ("error" in fields) return fields
@@ -554,9 +555,9 @@ export function updateFulfillment(
   deliveredByLineId: Record<string, number>, paymentStatus?: PaymentStatus,
 ): SalesOrderStore | { error: string } {
   const existing = store.orders.find((o) => o.id === id)
-  if (!existing) return { error: "Sales order not found" }
+  if (!existing) return { error: "Pesanan penjualan tidak ditemukan" }
   if (!(existing.status === "confirmed" || existing.status === "partially_delivered" || existing.status === "delivered")) {
-    return { error: `Cannot update fulfillment on a ${salesOrderStatusLabel(existing.status).toLowerCase()} order` }
+    return { error: `Tidak bisa memperbarui pemenuhan pada pesanan berstatus ${salesOrderStatusLabel(existing.status).toLowerCase()}` }
   }
   if (existing.fulfillmentApplied && existing.status === "delivered") {
     // Stock already deducted — only payment may still change.
@@ -577,33 +578,33 @@ export function updateFulfillment(
 
 export function updatePaymentStatus(store: SalesOrderStore, id: string, paymentStatus: PaymentStatus): SalesOrderStore | { error: string } {
   const existing = store.orders.find((o) => o.id === id)
-  if (!existing) return { error: "Sales order not found" }
+  if (!existing) return { error: "Pesanan penjualan tidak ditemukan" }
   return { orders: store.orders.map((o) => o.id === id ? { ...o, paymentStatus, updatedAt: nowIso() } : o) }
 }
 
 export function deleteSalesOrder(store: SalesOrderStore, id: string): SalesOrderStore | { error: string } {
   const existing = store.orders.find((o) => o.id === id)
-  if (!existing) return { error: "Sales order not found" }
-  if (existing.status === "completed") return { error: "Completed sales orders cannot be deleted" }
-  if (existing.fulfillmentApplied) return { error: "Delivered sales orders with stock deducted cannot be deleted" }
+  if (!existing) return { error: "Pesanan penjualan tidak ditemukan" }
+  if (existing.status === "completed") return { error: "Pesanan penjualan yang selesai tidak bisa dihapus" }
+  if (existing.fulfillmentApplied) return { error: "Pesanan penjualan terkirim yang stoknya sudah dipotong tidak bisa dihapus" }
   return { orders: store.orders.filter((o) => o.id !== id) }
 }
 
 function setStatus(store: SalesOrderStore, id: string, next: SalesOrderStatus, allowedFrom: SalesOrderStatus[], patch?: Partial<SalesOrder>): SalesOrderStore | { error: string } {
   const existing = store.orders.find((o) => o.id === id)
-  if (!existing) return { error: "Sales order not found" }
-  if (!allowedFrom.includes(existing.status)) return { error: `Cannot move ${salesOrderStatusLabel(existing.status)} sales order to ${salesOrderStatusLabel(next)}` }
+  if (!existing) return { error: "Pesanan penjualan tidak ditemukan" }
+  if (!allowedFrom.includes(existing.status)) return { error: `Pesanan penjualan berstatus ${salesOrderStatusLabel(existing.status)} tidak bisa dipindah ke ${salesOrderStatusLabel(next)}` }
   return { orders: store.orders.map((o) => o.id === id ? { ...o, ...patch, status: next, updatedAt: nowIso() } : o) }
 }
 
 export function confirmSalesOrder(store: SalesOrderStore, id: string): SalesOrderStore | { error: string } {
   const existing = store.orders.find((o) => o.id === id)
-  if (!existing) return { error: "Sales order not found" }
-  if (existing.status !== "draft") return { error: `Cannot confirm a ${salesOrderStatusLabel(existing.status).toLowerCase()} sales order` }
-  if (existing.lines.length === 0) return { error: "Add at least one line item before confirming" }
+  if (!existing) return { error: "Pesanan penjualan tidak ditemukan" }
+  if (existing.status !== "draft") return { error: `Pesanan penjualan berstatus ${salesOrderStatusLabel(existing.status).toLowerCase()} tidak bisa dikonfirmasi` }
+  if (existing.lines.length === 0) return { error: "Tambahkan minimal satu baris item sebelum konfirmasi" }
   try {
     const warnings = stockWarningsForOrder(existing, loadInventory())
-    if (warnings.length > 0) return { error: `Insufficient stock — ${warnings.join("; ")}` }
+    if (warnings.length > 0) return { error: `Stok tidak cukup — ${warnings.join("; ")}` }
   } catch { /* inventory unavailable: allow confirm */ }
   return setStatus(store, id, "confirmed", ["draft"])
 }
@@ -611,9 +612,9 @@ export function confirmSalesOrder(store: SalesOrderStore, id: string): SalesOrde
 /** Shortcut: mark every line fully delivered. Deducts stock exactly once via updateFulfillment. */
 export function markDelivered(store: SalesOrderStore, id: string): SalesOrderStore | { error: string } {
   const existing = store.orders.find((o) => o.id === id)
-  if (!existing) return { error: "Sales order not found" }
+  if (!existing) return { error: "Pesanan penjualan tidak ditemukan" }
   if (!(existing.status === "confirmed" || existing.status === "partially_delivered")) {
-    return { error: `Cannot mark a ${salesOrderStatusLabel(existing.status).toLowerCase()} order as delivered` }
+    return { error: `Pesanan berstatus ${salesOrderStatusLabel(existing.status).toLowerCase()} tidak bisa ditandai terkirim` }
   }
   const map: Record<string, number> = {}
   for (const l of existing.lines) map[l.id] = l.quantity
@@ -625,20 +626,20 @@ export function completeSalesOrder(store: SalesOrderStore, id: string): SalesOrd
 }
 export function cancelSalesOrder(store: SalesOrderStore, id: string): SalesOrderStore | { error: string } {
   const existing = store.orders.find((o) => o.id === id)
-  if (!existing) return { error: "Sales order not found" }
+  if (!existing) return { error: "Pesanan penjualan tidak ditemukan" }
   if (existing.fulfillmentApplied || existing.status === "delivered" || existing.status === "completed") {
-    return { error: "Delivered/completed sales orders cannot be cancelled (stock already deducted where applicable)" }
+    return { error: "Pesanan penjualan terkirim/selesai tidak bisa dibatalkan (stok sudah dipotong)" }
   }
   return setStatus(store, id, "cancelled", ["draft", "confirmed", "partially_delivered"])
 }
 export function reopenSalesOrder(store: SalesOrderStore, id: string): SalesOrderStore | { error: string } {
   const existing = store.orders.find((o) => o.id === id)
-  if (!existing) return { error: "Sales order not found" }
+  if (!existing) return { error: "Pesanan penjualan tidak ditemukan" }
   if (existing.status === "cancelled") {
     return { orders: store.orders.map((o) => o.id === id ? { ...o, status: "draft" as const, lines: o.lines.map((l) => ({ ...l, deliveredQty: 0 })), updatedAt: nowIso() } : o) }
   }
   if (existing.status === "completed") return setStatus(store, id, "delivered", ["completed"])
-  return { error: `Cannot reopen a ${salesOrderStatusLabel(existing.status).toLowerCase()} sales order` }
+  return { error: `Pesanan penjualan berstatus ${salesOrderStatusLabel(existing.status).toLowerCase()} tidak bisa dibuka lagi` }
 }
 
 export function canEditSalesOrder(o: Pick<SalesOrder, "status">): boolean { return o.status === "draft" }

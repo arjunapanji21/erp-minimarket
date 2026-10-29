@@ -7,6 +7,7 @@ import {
   isWithinPeriod,
   monthToDateRange,
   normalizePeriodRange,
+  toDateKey,
   type PeriodRange,
 } from "@/lib/period-range"
 import { loadPosSales, type PosSaleRecord } from "@/lib/pos-sales-store"
@@ -45,11 +46,16 @@ export type AnalyticsSummary = {
   memberTx: number
 }
 
+/** Omzet bersih satu nota: total dikurangi retur sebagian (refund/void tidak masuk karena bukan "completed"). */
+export function netSaleTotal(row: { total?: unknown; returnedAmount?: unknown }): number {
+  return Math.max(0, (Number(row.total) || 0) - (Number(row.returnedAmount) || 0))
+}
+
 export function buildAnalyticsSummary(
   range: PeriodRange = monthToDateRange(),
 ): AnalyticsSummary {
   const sales = completedSalesInRange(range)
-  const revenue = sales.reduce((s, row) => s + (Number(row.total) || 0), 0)
+  const revenue = sales.reduce((s, row) => s + netSaleTotal(row), 0)
   const itemsSold = sales.reduce((s, row) => s + (Number(row.itemCount) || 0), 0)
   const memberTx = sales.filter((row) => row.memberId).length
   return {
@@ -88,7 +94,7 @@ export function buildPaymentChannels(
     const prev = byMethod.get(key) ?? { count: 0, total: 0 }
     byMethod.set(key, {
       count: prev.count + 1,
-      total: prev.total + (Number(sale.total) || 0),
+      total: prev.total + netSaleTotal(sale),
     })
   }
   const rows: ChannelRow[] = []
@@ -117,10 +123,12 @@ export function buildDailySeries(
     byDay.set(key, { revenue: 0, tx: 0 })
   }
   for (const sale of sales) {
-    const key = sale.completedAt.slice(0, 10)
+    // Hari lokal (sama dengan eachDayKeys), bukan tanggal UTC: jual 00.00–06.59 WIB
+    // sebelumnya masuk ke hari kemarin di grafik.
+    const key = toDateKey(new Date(sale.completedAt))
     const bucket = byDay.get(key)
     if (!bucket) continue
-    bucket.revenue += Number(sale.total) || 0
+    bucket.revenue += netSaleTotal(sale)
     bucket.tx += 1
   }
   return [...byDay.entries()].map(([date, v]) => ({

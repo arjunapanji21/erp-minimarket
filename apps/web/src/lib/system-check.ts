@@ -1,0 +1,216 @@
+/**
+ * R10: klien API "Cek & Perbaiki Sistem" + perakitan dependensi browser/desktop.
+ * PC master → jalur darurat loopback `/system/emergency/*` (tetap jalan walau database
+ * rusak / belum login). PC kasir → `/system/*` dengan token perangkat.
+ */
+import {
+  ensureLanDeviceToken,
+  loadLanDeviceToken,
+  loadLanMasterHost,
+  resolveLanApiBaseUrl,
+  resolveLanDeviceRole,
+} from "@/lib/lan-role-store"
+import { lanUserSessionHeaders } from "@/lib/lan-user-session"
+import { posOutboxDeadCount, posOutboxPendingCount, flushPosOutbox, requeuePosDeadLetters } from "@/lib/pos-master-sync"
+import type { CheckStep, ProbeResult, ServerCheckResult, SystemCheckDeps } from "@/lib/system-check-core"
+
+export function isDesktopRuntime(): boolean {
+  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window
+}
+
+export class SystemApiError extends Error {
+  readonly status: number
+  readonly body: unknown
+  constructor(message: string, status: number, body: unknown) {
+    super(message)
+    this.status = status
+    this.body = body
+  }
+}
+
+export type BackupFile = { name: string; kind: string; bytes: number; modifiedAt: string }
+
+export class SystemApi {
+  readonly base: string
+  readonly emergency: boolean
+  token: string | null = null
+
+  constructor(base: string, emergency: boolean) {
+    this.base = base.replace(/\/$/, "")
+    this.emergency = emergency
+  }
+
+  static forThisDevice(): SystemApi | null {
+    const base = resolveLanApiBaseUrl()
+    if (!base) return null
+    return new SystemApi(base, resolveLanDeviceRole() === "master")
+  }
+
+  private prefix(): string {
+    return this.emergency ? "/system/emergency" : "/system"
+  }
+
+  private async headers(): Promise<Record<string, string>> {
+    const h: Record<string, string> = { "content-type": "application/json" }
+    if (!this.emergency) {
+      const token = (await ensureLanDeviceToken().catch(() => null)) ?? loadLanDeviceToken()
+      if (token) h["x-device-token"] = token
+      Object.assign(h, lanUserSessionHeaders())
+    }
+    if (this.token) h["x-system-token"] = this.token
+    return h
+  }
+
+  async request<T>(method: string, path: string, body?: unknown): Promise<T> {
+    const res = await fetch(`${this.base}${this.prefix()}${path}`, {
+      method,
+      headers: await this.headers(),
+      body: body === undefined ? undefined : JSON.stringify(body),
+    })
+    const text = await res.text()
+    let parsed: unknown = null
+    try {
+      parsed = text ? JSON.parse(text) : null
+    } catch {
+      parsed = text
+    }
+    if (!res.ok) {
+      const msg = (parsed as { message?: unknown })?.message
+      const message = typeof msg === "string" ? msg : typeof (msg as { message?: unknown })?.message === "string" ? String((msg as { message: string }).message) : `HTTP ${res.status}`
+      throw new SystemApiError(message, res.status, parsed)
+    }
+    return parsed as T
+  }
+
+  async auth(username: string, pin: string): Promise<{ username: string; role: string; expiresAt: string }> {
+    const out = await this.request<{ token: string; username: string; role: string; expiresAt: string }>("POST", "/auth", { ownerUsername: username, ownerPin: pin })
+    this.token = out.token
+    return out
+  }
+
+  backup() {
+    return this.request<{ name: string }>("POST", "/backup", { reason: "sebelum perbaikan" })
+  }
+  async checks(clientTime: string) {
+    return (await this.request<{ results: ServerCheckResult[] }>("POST", "/check", { clientTime })).results
+  }
+  backups() {
+    return this.request<{ files: BackupFile[] }>("GET", "/backups")
+  }
+  reconcile(apply: boolean, ownerPin?: string) {
+    return this.request<{ applied?: number; lines?: unknown[]; needsPin?: boolean }>("POST", "/reconcile", { apply, ...(ownerPin ? { ownerPin } : {}) })
+  }
+  restore(name: string, ownerPin: string) {
+    return this.request<{ ok: boolean; restoredFrom: string; preRestore: string }>("POST", "/restore", { name, ownerPin })
+  }
+  clockAck() {
+    return this.request<{ ok: boolean }>("POST", "/clock/ack", {})
+  }
+  settings() {
+    return this.request<{ extraBackupDir: string | null }>("GET", "/settings")
+  }
+  updateSettings(extraBackupDir: string | null) {
+    return this.request<{ extraBackupDir: string | null }>("PUT", "/settings", { extraBackupDir })
+  }
+  report(steps: CheckStep[]) {
+    return this.request<{ ok: boolean }>("POST", "/report", {
+      report: { at: new Date().toISOString(), role: resolveLanDeviceRole(), steps: steps.map(({ id, title, status, message, autoFixed }) => ({ id, title, status, message, autoFixed })) },
+    })
+  }
+
+  /** Paket support (.zip) — tanpa rahasia; disaring lagi di server. */
+  async supportBundle(client: Record<string, unknown>): Promise<{ blob: Blob; fileName: string; entries: string[] }> {
+    const res = await fetch(`${this.base}${this.prefix()}/support-bundle`, {
+      method: "POST",
+      headers: await this.headers(),
+      body: JSON.stringify({ client }),
+    })
+    if (!res.ok) throw new SystemApiError(`Gagal membuat paket support (HTTP ${res.status})`, res.status, null)
+    const disposition = res.headers.get("content-disposition") ?? ""
+    const fileName = /filename="([^"]+)"/.exec(disposition)?.[1] ?? "paket-support.zip"
+    const entries = (res.headers.get("x-bundle-entries") ?? "").split(",").filter(Boolean)
+    return { blob: await res.blob(), fileName, entries }
+  }
+}
+
+export async function probeWithHealth(base: string | null, timeoutMs = 2500): Promise<ProbeResult> {
+  if (!base) return { ok: false, latencyMs: 0, error: "Alamat PC master belum diatur" }
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), timeoutMs)
+  const started = performance.now()
+  try {
+    const res = await fetch(`${base}/health`, { signal: controller.signal, cache: "no-store" })
+    const health = (await res.json().catch(() => null)) as ProbeResult["health"]
+    return { ok: res.ok, latencyMs: Math.round(performance.now() - started), health }
+  } catch (error) {
+    return { ok: false, latencyMs: Math.round(performance.now() - started), error: error instanceof Error ? error.message : String(error) }
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+export function clientInfo(extra: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    role: resolveLanDeviceRole(),
+    desktop: isDesktopRuntime(),
+    userAgent: typeof navigator !== "undefined" ? navigator.userAgent : "",
+    clientTime: new Date().toISOString(),
+    timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+    outbox: { pending: posOutboxPendingCount(), dead: posOutboxDeadCount() },
+    screen: typeof window !== "undefined" ? `${window.innerWidth}x${window.innerHeight}` : "",
+    ...extra,
+  }
+}
+
+/** Simpan blob: desktop → folder Downloads (perintah Tauri), browser → unduhan biasa. */
+export async function saveBlob(blob: Blob, fileName: string): Promise<string> {
+  if (isDesktopRuntime()) {
+    const { invoke } = await import("@tauri-apps/api/core")
+    const bytes = Array.from(new Uint8Array(await blob.arrayBuffer()))
+    return invoke<string>("save_download", { fileName, bytes })
+  }
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement("a")
+  a.href = url
+  a.download = fileName
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+  setTimeout(() => URL.revokeObjectURL(url), 5000)
+  return fileName
+}
+
+export function buildDeps(api: SystemApi, licence: SystemCheckDeps["licence"]): SystemCheckDeps {
+  const role = resolveLanDeviceRole()
+  const desktop = isDesktopRuntime()
+  return {
+    role,
+    isDesktop: desktop,
+    masterHost: loadLanMasterHost(),
+    probe: () => probeWithHealth(api.base),
+    sidecarHealthy:
+      desktop && role === "master"
+        ? async () => {
+            const { invoke } = await import("@tauri-apps/api/core")
+            await invoke("get_sidecar_health")
+            return true
+          }
+        : undefined,
+    restartSidecar:
+      desktop && role === "master"
+        ? async () => {
+            const { invoke } = await import("@tauri-apps/api/core")
+            await invoke("restart_sidecar")
+          }
+        : undefined,
+    backup: () => api.backup(),
+    serverChecks: (t) => api.checks(t),
+    reconcileApply: async () => ({ applied: Number((await api.reconcile(true)).applied ?? 0) }),
+    outbox: () => ({ pending: posOutboxPendingCount(), dead: posOutboxDeadCount() }),
+    flushOutbox: () => flushPosOutbox(),
+    licence,
+    now: () => new Date(),
+  }
+}
+
+export { requeuePosDeadLetters }

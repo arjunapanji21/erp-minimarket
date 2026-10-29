@@ -166,13 +166,13 @@ function Composer({
         <Input
           value={draft}
           onChange={(e) => onDraftChange(e.target.value)}
-          placeholder="Type a message..."
-          aria-label="Message"
+          placeholder="Ketik pesan..."
+          aria-label="Pesan"
           className="flex-1"
         />
         <Button type="submit" size="icon" disabled={!draft.trim()}>
           <SendIcon />
-          <span className="sr-only">Send</span>
+          <span className="sr-only">Kirim</span>
         </Button>
       </form>
     </div>
@@ -243,10 +243,10 @@ function NewMessageDialog({
       <DialogContent className="gap-3 sm:max-w-md">
         <DialogHeader className="text-start">
           <DialogTitle className="text-lg font-semibold">
-            New message
+            Pesan baru
           </DialogTitle>
           <DialogDescription className="sr-only">
-            Search for a person and start a chat.
+            Cari orang lalu mulai obrolan.
           </DialogDescription>
         </DialogHeader>
 
@@ -257,16 +257,16 @@ function NewMessageDialog({
             <Input
               value={peopleQuery}
               onChange={(e) => setPeopleQuery(e.target.value)}
-              placeholder="Search people..."
+              placeholder="Cari orang..."
               className="pl-8"
-              aria-label="Search people"
+              aria-label="Cari orang"
               autoFocus
             />
           </div>
         </div>
 
         <ScrollArea className="h-64 rounded-lg border">
-          <ul className="flex flex-col p-1" role="listbox" aria-label="People">
+          <ul className="flex flex-col p-1" role="listbox" aria-label="Orang">
             {filteredPeople.map((person) => {
               const selected = person.id === pickedId
               return (
@@ -303,7 +303,7 @@ function NewMessageDialog({
             })}
             {filteredPeople.length === 0 ? (
               <li className="px-3 py-8 text-center text-sm text-muted-foreground">
-                No teammates yet. Add users under Settings → Users first.
+                Belum ada rekan. Tambahkan pengguna di Pengaturan → Pengguna terlebih dahulu.
               </li>
             ) : null}
           </ul>
@@ -316,7 +316,7 @@ function NewMessageDialog({
             disabled={!pickedId}
             onClick={startChat}
           >
-            Chat
+            Obrolan
           </Button>
         </DialogFooter>
       </DialogContent>
@@ -393,13 +393,13 @@ export function MessagesPage() {
     <div className="flex flex-1 flex-col items-center justify-center gap-3 px-6 text-center">
       <MessagesSquareIcon className="size-12 text-muted-foreground/50" />
       <div className="space-y-1">
-        <h3 className="text-lg font-semibold">Your messages</h3>
+        <h3 className="text-lg font-semibold">Pesan Anda</h3>
         <p className="text-sm text-muted-foreground">
-          Send a message to start a chat.
+          Kirim pesan untuk memulai obrolan.
         </p>
       </div>
       <Button type="button" onClick={() => setComposeOpen(true)}>
-        Send message
+        Kirim pesan
       </Button>
     </div>
   )
@@ -423,7 +423,7 @@ export function MessagesPage() {
             type="button"
             variant="ghost"
             size="icon-sm"
-            aria-label="Compose message"
+            aria-label="Tulis pesan"
             onClick={() => setComposeOpen(true)}
           >
             <PencilIcon />
@@ -436,9 +436,9 @@ export function MessagesPage() {
             <Input
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search chat..."
+              placeholder="Cari obrolan..."
               className="pl-8"
-              aria-label="Search conversations"
+              aria-label="Cari percakapan"
             />
           </div>
         </div>
@@ -485,7 +485,7 @@ export function MessagesPage() {
             })}
             {filtered.length === 0 ? (
               <li className="px-4 py-8 text-center text-sm text-muted-foreground">
-                No conversations match your search.
+                Tidak ada percakapan yang cocok.
               </li>
             ) : null}
           </ul>
@@ -510,7 +510,7 @@ export function MessagesPage() {
                 className="md:hidden"
                 onClick={() => setSelectedId(null)}
               >
-                Back
+                Kembali
               </Button>
               <InitialsAvatar
                 name={selected.name}
@@ -520,7 +520,7 @@ export function MessagesPage() {
               <div className="min-w-0">
                 <p className="truncate font-medium">{selected.name}</p>
                 <p className="hidden text-xs text-muted-foreground md:block">
-                  Active now
+                  Aktif sekarang
                 </p>
               </div>
             </div>

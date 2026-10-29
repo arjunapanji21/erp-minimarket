@@ -93,7 +93,7 @@ export function PrintSettingsPanel() {
           {printers.map((printer) => (
             <SelectItem key={printer.name} value={printer.name}>
               {printer.name} · {kindLabel(printer.kind)}
-              {printer.isDefault ? " · default" : ""}
+              {printer.isDefault ? "· bawaan" : ""}
             </SelectItem>
           ))}
         </SelectContent>
@@ -106,7 +106,7 @@ export function PrintSettingsPanel() {
       <Card>
         <CardHeader>
           <CardTitle className="flex items-center gap-2">
-            <PrinterIcon className="size-4" /> Printing
+            <PrinterIcon className="size-4" /> Pencetakan
           </CardTitle>
           <CardDescription>
             Cetak senyap ESC/POS (thermal &amp; Epson TM-U220/U330) dan ESC/P (dot matrix

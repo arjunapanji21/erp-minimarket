@@ -2,7 +2,25 @@
  * Registry koleksi bisnis → localStorage + hydrate/sync Nest SQLite.
  * Keys disimpan sebagai literal (hindari circular import dengan *-store).
  */
-import { scheduleCollectionSync, hydrateCollection, writeLocalCache } from "@/lib/collection-bridge"
+import {
+  scheduleCollectionSync,
+  hydrateCollection,
+  loadBase,
+  readLocalCache,
+  saveServerBase,
+  writeLocalCache,
+} from "@/lib/collection-bridge"
+import {
+  applyRemoteChanges,
+  mergePendingLocalRows,
+  type AppendOnlyPolicy,
+  type RemoteChange,
+} from "@/lib/collection-sync-plan"
+import { isLanSlaveDevice } from "@/lib/lan-role-store"
+import { hasManagerLanSession } from "@/lib/lan-user-session"
+
+/** Koleksi yang di PC kasir hanya dibuka master untuk sesi owner/admin/manager (E14). */
+const MANAGER_READ_COLLECTIONS = new Set(["auth_accounts", "audit_logs"])
 
 export type CollectionBinding = {
   collection: string
@@ -11,7 +29,15 @@ export type CollectionBinding = {
   wrapKey?: string
   toRows?: (cached: unknown) => Array<Record<string, unknown> & { id: string }>
   fromRows?: (rows: Array<Record<string, unknown>>) => unknown
+  /** Log/riwayat: baris yang dipangkas lokal tidak pernah dihapus di master. */
+  appendOnly?: AppendOnlyPolicy
+  /** Hydrate hanya N baris terbaru (sisanya dimuat per halaman dari master). */
+  hydrateLimit?: number
 }
+
+/** Batas baris yang di-cache lokal untuk koleksi riwayat besar (B31). */
+export const AUDIT_HYDRATE_LIMIT = 500
+export const STOCK_MOVEMENTS_HYDRATE_LIMIT = 5000
 
 function wrapBinding(collection: string, storageKey: string, wrapKey: string): CollectionBinding {
   return { collection, storageKey, shape: "wrap", wrapKey }
@@ -55,13 +81,50 @@ export const ACTIVE_COLLECTION_BINDINGS: CollectionBinding[] = [
     },
   },
   arrayBinding("roles", "starter.roles"),
+  /** Aturan loyalti member (E07) — Rupiah; ditulis dari master, slave mengikuti. */
   {
-    collection: "print_settings",
-    storageKey: "starter.print.settings",
+    collection: "loyalty_config",
+    storageKey: "starter.pos.loyalty",
     shape: "raw",
     toRows: (c) => {
       const row = (c && typeof c === "object" ? c : {}) as Record<string, unknown>
-      return [{ id: "print", ...row }]
+      return [{ id: "loyalty", ...row }]
+    },
+    fromRows: (rows) => {
+      const row = rows[0]
+      if (!row) return null
+      const rest = stripBase(row)
+      delete rest.id
+      return rest
+    },
+  },
+  /** Modul aktif (E05) — pengaturan toko, ditulis dari PC master; slave mengikuti. */
+  {
+    collection: "erp_modules",
+    storageKey: "starter.erp.modules",
+    shape: "raw",
+    toRows: (c) => {
+      const row = (c && typeof c === "object" ? c : {}) as Record<string, unknown>
+      return [{ id: "modules", ...row }]
+    },
+    fromRows: (rows) => {
+      const row = rows[0]
+      if (!row) return null
+      const rest = stripBase(row)
+      delete rest.id
+      return rest
+    },
+  },
+  // print_settings sengaja TIDAK disinkronkan: printer, mode cetak & lebar kertas
+  // berbeda per PC kasir (B29) — disimpan lokal di perangkat masing-masing.
+  /** Status lisensi master (kunci + HWID master) — slave mengikuti (ADR-008, B08). */
+  {
+    collection: "license_status",
+    storageKey: "starter.license.master-status",
+    shape: "raw",
+    toRows: (c) => {
+      const row = (c && typeof c === "object" ? c : {}) as Record<string, unknown>
+      return [{ id: "master", ...row }]
     },
     fromRows: (rows) => {
       const row = rows[0]
@@ -124,6 +187,9 @@ export const ACTIVE_COLLECTION_BINDINGS: CollectionBinding[] = [
     collection: "stock_movements",
     storageKey: "starter.inventory.movements",
     shape: "raw",
+    // Mutasi stok = riwayat (tidak pernah dihapus); transfer draft boleh dihapus.
+    appendOnly: { removableKinds: ["transfer"] },
+    hydrateLimit: STOCK_MOVEMENTS_HYDRATE_LIMIT,
     toRows: (cached) => {
       const store = (cached ?? {}) as { transfers?: unknown[]; movements?: unknown[] }
       const transfers = Array.isArray(store.transfers) ? store.transfers : []
@@ -159,6 +225,8 @@ export const ACTIVE_COLLECTION_BINDINGS: CollectionBinding[] = [
     }),
   },
   wrapBinding("stock_taking", "starter.inventory.stock-taking", "sessions"),
+  /** Lokasi stok Toko/Gudang (E15) — default dibuat master saat start. */
+  arrayBinding("stock_locations", "starter.inventory.locations"),
   {
     collection: "valuations",
     storageKey: "starter.inventory.valuation",
@@ -362,7 +430,8 @@ export const REST_COLLECTION_BINDINGS: CollectionBinding[] = [
   arrayBinding("projects", "starter.projects"),
   wrapBinding("notifications", "starter.notifications-inbox", "items"),
   arrayBinding("messages", "starter.messages"),
-  arrayBinding("audit_logs", "starter.settings.audit-logs"),
+  // Audit log lokal dipangkas 500 entri; master menyimpan semuanya (append-only).
+  { ...arrayBinding("audit_logs", "starter.settings.audit-logs"), appendOnly: true, hydrateLimit: AUDIT_HYDRATE_LIMIT },
   {
     collection: "approvals",
     storageKey: "starter.settings.approvals",
@@ -530,6 +599,9 @@ const HYDRATE_EVENTS: Record<string, string> = {
   "starter.messages": "starter:messages-updated",
   "starter.settings.approvals": "approvals-updated",
   "starter.settings.audit-logs": "audit-log-updated",
+  "starter.license.master-status": "starter:license",
+  "starter.erp.modules": "erp-modules-changed",
+  "starter.pos.loyalty": "loyalty-config-changed",
 }
 
 function localCacheNonEmpty(storageKey: string): boolean {
@@ -545,23 +617,110 @@ function localCacheNonEmpty(storageKey: string): boolean {
   }
 }
 
+/**
+ * Slave tidak menerima hash akun dari master (B11). Pertahankan verifier lokal
+ * (dibuat saat login sukses di perangkat ini) agar login offline tetap jalan.
+ */
+function mergeLocalVerifiers(
+  binding: CollectionBinding,
+  rows: Array<Record<string, unknown>>,
+): Array<Record<string, unknown>> {
+  if (binding.collection !== "auth_accounts") return rows
+  const local = readLocalCache<Array<Record<string, unknown>>>(binding.storageKey, [])
+  if (!Array.isArray(local) || local.length === 0) return rows
+  const byId = new Map(local.map((row) => [String(row.id), row]))
+  return rows.map((row) => {
+    if (typeof row.hash === "string" && row.hash) return row
+    const prev = byId.get(String(row.id))
+    if (!prev || typeof prev.hash !== "string" || !prev.hash) return row
+    return { ...row, salt: prev.salt, hash: prev.hash }
+  })
+}
+
+type HydrateOutcome = "written" | "skipped" | "failed"
+
 export async function hydrateBusinessCollection(collection: string): Promise<boolean> {
+  return (await hydrateBusinessCollectionDetailed(collection)) === "written"
+}
+
+async function hydrateBusinessCollectionDetailed(collection: string): Promise<HydrateOutcome> {
   const binding = ALL_COLLECTION_BINDINGS.find((b) => b.collection === collection)
-  if (!binding) return false
-  const rows = await hydrateCollection(binding.collection)
-  if (rows === null) return false
+  if (!binding) return "skipped"
+  // E14: akun & audit log hanya dibuka master untuk owner/admin/manager di PC kasir.
+  if (MANAGER_READ_COLLECTIONS.has(binding.collection) && isLanSlaveDevice() && !hasManagerLanSession()) {
+    return "skipped"
+  }
+  const previousBase = loadBase(binding.collection)
+  const fetched = await hydrateCollection(binding.collection, { limit: binding.hydrateLimit })
+  if (fetched === null) return "failed"
+  // Pertahankan baris lokal yang belum sempat tersinkron (master sempat offline).
+  const rows =
+    binding.collection === "auth_accounts"
+      ? fetched
+      : mergePendingLocalRows({
+          serverRows: fetched,
+          localRows: defaultToRows(binding, readLocalCache<unknown>(binding.storageKey, null)),
+          base: previousBase,
+        })
+  if (rows.length !== fetched.length) {
+    // Basis (dicatat hydrateCollection) = server saja → baris pending terdeteksi sebagai create.
+    scheduleCollectionSync(
+      binding.collection,
+      rows as Array<Record<string, unknown> & { id: string }>,
+      { appendOnly: binding.appendOnly },
+    )
+  }
   // DB Nest baru/kosong: jangan hapus katalog lokal yang sudah ada (belum di-push).
   if (rows.length === 0 && localCacheNonEmpty(binding.storageKey)) {
     console.warn(
       `[hydrate] Nest ${collection} kosong — mempertahankan cache lokal ${binding.storageKey}`,
     )
-    return false
+    return "skipped"
   }
-  const next = defaultFromRows(binding, rows)
+  const next = defaultFromRows(binding, mergeLocalVerifiers(binding, rows))
   // Jangan timpa cache lokal dengan null/undefined dari koleksi Nest kosong.
-  if (next === null || next === undefined) return false
+  if (next === null || next === undefined) return "skipped"
   writeLocalCache(binding.storageKey, next)
   const eventName = HYDRATE_EVENTS[binding.storageKey]
+  if (eventName && typeof window !== "undefined") {
+    try {
+      window.dispatchEvent(new Event(eventName))
+    } catch {
+      /* ignore */
+    }
+  }
+  return "written"
+}
+
+/** Event "data berubah" per kunci cache (literal: hindari circular import). */
+const CHANGE_EVENTS: Record<string, string> = {
+  "starter.inventory": "starter:inventory-updated",
+  "starter.pos.promos": "starter:promos-updated",
+  "starter.pos.members": "starter:members-updated",
+  "starter.pos.voucher-programs": "starter:voucher-programs-updated",
+  "starter.pos.security-policy": "starter:pos-security",
+  "starter.unit-master": "starter:unit-master-updated",
+}
+
+/**
+ * Terapkan perubahan sync/pull ke cache lokal satu koleksi (tanpa unduh ulang).
+ * `false` = koleksi tidak bisa diterapkan inkremental (pakai hydrate penuh).
+ */
+export function applyRemoteCollectionChanges(collection: string, changes: RemoteChange[]): boolean {
+  const binding = ALL_COLLECTION_BINDINGS.find((b) => b.collection === collection)
+  if (!binding || collection === "auth_accounts" || binding.hydrateLimit) return false
+  const base = loadBase(collection)
+  // Belum pernah hydrate di perangkat ini → butuh data penuh dulu.
+  if (!base) return false
+  if (changes.length === 0) return true
+  const localRows = defaultToRows(binding, readLocalCache<unknown>(binding.storageKey, null))
+  const result = applyRemoteChanges({ collection, localRows, base, changes })
+  saveServerBase(collection, result.base)
+  if (result.changed === 0) return true
+  const next = defaultFromRows(binding, result.rows)
+  if (next === null || next === undefined) return true
+  writeLocalCache(binding.storageKey, next)
+  const eventName = CHANGE_EVENTS[binding.storageKey] ?? HYDRATE_EVENTS[binding.storageKey]
   if (eventName && typeof window !== "undefined") {
     try {
       window.dispatchEvent(new Event(eventName))
@@ -572,16 +731,157 @@ export async function hydrateBusinessCollection(collection: string): Promise<boo
   return true
 }
 
+/* ── Hydrate per modul aktif (B30) ───────────────────────────────────
+ * Koleksi dikelompokkan per modul ERP. Boot hanya memuat "core" (POS, login,
+ * lisensi, katalog) + modul yang aktif; modul lain dimuat saat diaktifkan
+ * atau saat rutenya dibuka (ModuleDataGate). Modul = id ErpModuleId (string
+ * agar file ini tidak mengimpor registry navigasi).
+ */
+export const CORE_MODULE = "core"
+const COLLECTION_MODULE: Record<string, string> = {
+  customers: "sales",
+  leads: "sales",
+  quotations: "sales",
+  sales_orders: "sales",
+  delivery_orders: "sales",
+  vendors: "procurement",
+  purchase_orders: "procurement",
+  purchase_requisitions: "procurement",
+  rfqs: "procurement",
+  goods_receipts: "procurement",
+  stock_movements: "inventory",
+  stock_taking: "inventory",
+  stock_locations: "inventory",
+  valuations: "inventory",
+  bom: "manufacturing",
+  work_orders: "manufacturing",
+  quality_checks: "manufacturing",
+  material_issuance: "manufacturing",
+  ap: "finance",
+  ar: "finance",
+  gl: "finance",
+  cash_bank: "finance",
+  fixed_assets: "finance",
+  projects: "projects",
+  budgeting: "projects",
+  timesheets: "projects",
+  reminders: "projects",
+  files: "projects",
+  employees: "hr",
+  payroll: "hr",
+  performance: "hr",
+  attendance: "hr",
+  messages: "messaging",
+}
+
+export function moduleOfCollection(collection: string): string {
+  return COLLECTION_MODULE[collection] ?? CORE_MODULE
+}
+
+export function bindingsForModules(moduleIds: Iterable<string>): CollectionBinding[] {
+  const wanted = new Set(moduleIds)
+  return ALL_COLLECTION_BINDINGS.filter((b) => wanted.has(moduleOfCollection(b.collection)))
+}
+
+/** Hydrate yang sudah berjalan/selesai di sesi ini, per koleksi. */
+const sessionHydrate = new Map<string, Promise<boolean>>()
+/** Gagal (master offline) → jangan menahan navigasi lagi selama 60 dtk. */
+const failedAt = new Map<string, number>()
+const RETRY_AFTER_FAIL_MS = 60_000
+let hydrationEnabled = false
+
+/** Dipanggil boot: false untuk slave yang belum dipasangkan (jangan banjiri 401). */
+export function setBusinessHydrationEnabled(enabled: boolean): void {
+  hydrationEnabled = enabled
+}
+
+function hydrateOnce(collection: string): Promise<boolean> {
+  const existing = sessionHydrate.get(collection)
+  if (existing) return existing
+  const run = hydrateBusinessCollectionDetailed(collection)
+    .then((outcome) => outcome !== "failed")
+    .catch(() => false)
+  sessionHydrate.set(collection, run)
+  // Gagal (offline) → boleh dicoba lagi pada kunjungan berikutnya.
+  void run.then((ok) => {
+    if (ok) failedAt.delete(collection)
+    else failedAt.set(collection, Date.now())
+    if (!ok && sessionHydrate.get(collection) === run) sessionHydrate.delete(collection)
+  })
+  return run
+}
+
+async function runLimited(bindings: CollectionBinding[], fn: (b: CollectionBinding) => Promise<unknown>): Promise<void> {
+  const queue = [...bindings]
+  const workers = Array.from({ length: Math.min(6, queue.length) }, async () => {
+    for (let next = queue.shift(); next; next = queue.shift()) await fn(next)
+  })
+  await Promise.all(workers)
+}
+
+/** Sudah pernah hydrate penuh di perangkat ini (basis + cache lokal ada)? */
+export function hasHydrationBase(collection: string): boolean {
+  const binding = ALL_COLLECTION_BINDINGS.find((b) => b.collection === collection)
+  return Boolean(binding && loadBase(collection) && localCacheNonEmpty(binding.storageKey))
+}
+
+/**
+ * Boot inkremental: koleksi ini sudah disegarkan lewat sync/pull (hanya baris
+ * berubah) — jangan unduh ulang penuh di sesi ini.
+ */
+export function adoptIncrementalHydration(collections: string[], run: Promise<boolean>): void {
+  for (const collection of collections) {
+    if (sessionHydrate.has(collection)) continue
+    const tracked = run.catch(() => false)
+    sessionHydrate.set(collection, tracked)
+    void tracked.then((ok) => {
+      if (!ok && sessionHydrate.get(collection) === tracked) sessionHydrate.delete(collection)
+    })
+  }
+}
+
+/** Hydrate koleksi milik modul tertentu (sekali per sesi). */
+export async function hydrateModules(moduleIds: Iterable<string>): Promise<void> {
+  if (!hydrationEnabled) return
+  await runLimited(bindingsForModules(moduleIds), (b) => hydrateOnce(b.collection))
+}
+
+/** Promise hydrate yang masih berjalan / belum dimulai untuk modul ini; null bila sudah siap. */
+export function pendingModuleHydration(moduleIds: string[]): Promise<void> | null {
+  if (!hydrationEnabled) return null
+  const now = Date.now()
+  const bindings = bindingsForModules(moduleIds).filter((b) => now - (failedAt.get(b.collection) ?? 0) > RETRY_AFTER_FAIL_MS)
+  if (bindings.length === 0) return null
+  let pending = false
+  for (const b of bindings) {
+    const p = sessionHydrate.get(b.collection)
+    if (!p) pending = true
+  }
+  if (!pending) {
+    // Semua sudah dimulai; tunggu yang belum selesai (cepat bila sudah selesai).
+    return Promise.all(bindings.map((b) => sessionHydrate.get(b.collection))).then(() => undefined)
+  }
+  return runLimited(bindings, (b) => hydrateOnce(b.collection))
+}
+
+/** Paksa hydrate ulang (mis. setelah pairing / ganti master): reset cache sesi. */
 export async function hydrateAllBusinessCollections(
   bindings: CollectionBinding[] = ALL_COLLECTION_BINDINGS,
 ): Promise<void> {
-  for (const binding of bindings) {
-    await hydrateBusinessCollection(binding.collection)
+  for (const b of bindings) sessionHydrate.delete(b.collection)
+  const prev = hydrationEnabled
+  hydrationEnabled = true
+  try {
+    await runLimited(bindings, (b) => hydrateOnce(b.collection))
+  } finally {
+    hydrationEnabled = prev || hydrationEnabled
   }
 }
 
 export function scheduleBindingSync(binding: CollectionBinding, cached: unknown): void {
-  scheduleCollectionSync(binding.collection, defaultToRows(binding, cached))
+  void scheduleCollectionSync(binding.collection, defaultToRows(binding, cached), {
+    appendOnly: binding.appendOnly,
+  })
 }
 
 export function bindingByStorageKey(key: string): CollectionBinding | undefined {

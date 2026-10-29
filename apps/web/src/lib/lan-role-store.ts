@@ -14,6 +14,16 @@ export const LAN_DEVICE_ID_KEY = "starter.lan.device-id"
 /** Cache lokal kode pairing (fallback browser; sumber otoritatif di Tauri = pairing-code.txt). */
 export const LAN_PAIRING_CODE_KEY = "starter.lan.pairing-code"
 export const LAN_ROLE_EVENT = "starter:lan-role-updated"
+/** Peran token di server (master/slave) setelah pairing — dari `/devices/pair` atau `/devices/me`. */
+export const LAN_SERVER_ROLE_KEY = "starter.lan.server-role"
+/** Sama dengan POS_REGISTER_CODE_KEY (pos-sales-store) — ditulis di sini agar tidak ada import siklik. */
+const REGISTER_CODE_KEY = "starter.pos.register-code"
+
+let masterRoleCheck: Promise<string | null> | null = null
+let autoPairDelayMs = 0
+let autoPairNextAt = 0
+let autoPairInFlight: Promise<string | null> | null = null
+
 
 /** Port default sidecar Nest di PC master. */
 export const LAN_MASTER_LOOPBACK = "http://127.0.0.1:8787"
@@ -41,6 +51,57 @@ async function persistLanRoleToDisk(role: LanDeviceRole): Promise<void> {
     }
   } catch {
     /* browser / command belum ada */
+  }
+}
+
+/**
+ * B09: PC baru tidak menjalankan sidecar sebelum peran dipilih. Saat wizard memilih
+ * Master, simpan peran (Rust menyalakan sidecar) lalu tunggu /health sampai siap.
+ * Di browser (non-Tauri) langsung selesai.
+ */
+export async function activateMasterRole(timeoutMs = 15_000): Promise<boolean> {
+  if (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window)) return true
+  try {
+    localStorage.removeItem(LAN_MASTER_HOST_KEY)
+  } catch {
+    /* ignore */
+  }
+  await persistLanRoleToDisk("master")
+  const { invoke } = await import("@tauri-apps/api/core")
+  const started = Date.now()
+  while (Date.now() - started < timeoutMs) {
+    try {
+      await invoke("get_sidecar_health")
+      window.dispatchEvent(new Event(LAN_ROLE_EVENT))
+      return true
+    } catch {
+      await new Promise((resolve) => setTimeout(resolve, 400))
+    }
+  }
+  window.dispatchEvent(new Event(LAN_ROLE_EVENT))
+  return false
+}
+
+/**
+ * B09 (upgrade): versi lama menjalankan sidecar di SEMUA PC sehingga slave lama
+ * punya `kit-master.db` dan tanpa file peran Rust menganggapnya master. Saat boot,
+ * samakan peran di disk dengan peran yang diketahui UI: slave (IP master terisi)
+ * → tulis "slave" (Rust menghentikan sidecar); master yang setup-nya selesai →
+ * tulis "master". Belum setup → biarkan (wizard yang memilih).
+ */
+export async function reconcileLanRoleOnBoot(setupCompleted: boolean): Promise<string | null> {
+  if (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window)) return null
+  try {
+    const { invoke } = await import("@tauri-apps/api/core")
+    const disk = String(await invoke<string>("get_lan_device_role")).trim()
+    const ui: LanDeviceRole | null = loadLanMasterHost() ? "slave" : setupCompleted ? "master" : null
+    if (ui && disk !== ui) {
+      await invoke("set_lan_device_role", { role: ui })
+      return ui
+    }
+    return disk
+  } catch {
+    return null
   }
 }
 
@@ -126,9 +187,11 @@ export function persistLanDeviceCredentials(deviceId: string, token: string): vo
 
 /** Hapus token perangkat — wajib pair ulang (mis. setelah HTTP 401). */
 export function clearLanDeviceCredentials(): void {
+  masterRoleCheck = null
   try {
     localStorage.removeItem(LAN_DEVICE_ID_KEY)
     localStorage.removeItem(LAN_DEVICE_TOKEN_KEY)
+    localStorage.removeItem(LAN_SERVER_ROLE_KEY)
   } catch {
     /* ignore */
   }
@@ -171,35 +234,112 @@ export async function resolveMasterPairingCode(): Promise<string> {
   }
 }
 
+type PairResponse = {
+  deviceId: string
+  token: string
+  role?: "master" | "slave"
+  registerCode?: string
+}
+
+async function readErrorMessage(res: Response, fallback: string): Promise<string> {
+  try {
+    const body = (await res.json()) as { message?: string | string[] }
+    if (typeof body.message === "string") return body.message
+    if (Array.isArray(body.message)) return body.message.join(", ")
+  } catch {
+    /* ignore */
+  }
+  return fallback
+}
+
 export async function pairWithMaster(input: {
   code: string
   name?: string
-}): Promise<{ deviceId: string; token: string }> {
+}): Promise<PairResponse> {
   const base = resolveLanApiBaseUrl()
   if (!base) throw new Error("URL API master tidak tersedia")
   const { getSafeFetch } = await import("@starter/client-sdk")
+  let previousRegister: string | null = null
+  try {
+    previousRegister = localStorage.getItem(REGISTER_CODE_KEY)
+  } catch {
+    previousRegister = null
+  }
   const res = await getSafeFetch()(`${base}/devices/pair`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({
       code: input.code.trim(),
       name: (input.name ?? "Kasir").trim() || "Kasir",
+      // Pairing ulang: minta register lama kembali (hanya dikabulkan bila pemiliknya sudah dicabut).
+      ...(previousRegister ? { registerCode: previousRegister } : {}),
     }),
   })
   if (!res.ok) {
-    let message = `Pairing gagal (HTTP ${res.status})`
-    try {
-      const body = (await res.json()) as { message?: string | string[] }
-      if (typeof body.message === "string") message = body.message
-      else if (Array.isArray(body.message)) message = body.message.join(", ")
-    } catch {
-      /* ignore */
-    }
-    throw new Error(message)
+    throw new Error(await readErrorMessage(res, `Pairing gagal (HTTP ${res.status})`))
   }
-  const data = (await res.json()) as { deviceId: string; token: string }
+  const data = (await res.json()) as PairResponse
   persistLanDeviceCredentials(data.deviceId, data.token)
+  try {
+    if (data.role) localStorage.setItem(LAN_SERVER_ROLE_KEY, data.role)
+    // Kode register ditetapkan master (B26) — nomor struk unik lintas perangkat.
+    if (data.registerCode) localStorage.setItem(REGISTER_CODE_KEY, data.registerCode)
+  } catch {
+    /* ignore */
+  }
   return data
+}
+
+/** Master: buat kode pairing slave sekali pakai (berlaku 10 menit). */
+export async function createSlavePairingCode(): Promise<{ code: string; expiresAt: string }> {
+  const base = resolveLanApiBaseUrl()
+  if (!base) throw new Error("URL API master tidak tersedia")
+  const token = await ensureLanDeviceToken()
+  if (!token) throw new Error("PC ini belum terpasang ke sidecar master")
+  const { getSafeFetch } = await import("@starter/client-sdk")
+  const res = await getSafeFetch()(`${base}/devices/pairing-codes`, {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-device-token": token },
+  })
+  if (!res.ok) {
+    throw new Error(await readErrorMessage(res, `Gagal membuat kode (HTTP ${res.status})`))
+  }
+  return (await res.json()) as { code: string; expiresAt: string }
+}
+
+
+/**
+ * Token master lama (sebelum peran perangkat ada) dianggap slave oleh server.
+ * Cek sekali per sesi; bila bukan master, pair ulang dengan kode master lokal.
+ */
+async function ensureMasterRoleToken(existing: string): Promise<string | null> {
+  try {
+    if (localStorage.getItem(LAN_SERVER_ROLE_KEY) === "master") return existing
+  } catch {
+    /* ignore */
+  }
+  const base = resolveLanApiBaseUrl()
+  if (!base) return existing
+  try {
+    const { getSafeFetch } = await import("@starter/client-sdk")
+    const res = await getSafeFetch()(`${base}/devices/me`, {
+      headers: { "x-device-token": existing },
+    })
+    if (res.ok) {
+      const me = (await res.json()) as { role?: string }
+      if (me.role === "master") {
+        localStorage.setItem(LAN_SERVER_ROLE_KEY, "master")
+        return existing
+      }
+    } else if (res.status !== 401) {
+      return existing
+    }
+    const code = await resolveMasterPairingCode()
+    const data = await pairWithMaster({ code, name: "Master" })
+    return data.token
+  } catch {
+    return existing
+  }
 }
 
 /**
@@ -209,18 +349,72 @@ export async function pairWithMaster(input: {
  */
 export async function ensureLanDeviceToken(): Promise<string | null> {
   const existing = loadLanDeviceToken()
-  if (existing) return existing
+  if (existing) {
+    if (isLanSlaveDevice()) return existing
+    masterRoleCheck ??= ensureMasterRoleToken(existing)
+    return (await masterRoleCheck) ?? existing
+  }
 
   if (isLanSlaveDevice()) return null
 
   const base = resolveLanApiBaseUrl()
   if (!base) return null
 
-  try {
-    const code = await resolveMasterPairingCode()
-    const data = await pairWithMaster({ code, name: "Master" })
-    return data.token
-  } catch {
-    return null
-  }
+  // Backoff eksponensial auto-pair master (B28): jangan banjiri sidecar yang belum siap.
+  const now = Date.now()
+  if (now < autoPairNextAt) return null
+  // Satu pairing sekaligus: panggilan paralel saat boot memakai hasil yang sama
+  // (pairing master menggantikan token "Master" sebelumnya di server).
+  autoPairInFlight ??= (async () => {
+    try {
+      const code = await resolveMasterPairingCode()
+      const data = await pairWithMaster({ code, name: "Master" })
+      autoPairDelayMs = 0
+      autoPairNextAt = 0
+      return data.token
+    } catch {
+      autoPairDelayMs = Math.min(Math.max(autoPairDelayMs * 2, 2_000), 300_000)
+      autoPairNextAt = Date.now() + autoPairDelayMs
+      return null
+    } finally {
+      autoPairInFlight = null
+    }
+  })()
+  return autoPairInFlight
+}
+
+
+export type LanDeviceInfo = {
+  id: string
+  name: string
+  created_at: string
+  revoked_at: string | null
+  role: "master" | "slave"
+  registerCode: string | null
+}
+
+async function masterDeviceRequest(path: string, init: RequestInit = {}): Promise<Response> {
+  const base = resolveLanApiBaseUrl()
+  if (!base) throw new Error("URL API master tidak tersedia")
+  const token = await ensureLanDeviceToken()
+  if (!token) throw new Error("PC ini belum terpasang ke sidecar master")
+  const { getSafeFetch } = await import("@starter/client-sdk")
+  const { lanUserSessionHeaders } = await import("@/lib/lan-user-session")
+  return getSafeFetch()(`${base}${path}`, {
+    ...init,
+    headers: { "content-type": "application/json", "x-device-token": token, ...lanUserSessionHeaders() },
+  })
+}
+
+/** Master: daftar perangkat terpasang (aktif & dicabut). */
+export async function listLanDevices(): Promise<LanDeviceInfo[]> {
+  const res = await masterDeviceRequest("/devices")
+  if (!res.ok) throw new Error(await readErrorMessage(res, `Gagal memuat perangkat (HTTP ${res.status})`))
+  return (await res.json()) as LanDeviceInfo[]
+}
+
+/** Master (owner/manager): cabut token perangkat — perangkat itu harus pairing ulang. */
+export async function revokeLanDevice(id: string): Promise<void> {
+  const res = await masterDeviceRequest(`/devices/${encodeURIComponent(id)}`, { method: "DELETE" })
+  if (!res.ok) throw new Error(await readErrorMessage(res, `Gagal mencabut perangkat (HTTP ${res.status})`))
 }

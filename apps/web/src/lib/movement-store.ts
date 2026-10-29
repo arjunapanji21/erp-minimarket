@@ -1,6 +1,8 @@
 import { createSeedInventory } from "@/lib/inventory-store"
 import { isSeedBlank } from "@/lib/seed-profile"
 import { syncStorageKeyToNest } from "@/lib/business-collections"
+import { businessDate } from "@/lib/business-day"
+import { isKnownStockLocation, stockLocationLabel } from "@/lib/stock-locations"
 
 
 /**
@@ -24,22 +26,21 @@ export type MovementType =
   | "transfer_in"
   | "adjustment"
   | "sales_out"
+  | "sales_return_in"
   | "production_out"
   | "production_in"
   | "purchase_in"
   | "purchase_out"
+  /** R9-04: saldo awal item baru (informatif — qty tidak diubah lagi oleh master). */
+  | "opening_balance"
+  /** R10: rekonsiliasi kartu stok dari Cek & Perbaiki Sistem (informatif — qty tidak diubah). */
+  | "stock_reconcile"
 
-export type StockLocation = {
-  id: string
-  name: string
-  description: string
-}
+export type { StockLocation } from "@/lib/stock-locations"
 
-/** Location list — sinkron dengan outlet-switcher; kosong sampai diisi manual. */
-export const STOCK_LOCATIONS: StockLocation[] = []
-
+/** Label lokasi (E15: daftar dari `stock_locations`, default Toko/Gudang). */
 export function locationLabel(id: string): string {
-  return STOCK_LOCATIONS.find((loc) => loc.id === id)?.name ?? id
+  return stockLocationLabel(id)
 }
 
 export type TransferLine = {
@@ -96,20 +97,23 @@ export type MovementSummary = {
 
 export const TRANSFER_STATUSES: { label: string; value: TransferStatus }[] = [
   { label: "Draft", value: "draft" },
-  { label: "In transit", value: "in_transit" },
-  { label: "Completed", value: "completed" },
-  { label: "Cancelled", value: "cancelled" },
+  { label: "Dalam perjalanan", value: "in_transit" },
+  { label: "Selesai", value: "completed" },
+  { label: "Dibatalkan", value: "cancelled" },
 ]
 
 export const MOVEMENT_TYPES: { label: string; value: MovementType }[] = [
-  { label: "Transfer out", value: "transfer_out" },
-  { label: "Transfer in", value: "transfer_in" },
-  { label: "Adjustment", value: "adjustment" },
-  { label: "Sales out", value: "sales_out" },
-  { label: "Production out", value: "production_out" },
-  { label: "Production in", value: "production_in" },
-  { label: "Purchase in (GRN)", value: "purchase_in" },
-  { label: "Purchase out (GRN reverse)", value: "purchase_out" },
+  { label: "Transfer keluar", value: "transfer_out" },
+  { label: "Transfer masuk", value: "transfer_in" },
+  { label: "Penyesuaian", value: "adjustment" },
+  { label: "Penjualan keluar", value: "sales_out" },
+  { label: "Retur penjualan masuk (void/refund POS)", value: "sales_return_in" },
+  { label: "Produksi keluar", value: "production_out" },
+  { label: "Produksi masuk", value: "production_in" },
+  { label: "Pembelian masuk (penerimaan barang)", value: "purchase_in" },
+  { label: "Pembelian keluar (balik penerimaan)", value: "purchase_out" },
+  { label: "Saldo awal", value: "opening_balance" },
+  { label: "Rekonsiliasi kartu stok", value: "stock_reconcile" },
 ]
 
 export function transferStatusLabel(status: TransferStatus): string {
@@ -121,7 +125,7 @@ export function movementTypeLabel(type: MovementType): string {
 }
 
 function today(): string {
-  return new Date().toISOString().slice(0, 10)
+  return businessDate(new Date())
 }
 
 function nowIso(): string {
@@ -142,10 +146,13 @@ function isMovementType(v: unknown): v is MovementType {
     v === "transfer_in" ||
     v === "adjustment" ||
     v === "sales_out" ||
+    v === "sales_return_in" ||
     v === "production_out" ||
     v === "production_in" ||
     v === "purchase_in" ||
-    v === "purchase_out"
+    v === "purchase_out" ||
+    v === "opening_balance" ||
+    v === "stock_reconcile"
   )
 }
 
@@ -493,7 +500,7 @@ function normalizeLine(raw: Partial<TransferLine> & { id?: string }): TransferLi
   }
 }
 
-function normalizeTransfer(raw: Partial<StockTransfer> & { id: string }): StockTransfer | null {
+export function normalizeTransfer(raw: Partial<StockTransfer> & { id: string }): StockTransfer | null {
   if (!raw.id || !raw.number) return null
   const lines = Array.isArray(raw.lines)
     ? raw.lines.map((l) => normalizeLine(l as Partial<TransferLine>)).filter((l): l is TransferLine => Boolean(l))
@@ -512,7 +519,7 @@ function normalizeTransfer(raw: Partial<StockTransfer> & { id: string }): StockT
   }
 }
 
-function normalizeMovement(raw: Partial<StockMovement> & { id: string }): StockMovement | null {
+export function normalizeMovement(raw: Partial<StockMovement> & { id: string }): StockMovement | null {
   if (!raw.id || !isMovementType(raw.type)) return null
   return {
     id: raw.id,
@@ -536,6 +543,29 @@ function normalizeMovement(raw: Partial<StockMovement> & { id: string }): StockM
   }
 }
 
+/**
+ * E06: catat penyesuaian qty manual (dialog Sesuaikan stok / edit qty item /
+ * impor CSV) sebagai mutasi `adjustment`; master menerapkan delta-nya ke stok.
+ */
+export function recordStockAdjustments(input: {
+  refNumber: string
+  notes?: string
+  lines: Array<{ itemId: string; sku: string; name: string; unit: string; quantity: number }>
+}): number {
+  const entries = adjustmentMovementsFor({
+    date: today(),
+    locationId: "warehouse",
+    refNumber: input.refNumber,
+    refId: input.refNumber,
+    notes: input.notes,
+    lines: input.lines,
+  })
+  if (entries.length === 0) return 0
+  const store = loadMovementStore()
+  persistMovementStore({ ...store, movements: [...entries, ...store.movements] })
+  return entries.length
+}
+
 export function persistMovementStore(store: MovementStore) {
   localStorage.setItem(MOVEMENT_STORAGE_KEY, JSON.stringify(store))
   syncStorageKeyToNest(MOVEMENT_STORAGE_KEY, store)
@@ -557,7 +587,8 @@ export function loadMovementStore(): MovementStore {
     const movements = Array.isArray(parsed.movements)
       ? parsed.movements.map((r) => normalizeMovement(r as Partial<StockMovement> & { id: string })).filter((m): m is StockMovement => Boolean(m))
       : []
-    if (transfers.length === 0) {
+    // Dulu: tanpa transfer → seluruh riwayat mutasi dibuang (mutasi dari GR/opname hilang).
+    if (transfers.length === 0 && movements.length === 0) {
       if (isSeedBlank()) return { transfers: [], movements: [] }
       const seed = createSeedMovementStore()
       persistMovementStore(seed)
@@ -605,8 +636,8 @@ function validateTransferInput(store: MovementStore, input: TransferInput, exclu
   if (!input.number.trim()) return "Transfer number is required"
   if (store.transfers.some((t) => t.id !== excludeId && t.number.trim().toLowerCase() === input.number.trim().toLowerCase()))
     return "Transfer number already exists"
-  if (!STOCK_LOCATIONS.some((l) => l.id === input.fromLocationId)) return "Select a source location"
-  if (!STOCK_LOCATIONS.some((l) => l.id === input.toLocationId)) return "Select a destination location"
+  if (!isKnownStockLocation(input.fromLocationId)) return "Pilih lokasi asal"
+  if (!isKnownStockLocation(input.toLocationId)) return "Pilih lokasi tujuan"
   if (input.fromLocationId === input.toLocationId) return "Source and destination must be different"
   if (input.lines.length === 0) return "Add at least one line item"
   for (const line of input.lines) {
@@ -644,8 +675,8 @@ export function createTransfer(store: MovementStore, input: TransferInput): Move
 
 export function updateTransfer(store: MovementStore, id: string, input: TransferInput): MovementStore | { error: string } {
   const existing = store.transfers.find((t) => t.id === id)
-  if (!existing) return { error: "Transfer not found" }
-  if (existing.status !== "draft") return { error: "Only draft transfers can be edited" }
+  if (!existing) return { error: "Transfer tidak ditemukan" }
+  if (existing.status !== "draft") return { error: "Hanya transfer draf yang bisa diubah" }
   const error = validateTransferInput(store, input, id)
   if (error) return { error }
   return {
@@ -660,17 +691,17 @@ export function updateTransfer(store: MovementStore, id: string, input: Transfer
 
 export function deleteTransfer(store: MovementStore, id: string): MovementStore | { error: string } {
   const existing = store.transfers.find((t) => t.id === id)
-  if (!existing) return { error: "Transfer not found" }
-  if (!canDeleteTransfer(existing.status)) return { error: `${transferStatusLabel(existing.status)} transfers cannot be deleted` }
+  if (!existing) return { error: "Transfer tidak ditemukan" }
+  if (!canDeleteTransfer(existing.status)) return { error: `Transfer berstatus ${transferStatusLabel(existing.status)} tidak bisa dihapus` }
   return { ...store, transfers: store.transfers.filter((t) => t.id !== id) }
 }
 
 /** draft → in_transit. Books `transfer_out` ledger entries at the source. Global item qty is unchanged. */
 export function sendTransfer(store: MovementStore, id: string): MovementStore | { error: string } {
   const existing = store.transfers.find((t) => t.id === id)
-  if (!existing) return { error: "Transfer not found" }
-  if (existing.status !== "draft") return { error: "Only draft transfers can be sent" }
-  if (existing.lines.length === 0) return { error: "Add at least one line item before sending" }
+  if (!existing) return { error: "Transfer tidak ditemukan" }
+  if (existing.status !== "draft") return { error: "Hanya transfer draf yang bisa dikirim" }
+  if (existing.lines.length === 0) return { error: "Tambahkan minimal satu baris item sebelum mengirim" }
   const sent: StockTransfer = { ...existing, status: "in_transit", updatedAt: nowIso() }
   return {
     transfers: store.transfers.map((t) => (t.id === id ? sent : t)),
@@ -681,8 +712,8 @@ export function sendTransfer(store: MovementStore, id: string): MovementStore | 
 /** in_transit → completed. Books `transfer_in` ledger entries at the destination. Global item qty is unchanged. */
 export function receiveTransfer(store: MovementStore, id: string): MovementStore | { error: string } {
   const existing = store.transfers.find((t) => t.id === id)
-  if (!existing) return { error: "Transfer not found" }
-  if (existing.status !== "in_transit") return { error: "Only in-transit transfers can be received" }
+  if (!existing) return { error: "Transfer tidak ditemukan" }
+  if (existing.status !== "in_transit") return { error: "Hanya transfer dalam perjalanan yang bisa diterima" }
   const done: StockTransfer = { ...existing, status: "completed", updatedAt: nowIso() }
   return {
     transfers: store.transfers.map((t) => (t.id === id ? done : t)),
@@ -692,8 +723,8 @@ export function receiveTransfer(store: MovementStore, id: string): MovementStore
 
 export function cancelTransfer(store: MovementStore, id: string): MovementStore | { error: string } {
   const existing = store.transfers.find((t) => t.id === id)
-  if (!existing) return { error: "Transfer not found" }
-  if (!canCancelTransfer(existing.status)) return { error: `Cannot cancel a ${transferStatusLabel(existing.status).toLowerCase()} transfer` }
+  if (!existing) return { error: "Transfer tidak ditemukan" }
+  if (!canCancelTransfer(existing.status)) return { error: `Transfer berstatus ${transferStatusLabel(existing.status).toLowerCase()} tidak bisa dibatalkan` }
   const cancelled: StockTransfer = { ...existing, status: "cancelled", updatedAt: nowIso() }
   // In-transit goods never arrived: book them back into the source so the ledger balances.
   const reversal = existing.status === "in_transit"

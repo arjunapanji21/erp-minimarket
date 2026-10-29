@@ -21,21 +21,21 @@ export function ErpPlaceholderPage() {
       </div>
       <div className="flex flex-wrap items-center justify-center gap-2">
         <Badge variant="secondary">{moduleLabel}</Badge>
-        <Badge variant="outline">Coming soon</Badge>
+        <Badge variant="outline">Segera hadir</Badge>
       </div>
       <div className="max-w-md space-y-2">
         <h2 className="text-2xl font-semibold tracking-tight">{title}</h2>
         <p className="text-muted-foreground text-sm">{description}</p>
         <p className="text-muted-foreground text-xs">
-          UI shell only — this screen is not part of the minimarket kit.
+          Layar ini belum termasuk paket minimarket.
         </p>
       </div>
       <div className="flex flex-wrap items-center justify-center gap-2">
         <Button asChild variant="outline">
-          <Link to="/dashboard">Back to dashboard</Link>
+          <Link to="/dashboard">Kembali ke dasbor</Link>
         </Button>
         <Button asChild variant="ghost">
-          <Link to="/settings">Open settings</Link>
+          <Link to="/settings">Buka pengaturan</Link>
         </Button>
       </div>
     </div>

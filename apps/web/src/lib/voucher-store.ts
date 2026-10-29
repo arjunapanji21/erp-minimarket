@@ -11,6 +11,7 @@ import {
   type Promo,
   type PromoInput,
 } from "./promo-store.ts"
+import { businessDate } from "@/lib/business-day"
 
 export const VOUCHER_PROGRAM_STORAGE_KEY = "starter.pos.voucher-programs"
 export const VOUCHER_PROGRAM_UPDATED_EVENT = "starter:voucher-programs-updated"
@@ -205,8 +206,8 @@ export function issueVoucher(
     scopeValue: "",
     minSubtotal: 0,
     maxDiscount: 0,
-    startsAt: now.toISOString().slice(0, 10),
-    endsAt: expires.toISOString().slice(0, 10),
+    startsAt: businessDate(now),
+    endsAt: businessDate(expires),
     usageLimit: 1,
     memberOnly: false,
     active: true,
@@ -232,7 +233,7 @@ export function issueVoucher(
     promos: [created, ...promos],
     voucher: {
       code,
-      expiresAt: expires.toISOString().slice(0, 10),
+      expiresAt: businessDate(expires),
       programName: program.name,
     },
   }

@@ -1,20 +1,36 @@
 import {
   CanActivate,
   ExecutionContext,
+  ForbiddenException,
   Injectable,
   UnauthorizedException,
 } from "@nestjs/common";
-import { DevicesService } from "./devices.service";
+import { DevicesService, type DeviceRole } from "./devices.service";
+import { UserSessionsService, type AuthedUser } from "../auth/user-sessions.service";
+
+export type AuthedDevice = {
+  id: string;
+  name: string;
+  role: DeviceRole;
+  registerCode: string | null;
+};
 
 export type AuthedRequest = {
   headers: Record<string, string | string[] | undefined>;
-  device?: { id: string; name: string };
+  socket?: { remoteAddress?: string };
+  ip?: string;
+  device?: AuthedDevice;
+  /** Pengguna yang login di perangkat ini (header `x-user-session`, E14). */
+  user?: AuthedUser | null;
 };
 
 /** Menolak request tanpa token perangkat valid saat token diwajibkan. */
 @Injectable()
 export class DeviceAuthGuard implements CanActivate {
-  constructor(private readonly devices: DevicesService) {}
+  constructor(
+    private readonly devices: DevicesService,
+    private readonly sessions: UserSessionsService,
+  ) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
     const request = context.switchToHttp().getRequest<AuthedRequest>();
@@ -23,6 +39,42 @@ export class DeviceAuthGuard implements CanActivate {
     const device = await this.devices.authenticate(token);
     if (!device) throw new UnauthorizedException("Token perangkat tidak valid");
     request.device = device;
+    // Sesi pengguna opsional: tanpa/invalid → diperlakukan sebagai level kasir.
+    const sessionHeader = request.headers["x-user-session"];
+    const session = Array.isArray(sessionHeader) ? sessionHeader[0] : sessionHeader;
+    request.user = session ? await this.sessions.resolve(session, device.id) : null;
     return true;
   }
+}
+
+/** Perangkat pemanggil (setelah DeviceAuthGuard). Fallback aman = slave. */
+export function requestDevice(request: AuthedRequest): AuthedDevice {
+  return (
+    request.device ?? { id: "anonymous", name: "anonymous", role: "slave", registerCode: null }
+  );
+}
+
+/** Pengguna sesi (null = tidak ada sesi manager/kasir yang valid). */
+export function requestUser(request: AuthedRequest): AuthedUser | null {
+  return request.user ?? null;
+}
+
+export function isMasterDevice(request: AuthedRequest): boolean {
+  return requestDevice(request).role === "master";
+}
+
+/** Tolak bila pemanggil bukan perangkat master (B11/B12). */
+export function assertMasterDevice(request: AuthedRequest, what: string): void {
+  if (!isMasterDevice(request)) {
+    throw new ForbiddenException(`${what} hanya boleh dilakukan dari PC master`);
+  }
+}
+
+export function remoteAddressOf(request: AuthedRequest): string {
+  return String(request.socket?.remoteAddress ?? request.ip ?? "");
+}
+
+export function isLoopbackAddress(address: string): boolean {
+  const a = address.trim().toLowerCase();
+  return a === "127.0.0.1" || a === "::1" || a === "::ffff:127.0.0.1" || a.startsWith("127.");
 }

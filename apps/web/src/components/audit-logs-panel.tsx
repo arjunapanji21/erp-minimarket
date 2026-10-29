@@ -1,5 +1,6 @@
 "use client"
 
+import { translateKnownLabel } from "@/lib/i18n"
 import { useEffect, useMemo, useState, type ReactNode } from "react"
 import {
   ActivityIcon,
@@ -52,10 +53,12 @@ import {
   auditActionLabel,
   clearLogs,
   deleteEntries,
+  withoutHiddenAuditEntries,
   filterAuditEntries,
   formatAuditTimestamp,
   formatRelativeTime,
   loadEntries,
+  normalizeEntry,
   recordAudit,
   summarizeAuditEntries,
   AUDIT_LOG_UPDATED_EVENT,
@@ -63,6 +66,10 @@ import {
   type AuditAction,
   type AuditEntry,
 } from "@/lib/audit-store"
+import { businessDate } from "@/lib/business-day"
+import { AUDIT_HYDRATE_LIMIT } from "@/lib/business-collections"
+import { mergeById } from "@/lib/master-history"
+import { LoadMoreFromMaster, useMasterHistoryPages } from "@/components/load-more-from-master"
 
 const ACTION_BADGE_STYLES: Record<string, string> = {
   create: "border-green-200 bg-green-100/40 text-green-900 dark:text-green-200",
@@ -109,7 +116,7 @@ function RowButton({ onClick, children, className }: { onClick: () => void; chil
       type="button"
       onClick={onClick}
       className={cn("block w-full cursor-pointer text-left", className)}
-      title="View event details"
+      title="Lihat detail kejadian"
     >
       {children}
     </button>
@@ -118,8 +125,21 @@ function RowButton({ onClick, children, className }: { onClick: () => void; chil
 
 const columnHelper = createResourceColumnHelper<AuditEntry>()
 
+/** Nama modul audit tersimpan dalam bahasa Inggris (kunci data) — tampilkan versi Indonesia. */
+const moduleLabel = (module: string) => translateKnownLabel(module, "id")
+
 export function AuditLogsPanel() {
-  const [entries, setEntries] = useState<AuditEntry[]>(() => loadEntries())
+  const [localEntries, setEntries] = useState<AuditEntry[]>(() => loadEntries())
+  // Riwayat lama (di luar 500 terbaru) dimuat per halaman dari master (B31).
+  const history = useMasterHistoryPages<AuditEntry>({
+    collection: "audit_logs",
+    startOffset: AUDIT_HYDRATE_LIMIT,
+    normalize: normalizeEntry,
+  })
+  const entries = useMemo(
+    () => withoutHiddenAuditEntries(mergeById(localEntries, history.rows)),
+    [localEntries, history.rows],
+  )
   const [query, setQuery] = useState("")
   const [actionFilters, setActionFilters] = useState<string[]>([])
   const [moduleFilters, setModuleFilters] = useState<string[]>([])
@@ -167,7 +187,7 @@ export function AuditLogsPanel() {
     () =>
       [...new Set(entries.map((e) => e.module))]
         .sort()
-        .map((module) => ({ label: module, value: module })),
+        .map((module) => ({ label: moduleLabel(module), value: module })),
     [entries],
   )
   const actionFacets = useMemo(() => computeFacetCounts(filtered, (e) => e.action), [filtered])
@@ -190,10 +210,10 @@ export function AuditLogsPanel() {
 
   function onExportCsv() {
     // Exports the full filtered set (not just the visible page), company preamble via downloadCsv.
-    const stamp = new Date().toISOString().slice(0, 10)
+    const stamp = businessDate(new Date())
     downloadCsv(
       `audit-logs-${stamp}.csv`,
-      ["Time (ISO)", "Time", "Actor", "Username", "Role", "Action", "Module", "Entity", "Details"],
+      ["Waktu (ISO)", "Waktu", "Pelaku", "Username", "Peran", "Aksi", "Modul", "Entitas", "Detail"],
       filtered.map((e) => [
         e.at,
         formatAuditTimestamp(e.at),
@@ -205,17 +225,17 @@ export function AuditLogsPanel() {
         e.entity,
         e.details,
       ]),
-      { title: "Audit Logs" },
+      { title: "Log Audit" },
     )
     toast.success(
-      `Exported ${filtered.length} audit event${filtered.length === 1 ? "" : "s"}`,
+      `${filtered.length} kejadian audit diekspor`,
     )
     // Recorded after the download so this export event lands in the log for the next view.
     recordAudit({
       action: "export",
       module: "Settings",
       entity: "Audit Log",
-      details: `Exported ${filtered.length} audit events to CSV.`,
+      details: `${filtered.length} kejadian audit diekspor ke CSV.`,
       metadata: { format: "csv", rows: filtered.length },
     })
   }
@@ -225,10 +245,10 @@ export function AuditLogsPanel() {
       action: "settings-change",
       module: "Settings",
       entity: "Audit Log",
-      details: "Test event recorded from the Audit Logs panel.",
+      details: "Kejadian uji dicatat dari panel Log Audit.",
       metadata: { source: "audit-logs-panel", test: true },
     })
-    toast.success("Test event recorded", { description: `${entry.actor.name} · just now` })
+    toast.success("Kejadian uji tercatat", { description: `${entry.actor.name} · baru saja` })
   }
 
   function onClearLogs() {
@@ -236,8 +256,8 @@ export function AuditLogsPanel() {
     setEntries(next)
     setSelected(null)
     setClearOpen(false)
-    toast.success("Audit logs cleared", {
-      description: "A single “Audit logs cleared” entry was kept for traceability.",
+    toast.success("Tampilan log dikosongkan di perangkat ini", {
+      description: "Log lengkap tetap tersimpan di master (tidak bisa dihapus). Satu entri pencatatan ditambahkan.",
     })
   }
 
@@ -256,7 +276,7 @@ export function AuditLogsPanel() {
     )
     setPendingDeleteIds(null)
     toast.success(
-      count === 1 ? "1 event deleted" : `${count} events deleted`,
+      count === 1 ? "1 entri disembunyikan di perangkat ini" : `${count} entri disembunyikan di perangkat ini`,
     )
   }
 
@@ -265,7 +285,7 @@ export function AuditLogsPanel() {
       columnHelper.columns([
         ...resourceBaseColumns<AuditEntry>(),
         columnHelper.accessor("at", {
-          header: ({ column }) => <ResourceColumnHeader column={column} title="Time" />,
+          header: ({ column }) => <ResourceColumnHeader column={column} title="Waktu" />,
           cell: ({ row }) => (
             <RowButton onClick={() => setSelected(row.original)}>
               <span className="block whitespace-nowrap tabular-nums">{formatAuditTimestamp(row.original.at)}</span>
@@ -275,7 +295,7 @@ export function AuditLogsPanel() {
         }),
         columnHelper.display({
           id: "actor",
-          header: ({ column }) => <ResourceColumnHeader column={column} title="Actor" />,
+          header: ({ column }) => <ResourceColumnHeader column={column} title="Pelaku" />,
           cell: ({ row }) => (
             <RowButton onClick={() => setSelected(row.original)}>
               <span className="flex items-center gap-2">
@@ -294,7 +314,7 @@ export function AuditLogsPanel() {
           ),
         }),
         columnHelper.accessor("action", {
-          header: ({ column }) => <ResourceColumnHeader column={column} title="Action" />,
+          header: ({ column }) => <ResourceColumnHeader column={column} title="Aksi" />,
           cell: ({ row }) => (
             <RowButton onClick={() => setSelected(row.original)} className="w-auto">
               <ActionBadge action={row.original.action} />
@@ -302,15 +322,15 @@ export function AuditLogsPanel() {
           ),
         }),
         columnHelper.accessor("module", {
-          header: ({ column }) => <ResourceColumnHeader column={column} title="Module" />,
+          header: ({ column }) => <ResourceColumnHeader column={column} title="Modul" />,
           cell: ({ row }) => (
             <RowButton onClick={() => setSelected(row.original)}>
-              <span className="text-muted-foreground">{row.original.module}</span>
+              <span className="text-muted-foreground">{moduleLabel(row.original.module)}</span>
             </RowButton>
           ),
         }),
         columnHelper.accessor("entity", {
-          header: ({ column }) => <ResourceColumnHeader column={column} title="Entity" />,
+          header: ({ column }) => <ResourceColumnHeader column={column} title="Entitas" />,
           cell: ({ row }) => (
             <RowButton onClick={() => setSelected(row.original)}>
               <span className="font-medium">{row.original.entity}</span>
@@ -318,7 +338,7 @@ export function AuditLogsPanel() {
           ),
         }),
         columnHelper.accessor("details", {
-          header: ({ column }) => <ResourceColumnHeader column={column} title="Details" />,
+          header: ({ column }) => <ResourceColumnHeader column={column} title="Detail" />,
           cell: ({ row }) => (
             <RowButton onClick={() => setSelected(row.original)}>
               <span className="block max-w-72 truncate text-muted-foreground" title={row.original.details}>
@@ -332,10 +352,10 @@ export function AuditLogsPanel() {
   )
 
   const statCards = [
-    { label: "Total Events", value: summary.total, hint: `Keeps latest ${AUDIT_RETENTION_LIMIT} · stored locally`, icon: ActivityIcon },
-    { label: "Today", value: summary.today, hint: "Events since midnight", icon: ActivityIcon },
-    { label: "Active Actors", value: summary.activeActors, hint: "Distinct users, last 7 days", icon: UsersIcon },
-    { label: "Security Events", value: summary.securityEvents, hint: "Sign-ins, sign-outs & activations", icon: ShieldCheckIcon },
+    { label: "Total kejadian", value: summary.total, hint: `Cache ${AUDIT_RETENTION_LIMIT} terbaru · arsip lengkap di master`, icon: ActivityIcon },
+    { label: "Hari ini", value: summary.today, hint: "Kejadian sejak pukul 00.00", icon: ActivityIcon },
+    { label: "Pengguna aktif", value: summary.activeActors, hint: "Pengguna berbeda, 7 hari terakhir", icon: UsersIcon },
+    { label: "Kejadian keamanan", value: summary.securityEvents, hint: "Masuk, keluar & aktivasi", icon: ShieldCheckIcon },
   ]
 
   return (
@@ -343,11 +363,11 @@ export function AuditLogsPanel() {
       <div className="flex flex-wrap items-center justify-end gap-2">
         <Button type="button" variant="outline" size="sm" onClick={onTestEvent}>
           <FlaskConicalIcon data-icon="inline-start" />
-          Test Event
+          Kejadian uji
         </Button>
         <Button type="button" variant="outline" size="sm" onClick={onExportCsv}>
           <DownloadIcon data-icon="inline-start" />
-          Export CSV
+          Ekspor CSV
         </Button>
         <Button
           type="button"
@@ -357,7 +377,7 @@ export function AuditLogsPanel() {
           onClick={() => setClearOpen(true)}
         >
           <Trash2Icon data-icon="inline-start" />
-          Clear Logs
+          Kosongkan tampilan
         </Button>
       </div>
 
@@ -383,14 +403,14 @@ export function AuditLogsPanel() {
         columns={columns}
         searchValue={query}
         onSearchChange={setQuery}
-        searchPlaceholder="Search actor, entity, details…"
-        batchEntityName="event"
+        searchPlaceholder="Cari pelaku, entitas, detail…"
+        batchEntityName="kejadian"
         onBatchDelete={onBatchDelete}
         showToolbarAddButton={false}
         filterSlot={
           <div className="flex flex-wrap items-center gap-2">
-            <DataTableFacetedFilter title="Action" options={actionOptions} value={actionFilters} onValueChange={setActionFilters} facets={actionFacets} />
-            <DataTableFacetedFilter title="Module" options={moduleOptions} value={moduleFilters} onValueChange={setModuleFilters} facets={moduleFacets} />
+            <DataTableFacetedFilter title="Aksi" options={actionOptions} value={actionFilters} onValueChange={setActionFilters} facets={actionFacets} />
+            <DataTableFacetedFilter title="Modul" options={moduleOptions} value={moduleFilters} onValueChange={setModuleFilters} facets={moduleFacets} />
             <PeriodDateRangePicker
               value={range ?? monthToDateRange()}
               onChange={setRange}
@@ -404,17 +424,24 @@ export function AuditLogsPanel() {
         }
       />
 
+      <LoadMoreFromMaster
+        shown={entries.length}
+        total={history.total}
+        loading={history.loading}
+        error={history.error}
+        onLoadMore={() => void history.loadMore()}
+      />
       <p className="text-xs text-muted-foreground">
-        Keeps latest {AUDIT_RETENTION_LIMIT} events · stored locally in this browser. Click any
-        event to see its full details.
+        {AUDIT_RETENTION_LIMIT} event terbaru di-cache di perangkat ini; arsip lengkap tersimpan permanen di
+        master (muat lebih banyak untuk melihat yang lebih lama). Klik event untuk detail.
       </p>
 
       <Sheet open={selected !== null} onOpenChange={(open) => { if (!open) setSelected(null) }}>
         <SheetContent side="right" className="w-full sm:max-w-md">
           <SheetHeader>
-            <SheetTitle>Event Details</SheetTitle>
+            <SheetTitle>Detail kejadian</SheetTitle>
             <SheetDescription>
-              {selected ? `${auditActionLabel(selected.action)} · ${selected.module}` : ""}
+              {selected ? `${auditActionLabel(selected.action)} · ${moduleLabel(selected.module)}` : ""}
             </SheetDescription>
           </SheetHeader>
           {selected ? (
@@ -436,24 +463,24 @@ export function AuditLogsPanel() {
               </div>
               <dl className="space-y-3 text-sm">
                 <div>
-                  <dt className="text-xs text-muted-foreground">Time</dt>
+                  <dt className="text-xs text-muted-foreground">Waktu</dt>
                   <dd className="tabular-nums">{formatAuditTimestamp(selected.at)} ({formatRelativeTime(selected.at)})</dd>
                   <dd className="font-mono text-xs text-muted-foreground">{selected.at}</dd>
                 </div>
                 <div>
-                  <dt className="text-xs text-muted-foreground">Module</dt>
-                  <dd>{selected.module}</dd>
+                  <dt className="text-xs text-muted-foreground">Modul</dt>
+                  <dd>{moduleLabel(selected.module)}</dd>
                 </div>
                 <div>
-                  <dt className="text-xs text-muted-foreground">Entity</dt>
+                  <dt className="text-xs text-muted-foreground">Entitas</dt>
                   <dd className="font-medium">{selected.entity}</dd>
                 </div>
                 <div>
-                  <dt className="text-xs text-muted-foreground">Details</dt>
+                  <dt className="text-xs text-muted-foreground">Detail</dt>
                   <dd className="text-muted-foreground">{selected.details}</dd>
                 </div>
                 <div>
-                  <dt className="text-xs text-muted-foreground">Event ID</dt>
+                  <dt className="text-xs text-muted-foreground">ID kejadian</dt>
                   <dd className="font-mono text-xs break-all">{selected.id}</dd>
                 </div>
                 {selected.metadata ? (
@@ -475,19 +502,19 @@ export function AuditLogsPanel() {
       <Dialog open={clearOpen} onOpenChange={setClearOpen}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>Clear audit logs?</DialogTitle>
+            <DialogTitle>Kosongkan tampilan audit log di perangkat ini?</DialogTitle>
             <DialogDescription>
-              This removes all {entries.length} stored events from this browser. A single
-              “Audit logs cleared” entry will be recorded so the clear itself stays traceable.
-              This cannot be undone.
+              {entries.length} entri disembunyikan dari tampilan perangkat ini saja. Audit log
+              lengkap tetap tersimpan di master dan tidak bisa dihapus (append-only), tetap bisa
+              diekspor dari master. Satu entri “tampilan dikosongkan” dicatat untuk jejak audit.
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
             <Button type="button" variant="outline" onClick={() => setClearOpen(false)}>
-              Cancel
+              Batal
             </Button>
             <Button type="button" variant="destructive" onClick={onClearLogs}>
-              Clear Logs
+              Kosongkan tampilan
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -503,12 +530,12 @@ export function AuditLogsPanel() {
           <DialogHeader>
             <DialogTitle>
               {pendingDeleteIds?.length === 1
-                ? "Delete this event?"
-                : `Delete ${pendingDeleteIds?.length ?? 0} events?`}
+                ? "Sembunyikan entri ini dari perangkat ini?"
+                : `Sembunyikan ${pendingDeleteIds?.length ?? 0} entri dari perangkat ini?`}
             </DialogTitle>
             <DialogDescription>
-              Selected audit events will be removed from this workspace. A short
-              delete entry is kept for traceability. This cannot be undone.
+              Entri hanya disembunyikan dari tampilan perangkat ini. Master tetap menyimpan
+              audit log lengkap (append-only). Satu entri pencatatan ditambahkan.
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
@@ -517,7 +544,7 @@ export function AuditLogsPanel() {
               variant="outline"
               onClick={() => setPendingDeleteIds(null)}
             >
-              Cancel
+              Batal
             </Button>
             <Button
               type="button"
@@ -526,8 +553,8 @@ export function AuditLogsPanel() {
             >
               <Trash2Icon data-icon="inline-start" />
               {pendingDeleteIds?.length === 1
-                ? "Delete event"
-                : `Delete ${pendingDeleteIds?.length ?? 0} events`}
+                ? "Sembunyikan"
+                : `Sembunyikan ${pendingDeleteIds?.length ?? 0} entri`}
             </Button>
           </DialogFooter>
         </DialogContent>

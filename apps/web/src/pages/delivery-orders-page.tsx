@@ -1,5 +1,6 @@
 "use client"
 
+import { formatTanggal } from "@/lib/format-date"
 import { useEffect, useMemo, useState, type FormEvent } from "react"
 import {
   CheckCircle2Icon,
@@ -64,6 +65,7 @@ import {
 } from "@/lib/delivery-order-store"
 import { SALES_ORDER_STORAGE_KEY } from "@/lib/sales-order-store"
 import { downloadCsv } from "@/lib/valuation-store"
+import { businessDate } from "@/lib/business-day"
 
 const columnHelper = createResourceColumnHelper<DeliveryOrder>()
 const NONE_SO = "__none__"
@@ -102,7 +104,7 @@ type FormState = {
 function emptyForm(number = ""): FormState {
   return {
     number, soKey: NONE_SO, soNumber: "", customerName: "", company: "",
-    date: new Date().toISOString().slice(0, 10), status: "draft",
+    date: businessDate(new Date()), status: "draft",
     deliveryAddress: "", courier: "", driver: "", vehiclePlate: "", trackingNo: "",
     notes: "", lines: [],
   }
@@ -120,7 +122,7 @@ function StatusBadge({ status }: { status: DoStatus }) {
     return <Badge variant="outline" className="gap-1 border-emerald-500/25 bg-emerald-500/10 px-1.5 text-emerald-700 dark:text-emerald-400"><PackageCheckIcon className="size-3.5" />{doStatusLabel(status)}</Badge>
   }
   if (status === "shipped") {
-    return <Badge variant="outline" className="gap-1 border-sky-500/25 bg-sky-500/10 px-1.5 text-sky-700 dark:text-sky-400"><TruckIcon className="size-3.5" />Shipped</Badge>
+    return <Badge variant="outline" className="gap-1 border-sky-500/25 bg-sky-500/10 px-1.5 text-sky-700 dark:text-sky-400"><TruckIcon className="size-3.5" />Dikirim</Badge>
   }
   if (status === "cancelled") {
     return <Badge variant="outline" className="gap-1 border-destructive/30 bg-destructive/10 px-1.5 text-destructive"><XCircleIcon className="size-3.5" />{doStatusLabel(status)}</Badge>
@@ -138,15 +140,15 @@ function DeliveryPrintDocument({ order }: { order: DeliveryOrder }) {
       <div className="flex flex-col gap-5 text-sm">
         <div className="flex items-start justify-between gap-6">
           <div>
-            <p className="text-xs tracking-wide text-muted-foreground uppercase">Delivery Order</p>
+            <p className="text-xs tracking-wide text-muted-foreground uppercase">Surat Jalan</p>
             <p className="text-xl font-semibold">{order.number}</p>
             <p className="text-xs text-muted-foreground">
-              Date: {order.date}{order.soNumber ? ` · SO ref: ${order.soNumber}` : ""}
+              Tanggal: {order.date}{order.soNumber ? `· Ref. SO: ${order.soNumber}` : ""}
             </p>
             {order.trackingNo ? <p className="text-xs text-muted-foreground">Tracking / Resi: {order.trackingNo}</p> : null}
           </div>
           <div className="max-w-72 text-right">
-            <p className="text-xs tracking-wide text-muted-foreground uppercase">Deliver to</p>
+            <p className="text-xs tracking-wide text-muted-foreground uppercase">Kirim ke</p>
             <p className="font-semibold">{order.company || order.customerName || "—"}</p>
             {order.company && order.customerName ? <p>{order.customerName}</p> : null}
             {order.deliveryAddress ? <p className="whitespace-pre-line">{order.deliveryAddress}</p> : null}
@@ -157,9 +159,9 @@ function DeliveryPrintDocument({ order }: { order: DeliveryOrder }) {
           <thead>
             <tr className="border-b-2 text-left text-xs tracking-wide uppercase">
               <th className="py-2 pr-2">#</th>
-              <th className="py-2 pr-2">Item</th>
+              <th className="py-2 pr-2">Barang</th>
               <th className="py-2 pr-2 text-right">Qty shipped</th>
-              <th className="py-2">Unit</th>
+              <th className="py-2">Satuan</th>
             </tr>
           </thead>
           <tbody>
@@ -178,18 +180,18 @@ function DeliveryPrintDocument({ order }: { order: DeliveryOrder }) {
         </table>
 
         <div className="grid grid-cols-2 gap-4 text-xs">
-          <div><p className="text-muted-foreground">Courier</p><p className="font-medium">{order.courier || "—"}</p></div>
-          <div><p className="text-muted-foreground">Driver / Vehicle</p><p className="font-medium">{[order.driver, order.vehiclePlate].filter(Boolean).join(" · ") || "—"}</p></div>
+          <div><p className="text-muted-foreground">Kurir</p><p className="font-medium">{order.courier || "—"}</p></div>
+          <div><p className="text-muted-foreground">Sopir / Kendaraan</p><p className="font-medium">{[order.driver, order.vehiclePlate].filter(Boolean).join(" · ") || "—"}</p></div>
         </div>
 
         {order.notes ? (
-          <div><p className="font-semibold">Notes</p><p className="whitespace-pre-line">{order.notes}</p></div>
+          <div><p className="font-semibold">Catatan</p><p className="whitespace-pre-line">{order.notes}</p></div>
         ) : null}
 
         <div className="mt-6 grid grid-cols-3 gap-6 text-center text-xs text-muted-foreground">
-          <div><div className="mb-10 border-b" /><p>Warehouse</p></div>
-          <div><div className="mb-10 border-b" /><p>Driver</p></div>
-          <div><div className="mb-10 border-b" /><p>Receiver (name / signature / date)</p></div>
+          <div><div className="mb-10 border-b" /><p>Gudang</p></div>
+          <div><div className="mb-10 border-b" /><p>Sopir</p></div>
+          <div><div className="mb-10 border-b" /><p>Penerima (nama / tanda tangan / tanggal)</p></div>
         </div>
       </div>
     </div>
@@ -362,7 +364,7 @@ export function DeliveryOrdersPage() {
 
   function onSave(event: FormEvent) {
     event.preventDefault()
-    if (formReadOnly) { toast.error("This delivery order cannot be edited"); return }
+    if (formReadOnly) { toast.error("Surat jalan ini tidak bisa diubah"); return }
     const input = {
       number: form.number,
       soId: form.soKey === NONE_SO ? "" : form.soKey,
@@ -380,12 +382,12 @@ export function DeliveryOrdersPage() {
       const result = updateDeliveryOrder(store, editingId, input)
       if ("error" in result) { toast.error(result.error); return }
       commitStore(result)
-      toast.success("Delivery order updated")
+      toast.success("Surat jalan diperbarui")
     } else {
       const created = createDeliveryOrder(store, input)
       if ("error" in created) { toast.error(created.error); return }
       commitStore({ orders: [created, ...store.orders] })
-      toast.success("Delivery order created")
+      toast.success("Surat jalan dibuat")
     }
     setSheetOpen(false)
     resetForm()
@@ -408,7 +410,7 @@ export function DeliveryOrdersPage() {
     const result = deleteDeliveryOrder(store, id)
     if ("error" in result) { toast.error(result.error); return }
     commitStore(result)
-    toast.success("Delivery order removed")
+    toast.success("Surat jalan dihapus")
   }
   function onBulkDelete(ids: string[]) {
     let next = store
@@ -420,26 +422,26 @@ export function DeliveryOrdersPage() {
       removed += 1
     }
     commitStore(next)
-    if (removed === 0) { toast.error("No delivery orders could be deleted (draft only)"); return }
-    toast.success(`Removed ${removed} delivery order${removed > 1 ? "s" : ""}`)
+    if (removed === 0) { toast.error("Tidak ada surat jalan yang bisa dihapus (hanya draf)"); return }
+    toast.success(`${removed} surat jalan dihapus`)
   }
 
   function onPrint(order: DeliveryOrder) {
     if (sheetOpen) onSheetOpenChange(false)
     setPrintingOrder(order)
-    toast.message("Opening print preview…", { description: `${order.number} — Surat Jalan / delivery note.` })
+    toast.message("Membuka pratinjau cetak…", { description: `${order.number} — Surat Jalan / delivery note.` })
     window.setTimeout(() => { window.print() }, 150)
   }
 
   function onExportCsv() {
-    const stamp = new Date().toISOString().slice(0, 10)
+    const stamp = businessDate(new Date())
     downloadCsv(
       `delivery-orders-${stamp}.csv`,
       ["Number", "Date", "SO Ref", "Customer", "Company", "Status", "Items", "Shipped / Ordered", "Delivery Address", "Courier", "Driver", "Vehicle", "Tracking No"],
       sorted.map((o) => [o.number, o.date, o.soNumber, o.customerName, o.company, doStatusLabel(o.status), o.lines.length, doQtySummary(o), o.deliveryAddress, o.courier, o.driver, o.vehiclePlate, o.trackingNo]),
-      { title: "Delivery Orders" },
+      { title: "Surat Jalan" },
     )
-    toast.success(`Exported all ${sorted.length} delivery orders`)
+    toast.success(`Semua ${sorted.length} surat jalan diekspor`)
   }
 
   const columns = useMemo(() => columnHelper.columns([
@@ -451,12 +453,12 @@ export function DeliveryOrdersPage() {
       ),
     }),
     columnHelper.accessor("soNumber", {
-      header: ({ column }) => <ResourceColumnHeader column={column} title="SO Ref" />,
+      header: ({ column }) => <ResourceColumnHeader column={column} title="Ref. SO" />,
       cell: ({ row }) => <span className="font-medium tabular-nums">{row.original.soNumber || "—"}</span>,
     }),
     columnHelper.display({
       id: "customer",
-      header: ({ column }) => <ResourceColumnHeader column={column} title="Customer" />,
+      header: ({ column }) => <ResourceColumnHeader column={column} title="Pelanggan" />,
       cell: ({ row }) => (
         <div className="flex min-w-0 flex-col">
           <span className="truncate font-medium" title={row.original.company || row.original.customerName}>{truncateLabel(row.original.company || row.original.customerName || "—", 32)}</span>
@@ -465,8 +467,8 @@ export function DeliveryOrdersPage() {
       ),
     }),
     columnHelper.accessor("date", {
-      header: ({ column }) => <ResourceColumnHeader column={column} title="Date" />,
-      cell: ({ row }) => <span className="tabular-nums text-muted-foreground">{row.original.date}</span>,
+      header: ({ column }) => <ResourceColumnHeader column={column} title="Tanggal" />,
+      cell: ({ row }) => <span className="tabular-nums text-muted-foreground">{formatTanggal(row.original.date)}</span>,
     }),
     columnHelper.accessor("status", {
       header: ({ column }) => <ResourceColumnHeader column={column} title="Status" />,
@@ -474,12 +476,12 @@ export function DeliveryOrdersPage() {
     }),
     columnHelper.display({
       id: "qty",
-      header: ({ column }) => <ResourceColumnHeader column={column} title="Shipped / Ordered" />,
+      header: ({ column }) => <ResourceColumnHeader column={column} title="Dikirim / Dipesan" />,
       cell: ({ row }) => <span className="tabular-nums text-muted-foreground">{doQtySummary(row.original)}</span>,
     }),
     columnHelper.display({
       id: "delivery",
-      header: ({ column }) => <ResourceColumnHeader column={column} title="Delivery" />,
+      header: ({ column }) => <ResourceColumnHeader column={column} title="Pengiriman" />,
       cell: ({ row }) => {
         const o = row.original
         const main = o.trackingNo || o.courier || o.driver || "—"
@@ -499,17 +501,17 @@ export function DeliveryOrdersPage() {
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <Button variant="ghost" className="flex size-8 text-muted-foreground data-[state=open]:bg-muted" size="icon" onClick={(e) => e.stopPropagation()}>
-                <EllipsisVerticalIcon /><span className="sr-only">Open menu</span>
+                <EllipsisVerticalIcon /><span className="sr-only">Buka menu</span>
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="w-52">
-              <DropdownMenuItem onClick={() => openEdit(item)}>{canEditDo(item.status) ? "Edit" : "View details"}</DropdownMenuItem>
-              <DropdownMenuItem onClick={() => onPrint(item)}><PrinterIcon className="size-3.5" />Print Surat Jalan</DropdownMenuItem>
-              {canShipDo(item.status) ? <DropdownMenuItem onClick={() => onShip(item.id)}><TruckIcon className="size-3.5" />Ship</DropdownMenuItem> : null}
-              {canDeliverDo(item.status) ? <DropdownMenuItem onClick={() => onDeliver(item.id)}><PackageCheckIcon className="size-3.5" />Confirm delivered</DropdownMenuItem> : null}
-              {canCancelDo(item.status) ? <DropdownMenuItem onClick={() => onCancel(item.id)}><XCircleIcon className="size-3.5" />Cancel</DropdownMenuItem> : null}
+              <DropdownMenuItem onClick={() => openEdit(item)}>{canEditDo(item.status) ? "Edit" : "Lihat detail"}</DropdownMenuItem>
+              <DropdownMenuItem onClick={() => onPrint(item)}><PrinterIcon className="size-3.5" />Cetak Surat Jalan</DropdownMenuItem>
+              {canShipDo(item.status) ? <DropdownMenuItem onClick={() => onShip(item.id)}><TruckIcon className="size-3.5" />Kirim</DropdownMenuItem> : null}
+              {canDeliverDo(item.status) ? <DropdownMenuItem onClick={() => onDeliver(item.id)}><PackageCheckIcon className="size-3.5" />Konfirmasi terkirim</DropdownMenuItem> : null}
+              {canCancelDo(item.status) ? <DropdownMenuItem onClick={() => onCancel(item.id)}><XCircleIcon className="size-3.5" />Batal</DropdownMenuItem> : null}
               <DropdownMenuSeparator />
-              <DropdownMenuItem variant="destructive" disabled={!canDeleteDo(item.status)} onClick={() => onDelete(item.id)}>Delete</DropdownMenuItem>
+              <DropdownMenuItem variant="destructive" disabled={!canDeleteDo(item.status)} onClick={() => onDelete(item.id)}>Hapus</DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
         )
@@ -518,10 +520,10 @@ export function DeliveryOrdersPage() {
   ]), [store.orders]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const summaryCards = [
-    { label: "Deliveries Today", value: String(summary.todayCount), hint: `${summary.thisMonthCount} deliveries this month`, icon: TruckIcon },
-    { label: "In Transit", value: String(summary.inTransitCount), hint: "shipped, awaiting delivery confirmation", icon: FileTextIcon },
-    { label: "Pending Shipment", value: String(summary.pendingShipmentCount), hint: "draft delivery orders to ship", icon: PlusIcon },
-    { label: "Delivered This Month", value: String(summary.deliveredThisMonthCount), hint: "confirmed received by customers", icon: PackageCheckIcon },
+    { label: "Pengiriman Hari Ini", value: String(summary.todayCount), hint: `${summary.thisMonthCount} pengiriman bulan ini`, icon: TruckIcon },
+    { label: "Dalam Perjalanan", value: String(summary.inTransitCount), hint: "dikirim, menunggu konfirmasi diterima", icon: FileTextIcon },
+    { label: "Menunggu Dikirim", value: String(summary.pendingShipmentCount), hint: "draf surat jalan untuk dikirim", icon: PlusIcon },
+    { label: "Terkirim Bulan Ini", value: String(summary.deliveredThisMonthCount), hint: "dikonfirmasi diterima pelanggan", icon: PackageCheckIcon },
   ]
 
   return (
@@ -537,7 +539,7 @@ export function DeliveryOrdersPage() {
             </div>
             <div className="flex flex-wrap gap-2">
               <Button variant="outline" size="sm" onClick={onExportCsv}><DownloadIcon />{tx("Export CSV", "Ekspor CSV")}</Button>
-              <Button size="sm" onClick={openCreate}><PlusIcon />New delivery</Button>
+              <Button size="sm" onClick={openCreate}><PlusIcon />Pengiriman baru</Button>
             </div>
           </div>
 
@@ -555,10 +557,9 @@ export function DeliveryOrdersPage() {
 
           <div className="flex flex-col gap-3">
             <div>
-              <h3 className="text-base font-semibold tracking-tight">Deliveries</h3>
+              <h3 className="text-base font-semibold tracking-tight">Pengiriman</h3>
               <p className="text-sm text-muted-foreground">
-                Ship leaves stock and the sales order untouched; confirming delivery posts fulfilment to the
-                sales order, which deducts stock once when the order is fully delivered.
+                Kirim tidak mengubah stok maupun pesanan penjualan; konfirmasi diterima memposting pemenuhan ke pesanan penjualan, yang memotong stok sekali saat pesanan terkirim penuh.
               </p>
             </div>
             <ResourceDataTable
@@ -566,10 +567,10 @@ export function DeliveryOrdersPage() {
               columns={columns}
               searchValue={query}
               onSearchChange={setQuery}
-              searchPlaceholder="Search DO, SO, customer, tracking, item…"
-              batchEntityName="delivery order"
+              searchPlaceholder="Cari DO, SO, pelanggan, resi, barang…"
+              batchEntityName="surat jalan"
               onBatchDelete={onBulkDelete}
-              addLabel="New delivery"
+              addLabel="Pengiriman baru"
               onAddClick={openCreate}
               filterSlot={
                 <div className="flex flex-wrap items-center gap-2">
@@ -581,7 +582,7 @@ export function DeliveryOrdersPage() {
           </div>
 
           <p className="text-xs text-muted-foreground">
-            Delivery orders are stored in localStorage ({DO_STORAGE_KEY}) and fulfil sales orders in {SALES_ORDER_STORAGE_KEY} on delivery confirmation.
+            Surat jalan memenuhi pesanan penjualan saat konfirmasi diterima.
           </p>
         </div>
       </ShellMainContent>
@@ -591,32 +592,32 @@ export function DeliveryOrdersPage() {
       <CreateSheet
         open={sheetOpen}
         onOpenChange={onSheetOpenChange}
-        title={editingId ? (formReadOnly ? "View delivery order" : "Edit delivery order") : "New delivery order"}
-        description={formReadOnly ? "Shipped, delivered and cancelled orders are view-only." : "Pick a confirmed sales order, set ship quantities, then save."}
+        title={editingId ? (formReadOnly ? "Lihat surat jalan" : "Ubah surat jalan") : "Surat jalan baru"}
+        description={formReadOnly ? "Surat jalan yang sudah dikirim, terkirim, atau dibatalkan hanya bisa dilihat." : "Pilih pesanan penjualan yang dikonfirmasi, isi qty kirim, lalu simpan."}
         footer={formReadOnly ? (
-          <Button type="button" variant="outline" className="w-full" onClick={() => onSheetOpenChange(false)}>Close</Button>
+          <Button type="button" variant="outline" className="w-full" onClick={() => onSheetOpenChange(false)}>Tutup</Button>
         ) : (
-          <CreateSheetSubmit form="do-form"><PlusIcon />{editingId ? "Save changes" : "Create delivery"}</CreateSheetSubmit>
+          <CreateSheetSubmit form="do-form"><PlusIcon />{editingId ? "Simpan perubahan" : "Buat surat jalan"}</CreateSheetSubmit>
         )}
       >
         <form id="do-form" className="grid min-w-0 gap-4" onSubmit={onSave}>
           <div className="grid grid-cols-2 gap-3 [&>*]:min-w-0">
             <div className="grid min-w-0 gap-2">
-              <Label htmlFor="do-number">Number</Label>
+              <Label htmlFor="do-number">Nomor</Label>
               <Input id="do-number" value={form.number} onChange={(e) => setForm((p) => ({ ...p, number: e.target.value }))} placeholder="DO-1007" disabled={formReadOnly} />
             </div>
             <div className="grid min-w-0 gap-2">
-              <Label htmlFor="do-date">Ship Date</Label>
+              <Label htmlFor="do-date">Tanggal kirim</Label>
               <Input id="do-date" type="date" value={form.date} onChange={(e) => setForm((p) => ({ ...p, date: e.target.value }))} disabled={formReadOnly} />
             </div>
           </div>
 
           <div className="grid min-w-0 gap-2">
-            <Label>Sales Order</Label>
+            <Label>Pesanan Penjualan</Label>
             <Select value={form.soKey} onValueChange={onSoChange} disabled={formReadOnly || Boolean(editingId)}>
-              <SelectTrigger className="w-full min-w-0"><SelectValue placeholder="Select confirmed SO" /></SelectTrigger>
+              <SelectTrigger className="w-full min-w-0"><SelectValue placeholder="Pilih SO terkonfirmasi" /></SelectTrigger>
               <SelectContent className="max-w-[min(24rem,calc(100vw-2rem))]">
-                <SelectItem value={NONE_SO}>No sales order (manual)</SelectItem>
+                <SelectItem value={NONE_SO}>Tanpa pesanan penjualan (manual)</SelectItem>
                 {soSelectOptions.map((so) => (
                   <SelectItem key={so.id} value={so.id} title={`${so.number} · ${so.company || so.customerName}`}>
                     {truncateLabel(`${so.number} · ${so.company || so.customerName}`)}
@@ -624,43 +625,43 @@ export function DeliveryOrdersPage() {
                 ))}
               </SelectContent>
             </Select>
-            <p className="line-clamp-1 text-xs text-muted-foreground" title="Only confirmed or partially delivered sales orders with remaining qty are listed.">
-              Only confirmed / partially delivered SOs with remaining qty are listed.
+            <p className="line-clamp-1 text-xs text-muted-foreground" title="Hanya SO terkonfirmasi/terkirim sebagian yang masih ada sisa qty.">
+              Hanya SO berstatus dikonfirmasi / terkirim sebagian dengan sisa qty yang ditampilkan.
             </p>
           </div>
 
           <div className="grid grid-cols-2 gap-3 [&>*]:min-w-0">
             <div className="grid min-w-0 gap-2">
-              <Label htmlFor="do-company">Company</Label>
-              <Input id="do-company" value={form.company} onChange={(e) => setForm((p) => ({ ...p, company: e.target.value }))} placeholder="Company name" disabled={formReadOnly} />
+              <Label htmlFor="do-company">Perusahaan</Label>
+              <Input id="do-company" value={form.company} onChange={(e) => setForm((p) => ({ ...p, company: e.target.value }))} placeholder="Nama perusahaan" disabled={formReadOnly} />
             </div>
             <div className="grid min-w-0 gap-2">
-              <Label htmlFor="do-customer">Customer Name</Label>
-              <Input id="do-customer" value={form.customerName} onChange={(e) => setForm((p) => ({ ...p, customerName: e.target.value }))} placeholder="Contact person" disabled={formReadOnly} />
+              <Label htmlFor="do-customer">Nama pelanggan</Label>
+              <Input id="do-customer" value={form.customerName} onChange={(e) => setForm((p) => ({ ...p, customerName: e.target.value }))} placeholder="Narahubung" disabled={formReadOnly} />
             </div>
           </div>
 
           <div className="grid min-w-0 gap-2">
-            <Label htmlFor="do-address">Delivery Address</Label>
-            <Textarea id="do-address" className="max-h-20 min-w-0 resize-y overflow-y-auto" value={form.deliveryAddress} onChange={(e) => setForm((p) => ({ ...p, deliveryAddress: e.target.value }))} placeholder="Street, city" rows={2} disabled={formReadOnly} />
+            <Label htmlFor="do-address">Alamat pengiriman</Label>
+            <Textarea id="do-address" className="max-h-20 min-w-0 resize-y overflow-y-auto" value={form.deliveryAddress} onChange={(e) => setForm((p) => ({ ...p, deliveryAddress: e.target.value }))} placeholder="Jalan, kota" rows={2} disabled={formReadOnly} />
           </div>
 
           <div className="grid grid-cols-2 gap-3 [&>*]:min-w-0">
             <div className="grid min-w-0 gap-2">
-              <Label htmlFor="do-courier">Courier</Label>
+              <Label htmlFor="do-courier">Kurir</Label>
               <Input id="do-courier" value={form.courier} onChange={(e) => setForm((p) => ({ ...p, courier: e.target.value }))} placeholder="JNE, internal fleet…" disabled={formReadOnly} />
             </div>
             <div className="grid min-w-0 gap-2">
-              <Label htmlFor="do-tracking">Tracking / Resi No</Label>
-              <Input id="do-tracking" value={form.trackingNo} onChange={(e) => setForm((p) => ({ ...p, trackingNo: e.target.value }))} placeholder="Optional" disabled={formReadOnly} />
+              <Label htmlFor="do-tracking">No. resi</Label>
+              <Input id="do-tracking" value={form.trackingNo} onChange={(e) => setForm((p) => ({ ...p, trackingNo: e.target.value }))} placeholder="Opsional" disabled={formReadOnly} />
             </div>
             <div className="grid min-w-0 gap-2">
-              <Label htmlFor="do-driver">Driver</Label>
-              <Input id="do-driver" value={form.driver} onChange={(e) => setForm((p) => ({ ...p, driver: e.target.value }))} placeholder="Optional" disabled={formReadOnly} />
+              <Label htmlFor="do-driver">Sopir</Label>
+              <Input id="do-driver" value={form.driver} onChange={(e) => setForm((p) => ({ ...p, driver: e.target.value }))} placeholder="Opsional" disabled={formReadOnly} />
             </div>
             <div className="grid min-w-0 gap-2">
-              <Label htmlFor="do-vehicle">Vehicle Plate</Label>
-              <Input id="do-vehicle" value={form.vehiclePlate} onChange={(e) => setForm((p) => ({ ...p, vehiclePlate: e.target.value }))} placeholder="Optional" disabled={formReadOnly} />
+              <Label htmlFor="do-vehicle">Plat Nomor</Label>
+              <Input id="do-vehicle" value={form.vehiclePlate} onChange={(e) => setForm((p) => ({ ...p, vehiclePlate: e.target.value }))} placeholder="Opsional" disabled={formReadOnly} />
             </div>
           </div>
 
@@ -672,21 +673,21 @@ export function DeliveryOrdersPage() {
           ) : null}
 
           <div className="grid min-w-0 gap-2">
-            <Label htmlFor="do-notes">Notes</Label>
-            <Textarea id="do-notes" className="max-h-20 min-w-0 resize-y overflow-y-auto" value={form.notes} onChange={(e) => setForm((p) => ({ ...p, notes: e.target.value }))} placeholder="Optional delivery notes" rows={2} disabled={formReadOnly} />
+            <Label htmlFor="do-notes">Catatan</Label>
+            <Textarea id="do-notes" className="max-h-20 min-w-0 resize-y overflow-y-auto" value={form.notes} onChange={(e) => setForm((p) => ({ ...p, notes: e.target.value }))} placeholder="Catatan pengiriman (opsional)" rows={2} disabled={formReadOnly} />
           </div>
 
           <div className="grid min-w-0 gap-3">
             <div className="flex items-center justify-between">
-              <Label>Line items</Label>
+              <Label>Rincian barang</Label>
               {!formReadOnly && form.soKey === NONE_SO ? (
-                <Button type="button" variant="outline" size="sm" onClick={addManualLine}><PlusIcon />Add line</Button>
+                <Button type="button" variant="outline" size="sm" onClick={addManualLine}><PlusIcon />Tambah baris</Button>
               ) : null}
             </div>
 
             {form.lines.length === 0 ? (
               <p className="rounded-lg border border-dashed px-3 py-6 text-center text-sm text-muted-foreground">
-                Select a sales order to load shippable lines, or add a manual line.
+                Pilih pesanan penjualan untuk memuat baris yang bisa dikirim, atau tambah baris manual.
               </p>
             ) : (
               form.lines.map((line, index) => {
@@ -696,21 +697,21 @@ export function DeliveryOrdersPage() {
                 return (
                   <div key={line.key} className="grid min-w-0 gap-2 rounded-lg border p-3">
                     <div className="flex min-w-0 items-center justify-between gap-2">
-                      <span className="min-w-0 truncate text-xs font-medium text-muted-foreground" title={line.sku || undefined}>Line {index + 1}{line.sku ? ` · ${line.sku}` : ""}</span>
+                      <span className="min-w-0 truncate text-xs font-medium text-muted-foreground" title={line.sku || undefined}>Baris {index + 1}{line.sku ? ` · ${line.sku}` : ""}</span>
                       {!formReadOnly && form.soKey === NONE_SO && form.lines.length > 1 ? (
                         <Button type="button" variant="ghost" size="icon" className="size-7 shrink-0 text-muted-foreground" onClick={() => setForm((p) => ({ ...p, lines: p.lines.filter((l) => l.key !== line.key) }))}>
-                          <Trash2Icon className="size-3.5" /><span className="sr-only">Remove line</span>
+                          <Trash2Icon className="size-3.5" /><span className="sr-only">Hapus baris</span>
                         </Button>
                       ) : null}
                     </div>
-                    <Input value={line.description} onChange={(e) => updateLine(line.key, { description: e.target.value })} placeholder="Item or description" disabled={formReadOnly || form.soKey !== NONE_SO} />
+                    <Input value={line.description} onChange={(e) => updateLine(line.key, { description: e.target.value })} placeholder="Barang atau deskripsi" disabled={formReadOnly || form.soKey !== NONE_SO} />
                     <div className="grid grid-cols-3 gap-2 [&>*]:min-w-0">
                       <div className="grid min-w-0 gap-1.5">
-                        <Label className="text-xs">Ordered</Label>
+                        <Label className="text-xs">Dipesan</Label>
                         <Input type="number" min={0} step="any" inputMode="decimal" value={line.orderedQty} onChange={(e) => updateLine(line.key, { orderedQty: e.target.value })} disabled={formReadOnly || form.soKey !== NONE_SO} />
                       </div>
                       <div className="grid min-w-0 gap-1.5">
-                        <Label className="text-xs">Unit</Label>
+                        <Label className="text-xs">Satuan</Label>
                         <Input value={line.unit} onChange={(e) => updateLine(line.key, { unit: e.target.value })} disabled={formReadOnly || form.soKey !== NONE_SO} />
                       </div>
                       <div className="grid min-w-0 gap-1.5">
@@ -718,10 +719,10 @@ export function DeliveryOrdersPage() {
                         <Input type="number" min={0} step="any" inputMode="decimal" value={line.shipQty} onChange={(e) => updateLine(line.key, { shipQty: e.target.value })} disabled={formReadOnly} />
                       </div>
                     </div>
-                    <p className="line-clamp-1 text-xs text-muted-foreground tabular-nums" title={`Delivered ${fmt(line.deliveredHint)} · in transit ${fmt(line.inTransitHint)} · remaining after this DO ${fmt(Math.max(0, remainingAfter))} ${line.unit}`}>
-                      Delivered {fmt(line.deliveredHint)} · in transit {fmt(line.inTransitHint)} · remaining after: {fmt(Math.max(0, remainingAfter))} {line.unit}
+                    <p className="line-clamp-1 text-xs text-muted-foreground tabular-nums" title={`Terkirim ${fmt(line.deliveredHint)} · dalam perjalanan ${fmt(line.inTransitHint)} · sisa setelah surat jalan ini ${fmt(Math.max(0, remainingAfter))} ${line.unit}`}>
+                      Terkirim {fmt(line.deliveredHint)} · dalam perjalanan {fmt(line.inTransitHint)} · sisa setelahnya: {fmt(Math.max(0, remainingAfter))} {line.unit}
                     </p>
-                    {remainingAfter < 0 ? <p className="line-clamp-1 text-xs text-destructive">Ship qty exceeds remaining — reduce it before saving.</p> : null}
+                    {remainingAfter < 0 ? <p className="line-clamp-1 text-xs text-destructive">Qty kirim melebihi sisa — kurangi sebelum menyimpan.</p> : null}
                   </div>
                 )
               })
@@ -730,15 +731,15 @@ export function DeliveryOrdersPage() {
 
           {editingId && editingOrder ? (
             <div className="flex flex-wrap gap-2 border-t pt-3">
-              <Button type="button" variant="outline" size="sm" onClick={() => onPrint(editingOrder)}><PrinterIcon />Print Surat Jalan</Button>
-              {canShipDo(editingOrder.status) ? <Button type="button" variant="outline" size="sm" onClick={() => onShip(editingId)}><TruckIcon />Ship</Button> : null}
-              {canDeliverDo(editingOrder.status) ? <Button type="button" variant="outline" size="sm" onClick={() => onDeliver(editingId)}><CheckCircle2Icon />Confirm delivered</Button> : null}
-              {canCancelDo(editingOrder.status) ? <Button type="button" variant="outline" size="sm" onClick={() => onCancel(editingId)}><XCircleIcon />Cancel</Button> : null}
+              <Button type="button" variant="outline" size="sm" onClick={() => onPrint(editingOrder)}><PrinterIcon />Cetak Surat Jalan</Button>
+              {canShipDo(editingOrder.status) ? <Button type="button" variant="outline" size="sm" onClick={() => onShip(editingId)}><TruckIcon />Kirim</Button> : null}
+              {canDeliverDo(editingOrder.status) ? <Button type="button" variant="outline" size="sm" onClick={() => onDeliver(editingId)}><CheckCircle2Icon />Konfirmasi terkirim</Button> : null}
+              {canCancelDo(editingOrder.status) ? <Button type="button" variant="outline" size="sm" onClick={() => onCancel(editingId)}><XCircleIcon />Batal</Button> : null}
             </div>
           ) : null}
 
           <p className="line-clamp-2 text-xs text-muted-foreground">
-            Ship = dispatch only (no stock/SO change). Confirm delivered posts fulfilment to the sales order; stock deducts once via the SO when fully delivered.
+            Kirim = berangkat saja (stok/SO tidak berubah). Konfirmasi diterima memposting pemenuhan ke pesanan penjualan; stok terpotong sekali lewat SO saat terkirim penuh.
           </p>
         </form>
       </CreateSheet>

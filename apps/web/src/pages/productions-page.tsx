@@ -52,6 +52,7 @@ import {
   type WorkOrder, type WorkOrderStatus, type WorkOrderStore,
 } from "@/lib/work-order-store"
 import { cn } from "@/lib/utils"
+import { businessDate } from "@/lib/business-day"
 
 const columnHelper = createResourceColumnHelper<WorkOrder>()
 
@@ -63,12 +64,12 @@ function truncateLabel(text: string, max = 36): string {
   return t.length > max ? `${t.slice(0, max - 1).trimEnd()}…` : t
 }
 function fmtQty(v: number): string { return Number.isInteger(v) ? String(v) : v.toFixed(2).replace(/\.?0+$/, "") }
-function today(): string { return new Date().toISOString().slice(0, 10) }
+function today(): string { return businessDate(new Date()) }
 function addDays(dateStr: string, days: number): string {
   const d = new Date(`${dateStr.slice(0, 10)}T12:00:00`)
   if (Number.isNaN(d.getTime())) return dateStr
   d.setDate(d.getDate() + days)
-  return d.toISOString().slice(0, 10)
+  return businessDate(d)
 }
 function emptyForm(): FormState {
   const start = today()
@@ -240,7 +241,7 @@ export function ProductionsPage() {
     commit(next, `Removed ${removed} work order${removed > 1 ? "s" : ""}`)
   }
   function onExportCsv() {
-    const stamp = new Date().toISOString().slice(0, 10)
+    const stamp = businessDate(new Date())
     downloadCsv(`productions-work-orders-${stamp}.csv`,
       ["Number", "BoM", "BoM Version", "Finished Product", "SKU", "Planned Qty", "Unit", "Batches", "Produced Qty", "Status", "Owner", "Planned Start", "Due Date", "Est. Material Cost", "Updated"],
       sorted.map((o) => [o.number, o.bomCode, o.bomVersion, o.productName, o.productSku, o.plannedQty, o.unit, workOrderBatches(o).toFixed(2), o.producedQty ?? "", workOrderStatusLabel(o.status), o.owner, o.plannedStart, o.dueDate, workOrderMaterialCost(o).toFixed(2), o.updatedAt.slice(0, 10)]),
@@ -517,7 +518,7 @@ export function ProductionsPage() {
               {editingOrder.status === "completed" ? <div className="flex min-w-0 justify-between gap-2"><span className="text-muted-foreground">Produced (good)</span><span className="shrink-0 tabular-nums">{fmtQty(editingOrder.producedQty ?? 0)} {editingOrder.unit}{editingOrder.rejectedQty ? ` · rejected ${fmtQty(editingOrder.rejectedQty)}` : ""}</span></div> : null}
               <div className="flex min-w-0 justify-between gap-2"><span className="text-muted-foreground">Planned start → due</span><span className="shrink-0 tabular-nums">{editingOrder.plannedStart} → {editingOrder.dueDate}</span></div>
               {editingOrder.startedAt ? <div className="flex min-w-0 justify-between gap-2"><span className="text-muted-foreground">Started</span><span className="shrink-0 tabular-nums">{editingOrder.startedAt}</span></div> : null}
-              {editingOrder.completedAt ? <div className="flex min-w-0 justify-between gap-2"><span className="text-muted-foreground">Completed</span><span className="shrink-0 tabular-nums">{editingOrder.completedAt} · stock posted</span></div> : null}
+              {editingOrder.completedAt ? <div className="flex min-w-0 justify-between gap-2"><span className="text-muted-foreground">Selesai</span><span className="shrink-0 tabular-nums">{editingOrder.completedAt} · stock posted</span></div> : null}
               <div className="flex min-w-0 justify-between gap-2"><span className="text-muted-foreground">Owner</span><span className="shrink-0">{editingOrder.owner || "—"}</span></div>
               <div className="flex min-w-0 justify-between gap-2 border-t pt-1.5 font-medium"><span className="text-muted-foreground">Est. material cost</span><span className="shrink-0 tabular-nums">{formatMoney(workOrderMaterialCost(editingOrder))}</span></div>
             </div>

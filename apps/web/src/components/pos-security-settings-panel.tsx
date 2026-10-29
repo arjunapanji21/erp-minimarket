@@ -13,6 +13,7 @@ import {
 } from "@starter/ui/select"
 import { Separator } from "@starter/ui/separator"
 import { Switch } from "@starter/ui/switch"
+import { useTx } from "@/lib/i18n"
 import { getCurrentActor, loadEntries, recordAudit } from "@/lib/audit-store"
 import {
   hasPosPin,
@@ -28,10 +29,12 @@ import {
 } from "@/lib/pos-security-store"
 import { getRegisterCode, setRegisterCode } from "@/lib/pos-sales-store"
 import { posMasterEnabled, registerUserOnMaster } from "@/lib/pos-master-sync"
+import { isLanSlaveDevice } from "@/lib/lan-role-store"
+import { businessDate } from "@/lib/business-day"
 
 const RULE_FIELDS: { key: keyof PosSecurityPolicy["rules"]; label: string; thresholdLabel: string }[] = [
   { key: "voidLine", label: "Hapus item dari cart", thresholdLabel: "Cukup alasan sampai nilai item" },
-  { key: "clearCart", label: "Clear cart", thresholdLabel: "Cukup alasan sampai total cart" },
+  { key: "clearCart", label: "Kosongkan keranjang", thresholdLabel: "Cukup alasan sampai total cart" },
   { key: "discardHeldBill", label: "Hapus nota simpan", thresholdLabel: "Cukup alasan sampai total nota" },
   { key: "resumeOtherHeldBill", label: "Ambil alih nota kasir lain", thresholdLabel: "Cukup alasan sampai total nota" },
   { key: "refundSale", label: "Refund / void penjualan selesai", thresholdLabel: "Cukup alasan sampai total penjualan" },
@@ -49,8 +52,8 @@ const MODE_OPTIONS: { value: ApprovalMode; label: string }[] = [
 /** Ringkasan pengecualian POS dari audit (selalu aktif walau mode Autopilot). */
 function PosExceptionSummary() {
   const entries = loadEntries().filter((e) => e.module === "Point of Sale")
-  const today = new Date().toISOString().slice(0, 10)
-  const todayEntries = entries.filter((e) => e.at.slice(0, 10) === today)
+  const today = businessDate(new Date())
+  const todayEntries = entries.filter((e) => businessDate(e.at) === today)
   const count = (action: string) => todayEntries.filter((e) => e.action === action).length
   return (
     <div className="space-y-3">
@@ -74,7 +77,7 @@ function PosExceptionSummary() {
           </p>
         ))}
         {entries.length === 0 ? (
-          <p className="text-muted-foreground text-xs">Belum ada event POS. Detail lengkap tersedia di Settings → Audit Logs (filter modul “Point of Sale”).</p>
+          <p className="text-muted-foreground text-xs">Belum ada event POS. Detail lengkap tersedia di Pengaturan → Log Audit (filter modul “Point of Sale”).</p>
         ) : null}
       </div>
     </div>
@@ -82,11 +85,16 @@ function PosExceptionSummary() {
 }
 
 export function PosSecuritySettingsPanel() {
+  const tx = useTx()
   const actor = getCurrentActor()
   const canManage = isPrivilegedRole(actor.role)
   const [policy, setPolicy] = useState<PosSecurityPolicy>(() => loadPosPolicy())
   const [pinUser, setPinUser] = useState("")
   const [newPin, setNewPin] = useState("")
+  const [currentPin, setCurrentPin] = useState("")
+  // Temuan r7: user/PIN baru di slave wajib sesi owner/admin/manager atau PIN supervisor.
+  const [approverUser, setApproverUser] = useState("")
+  const [approverPin, setApproverPin] = useState("")
   const [registerCode, setRegisterCodeInput] = useState(() => getRegisterCode())
   const operators = loadPosOperators()
 
@@ -124,23 +132,38 @@ export function PosSecuritySettingsPanel() {
       toast.error("PIN harus 4–6 digit angka")
       return
     }
-    await setPosPin(pinUser, newPin)
     const operator = operators.find((o) => o.username === pinUser)
+    const slave = isLanSlaveDevice()
     if (posMasterEnabled() && operator) {
-      const registered = await registerUserOnMaster({
+      const result = await registerUserOnMaster({
         username: operator.username,
         name: operator.name,
         role: operator.role,
         pin: newPin,
+        ...(currentPin ? { currentPin } : {}),
+        ...(approverUser && approverPin ? { approverUsername: approverUser, approverPin } : {}),
       })
+      if (result.status === "rejected") {
+        toast.error(`Master menolak: ${result.message}`)
+        return
+      }
+      if (result.status === "unreachable" && slave) {
+        // PIN dikelola master; slave tidak boleh mengubahnya sendiri saat offline.
+        toast.error("Master tak terjangkau — PIN hanya bisa diubah saat terhubung ke master.")
+        return
+      }
+      await setPosPin(pinUser, newPin, { skipMaster: true })
       setNewPin("")
-      if (registered) {
+      setCurrentPin("")
+      setApproverPin("")
+      if (result.status === "ok") {
         toast.success(`PIN POS untuk ${pinUser} diperbarui lokal & terdaftar di master`)
       } else {
         toast.message(`PIN ${pinUser} diperbarui lokal; master tak terjangkau — daftarkan ulang saat master tersedia`)
       }
       return
     }
+    await setPosPin(pinUser, newPin, { skipMaster: true })
     setNewPin("")
     toast.success(`PIN POS untuk ${pinUser} diperbarui`)
   }
@@ -149,7 +172,7 @@ export function PosSecuritySettingsPanel() {
     <div className="space-y-6">
       <div className="space-y-1">
         <h3 className="flex items-center gap-2 text-lg font-medium">
-          <ShieldCheckIcon className="size-5" /> POS Security
+          <ShieldCheckIcon className="size-5" /> {tx("POS Security", "Keamanan POS")}
         </h3>
         <p className="text-muted-foreground text-sm">
           Atur seberapa ketat POS: shift kasir, modal awal, dan kapan PIN supervisor diperlukan.
@@ -176,7 +199,7 @@ export function PosSecuritySettingsPanel() {
                 variant={policy.preset === preset ? "default" : "outline"}
                 onClick={() => applyPreset(preset)}
               >
-                {preset === "autopilot" ? "Autopilot" : preset === "balanced" ? "Seimbang" : "Ketat"}
+                {preset === "autopilot" ? "Otomatis" : preset === "balanced" ? "Seimbang" : "Ketat"}
               </Button>
             ))}
             {policy.preset === "custom" ? <Button type="button" variant="secondary" disabled>Kustom</Button> : null}
@@ -217,7 +240,7 @@ export function PosSecuritySettingsPanel() {
             </Select>
           </div>
           <div className="grid gap-2">
-            <Label htmlFor="pos-default-opening">Modal awal default</Label>
+            <Label htmlFor="pos-default-opening">Modal awal default (Rp)</Label>
             <Input
               id="pos-default-opening"
               type="number"
@@ -226,16 +249,10 @@ export function PosSecuritySettingsPanel() {
               onChange={(e) => setPolicy((p) => ({ ...p, preset: "custom", defaultOpeningCash: Number(e.target.value) || 0 }))}
             />
           </div>
-          <div className="grid gap-2">
-            <Label htmlFor="pos-variance">Toleransi selisih kas tutup shift</Label>
-            <Input
-              id="pos-variance"
-              type="number"
-              min={0}
-              value={policy.cashVarianceTolerance}
-              onChange={(e) => setPolicy((p) => ({ ...p, preset: "custom", cashVarianceTolerance: Number(e.target.value) || 0 }))}
-            />
-          </div>
+          <p className="text-xs text-muted-foreground sm:col-span-2">
+            Toleransi selisih kas, ambang PIN kas keluar, dan aturan void/refund kini diatur di tab{" "}
+            <span className="font-medium">Kebijakan &amp; Keamanan Toko</span> (berlaku untuk semua register).
+          </p>
           <div className="grid gap-2">
             <Label htmlFor="pos-approval-session">Persetujuan berlaku (detik)</Label>
             <Input
@@ -272,7 +289,7 @@ export function PosSecuritySettingsPanel() {
             <div key={field.key} className="grid max-w-2xl gap-2 rounded-lg border p-3 sm:grid-cols-[1fr_12rem_10rem] sm:items-end">
               <div className="space-y-0.5">
                 <Label>{field.label}</Label>
-                <p className="text-muted-foreground text-xs">{field.thresholdLabel} (mata uang aktif).</p>
+                <p className="text-muted-foreground text-xs">{field.thresholdLabel} (Rupiah).</p>
               </div>
               <Select
                 value={policy.rules[field.key].mode}
@@ -355,8 +372,33 @@ export function PosSecuritySettingsPanel() {
             </div>
             <div className="grid gap-2">
               <Label htmlFor="pos-pin-new">PIN baru (4–6 digit)</Label>
-              <Input id="pos-pin-new" inputMode="numeric" maxLength={6} value={newPin} onChange={(e) => setNewPin(e.target.value.replace(/\D/g, ""))} className="w-36" />
+              <Input type="password" autoComplete="off" id="pos-pin-new" inputMode="numeric" maxLength={6} value={newPin} onChange={(e) => setNewPin(e.target.value.replace(/\D/g, ""))} className="w-36" />
             </div>
+            {isLanSlaveDevice() ? (
+              <div className="grid gap-2">
+                <Label htmlFor="pos-pin-current">PIN lama (wajib di kasir)</Label>
+                <Input type="password" autoComplete="off" id="pos-pin-current" inputMode="numeric" maxLength={6} value={currentPin} onChange={(e) => setCurrentPin(e.target.value.replace(/\D/g, ""))} className="w-36" />
+              </div>
+            ) : null}
+            {isLanSlaveDevice() && !canManage ? (
+              <>
+                <div className="grid min-w-44 gap-2">
+                  <Label htmlFor="pos-pin-approver">Penyetuju (user/PIN baru)</Label>
+                  <Select value={approverUser} onValueChange={setApproverUser}>
+                    <SelectTrigger id="pos-pin-approver"><SelectValue placeholder="Pilih manager" /></SelectTrigger>
+                    <SelectContent>
+                      {operators.filter((op) => isPrivilegedRole(op.role)).map((op) => (
+                        <SelectItem key={op.username} value={op.username}>{op.name}</SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="grid gap-2">
+                  <Label htmlFor="pos-pin-approver-pin">PIN penyetuju</Label>
+                  <Input type="password" autoComplete="off" id="pos-pin-approver-pin" inputMode="numeric" maxLength={6} value={approverPin} onChange={(e) => setApproverPin(e.target.value.replace(/\D/g, ""))} className="w-36" />
+                </div>
+              </>
+            ) : null}
             <Button type="button" variant="outline" onClick={() => void savePin()}>Atur PIN</Button>
           </div>
         </div>

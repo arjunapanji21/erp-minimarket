@@ -1,6 +1,8 @@
 import gsap from "gsap"
 import * as React from "react"
 import { Navigate, Outlet, useLocation, useNavigate } from "react-router-dom"
+import { ModuleDataGate } from "@/components/module-data-gate"
+import { RouteFallback } from "@/components/route-fallback"
 import { toast } from "sonner"
 import {
   AppSidebar,
@@ -216,7 +218,11 @@ function AuthenticatedShell() {
               data-license-readonly={lockContent ? "true" : undefined}
             >
               <ErpModuleGuard>
-                <Outlet />
+                <ModuleDataGate>
+                  <React.Suspense fallback={<RouteFallback />}>
+                    <Outlet />
+                  </React.Suspense>
+                </ModuleDataGate>
               </ErpModuleGuard>
             </div>
             <SiteCredit className="shrink-0 border-t bg-background px-4 py-3 print:hidden lg:px-6" />

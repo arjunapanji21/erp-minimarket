@@ -67,12 +67,12 @@ export function applyBrandingFavicon(settings?: BrandingSettings) {
 export function readLogoFileAsDataUrl(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     if (!file.type.startsWith("image/")) {
-      reject(new Error("Please choose an image file."))
+      reject(new Error("Pilih file gambar."))
       return
     }
     const maxBytes = 2 * 1024 * 1024
     if (file.size > maxBytes) {
-      reject(new Error("Logo must be 2 MB or smaller."))
+      reject(new Error("Logo maksimal 2 MB."))
       return
     }
     const reader = new FileReader()
@@ -82,9 +82,9 @@ export function readLogoFileAsDataUrl(file: File): Promise<string> {
         resolve(result)
         return
       }
-      reject(new Error("Could not read image file."))
+      reject(new Error("Gagal membaca file gambar."))
     }
-    reader.onerror = () => reject(new Error("Could not read image file."))
+    reader.onerror = () => reject(new Error("Gagal membaca file gambar."))
     reader.readAsDataURL(file)
   })
 }

@@ -20,6 +20,7 @@ import {
   productionInMovementsFor,
   productionOutMovementsFor,
 } from "@/lib/movement-store"
+import { businessDate } from "@/lib/business-day"
 
 /**
  * Productions / Work Orders — frontend/localStorage only.
@@ -80,8 +81,8 @@ export type WorkOrderStore = { orders: WorkOrder[] }
 export const WORK_ORDER_STATUSES: { label: string; value: WorkOrderStatus }[] = [
   { label: "Draft", value: "draft" },
   { label: "In Progress", value: "in_progress" },
-  { label: "Completed", value: "completed" },
-  { label: "Cancelled", value: "cancelled" },
+  { label: "Selesai", value: "completed" },
+  { label: "Dibatalkan", value: "cancelled" },
 ]
 
 export const WORK_ORDER_OWNERS = [
@@ -96,7 +97,7 @@ export function workOrderStatusLabel(status: WorkOrderStatus): string {
 }
 
 function today(): string {
-  return new Date().toISOString().slice(0, 10)
+  return businessDate(new Date())
 }
 function nowIso(): string {
   return new Date().toISOString()

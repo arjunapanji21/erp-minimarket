@@ -1,6 +1,8 @@
 "use client"
 
+import { formatTanggal } from "@/lib/format-date"
 import { useEffect, useMemo, useState, type FormEvent } from "react"
+import { ConfirmDialog } from "@/components/confirm-dialog"
 import {
   AlertTriangleIcon,
   ArchiveIcon,
@@ -18,6 +20,7 @@ import {
   Trash2Icon,
 } from "lucide-react"
 import { toast } from "sonner"
+import { isLanSlaveDevice } from "@/lib/lan-role-store"
 import {
   CreateSheet,
   CreateSheetSubmit,
@@ -88,17 +91,21 @@ import {
 } from "@/lib/inventory-store"
 import { UnitCombobox } from "@/components/unit-combobox"
 import { recordAudit } from "@/lib/audit-store"
+import { recordStockAdjustments } from "@/lib/movement-store"
+import { quantityAdjustmentLines } from "@/lib/stock-adjustment"
 import { pushNotification } from "@/lib/notifications-inbox"
 import { normalizeUnitCode, unitLabel } from "@/lib/unit-master-store"
 import { cn } from "@/lib/utils"
 import { useTx } from "@/lib/i18n"
 import { downloadCsv } from "@/lib/valuation-store"
+import { businessDate } from "@/lib/business-day"
+import { useLatestHandlers } from "@/lib/use-latest-handlers"
 
 const columnHelper = createResourceColumnHelper<InventoryItem>()
 
 const STOCK_FILTERS = [
-  { label: "Low / out", value: "attention" },
-  { label: "Healthy", value: "healthy" },
+  { label: "Menipis / habis", value: "attention" },
+  { label: "Aman", value: "healthy" },
 ]
 
 function StatusBadge({ status }: { status: InventoryStatus }) {
@@ -499,8 +506,7 @@ export function InventoryPage() {
     }
 
     if (editingId) {
-      updateItems(
-        items.map((item) =>
+      const nextItems = items.map((item) =>
           item.id === editingId
             ? {
                 ...item,
@@ -520,11 +526,17 @@ export function InventoryPage() {
                   lowStockThreshold,
                   form.status === "archived" ? "archived" : undefined,
                 ),
-                updatedAt: new Date().toISOString().slice(0, 10),
+                updatedAt: businessDate(new Date()),
               }
             : item,
-        ),
       )
+      updateItems(nextItems)
+      // E06: qty diubah di form → mutasi penyesuaian agar stok master ikut berubah.
+      recordStockAdjustments({
+        refNumber: `ADJ-${sku}`,
+        notes: tx("Item form quantity edit", "Ubah qty di form item"),
+        lines: quantityAdjustmentLines(items, nextItems),
+      })
       toast.success(tx("Item updated", "Item diperbarui"))
       recordAudit({
         action: "update",
@@ -560,7 +572,19 @@ export function InventoryPage() {
     resetForm()
   }
 
+  const [pendingDelete, setPendingDelete] = useState<InventoryItem | null>(null)
+
+  /** E17: hapus Item Master selalu lewat dialog konfirmasi. */
   function onDelete(id: string) {
+    if (isLanSlaveDevice()) {
+      toast.error(tx("Items can only be deleted from the master PC.", "Item hanya bisa dihapus dari PC master."))
+      return
+    }
+    const target = items.find((item) => item.id === id)
+    if (target) setPendingDelete(target)
+  }
+
+  function confirmDelete(id: string) {
     const removed = items.find((item) => item.id === id)
     updateItems(items.filter((item) => item.id !== id))
     toast.success(tx("Item removed", "Item dihapus"))
@@ -575,10 +599,14 @@ export function InventoryPage() {
   }
 
   function onBulkDelete(ids: string[]) {
+    if (isLanSlaveDevice()) {
+      toast.error(tx("Items can only be deleted from the master PC.", "Item hanya bisa dihapus dari PC master."))
+      return
+    }
     const idSet = new Set(ids)
     const removed = ids.length
     updateItems(items.filter((item) => !idSet.has(item.id)))
-    toast.success(`Removed ${removed} item${removed > 1 ? "s" : ""}`)
+    toast.success(tx(`Removed ${removed} item${removed > 1 ? "s" : ""}`, `${removed} item dihapus`))
     recordAudit({
       action: "delete",
       module: "Inventory & Warehouse",
@@ -592,7 +620,7 @@ export function InventoryPage() {
   }
 
   function onExportCsv() {
-    const stamp = new Date().toISOString().slice(0, 10)
+    const stamp = businessDate(new Date())
     downloadCsv(
       `inventory-master-${stamp}.csv`,
       [...INVENTORY_CSV_HEADERS],
@@ -601,7 +629,7 @@ export function InventoryPage() {
     )
     toast.success(
       tx(
-        `Exported ${items.length} item${items.length === 1 ? "" : "s"}`,
+        `${items.length} item diekspor`,
         `Diekspor ${items.length} item`,
       ),
     )
@@ -646,7 +674,7 @@ export function InventoryPage() {
         parseErrors: parsed.errors.slice(0, 8),
       })
       if (parsed.drafts.length === 0 && parsed.errors.length > 0) {
-        toast.error(parsed.errors[0]?.message ?? "CSV invalid")
+        toast.error(parsed.errors[0]?.message ?? "CSV tidak valid")
       }
     } catch {
       toast.error(tx("Could not read file", "Gagal membaca file"))
@@ -678,6 +706,12 @@ export function InventoryPage() {
         return
       }
       setItems(result.items)
+      // E06: SKU yang diperbarui dengan qty berbeda → mutasi penyesuaian.
+      recordStockAdjustments({
+        refNumber: "ADJ-IMPORT",
+        notes: tx("CSV import quantity update", "Impor CSV memperbarui qty"),
+        lines: quantityAdjustmentLines(items, result.items),
+      })
       setImportOpen(false)
       setImportPreview(null)
       setImportFileText(null)
@@ -738,15 +772,22 @@ export function InventoryPage() {
     updateItems(
       items.map((item) => (item.id === adjustItem.id ? next : item)),
     )
+    // E06: kirim delta ke master sebagai mutasi penyesuaian (qty snapshot diabaikan server).
+    recordStockAdjustments({
+      refNumber: `ADJ-${adjustItem.sku}`,
+      notes: tx("Manual stock adjustment", "Penyesuaian stok manual"),
+      lines: [{ itemId: adjustItem.id, sku: adjustItem.sku, name: adjustItem.name, unit: adjustItem.unit, quantity: delta }],
+    })
     setAdjustOpen(false)
     setAdjustItem(null)
     toast.success(
       delta > 0
-        ? `Added ${delta} ${adjustItem.unit}`
-        : `Removed ${Math.abs(delta)} ${adjustItem.unit}`,
+        ? `Ditambah ${delta} ${adjustItem.unit}`
+        : `Dikurangi ${Math.abs(delta)} ${adjustItem.unit}`,
     )
   }
 
+  const rowActions = useLatestHandlers({ onDelete })
   const columns = useMemo(
     () =>
       columnHelper.columns([
@@ -776,10 +817,10 @@ export function InventoryPage() {
             row.original.showOnPublic ? (
               <Badge variant="outline" className="gap-1 px-1.5">
                 <GlobeIcon className="size-3.5 text-primary" />
-                Public
+                Publik
               </Badge>
             ) : (
-              <span className="text-xs text-muted-foreground">Private</span>
+              <span className="text-xs text-muted-foreground">Privat</span>
             ),
         }),
         columnHelper.accessor("category", {
@@ -819,7 +860,7 @@ export function InventoryPage() {
                   </span>
                 ) : null}
                 <span className="text-xs tabular-nums text-muted-foreground">
-                  Low at ≤{row.original.lowStockThreshold}
+                  Menipis bila ≤{row.original.lowStockThreshold}
                 </span>
               </div>
             )
@@ -837,7 +878,7 @@ export function InventoryPage() {
           ),
           cell: ({ row }) => (
             <span className="tabular-nums text-muted-foreground">
-              {row.original.updatedAt}
+              {formatTanggal(row.original.updatedAt)}
             </span>
           ),
         }),
@@ -853,32 +894,32 @@ export function InventoryPage() {
                   onClick={(event) => event.stopPropagation()}
                 >
                   <EllipsisVerticalIcon />
-                  <span className="sr-only">Open menu</span>
+                  <span className="sr-only">Buka menu</span>
                 </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end" className="w-40">
                 <DropdownMenuItem onClick={() => setDetailItem(row.original)}>
-                  View
+                  Lihat
                 </DropdownMenuItem>
                 <DropdownMenuItem onClick={() => openEdit(row.original)}>
                   Edit
                 </DropdownMenuItem>
                 <DropdownMenuItem onClick={() => openAdjust(row.original)}>
-                  Adjust stock
+                  Sesuaikan stok
                 </DropdownMenuItem>
                 <DropdownMenuSeparator />
                 <DropdownMenuItem
                   variant="destructive"
-                  onClick={() => onDelete(row.original.id)}
+                  onClick={() => rowActions.onDelete(row.original.id)}
                 >
-                  Delete
+                  Hapus
                 </DropdownMenuItem>
               </DropdownMenuContent>
             </DropdownMenu>
           ),
         }),
       ]),
-    [items],
+    [items, rowActions, tx],
   )
 
   return (
@@ -974,6 +1015,22 @@ export function InventoryPage() {
         </p>
       ) : null}
 
+      <ConfirmDialog
+        open={pendingDelete !== null}
+        onOpenChange={(open) => {
+          if (!open) setPendingDelete(null)
+        }}
+        title={tx(`Delete item “${pendingDelete?.name ?? ""}”?`, `Hapus item “${pendingDelete?.name ?? ""}”?`)}
+        description={tx(
+          "The item disappears from POS catalogs on all cashiers; carts holding it will be warned. Sales history is kept.",
+          "Item hilang dari katalog semua kasir; keranjang yang memuatnya akan diberi peringatan. Riwayat penjualan tetap tersimpan.",
+        )}
+        confirmLabel={tx("Delete", "Hapus")}
+        cancelLabel={tx("Cancel", "Batal")}
+        onConfirm={() => {
+          if (pendingDelete) confirmDelete(pendingDelete.id)
+        }}
+      />
       <CreateSheet
         open={sheetOpen}
         onOpenChange={onSheetOpenChange}
@@ -1120,16 +1177,20 @@ export function InventoryPage() {
               </Button>
             </div>
             <p className="text-xs text-muted-foreground">
-              Uploads are resized to max 800px before saving, so local storage
-              does not fill up quickly.
+              {tx(
+                "Uploads are resized to max 800px before saving, so local storage does not fill up quickly.",
+                "Unggahan diperkecil maks. 800px sebelum disimpan agar penyimpanan lokal tidak cepat penuh.",
+              )}
             </p>
           </div>
           <div className="flex items-center justify-between gap-3 rounded-lg border p-3">
             <div className="grid gap-0.5">
-              <Label htmlFor="inv-show-public">Show on Public Page</Label>
+              <Label htmlFor="inv-show-public">{tx("Show on Public Page", "Tampilkan di Halaman Publik")}</Label>
               <p className="text-xs text-muted-foreground">
-                Allow this item (with its primary picture) to appear on a
-                future public page.
+                {tx(
+                  "Allow this item (with its primary picture) to appear on a future public page.",
+                  "Izinkan item ini (beserta gambar utamanya) tampil di halaman publik.",
+                )}
               </p>
             </div>
             <Switch
@@ -1355,7 +1416,7 @@ export function InventoryPage() {
             />
           </div>
           <div className="grid gap-2">
-            <Label>Status override</Label>
+            <Label>Paksa status</Label>
             <Select
               value={form.status}
               onValueChange={(value) =>
@@ -1377,7 +1438,7 @@ export function InventoryPage() {
               </SelectContent>
             </Select>
             <p className="text-xs text-muted-foreground">
-              Stock quantity auto-sets in stock / low / out unless you archive.
+              Status stok otomatis tersedia / menipis / habis mengikuti qty, kecuali diarsipkan.
             </p>
           </div>
         </form>
@@ -1393,12 +1454,12 @@ export function InventoryPage() {
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
               <EyeIcon className="size-4 text-muted-foreground" />
-              {detailItem?.name ?? "Item Details"}
+              {detailItem?.name ?? "Detail Item"}
             </DialogTitle>
             <DialogDescription>
               {detailItem
                 ? `${detailItem.sku} · ${categoryLabel(detailItem.category)} · ${formatStockWithConversions(detailItem)}`
-                : "Item details."}
+                : "Detail item."}
             </DialogDescription>
           </DialogHeader>
           {detailItem ? (
@@ -1420,7 +1481,7 @@ export function InventoryPage() {
                     <img
                       key={`${src.slice(0, 32)}-${index}`}
                       src={src}
-                      alt={`${detailItem.name} picture ${index + 1}`}
+                      alt={`Gambar ${detailItem.name} ${index + 1}`}
                       className={cn(
                         "size-16 rounded-lg object-cover",
                         index === 0 && "ring-2 ring-primary",
@@ -1434,7 +1495,7 @@ export function InventoryPage() {
                 {detailItem.showOnPublic ? (
                   <Badge variant="outline" className="gap-1 px-1.5">
                     <GlobeIcon className="size-3.5 text-primary" />
-                    Public
+                    Publik
                   </Badge>
                 ) : null}
               </div>
@@ -1446,7 +1507,7 @@ export function InventoryPage() {
               variant="outline"
               onClick={() => setDetailItem(null)}
             >
-              Close
+              Tutup
             </Button>
             {detailItem ? (
               <Button
@@ -1475,18 +1536,18 @@ export function InventoryPage() {
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
               <PackageIcon className="size-4 text-muted-foreground" />
-              Adjust stock
+              Sesuaikan stok
             </DialogTitle>
             <DialogDescription>
               {adjustItem
-                ? `${adjustItem.name} · current ${adjustItem.quantity} ${adjustItem.unit}`
-                : "Change on-hand quantity."}
+                ? `${adjustItem.name} · saat ini ${adjustItem.quantity} ${adjustItem.unit}`
+                : "Ubah qty stok di tangan."}
             </DialogDescription>
           </DialogHeader>
           <form className="grid gap-4" onSubmit={onConfirmAdjust}>
             <div className="grid gap-2">
               <Label htmlFor="inv-adjust-delta">
-                Adjustment (+ receive / − remove)
+                Penyesuaian (+ tambah / − kurangi)
               </Label>
               <Input
                 id="inv-adjust-delta"
@@ -1503,9 +1564,9 @@ export function InventoryPage() {
                 variant="outline"
                 onClick={() => setAdjustOpen(false)}
               >
-                Cancel
+                Batal
               </Button>
-              <Button type="submit">Apply</Button>
+              <Button type="submit">Terapkan</Button>
             </DialogFooter>
           </form>
         </DialogContent>

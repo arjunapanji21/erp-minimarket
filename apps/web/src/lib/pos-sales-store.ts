@@ -1,3 +1,4 @@
+import { businessDate } from "@/lib/business-day"
 /**
  * Ledger penjualan POS (starter lokal): setiap penjualan selesai menjadi
  * record persisten dengan nomor nota, shift, kasir, baris, dan pembayaran —
@@ -21,6 +22,17 @@ export type PosSaleLine = {
   baseQuantity?: number
   unitPrice: number
   lineTotal: number
+  /** Penanda override harga (approval master bila ada) — divalidasi server (B15). */
+  priceOverride?: PosApprovalMarker
+  /** Qty dasar yang benar-benar dipotong master (stok kurang → bisa < baseQuantity). */
+  stockDeducted?: number
+}
+
+export type PosApprovalMarker = {
+  approvalId?: string | null
+  approverUsername?: string | null
+  source?: string
+  targetId?: string
 }
 
 export type PosSaleRecord = {
@@ -61,6 +73,12 @@ export type PosSaleRecord = {
   /** Voucher belanja berikutnya yang diterbitkan transaksi ini, bila ada. */
   issuedVoucherCode?: string | null
   issuedVoucherExpiresAt?: string | null
+  /** Approval diskon manual (bila ada) — divalidasi server. */
+  discountApproval?: PosApprovalMarker | null
+  /** Retur per baris (B24): qty yang sudah diretur per indeks baris + total uang retur. */
+  returnMode?: "lines"
+  returnedQuantities?: number[]
+  returnedAmount?: number
 }
 
 export type PosCashMovement = {
@@ -169,7 +187,7 @@ type SaleSequenceState = Record<string, { day: string; seq: number }>
  *   memakai `id` UUID record sebagai kunci kanonis.
  */
 export function allocateSaleNo(registerCode: string, now = new Date()): string {
-  const day = now.toISOString().slice(0, 10).replace(/-/g, "")
+  const day = businessDate(now).replace(/-/g, "")
   let state: SaleSequenceState = {}
   try {
     state = JSON.parse(localStorage.getItem(POS_SALE_SEQUENCE_KEY) ?? "{}") as SaleSequenceState
@@ -193,6 +211,15 @@ export function loadCashMovements(): PosCashMovement[] {
 
 export function appendCashMovement(movement: PosCashMovement): PosCashMovement[] {
   const next = [movement, ...loadCashMovements()].slice(0, 500)
+  writeList(POS_CASH_MOVEMENTS_KEY, next)
+  return next
+}
+
+/** Pindahkan pergerakan kas lokal dari shift yatim ke shift master yang dilanjutkan. */
+export function remapCashMovementsShift(from: string, to: string): PosCashMovement[] {
+  const rows = loadCashMovements()
+  if (!rows.some((m) => m.shiftId === from)) return rows
+  const next = rows.map((m) => (m.shiftId === from ? { ...m, shiftId: to } : m))
   writeList(POS_CASH_MOVEMENTS_KEY, next)
   return next
 }

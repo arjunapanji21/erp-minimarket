@@ -1,6 +1,7 @@
 import { formatMoney, roundMoney } from "@/lib/currency-settings"
 import { isSeedBlank } from "@/lib/seed-profile"
 import { syncStorageKeyToNest } from "@/lib/business-collections"
+import { businessDate } from "@/lib/business-day"
 
 
 /**
@@ -75,9 +76,9 @@ export const BUDGET_STATUSES: { label: string; value: BudgetStatus }[] = [
 export const EXPENSE_STATUSES: { label: string; value: ExpenseStatus }[] = [
   { label: "Draft", value: "draft" },
   { label: "Pending", value: "pending" },
-  { label: "Approved", value: "approved" },
+  { label: "Disetujui", value: "approved" },
   { label: "Rejected", value: "rejected" },
-  { label: "Paid", value: "paid" },
+  { label: "Lunas", value: "paid" },
 ]
 
 export const PAID_FROM_FALLBACKS = ["Cash", "Bank", "Other"] as const
@@ -95,7 +96,7 @@ export function formatBudgetMoney(amount: number): string {
 }
 
 function today(): string {
-  return new Date().toISOString().slice(0, 10)
+  return businessDate(new Date())
 }
 function nowIso(): string {
   return new Date().toISOString()

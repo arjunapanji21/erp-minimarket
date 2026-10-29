@@ -15,10 +15,10 @@ import { entrance } from "@/lib/page-motion"
 import { cn } from "@/lib/utils"
 
 const metrics = [
-  { label: "Total Revenue", value: "$1,250.00", trend: "+12.5%" },
-  { label: "New Customers", value: "1,234", trend: "-20%" },
-  { label: "Active Accounts", value: "45,678", trend: "+12.5%" },
-  { label: "Growth Rate", value: "4.5%", trend: "+4.5%" },
+  { label: "Omzet Bersih", value: "Rp 12.500.000", trend: "+12,5%" },
+  { label: "Member Baru", value: "34", trend: "+8%" },
+  { label: "Transaksi Hari Ini", value: "412", trend: "+5,2%" },
+  { label: "Rata-rata Nota", value: "Rp 30.340", trend: "+4,5%" },
 ]
 
 const navIcons = [
@@ -30,9 +30,9 @@ const navIcons = [
 ]
 
 const tableRows = [
-  { header: "Cover page", status: "In Process", target: "18", reviewer: "Eddie" },
-  { header: "Table of contents", status: "Done", target: "29", reviewer: "Eddie" },
-  { header: "Executive summary", status: "Done", target: "10", reviewer: "Eddie" },
+  { header: "Indomie Goreng", status: "Stok menipis", target: "18", reviewer: "Sari" },
+  { header: "Aqua 600 ml", status: "Tersedia", target: "29", reviewer: "Budi" },
+  { header: "Teh Botol Sosro", status: "Tersedia", target: "10", reviewer: "Sari" },
 ]
 
 export function LoginDashboardPreview({ className }: { className?: string }) {
@@ -96,12 +96,12 @@ export function LoginDashboardPreview({ className }: { className?: string }) {
         <div className="flex min-w-0 flex-1 flex-col bg-background">
           <header className="flex h-12 shrink-0 items-center gap-3 border-b border-border px-4">
             <div className="text-sm text-muted-foreground">
-              Home <span className="mx-1">/</span>{" "}
-              <span className="text-foreground">Dashboard</span>
+              Beranda <span className="mx-1">/</span>{" "}
+              <span className="text-foreground">Dasbor</span>
             </div>
             <div className="ms-auto flex h-8 w-40 items-center gap-2 rounded-lg border border-border bg-muted/40 px-2 text-xs text-muted-foreground">
               <SearchIcon className="size-3.5" />
-              Search
+              Cari
             </div>
           </header>
 
@@ -133,10 +133,10 @@ export function LoginDashboardPreview({ className }: { className?: string }) {
               <div className="mb-3 flex items-center justify-between">
                 <div>
                   <p className="text-sm font-medium">Omzet harian</p>
-                  <p className="text-xs text-muted-foreground">MTD</p>
+                  <p className="text-xs text-muted-foreground">Bulan berjalan</p>
                 </div>
                 <div className="flex gap-1">
-                  {["MTD", "7d", "30d"].map((range, index) => (
+                  {["MTD", "7 hr", "30 hr"].map((range, index) => (
                     <span
                       key={range}
                       className={cn(
@@ -178,10 +178,10 @@ export function LoginDashboardPreview({ className }: { className?: string }) {
 
             <div className="overflow-hidden rounded-xl bg-card ring-1 ring-foreground/10">
               <div className="grid grid-cols-[1.4fr_0.8fr_0.5fr_0.8fr] gap-2 border-b border-border px-3 py-2 text-[10px] font-medium text-muted-foreground">
-                <span>Header</span>
+                <span>Produk</span>
                 <span>Status</span>
-                <span>Target</span>
-                <span>Reviewer</span>
+                <span>Stok</span>
+                <span>Kasir</span>
               </div>
               {tableRows.map((row) => (
                 <div

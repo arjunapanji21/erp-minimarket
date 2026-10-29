@@ -5,16 +5,10 @@ import { HardDriveIcon, Loader2Icon } from "lucide-react"
 import { toast } from "sonner"
 import { Button } from "@starter/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@starter/ui/card"
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@starter/ui/select"
 import { buildSqliteBackupFileName } from "@/lib/cloud-publish"
 import { resolveLanDeviceRole } from "@/lib/lan-role-store"
 import { useTx } from "@/lib/i18n"
+import { useNavigate } from "react-router-dom"
 
 function isTauri(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window
@@ -25,7 +19,7 @@ export function DbBackupPanel() {
   const isMaster = resolveLanDeviceRole() === "master"
   const [busy, setBusy] = useState(false)
   const [files, setFiles] = useState<string[]>([])
-  const [selected, setSelected] = useState<string>("")
+  const navigate = useNavigate()
 
   const refresh = useCallback(async () => {
     if (!isTauri() || !isMaster) return
@@ -33,7 +27,6 @@ export function DbBackupPanel() {
       const { invoke } = await import("@tauri-apps/api/core")
       const list = await invoke<string[]>("list_master_backups")
       setFiles(list)
-      setSelected((prev) => (prev && list.includes(prev) ? prev : list[0] ?? ""))
     } catch {
       setFiles([])
     }
@@ -68,37 +61,6 @@ export function DbBackupPanel() {
     }
   }
 
-  async function onRestore() {
-    if (!selected) {
-      toast.error(tx("Select a backup file", "Pilih file backup"))
-      return
-    }
-    if (
-      !window.confirm(
-        tx(
-          "Restore will replace kit-master.db. Restart the app after restore. Continue?",
-          "Restore akan mengganti kit-master.db. Restart aplikasi setelah restore. Lanjutkan?",
-        ),
-      )
-    ) {
-      return
-    }
-    setBusy(true)
-    try {
-      const { invoke } = await import("@tauri-apps/api/core")
-      const path = await invoke<string>("restore_master_db", { filename: selected })
-      toast.success(
-        tx("Restored — please restart the app", "Dipulihkan — silakan restart aplikasi") +
-          `: ${path}`,
-      )
-      await refresh()
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : String(error))
-    } finally {
-      setBusy(false)
-    }
-  }
-
   if (!isMaster) return null
 
   return (
@@ -120,27 +82,16 @@ export function DbBackupPanel() {
           {busy ? <Loader2Icon className="size-4 animate-spin" /> : null}
           {tx("Backup now", "Backup sekarang")}
         </Button>
-        <div className="grid min-w-[220px] flex-1 gap-1.5">
-          <Select value={selected || undefined} onValueChange={setSelected}>
-            <SelectTrigger>
-              <SelectValue placeholder={tx("Choose backup…", "Pilih backup…")} />
-            </SelectTrigger>
-            <SelectContent>
-              {files.map((f) => (
-                <SelectItem key={f} value={f}>
-                  {f}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+        <div className="grid min-w-[220px] flex-1 gap-1 text-sm">
+          <p className="text-muted-foreground">
+            {files.length} backup tersimpan (harian ×7, mingguan ×4, sebelum perbaikan/upgrade — dibuat & diverifikasi otomatis).
+          </p>
+          <p className="text-muted-foreground text-xs">
+            Pemulihan database (wajib PIN pemilik, kondisi sekarang dicadangkan dulu) ada di Pengaturan → Cek &amp; Perbaiki Sistem.
+          </p>
         </div>
-        <Button
-          type="button"
-          variant="outline"
-          disabled={busy || !selected || !isTauri()}
-          onClick={() => void onRestore()}
-        >
-          {tx("Restore", "Pulihkan")}
+        <Button type="button" variant="outline" onClick={() => navigate("/settings?tab=system-check")}>
+          Buka Cek &amp; Perbaiki Sistem
         </Button>
       </CardContent>
     </Card>

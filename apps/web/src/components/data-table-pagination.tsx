@@ -81,7 +81,7 @@ export function DataTablePagination({
       </div>
 
       <div className="text-sm font-medium sm:justify-self-center">
-        Page {currentPage} of {totalPages}
+        Halaman {currentPage} of {totalPages}
       </div>
 
       <div className="flex items-center gap-2 sm:justify-self-end">
@@ -92,7 +92,7 @@ export function DataTablePagination({
           onClick={() => table.setPageIndex(0)}
           disabled={!table.getCanPreviousPage()}
         >
-          <span className="sr-only">Go to first page</span>
+          <span className="sr-only">Ke halaman pertama</span>
           <ChevronsLeftIcon />
         </Button>
         <Button
@@ -102,7 +102,7 @@ export function DataTablePagination({
           onClick={() => table.previousPage()}
           disabled={!table.getCanPreviousPage()}
         >
-          <span className="sr-only">Go to previous page</span>
+          <span className="sr-only">Ke halaman sebelumnya</span>
           <ChevronLeftIcon />
         </Button>
 
@@ -121,7 +121,7 @@ export function DataTablePagination({
               className="h-8 min-w-8 px-2"
               onClick={() => table.setPageIndex(pageNumber - 1)}
             >
-              <span className="sr-only">Go to page {pageNumber}</span>
+              <span className="sr-only">Ke halaman {pageNumber}</span>
               {pageNumber}
             </Button>
           ),
@@ -134,7 +134,7 @@ export function DataTablePagination({
           onClick={() => table.nextPage()}
           disabled={!table.getCanNextPage()}
         >
-          <span className="sr-only">Go to next page</span>
+          <span className="sr-only">Ke halaman berikutnya</span>
           <ChevronRightIcon />
         </Button>
         <Button
@@ -144,7 +144,7 @@ export function DataTablePagination({
           onClick={() => table.setPageIndex(table.getPageCount() - 1)}
           disabled={!table.getCanNextPage()}
         >
-          <span className="sr-only">Go to last page</span>
+          <span className="sr-only">Ke halaman terakhir</span>
           <ChevronsRightIcon />
         </Button>
       </div>

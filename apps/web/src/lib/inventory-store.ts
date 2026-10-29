@@ -1,6 +1,7 @@
 import { ensureUnitsExist, normalizeUnitCode } from "@/lib/unit-master-store"
 import { isSeedBlank } from "@/lib/seed-profile"
 import { syncStorageKeyToNest } from "@/lib/business-collections"
+import { businessDate } from "@/lib/business-day"
 
 
 export const INVENTORY_STORAGE_KEY = "starter.inventory"
@@ -63,21 +64,21 @@ export const INVENTORY_CATEGORIES: {
   label: string
   value: InventoryCategory
 }[] = [
-  { label: "Beverages", value: "beverages" },
-  { label: "Food", value: "food" },
-  { label: "Merch", value: "merch" },
-  { label: "Supplies", value: "supplies" },
-  { label: "Equipment", value: "equipment" },
+  { label: "Minuman", value: "beverages" },
+  { label: "Makanan", value: "food" },
+  { label: "Merchandise", value: "merch" },
+  { label: "Perlengkapan", value: "supplies" },
+  { label: "Peralatan", value: "equipment" },
 ]
 
 export const INVENTORY_STATUSES: {
   label: string
   value: InventoryStatus
 }[] = [
-  { label: "In stock", value: "in_stock" },
-  { label: "Low stock", value: "low_stock" },
-  { label: "Out of stock", value: "out_of_stock" },
-  { label: "Archived", value: "archived" },
+  { label: "Tersedia", value: "in_stock" },
+  { label: "Stok menipis", value: "low_stock" },
+  { label: "Stok habis", value: "out_of_stock" },
+  { label: "Diarsipkan", value: "archived" },
 ]
 
 export function categoryLabel(category: InventoryCategory): string {
@@ -340,7 +341,7 @@ export function processImageFile(
 ): Promise<string> {
   return new Promise((resolve, reject) => {
     if (!file.type.startsWith("image/")) {
-      reject(new Error("Please choose an image file."))
+      reject(new Error("Pilih file gambar."))
       return
     }
     const objectUrl = URL.createObjectURL(file)
@@ -357,20 +358,20 @@ export function processImageFile(
         canvas.width = width
         canvas.height = height
         const ctx = canvas.getContext("2d")
-        if (!ctx) throw new Error("Could not process image.")
+        if (!ctx) throw new Error("Gagal memproses gambar.")
         ctx.fillStyle = "#ffffff"
         ctx.fillRect(0, 0, width, height)
         ctx.drawImage(image, 0, 0, width, height)
         resolve(canvas.toDataURL("image/jpeg", 0.85))
       } catch (error) {
-        reject(error instanceof Error ? error : new Error("Could not process image."))
+        reject(error instanceof Error ? error : new Error("Gagal memproses gambar."))
       } finally {
         URL.revokeObjectURL(objectUrl)
       }
     }
     image.onerror = () => {
       URL.revokeObjectURL(objectUrl)
-      reject(new Error("Could not read image file."))
+      reject(new Error("Gagal membaca file gambar."))
     }
     image.src = objectUrl
   })
@@ -381,7 +382,7 @@ function createId(): string {
 }
 
 function today(): string {
-  return new Date().toISOString().slice(0, 10)
+  return businessDate(new Date())
 }
 
 export function createSeedInventory(): InventoryItem[]  {
@@ -583,9 +584,17 @@ function normalizeItem(
   }
 }
 
+/**
+ * Cache parse terakhir: katalog 20k item ≈ 8 MB JSON; dashboard/POS memanggil
+ * loadInventory berkali-kali per render. Selama string tersimpan sama, pakai
+ * hasil normalisasi yang sama (array baru, objek item tidak boleh dimutasi).
+ */
+let parsedCache: { raw: string; items: InventoryItem[] } | null = null
+
 export function loadInventory(): InventoryItem[] {
   try {
     const raw = localStorage.getItem(INVENTORY_STORAGE_KEY)
+    if (raw && parsedCache && parsedCache.raw === raw) return [...parsedCache.items]
     if (!raw) {
       if (isSeedBlank()) return []
       const seed = createSeedInventory()
@@ -617,7 +626,8 @@ export function loadInventory(): InventoryItem[] {
       for (const conversion of item.conversions) unitCodes.add(conversion.unit)
     }
     ensureUnitsExist([...unitCodes])
-    return items
+    parsedCache = { raw, items }
+    return [...items]
   } catch {
     if (isSeedBlank()) return []
     const seed = createSeedInventory()

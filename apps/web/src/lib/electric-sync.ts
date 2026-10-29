@@ -24,7 +24,7 @@ export async function syncDocumentsFromElectric(): Promise<{
       return {
         status: 'error',
         count: 0,
-        error: `Electric responded ${response.status}`,
+        error: `Electric merespons ${response.status}`,
       }
     }
 
@@ -59,7 +59,7 @@ export async function syncDocumentsFromElectric(): Promise<{
     return {
       status: 'error',
       count: 0,
-      error: error instanceof Error ? error.message : 'Sync failed',
+      error: error instanceof Error ? error.message : 'Sinkron gagal',
     }
   }
 }

@@ -43,6 +43,7 @@ import {
   type TimesheetEntry,
 } from "@/lib/timesheet-store"
 import { downloadCsv } from "@/lib/valuation-store"
+import { businessDate } from "@/lib/business-day"
 
 const runHelper = createResourceColumnHelper<PayrollRun>()
 const lineHelper = createResourceColumnHelper<PayrollLine>()
@@ -418,28 +419,28 @@ export function PayrollPage() {
   }
 
   function onExportCsv() {
-    const stamp = new Date().toISOString().slice(0, 10)
+    const stamp = businessDate(new Date())
     if (activeTab === "detail") {
       if (!selectedRun) { toast.error("Select a payroll run first"); return }
       downloadCsv(`payroll-${selectedRun.number}-${stamp}.csv`,
-        ["Run", "Period", "Employee", "Department", "Title", "Base Salary", "Transport", "Meal", "Other Allowance", "OT Hours", "OT Rate", "OT Pay", "Bonus", "Gross", "Tax (simplified)", "BPJS Kesehatan", "BPJS JHT", "Unpaid Leave Days", "Unpaid Leave Deduction", "Other Deduction", "Total Deductions", "Net Pay", "Absent Days (info)"],
+        ["Run", "Periode", "Karyawan", "Departemen", "Jabatan", "Gaji Pokok", "Tunjangan Transport", "Tunjangan Makan", "Tunjangan Lain", "Jam Lembur", "Tarif Lembur", "Upah Lembur", "Bonus", "Bruto", "PPh 21 (sederhana)", "BPJS Kesehatan", "BPJS JHT", "Hari Cuti Tanpa Gaji", "Potongan Cuti Tanpa Gaji", "Potongan Lain", "Total Potongan", "Gaji Bersih", "Hari Absen (info)"],
         filteredLines.map((l) => [selectedRun.number, selectedRun.period, l.employeeName, l.department, l.title, l.baseSalary, l.transportAllowance, l.mealAllowance, l.otherAllowance, l.overtimeHours, l.overtimeRate, l.overtimePay, l.bonus, l.gross, l.tax, l.bpjsKesehatan, l.bpjsJht, l.unpaidLeaveDays, l.unpaidLeaveDeduction, l.otherDeduction, l.totalDeductions, l.net, l.absentDays]),
-        { title: `Payroll — ${selectedRun.number} Payslips (${periodLabel(selectedRun.period)})` })
+        { title: `Penggajian — Slip Gaji ${selectedRun.number} (${periodLabel(selectedRun.period)})` })
       toast.success(`Exported ${filteredLines.length} payslip line${filteredLines.length === 1 ? "" : "s"}`)
       return
     }
     if (activeTab === "config") {
       downloadCsv(`salary-config-${stamp}.csv`,
-        ["Employee", "Department", "Title", "Status", "Base Salary", "Transport", "Meal", "Other Allowance"],
+        ["Karyawan", "Departemen", "Jabatan", "Status", "Gaji Pokok", "Tunjangan Transport", "Tunjangan Makan", "Tunjangan Lain"],
         filteredConfigs.map((r) => [r.employeeName, r.department, r.title, r.status, r.baseSalary, r.transportAllowance, r.mealAllowance, r.otherAllowance]),
-        { title: "Payroll — Salary Config" })
+        { title: "Penggajian — Konfigurasi Gaji" })
       toast.success(`Exported ${filteredConfigs.length} salary config row${filteredConfigs.length === 1 ? "" : "s"}`)
       return
     }
     downloadCsv(`payroll-runs-${stamp}.csv`,
-      ["Number", "Period", "Pay Date", "Status", "Employees", "Gross", "Deductions", "Net"],
+      ["Nomor", "Periode", "Tanggal Bayar", "Status", "Jumlah Karyawan", "Bruto", "Potongan", "Bersih"],
       filteredRuns.map((r) => { const t = runTotals(r); return [r.number, r.period, r.payDate, payrollRunStatusLabel(r.status), t.employees, t.gross, t.totalDeductions, t.net] }),
-      { title: "Payroll — Payroll Runs" })
+      { title: "Penggajian — Run Penggajian" })
     toast.success(`Exported ${filteredRuns.length} payroll run${filteredRuns.length === 1 ? "" : "s"}`)
   }
 

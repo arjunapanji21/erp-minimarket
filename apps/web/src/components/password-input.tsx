@@ -28,7 +28,7 @@ export function PasswordInput({
         disabled={disabled}
         className="absolute end-1 top-1/2 -translate-y-1/2 text-current/70 hover:bg-white/10 hover:text-current"
         onClick={() => setShowPassword((prev) => !prev)}
-        aria-label={showPassword ? "Hide password" : "Show password"}
+        aria-label={showPassword ? "Sembunyikan kata sandi" : "Tampilkan kata sandi"}
       >
         {showPassword ? <EyeIcon /> : <EyeOffIcon />}
       </Button>

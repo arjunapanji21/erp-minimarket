@@ -1,5 +1,5 @@
-import { Body, Controller, Get, Param, Post, Query, UseGuards } from "@nestjs/common";
-import { DeviceAuthGuard } from "../devices/device-auth.guard";
+import { Body, Controller, Get, Param, Post, Put, Query, Req, Res, UseGuards } from "@nestjs/common";
+import { DeviceAuthGuard, requestDevice, requestUser, type AuthedRequest } from "../devices/device-auth.guard";
 import type { EntityRow } from "../database";
 import { PosService } from "./pos.service";
 
@@ -9,17 +9,30 @@ export class PosController {
   constructor(private readonly pos: PosService) {}
 
   @Post("users")
-  registerUser(@Body() body: { username: string; name: string; role: string; pin: string }) {
-    return this.pos.registerUser(body);
+  registerUser(
+    @Req() request: AuthedRequest,
+    @Body()
+    body: {
+      username: string;
+      name: string;
+      role: string;
+      pin: string;
+      currentPin?: string;
+      approverUsername?: string;
+      approverPin?: string;
+    },
+  ) {
+    return this.pos.registerUser(requestDevice(request), body ?? ({} as never), requestUser(request));
   }
 
   @Post("pins/verify")
   async verifyPin(@Body() body: { username: string; pin: string }) {
-    return { ok: await this.pos.verifyPin(body.username, body.pin) };
+    return { ok: await this.pos.verifyPin(body?.username, body?.pin) };
   }
 
   @Post("approvals/verify")
   verifyApproval(
+    @Req() request: AuthedRequest,
     @Body()
     body: {
       action: string;
@@ -30,54 +43,164 @@ export class PosController {
       reason?: string;
     },
   ) {
-    return this.pos.verifyApproval(body);
+    return this.pos.verifyApproval(requestDevice(request), body ?? ({} as never));
   }
 
   @Post("shifts/open")
   openShift(
+    @Req() request: AuthedRequest,
     @Body()
     body: { id?: string; registerCode: string; cashierUsername: string; cashierName: string; openingCash: number },
   ) {
-    return this.pos.openShift(body);
+    return this.pos.openShift(requestDevice(request), body ?? ({} as never));
   }
 
   @Post("shifts/:id/close")
   closeShift(
+    @Req() request: AuthedRequest,
     @Param("id") id: string,
     @Body()
     body: {
-      countedCash?: number;
+      countedCash?: number | null;
       expectedCash?: number;
-      variance?: number;
+      variance?: number | null;
       approvalId?: string;
       closedByUsername?: string;
       forceClose?: boolean;
       forceClosePin?: string;
     },
   ) {
-    return this.pos.closeShift(id, body);
+    return this.pos.closeShift(requestDevice(request), id, body ?? {});
+  }
+
+  @Post("shifts/:id/cash-movements")
+  recordCashMovement(
+    @Req() request: AuthedRequest,
+    @Param("id") id: string,
+    @Body()
+    body: {
+      id?: string;
+      kind?: string;
+      amount?: number;
+      reason?: string;
+      actorUsername?: string;
+      at?: string;
+      approvalId?: string;
+    },
+  ) {
+    return this.pos.recordCashMovement(requestDevice(request), id, body ?? {});
+  }
+
+  @Get("shifts/:id/summary")
+  shiftSummary(@Param("id") id: string) {
+    return this.pos.shiftSummary(id);
   }
 
   @Get("shifts")
-  listShifts(@Query("status") status?: string, @Query("registerCode") registerCode?: string) {
-    return this.pos.listShifts({ status, registerCode });
+  listShifts(
+    @Query("status") status?: string,
+    @Query("registerCode") registerCode?: string,
+    @Query("limit") limit?: string,
+    @Query("offset") offset?: string,
+  ) {
+    return this.pos.listShifts({
+      status,
+      registerCode,
+      limit: limit ? Number(limit) : undefined,
+      offset: offset ? Number(offset) : undefined,
+    });
   }
 
   @Post("sales")
-  submitSale(@Body() body: EntityRow) {
-    return this.pos.submitSale(body);
+  submitSale(@Req() request: AuthedRequest, @Body() body: EntityRow) {
+    return this.pos.submitSale(requestDevice(request), body ?? {});
   }
 
   @Post("sales/:id/status")
   updateSaleStatus(
+    @Req() request: AuthedRequest,
     @Param("id") id: string,
-    @Body() body: { status: string; approvalId?: string },
+    @Body()
+    body: {
+      status: string;
+      approvalId?: string;
+      refundShiftId?: string;
+      offlineApproval?: { approverUsername?: string; reason?: string; approvedAt?: string };
+    },
   ) {
-    return this.pos.updateSaleStatus(id, body.status, body.approvalId);
+    return this.pos.updateSaleStatus(
+      requestDevice(request),
+      id,
+      body?.status,
+      body?.approvalId,
+      body?.refundShiftId,
+      body?.offlineApproval ?? null,
+    );
   }
 
+  /** Retur per baris (B24): body { id, lines: [{ lineIndex, quantity }], reason, approvalId?, refundShiftId? }. */
+  @Post("sales/:id/returns")
+  returnSaleLines(
+    @Req() request: AuthedRequest,
+    @Param("id") id: string,
+    @Body()
+    body: {
+      id?: string;
+      lines?: Array<{ lineIndex?: number; quantity?: number }>;
+      reason?: string;
+      approvalId?: string;
+      refundShiftId?: string;
+      cashierUsername?: string;
+      refundMethod?: string;
+    },
+  ) {
+    return this.pos.returnSaleLines(requestDevice(request), id, body ?? {});
+  }
+
+  @Get("returns")
+  listReturns(
+    @Query("saleId") saleId?: string,
+    @Query("shiftId") shiftId?: string,
+    @Query("limit") limit?: string,
+    @Query("offset") offset?: string,
+  ) {
+    return this.pos.listReturns({ saleId, shiftId, limit: limit ? Number(limit) : undefined, offset: offset ? Number(offset) : undefined });
+  }
+
+  /** Terbaru dulu, berhalaman (`limit` default 500, `offset`), total di `X-Total-Count`. */
   @Get("sales")
-  listSales(@Query("registerCode") registerCode?: string) {
-    return this.pos.listSales({ registerCode });
+  async listSales(
+    @Res({ passthrough: true }) response: { setHeader(name: string, value: string): void },
+    @Query("registerCode") registerCode?: string,
+    @Query("shiftId") shiftId?: string,
+    @Query("limit") limit?: string,
+    @Query("offset") offset?: string,
+  ) {
+    const { rows, total } = await this.pos.listSales({
+      registerCode,
+      shiftId,
+      limit: limit ? Number(limit) : undefined,
+      offset: offset ? Number(offset) : undefined,
+    });
+    response.setHeader("X-Total-Count", String(total));
+    return rows;
+  }
+
+  @Get("exceptions")
+  listExceptions(@Query("limit") limit?: string, @Query("offset") offset?: string) {
+    return this.pos.listExceptions({
+      limit: limit ? Number(limit) : undefined,
+      offset: offset ? Number(offset) : undefined,
+    });
+  }
+
+  @Get("settings")
+  settings() {
+    return this.pos.settings();
+  }
+
+  @Put("settings")
+  updateSettings(@Req() request: AuthedRequest, @Body() body: Record<string, unknown>) {
+    return this.pos.updateSettings(requestDevice(request), body ?? {}, requestUser(request));
   }
 }

@@ -47,6 +47,7 @@ import {
   type WorkOrder,
 } from "@/lib/work-order-store"
 import { cn } from "@/lib/utils"
+import { businessDate } from "@/lib/business-day"
 
 const columnHelper = createResourceColumnHelper<QualityCheck>()
 const productColumnHelper = createResourceColumnHelper<ProductDefectSummary>()
@@ -71,7 +72,7 @@ type FormState = {
 
 let seq = 0
 const newKey = () => `row_${++seq}_${Date.now().toString(36)}`
-function todayStr(): string { return new Date().toISOString().slice(0, 10) }
+function todayStr(): string { return businessDate(new Date()) }
 function fmtQty(v: number): string { return Number.isInteger(v) ? String(v) : v.toFixed(2).replace(/\.?0+$/, "") }
 function fmtPct(v: number): string { return `${Number.isInteger(v) ? String(v) : v.toFixed(1)}%` }
 function truncateLabel(text: string, max = 36): string {

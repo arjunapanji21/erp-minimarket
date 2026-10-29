@@ -54,6 +54,7 @@ import {
   type EmploymentStatus,
 } from "@/lib/employees-store"
 import { cn } from "@/lib/utils"
+import { useLatestHandlers } from "@/lib/use-latest-handlers"
 
 const columnHelper = createResourceColumnHelper<Employee>()
 
@@ -221,7 +222,7 @@ export function EmployeesPage() {
     const title = form.title.trim()
     const department = form.department.trim()
     if (!name) {
-      toast.error("Name is required")
+      toast.error("Nama wajib diisi")
       return
     }
     if (!title) {
@@ -229,7 +230,7 @@ export function EmployeesPage() {
       return
     }
     if (!department) {
-      toast.error("Department is required")
+      toast.error("Departemen wajib diisi")
       return
     }
 
@@ -277,6 +278,7 @@ export function EmployeesPage() {
     toast.success("Employee removed")
   }
 
+  const rowActions = useLatestHandlers({ onDelete })
   const columns = useMemo(
     () =>
       columnHelper.columns([
@@ -353,7 +355,7 @@ export function EmployeesPage() {
                 <DropdownMenuSeparator />
                 <DropdownMenuItem
                   variant="destructive"
-                  onClick={() => onDelete(row.original.id)}
+                  onClick={() => rowActions.onDelete(row.original.id)}
                 >
                   Delete
                 </DropdownMenuItem>
@@ -362,7 +364,7 @@ export function EmployeesPage() {
           ),
         }),
       ]),
-    [employees],
+    [employees, rowActions],
   )
 
   return (

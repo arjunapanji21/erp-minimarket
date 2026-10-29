@@ -200,7 +200,7 @@ function SmartSearchDialog() {
                 {item.moduleId
                   ? item.breadcrumbs[0] ?? "ERP"
                   : item.section === "secondary"
-                    ? "App"
+                    ? "Aplikasi"
                     : "ERP"}
               </CommandShortcut>
             </CommandItem>
@@ -235,7 +235,7 @@ function SmartSearchDialog() {
           >
             {isDark ? <SunIcon /> : <MoonIcon />}
             <span>{tx("Switch to", "Ganti ke mode")} {isDark ? tx("light", "terang") : tx("dark", "gelap")}</span>
-            <CommandShortcut>Theme</CommandShortcut>
+            <CommandShortcut>Tema</CommandShortcut>
           </CommandItem>
         </CommandGroup>
       </CommandList>

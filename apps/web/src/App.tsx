@@ -1,55 +1,62 @@
+import { lazy, Suspense } from 'react'
 import { Navigate, Route, Routes } from 'react-router-dom'
 import { AppProviders } from '@/providers/app-providers'
 import { AppShell } from '@/pages/app-shell'
-import { AnalyticsPage } from '@/pages/analytics-page'
-import { DashboardPage } from '@/pages/dashboard-page'
-import { AccountsPayablePage } from '@/pages/accounts-payable-page'
-import { AccountsReceivablePage } from '@/pages/accounts-receivable-page'
-import { CashBankPage } from '@/pages/cash-bank-page'
-import { FixedAssetsPage } from '@/pages/fixed-assets-page'
-import { FinancialStatementsPage } from '@/pages/financial-statements-page'
-import { GeneralLedgerPage } from '@/pages/general-ledger-page'
-import { ErpPlaceholderPage } from '@/pages/erp-placeholder-page'
-import { FilesPage } from '@/pages/files-page'
-import { HelpPage } from '@/pages/help-page'
-import { InventoryPage } from '@/pages/inventory-page'
 import { LoginPage } from '@/pages/login-page'
 import { SetupWizardPage } from '@/pages/setup-wizard-page'
-import { GoodsReceiptPage } from '@/pages/goods-receipt-page'
-import { PurchaseOrdersPage } from '@/pages/purchase-orders-page'
-import { PurchaseRequisitionsPage } from '@/pages/purchase-requisitions-page'
-import { RequestForQuotationPage } from '@/pages/request-for-quotation-page'
-import { VendorManagementPage } from '@/pages/vendor-management-page'
-import { StockMovementsPage } from '@/pages/stock-movements-page'
-import { StockTakingPage } from '@/pages/stock-taking-page'
-import { ValuationsReportsPage } from '@/pages/valuations-reports-page'
-import { PosPage } from '@/pages/pos-page'
-import { LeadsPipelinePage } from '@/pages/leads-pipeline-page'
-import { SalesQuotationsPage } from '@/pages/sales-quotations-page'
-import { SalesOrdersPage } from '@/pages/sales-orders-page'
-import { DeliveryOrdersPage } from '@/pages/delivery-orders-page'
-import { CustomerManagementPage } from '@/pages/customer-management-page'
-import { PromotionsPage } from '@/pages/promotions-page'
-import { MembersPage } from '@/pages/members-page'
-import { BillOfMaterialsPage } from '@/pages/bill-of-materials-page'
-import { QualityChecksPage } from '@/pages/quality-checks-page'
-import { MaterialIssuancePage } from '@/pages/material-issuance-page'
-import { ProductionsPage } from '@/pages/productions-page'
-import { BudgetingExpensePage } from '@/pages/budgeting-expense-page'
-import { ProjectDetailPage } from '@/pages/project-detail-page'
-import { ProjectsPage } from '@/pages/projects-page'
-import { MessagesPage } from '@/pages/messages-page'
-import { NotificationsPage } from '@/pages/notifications-page'
-import { ApprovalInboxPage } from '@/pages/approval-inbox-page'
-import { RemindersPage } from '@/pages/reminders-page'
-import { SettingsPage } from '@/pages/settings-page'
-import { EmployeesPage } from '@/pages/employees-page'
-import { AttendanceLeavesPage } from '@/pages/attendance-leaves-page'
-import { PayrollPage } from '@/pages/payroll-page'
-import { PerformancePage } from '@/pages/performance-page'
-import { TimesheetsPage } from '@/pages/timesheets-page'
 import { getPlaceholderItems } from '@/lib/erp-modules'
 import { LicenseGate } from '@/components/licensing/license-gate'
+import { LanStatusBanner } from '@/components/lan-status-banner'
+import { RouteFallback } from '@/components/route-fallback'
+import { SystemCheckPage } from '@/pages/system-check-page'
+import { isSystemCheckUrl } from '@/lib/system-check-url'
+
+// 2f: halaman dimuat per rute (bundle awal kecil; Tauri memuat chunk dari disk lokal).
+const AnalyticsPage = lazy(() => import('@/pages/analytics-page').then((m) => ({ default: m.AnalyticsPage })))
+const DashboardPage = lazy(() => import('@/pages/dashboard-page').then((m) => ({ default: m.DashboardPage })))
+const AccountsPayablePage = lazy(() => import('@/pages/accounts-payable-page').then((m) => ({ default: m.AccountsPayablePage })))
+const AccountsReceivablePage = lazy(() => import('@/pages/accounts-receivable-page').then((m) => ({ default: m.AccountsReceivablePage })))
+const CashBankPage = lazy(() => import('@/pages/cash-bank-page').then((m) => ({ default: m.CashBankPage })))
+const FixedAssetsPage = lazy(() => import('@/pages/fixed-assets-page').then((m) => ({ default: m.FixedAssetsPage })))
+const FinancialStatementsPage = lazy(() => import('@/pages/financial-statements-page').then((m) => ({ default: m.FinancialStatementsPage })))
+const GeneralLedgerPage = lazy(() => import('@/pages/general-ledger-page').then((m) => ({ default: m.GeneralLedgerPage })))
+const ErpPlaceholderPage = lazy(() => import('@/pages/erp-placeholder-page').then((m) => ({ default: m.ErpPlaceholderPage })))
+const FilesPage = lazy(() => import('@/pages/files-page').then((m) => ({ default: m.FilesPage })))
+const HelpPage = lazy(() => import('@/pages/help-page').then((m) => ({ default: m.HelpPage })))
+const InventoryPage = lazy(() => import('@/pages/inventory-page').then((m) => ({ default: m.InventoryPage })))
+const GoodsReceiptPage = lazy(() => import('@/pages/goods-receipt-page').then((m) => ({ default: m.GoodsReceiptPage })))
+const PurchaseOrdersPage = lazy(() => import('@/pages/purchase-orders-page').then((m) => ({ default: m.PurchaseOrdersPage })))
+const PurchaseRequisitionsPage = lazy(() => import('@/pages/purchase-requisitions-page').then((m) => ({ default: m.PurchaseRequisitionsPage })))
+const RequestForQuotationPage = lazy(() => import('@/pages/request-for-quotation-page').then((m) => ({ default: m.RequestForQuotationPage })))
+const VendorManagementPage = lazy(() => import('@/pages/vendor-management-page').then((m) => ({ default: m.VendorManagementPage })))
+const StockMovementsPage = lazy(() => import('@/pages/stock-movements-page').then((m) => ({ default: m.StockMovementsPage })))
+const StockTakingPage = lazy(() => import('@/pages/stock-taking-page').then((m) => ({ default: m.StockTakingPage })))
+const ValuationsReportsPage = lazy(() => import('@/pages/valuations-reports-page').then((m) => ({ default: m.ValuationsReportsPage })))
+const PosPage = lazy(() => import('@/pages/pos-page').then((m) => ({ default: m.PosPage })))
+const LeadsPipelinePage = lazy(() => import('@/pages/leads-pipeline-page').then((m) => ({ default: m.LeadsPipelinePage })))
+const SalesQuotationsPage = lazy(() => import('@/pages/sales-quotations-page').then((m) => ({ default: m.SalesQuotationsPage })))
+const SalesOrdersPage = lazy(() => import('@/pages/sales-orders-page').then((m) => ({ default: m.SalesOrdersPage })))
+const DeliveryOrdersPage = lazy(() => import('@/pages/delivery-orders-page').then((m) => ({ default: m.DeliveryOrdersPage })))
+const CustomerManagementPage = lazy(() => import('@/pages/customer-management-page').then((m) => ({ default: m.CustomerManagementPage })))
+const PromotionsPage = lazy(() => import('@/pages/promotions-page').then((m) => ({ default: m.PromotionsPage })))
+const MembersPage = lazy(() => import('@/pages/members-page').then((m) => ({ default: m.MembersPage })))
+const BillOfMaterialsPage = lazy(() => import('@/pages/bill-of-materials-page').then((m) => ({ default: m.BillOfMaterialsPage })))
+const QualityChecksPage = lazy(() => import('@/pages/quality-checks-page').then((m) => ({ default: m.QualityChecksPage })))
+const MaterialIssuancePage = lazy(() => import('@/pages/material-issuance-page').then((m) => ({ default: m.MaterialIssuancePage })))
+const ProductionsPage = lazy(() => import('@/pages/productions-page').then((m) => ({ default: m.ProductionsPage })))
+const BudgetingExpensePage = lazy(() => import('@/pages/budgeting-expense-page').then((m) => ({ default: m.BudgetingExpensePage })))
+const ProjectDetailPage = lazy(() => import('@/pages/project-detail-page').then((m) => ({ default: m.ProjectDetailPage })))
+const ProjectsPage = lazy(() => import('@/pages/projects-page').then((m) => ({ default: m.ProjectsPage })))
+const MessagesPage = lazy(() => import('@/pages/messages-page').then((m) => ({ default: m.MessagesPage })))
+const NotificationsPage = lazy(() => import('@/pages/notifications-page').then((m) => ({ default: m.NotificationsPage })))
+const ApprovalInboxPage = lazy(() => import('@/pages/approval-inbox-page').then((m) => ({ default: m.ApprovalInboxPage })))
+const RemindersPage = lazy(() => import('@/pages/reminders-page').then((m) => ({ default: m.RemindersPage })))
+const SettingsPage = lazy(() => import('@/pages/settings-page').then((m) => ({ default: m.SettingsPage })))
+const EmployeesPage = lazy(() => import('@/pages/employees-page').then((m) => ({ default: m.EmployeesPage })))
+const AttendanceLeavesPage = lazy(() => import('@/pages/attendance-leaves-page').then((m) => ({ default: m.AttendanceLeavesPage })))
+const PayrollPage = lazy(() => import('@/pages/payroll-page').then((m) => ({ default: m.PayrollPage })))
+const PerformancePage = lazy(() => import('@/pages/performance-page').then((m) => ({ default: m.PerformancePage })))
+const TimesheetsPage = lazy(() => import('@/pages/timesheets-page').then((m) => ({ default: m.TimesheetsPage })))
 
 /** Placeholders under `/projects/*` must be registered before `/projects/:id`. */
 const PROJECT_PLACEHOLDER_PREFIX = '/projects/'
@@ -62,9 +69,19 @@ const otherPlaceholders = allPlaceholders.filter(
 )
 
 export default function App() {
+  // R10: halaman darurat Cek & Perbaiki Sistem — di luar gerbang lisensi & login.
+  if (isSystemCheckUrl()) {
+    return (
+      <AppProviders>
+        <SystemCheckPage />
+      </AppProviders>
+    )
+  }
   return (
     <AppProviders>
+      <LanStatusBanner />
       <LicenseGate>
+      <Suspense fallback={<RouteFallback />}>
       <Routes>
         <Route path="/setup" element={<SetupWizardPage />} />
         <Route path="/login" element={<LoginPage />} />
@@ -210,6 +227,7 @@ export default function App() {
         <Route path="/" element={<Navigate to="/login" replace />} />
         <Route path="*" element={<Navigate to="/login" replace />} />
       </Routes>
+      </Suspense>
       </LicenseGate>
     </AppProviders>
   )

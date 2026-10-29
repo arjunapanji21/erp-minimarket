@@ -8,9 +8,19 @@ import {
   Post,
   Put,
   Query,
+  Req,
+  Res,
   UseGuards,
 } from "@nestjs/common";
-import { DeviceAuthGuard } from "../devices/device-auth.guard";
+import {
+  assertCollectionReadable,
+  assertCollectionDeletable,
+  assertCollectionWritable,
+  isAppendOnlyForSlave,
+  isSoftDeletePayload,
+  mayReadSecrets,
+} from "../access/collection-policy";
+import { DeviceAuthGuard, requestDevice, requestUser, type AuthedRequest } from "../devices/device-auth.guard";
 import { EntitiesService } from "./entities.service";
 
 /**
@@ -18,8 +28,9 @@ import { EntitiesService } from "./entities.service";
  * POST   /collections/:name            create (field standar diisi server)
  * GET    /collections/:name            list (?search&includeDeleted&limit&offset)
  * GET    /collections/:name/:id        getById (termasuk tombstone)
- * PUT    /collections/:name/:id        update (versi naik)
+ * PUT    /collections/:name/:id        update (versi naik; versi basi → 409)
  * DELETE /collections/:name/:id        remove (soft delete)
+ * ACL per koleksi: lihat access/collection-policy.ts.
  */
 @Controller("collections")
 @UseGuards(DeviceAuthGuard)
@@ -27,36 +38,64 @@ export class EntitiesController {
   constructor(private readonly entities: EntitiesService) {}
 
   @Post(":name")
-  create(@Param("name") name: string, @Body() body: Record<string, unknown>) {
-    return this.entities.create(name, body);
+  async create(
+    @Req() request: AuthedRequest,
+    @Param("name") name: string,
+    @Body() body: Record<string, unknown>,
+  ) {
+    const device = requestDevice(request);
+    const user = requestUser(request);
+    const clientId = typeof body?.id === "string" ? body.id.trim() : "";
+    const existing = clientId ? await this.entities.getById(name, clientId) : null;
+    // POST dengan id yang sudah ada = overwrite → diperlakukan sebagai update (E14).
+    if (existing && isAppendOnlyForSlave(name)) {
+      assertCollectionWritable(name, device, user, "insert");
+      return existing; // log append-only: kirim ulang baris lama = no-op (idempoten)
+    }
+    assertCollectionWritable(name, device, user, existing ? "update" : "insert");
+    return this.entities.create(name, body, device.id);
   }
 
   @Get(":name")
-  list(
+  async list(
+    @Req() request: AuthedRequest,
+    @Res({ passthrough: true }) response: { setHeader(name: string, value: string): void },
     @Param("name") name: string,
     @Query("search") search?: string,
     @Query("includeDeleted") includeDeleted?: string,
     @Query("limit") limit?: string,
     @Query("offset") offset?: string,
+    @Query("order") order?: string,
     @Query("includeSecrets") includeSecrets?: string,
   ) {
-    return this.entities.list(name, {
+    assertCollectionReadable(name, requestDevice(request), requestUser(request));
+    const paged = Boolean(limit);
+    const rows = await this.entities.list(name, {
       search,
       includeDeleted: includeDeleted === "true",
       limit: limit ? Number(limit) : undefined,
       offset: offset ? Number(offset) : undefined,
-      includeSecrets: includeSecrets === "true",
+      order: order === "desc" ? "desc" : "asc",
+      includeSecrets: mayReadSecrets(requestDevice(request), includeSecrets === "true"),
     });
+    // Total untuk paging UI (B31) — hanya dihitung bila diminta berhalaman.
+    if (paged) {
+      const total = await this.entities.count(name, { search, includeDeleted: includeDeleted === "true" });
+      response.setHeader("X-Total-Count", String(total));
+    }
+    return rows;
   }
 
   @Get(":name/:id")
   async getById(
+    @Req() request: AuthedRequest,
     @Param("name") name: string,
     @Param("id") id: string,
     @Query("includeSecrets") includeSecrets?: string,
   ) {
+    assertCollectionReadable(name, requestDevice(request), requestUser(request));
     const entity = await this.entities.getById(name, id, {
-      includeSecrets: includeSecrets === "true",
+      includeSecrets: mayReadSecrets(requestDevice(request), includeSecrets === "true"),
     });
     if (!entity) throw new NotFoundException("Entity not found");
     return entity;
@@ -64,18 +103,38 @@ export class EntitiesController {
 
   @Put(":name/:id")
   async update(
+    @Req() request: AuthedRequest,
     @Param("name") name: string,
     @Param("id") id: string,
     @Body() body: Record<string, unknown>,
   ) {
-    const result = await this.entities.update(name, id, body);
+    const device = requestDevice(request);
+    const user = requestUser(request);
+    // Log append-only (audit) dari slave: isi lama tidak boleh berubah, tetapi
+    // sinkron UI yang mengirim ulang baris (mis. beda normalisasi) jangan
+    // gagal berulang → no-op idempoten yang mengembalikan baris asli (E14).
+    if (isAppendOnlyForSlave(name) && !isSoftDeletePayload(body)) {
+      assertCollectionWritable(name, device, user, "insert");
+      const existing = await this.entities.getById(name, id);
+      if (!existing) throw new NotFoundException("Entity not found");
+      return existing;
+    }
+    assertCollectionWritable(name, device, user, "update");
+    if (isSoftDeletePayload(body)) assertCollectionDeletable(name, device, user);
+    const result = await this.entities.update(name, id, body, device.id);
     if (!result) throw new NotFoundException("Entity not found");
     return result;
   }
 
   @Delete(":name/:id")
-  async remove(@Param("name") name: string, @Param("id") id: string) {
-    const result = await this.entities.remove(name, id);
+  async remove(
+    @Req() request: AuthedRequest,
+    @Param("name") name: string,
+    @Param("id") id: string,
+  ) {
+    const device = requestDevice(request);
+    assertCollectionDeletable(name, device, requestUser(request));
+    const result = await this.entities.remove(name, id, device.id);
     if (!result) throw new NotFoundException("Entity not found");
     return result;
   }

@@ -1,5 +1,9 @@
 "use client"
 
+import { formatTanggal } from "@/lib/format-date"
+import { movementQtySign } from "@/lib/stock-adjustment"
+import { StockLocationSelect } from "@/components/stock-location-select"
+import { currentActorName, defaultTransferLocations } from "@/lib/stock-locations"
 import { useEffect, useMemo, useState, type FormEvent } from "react"
 import { useTx } from "@/lib/i18n"
 import {
@@ -20,6 +24,9 @@ import {
 import { toast } from "sonner"
 import { CreateSheet, CreateSheetSubmit } from "@/components/create-sheet"
 import { computeFacetCounts, DataTableFacetedFilter } from "@/components/data-table-faceted-filter"
+import { LoadMoreFromMaster, useMasterHistoryPages } from "@/components/load-more-from-master"
+import { STOCK_MOVEMENTS_HYDRATE_LIMIT } from "@/lib/business-collections"
+import { mergeById } from "@/lib/master-history"
 import { DataTableToolbarReset } from "@/components/data-table-toolbar-reset"
 import {
   createResourceColumnHelper,
@@ -49,10 +56,12 @@ import {
   cancelTransfer, createTransfer, deleteTransfer, locationLabel,
   MOVEMENT_STORAGE_KEY, MOVEMENT_TYPES, movementTypeLabel,
   loadMovementStore, nextTransferNumber, persistMovementStore, receiveTransfer, sendTransfer,
-  sortMovementsNewestFirst, sortTransfersNewestFirst, STOCK_LOCATIONS,
+  sortMovementsNewestFirst, sortTransfersNewestFirst, normalizeMovement,
   summarizeMovements, TRANSFER_STATUSES, transferQtySummary, transferStatusLabel, updateTransfer,
   type MovementStore, type MovementType, type StockMovement, type StockTransfer, type TransferStatus,
 } from "@/lib/movement-store"
+import { businessDate } from "@/lib/business-day"
+import { useLatestHandlers } from "@/lib/use-latest-handlers"
 
 const transferColumnHelper = createResourceColumnHelper<StockTransfer>()
 const movementColumnHelper = createResourceColumnHelper<StockMovement>()
@@ -69,9 +78,9 @@ function newLineKey() { lineKeySeq += 1; return `line_${lineKeySeq}_${Date.now()
 function emptyForm(number = ""): FormState {
   return {
     number,
-    date: new Date().toISOString().slice(0, 10),
-    fromLocationId: "warehouse", toLocationId: "main",
-    createdBy: "Warehouse Admin", notes: "", status: "draft",
+    date: businessDate(new Date()),
+    fromLocationId: defaultTransferLocations().from, toLocationId: defaultTransferLocations().to,
+    createdBy: currentActorName(), notes: "", status: "draft",
     lines: [{ key: newLineKey(), itemId: "", quantity: "1" }],
   }
 }
@@ -94,9 +103,12 @@ function movementTypeTx(
   if (type === "transfer_in") return tx("Transfer in", "Transfer masuk")
   if (type === "adjustment") return tx("Adjustment", "Penyesuaian")
   if (type === "sales_out") return tx("Sales out", "Penjualan keluar")
+  if (type === "sales_return_in") return tx("Sales return in", "Retur/void penjualan masuk")
   if (type === "production_out") return tx("Production out", "Produksi keluar")
   if (type === "production_in") return tx("Production in", "Produksi masuk")
   if (type === "purchase_in") return tx("Purchase in (GRN)", "Pembelian masuk (GRN)")
+  if (type === "opening_balance") return tx("Opening balance", "Saldo awal")
+  if (type === "stock_reconcile") return tx("Stock card reconciliation", "Rekonsiliasi kartu stok")
   return tx("Purchase out (GRN reverse)", "Pembelian keluar (balik GRN)")
 }
 
@@ -114,9 +126,15 @@ function MovementBadge({ type }: { type: StockMovement["type"] }) {
   const label = movementTypeTx(type, tx)
   if (type === "adjustment")
     return <Badge variant="outline" className="gap-1 border-sky-500/25 bg-sky-500/10 px-1.5 text-sky-700 dark:text-sky-400">{label}</Badge>
-  return type === "transfer_in" || type === "production_in"
+  return type === "transfer_in" || type === "production_in" || type === "sales_return_in" || type === "opening_balance"
     ? <Badge variant="outline" className="gap-1 border-emerald-500/25 bg-emerald-500/10 px-1.5 text-emerald-700 dark:text-emerald-400">{label}</Badge>
     : <Badge variant="outline" className="gap-1 border-amber-500/25 bg-amber-500/10 px-1.5 text-amber-700 dark:text-amber-400">{label}</Badge>
+}
+
+/** Baris server stock_movements → StockMovement (transfer diabaikan di tab riwayat). */
+function normalizeOlderMovement(row: Record<string, unknown>): StockMovement | null {
+  if (row._kind !== "movement" || typeof row.id !== "string") return null
+  return normalizeMovement(row as Partial<StockMovement> & { id: string })
 }
 
 export function StockMovementsPage() {
@@ -168,7 +186,16 @@ export function StockMovementsPage() {
     [queryFilteredTransfers, statusFilters])
   const isTransferFiltered = query.trim().length > 0 || statusFilters.length > 0
 
-  const sortedMovements = useMemo(() => sortMovementsNewestFirst(store.movements), [store.movements])
+  // Mutasi lama (di luar cache 5000 baris terbaru) dimuat per halaman dari master (B31).
+  const olderMovements = useMasterHistoryPages<StockMovement>({
+    collection: "stock_movements",
+    startOffset: STOCK_MOVEMENTS_HYDRATE_LIMIT,
+    normalize: normalizeOlderMovement,
+  })
+  const sortedMovements = useMemo(
+    () => sortMovementsNewestFirst(mergeById(store.movements, olderMovements.rows)),
+    [store.movements, olderMovements.rows],
+  )
   const queryFilteredMovements = useMemo(() => {
     const q = movementQuery.trim().toLowerCase()
     if (!q) return sortedMovements
@@ -270,12 +297,13 @@ export function StockMovementsPage() {
     commitStore(next)
     toast.success(
       tx(
-        `Removed ${removed} transfer${removed > 1 ? "s" : ""}`,
+        `${removed} transfer dihapus`,
         `${removed} transfer dihapus`,
       ),
     )
   }
 
+  const rowActions = useLatestHandlers({ onDelete })
   const transferColumns = useMemo(
     () =>
       transferColumnHelper.columns([
@@ -290,7 +318,7 @@ export function StockMovementsPage() {
         }),
         transferColumnHelper.accessor("date", {
           header: ({ column }) => <ResourceColumnHeader column={column} title={tx("Date", "Tanggal")} />,
-          cell: ({ row }) => <span className="tabular-nums text-muted-foreground">{row.original.date}</span>,
+          cell: ({ row }) => <span className="tabular-nums text-muted-foreground">{formatTanggal(row.original.date)}</span>,
         }),
         transferColumnHelper.display({
           id: "route",
@@ -333,14 +361,14 @@ export function StockMovementsPage() {
                   {canReceiveTransfer(t.status) ? <DropdownMenuItem onClick={() => applyResult(receiveTransfer(store, t.id), tx("Transfer received — completed", "Transfer diterima — selesai"))}><CheckCircle2Icon className="size-3.5" />{tx("Receive / complete", "Terima / selesaikan")}</DropdownMenuItem> : null}
                   {canCancelTransfer(t.status) ? <DropdownMenuItem onClick={() => applyResult(cancelTransfer(store, t.id), tx("Transfer cancelled", "Transfer dibatalkan"))}><XCircleIcon className="size-3.5" />{tx("Cancel", "Batalkan")}</DropdownMenuItem> : null}
                   <DropdownMenuSeparator />
-                  <DropdownMenuItem variant="destructive" disabled={!canDeleteTransfer(t.status)} onClick={() => onDelete(t.id)}>{tx("Delete", "Hapus")}</DropdownMenuItem>
+                  <DropdownMenuItem variant="destructive" disabled={!canDeleteTransfer(t.status)} onClick={() => rowActions.onDelete(t.id)}>{tx("Delete", "Hapus")}</DropdownMenuItem>
                 </DropdownMenuContent>
               </DropdownMenu>
             )
           },
         }),
       ]),
-    [store, tx],
+    [store, tx, rowActions],
   )
 
   const movementColumns = useMemo(
@@ -348,7 +376,7 @@ export function StockMovementsPage() {
       movementColumnHelper.columns([
         movementColumnHelper.accessor("date", {
           header: ({ column }) => <ResourceColumnHeader column={column} title={tx("Date", "Tanggal")} />,
-          cell: ({ row }) => <span className="tabular-nums text-muted-foreground">{row.original.date}</span>,
+          cell: ({ row }) => <span className="tabular-nums text-muted-foreground">{formatTanggal(row.original.date)}</span>,
         }),
         movementColumnHelper.accessor("name", {
           header: ({ column }) => <ResourceColumnHeader column={column} title={tx("Item", "Item")} />,
@@ -379,7 +407,7 @@ export function StockMovementsPage() {
           header: ({ column }) => <ResourceColumnHeader column={column} title={tx("Qty", "Jml")} />,
           cell: ({ row }) => {
             const m = row.original
-            const sign = m.type === "adjustment" ? (m.quantity < 0 ? "−" : "+") : m.type === "transfer_out" ? "−" : "+"
+            const sign = movementQtySign(m.type, m.quantity)
             return (
               <span className="tabular-nums text-muted-foreground">
                 {sign}{Math.abs(m.quantity)} {m.unit}
@@ -496,6 +524,13 @@ export function StockMovementsPage() {
                     </div>
                   }
                 />
+                <LoadMoreFromMaster
+                  shown={sortedMovements.length}
+                  total={olderMovements.total}
+                  loading={olderMovements.loading}
+                  error={olderMovements.error}
+                  onLoadMore={() => void olderMovements.loadMore()}
+                />
               </div>
             </TabsContent>
           </Tabs>
@@ -530,24 +565,18 @@ export function StockMovementsPage() {
           <div className="grid grid-cols-2 gap-3">
             <div className="grid gap-2">
               <Label>{tx("From location", "Lokasi asal")}</Label>
-              <Select value={form.fromLocationId} onValueChange={(v) => setForm((p) => ({ ...p, fromLocationId: v }))} disabled={formReadOnly}>
-                <SelectTrigger className="w-full"><SelectValue placeholder={tx("Source", "Asal")} /></SelectTrigger>
-                <SelectContent>{STOCK_LOCATIONS.map((l) => <SelectItem key={l.id} value={l.id}>{l.name}</SelectItem>)}</SelectContent>
-              </Select>
+              <StockLocationSelect testId="trf-from" value={form.fromLocationId} onChange={(v) => setForm((p) => ({ ...p, fromLocationId: v }))} placeholder={tx("Source", "Asal")} disabled={formReadOnly} />
             </div>
             <div className="grid gap-2">
               <Label>{tx("To location", "Lokasi tujuan")}</Label>
-              <Select value={form.toLocationId} onValueChange={(v) => setForm((p) => ({ ...p, toLocationId: v }))} disabled={formReadOnly}>
-                <SelectTrigger className="w-full"><SelectValue placeholder={tx("Destination", "Tujuan")} /></SelectTrigger>
-                <SelectContent>{STOCK_LOCATIONS.map((l) => <SelectItem key={l.id} value={l.id}>{l.name}</SelectItem>)}</SelectContent>
-              </Select>
+              <StockLocationSelect testId="trf-to" value={form.toLocationId} onChange={(v) => setForm((p) => ({ ...p, toLocationId: v }))} placeholder={tx("Destination", "Tujuan")} disabled={formReadOnly} />
             </div>
           </div>
           {form.fromLocationId === form.toLocationId ? <p className="text-xs text-destructive">{tx("Source and destination must be different.", "Asal dan tujuan harus berbeda.")}</p> : null}
 
           <div className="grid gap-2">
             <Label htmlFor="trf-created-by">{tx("Created by", "Dibuat oleh")}</Label>
-            <Input id="trf-created-by" value={form.createdBy} onChange={(e) => setForm((p) => ({ ...p, createdBy: e.target.value }))} placeholder="Warehouse Admin" disabled={formReadOnly} />
+            <Input id="trf-created-by" value={form.createdBy} onChange={(e) => setForm((p) => ({ ...p, createdBy: e.target.value }))} placeholder="Nama pembuat" disabled={formReadOnly} />
           </div>
 
           {editingId ? (

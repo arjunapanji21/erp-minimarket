@@ -3,6 +3,7 @@ import { isSeedBlank } from "@/lib/seed-profile"
 
 import { createSeedInventory } from "@/lib/inventory-store"
 import { syncStorageKeyToNest } from "@/lib/business-collections"
+import { businessDate } from "@/lib/business-day"
 
 /**
  * Material Issuance — frontend/localStorage only. Model (B): a picking /
@@ -79,7 +80,7 @@ export type WorkOrderLike = {
 export const MATERIAL_ISSUANCE_STATUSES: { label: string; value: MaterialIssuanceStatus }[] = [
   { label: "Draft", value: "draft" },
   { label: "Issued", value: "issued" },
-  { label: "Cancelled", value: "cancelled" },
+  { label: "Dibatalkan", value: "cancelled" },
 ]
 
 export const MATERIAL_ISSUANCE_TYPES: { label: string; value: MaterialIssuanceType }[] = [
@@ -94,7 +95,7 @@ export function materialIssuanceTypeLabel(t: MaterialIssuanceType): string {
   return MATERIAL_ISSUANCE_TYPES.find((x) => x.value === t)?.label ?? t
 }
 
-function today(): string { return new Date().toISOString().slice(0, 10) }
+function today(): string { return businessDate(new Date()) }
 function nowIso(): string { return new Date().toISOString() }
 function createId(prefix: string): string {
   return `${prefix}_${Math.random().toString(36).slice(2, 10)}${Date.now().toString(36).slice(-4)}`

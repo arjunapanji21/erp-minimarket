@@ -39,6 +39,8 @@ export interface ListQuery {
   search?: string
   limit?: number
   offset?: number
+  /** Urutan updatedAt (default asc). `desc` + `limit` = N baris terbaru (B31). */
+  order?: "asc" | "desc"
   /** Sertakan salt/hash (hanya untuk hydrate auth_accounts ber-token). */
   includeSecrets?: boolean
 }

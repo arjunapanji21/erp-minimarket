@@ -63,18 +63,18 @@ import { GL_STORAGE_KEY, type GlStore } from "@/lib/gl-store"
 import { cn } from "@/lib/utils"
 
 const MONTHS = [
-  { value: 1, label: "January" },
-  { value: 2, label: "February" },
-  { value: 3, label: "March" },
+  { value: 1, label: "Januari" },
+  { value: 2, label: "Februari" },
+  { value: 3, label: "Maret" },
   { value: 4, label: "April" },
-  { value: 5, label: "May" },
-  { value: 6, label: "June" },
-  { value: 7, label: "July" },
-  { value: 8, label: "August" },
+  { value: 5, label: "Mei" },
+  { value: 6, label: "Juni" },
+  { value: 7, label: "Juli" },
+  { value: 8, label: "Agustus" },
   { value: 9, label: "September" },
-  { value: 10, label: "October" },
+  { value: 10, label: "Oktober" },
   { value: 11, label: "November" },
-  { value: 12, label: "December" },
+  { value: 12, label: "Desember" },
 ]
 
 function StatementTable({
@@ -109,8 +109,8 @@ function StatementTable({
           <Table>
             <TableHeader>
               <TableRow>
-                <TableHead>Account</TableHead>
-                <TableHead className="w-[140px] text-end">Amount</TableHead>
+                <TableHead>Akun</TableHead>
+                <TableHead className="w-[140px] text-end">Nominal</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -242,8 +242,8 @@ export function FinancialStatementsPage() {
   const periodLabel = formatPeriodLabel(period)
 
   function onPrint() {
-    toast.message("Opening print dialog…", {
-      description: "Use your browser print dialog for a statement-friendly layout.",
+    toast.message("Membuka dialog cetak…", {
+      description: "Gunakan dialog cetak untuk tata letak laporan yang rapi.",
     })
     window.setTimeout(() => {
       toast.dismiss()
@@ -258,22 +258,21 @@ export function FinancialStatementsPage() {
           <div className="flex flex-col gap-3 print:hidden sm:flex-row sm:items-end sm:justify-between">
             <div>
               <h2 className="text-lg font-semibold tracking-tight">
-                Financial Statements
+                Laporan Keuangan
               </h2>
               <p className="text-sm text-muted-foreground">
-                Income statement, balance sheet, and cash flow derived from the
-                General Ledger ({GL_STORAGE_KEY}).
+                Laba rugi, neraca, dan arus kas dari Buku Besar.
               </p>
             </div>
             <Button variant="outline" size="sm" onClick={onPrint}>
               <PrinterIcon />
-              Print / Export
+              Cetak / Ekspor
             </Button>
           </div>
 
           <div className="grid grid-cols-1 gap-3 print:hidden sm:grid-cols-2 sm:items-end lg:grid-cols-4">
             <div className="grid gap-1.5">
-              <Label htmlFor="stmt-mode">Period type</Label>
+              <Label htmlFor="stmt-mode">Jenis periode</Label>
               <Select
                 value={period.mode}
                 onValueChange={(value) =>
@@ -287,13 +286,13 @@ export function FinancialStatementsPage() {
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="month">Month</SelectItem>
-                  <SelectItem value="year">Year</SelectItem>
+                  <SelectItem value="month">Bulan</SelectItem>
+                  <SelectItem value="year">Tahun</SelectItem>
                 </SelectContent>
               </Select>
             </div>
             <div className="grid gap-1.5">
-              <Label htmlFor="stmt-year">Year</Label>
+              <Label htmlFor="stmt-year">Tahun</Label>
               <Select
                 value={String(period.year)}
                 onValueChange={(value) =>
@@ -317,7 +316,7 @@ export function FinancialStatementsPage() {
             </div>
             {period.mode === "month" ? (
               <div className="grid gap-1.5">
-                <Label htmlFor="stmt-month">Month</Label>
+                <Label htmlFor="stmt-month">Bulan</Label>
                 <Select
                   value={String(period.month)}
                   onValueChange={(value) =>
@@ -347,7 +346,7 @@ export function FinancialStatementsPage() {
             )}
             <div className="flex items-end">
               <Badge variant="secondary" className="h-9 px-3 text-sm">
-                {periodLabel} · {summary.postedJournalCount} posted journals
+                {periodLabel} · {summary.postedJournalCount} jurnal terposting
               </Badge>
             </div>
           </div>
@@ -357,7 +356,7 @@ export function FinancialStatementsPage() {
               <CardHeader className="pb-2">
                 <CardDescription className="flex items-center gap-1.5">
                   <TrendingUpIcon className="size-3.5" />
-                  Revenue
+                  Pendapatan
                 </CardDescription>
                 <CardTitle className="text-2xl tabular-nums">
                   {formatMoney(summary.totalRevenue, {
@@ -374,7 +373,7 @@ export function FinancialStatementsPage() {
               <CardHeader className="pb-2">
                 <CardDescription className="flex items-center gap-1.5">
                   <FileBarChartIcon className="size-3.5" />
-                  Net income
+                  Laba bersih
                 </CardDescription>
                 <CardTitle
                   className={cn(
@@ -389,14 +388,14 @@ export function FinancialStatementsPage() {
                 </CardTitle>
               </CardHeader>
               <CardContent>
-                <Badge variant="outline">P&amp;L for period</Badge>
+                <Badge variant="outline">Laba rugi periode</Badge>
               </CardContent>
             </Card>
             <Card>
               <CardHeader className="pb-2">
                 <CardDescription className="flex items-center gap-1.5">
                   <WalletIcon className="size-3.5" />
-                  Total assets
+                  Total aset
                 </CardDescription>
                 <CardTitle className="text-2xl tabular-nums">
                   {formatMoney(summary.totalAssets, {
@@ -406,14 +405,14 @@ export function FinancialStatementsPage() {
                 </CardTitle>
               </CardHeader>
               <CardContent>
-                <Badge variant="outline">As of period end</Badge>
+                <Badge variant="outline">Per akhir periode</Badge>
               </CardContent>
             </Card>
             <Card>
               <CardHeader className="pb-2">
                 <CardDescription className="flex items-center gap-1.5">
                   <ScaleIcon className="size-3.5" />
-                  Balance sheet
+                  Neraca
                 </CardDescription>
                 <CardTitle
                   className={cn(
@@ -423,7 +422,7 @@ export function FinancialStatementsPage() {
                       : "text-destructive",
                   )}
                 >
-                  {summary.isBalanced ? "In balance" : "Out of balance"}
+                  {summary.isBalanced ? "Seimbang" : "Tidak seimbang"}
                 </CardTitle>
               </CardHeader>
               <CardContent>
@@ -435,7 +434,7 @@ export function FinancialStatementsPage() {
                       : "border-destructive/30 text-destructive"
                   }
                 >
-                  Assets = L + E
+                  Aset = Kewajiban + Ekuitas
                 </Badge>
               </CardContent>
             </Card>
@@ -443,8 +442,8 @@ export function FinancialStatementsPage() {
 
           <div data-print-root className="flex min-w-0 flex-col gap-4">
             <CompanyPrintHeader
-              title="Financial Statements"
-              subtitle={`Period: ${periodLabel} · Currency: ${currencySettings.code}`}
+              title="Laporan Keuangan"
+              subtitle={`Periode: ${periodLabel} · Mata uang: ${currencySettings.code}`}
             />
 
             <Tabs
@@ -456,19 +455,19 @@ export function FinancialStatementsPage() {
                 variant="line"
                 className="w-full justify-start print:hidden"
               >
-                <TabsTrigger value="income">Income Statement</TabsTrigger>
-                <TabsTrigger value="balance">Balance Sheet</TabsTrigger>
-                <TabsTrigger value="cashflow">Cash Flow</TabsTrigger>
+                <TabsTrigger value="income">Laporan Laba Rugi</TabsTrigger>
+                <TabsTrigger value="balance">Neraca</TabsTrigger>
+                <TabsTrigger value="cashflow">Arus Kas</TabsTrigger>
               </TabsList>
 
               <TabsContent value="income" className="min-w-0 outline-none">
                 <StatementTable
-                  title="Income Statement"
-                  subtitle={`For the ${period.mode === "month" ? "month" : "year"} ended ${periodLabel} · ${currencySettings.code}`}
+                  title="Laporan Laba Rugi"
+                  subtitle={`Untuk ${period.mode === "month" ? "month" : "year"} yang berakhir ${periodLabel} · ${currencySettings.code}`}
                   lines={income.lines}
                   currency={currencySettings.code}
                   locale={currencySettings.locale}
-                  emptyMessage="No posted revenue or expense activity in this period. Post journals in General Ledger to populate the P&L."
+                  emptyMessage="Belum ada pendapatan atau beban terposting di periode ini. Posting jurnal di Buku Besar untuk mengisi laba rugi."
                 />
               </TabsContent>
 
@@ -485,19 +484,19 @@ export function FinancialStatementsPage() {
                     >
                       {balance.isBalanced
                         ? "Assets = Liabilities + Equity"
-                        : `Difference ${formatMoney(balance.difference, {
+                        : `Selisih ${formatMoney(balance.difference, {
                             code: balance.currency,
                             locale: currencySettings.locale,
                           })}`}
                     </Badge>
                   </div>
                   <StatementTable
-                    title="Balance Sheet"
-                    subtitle={`${balance.asOfLabel} · Includes current-period net income in equity · ${currencySettings.code}`}
+                    title="Neraca"
+                    subtitle={`${balance.asOfLabel} · Termasuk laba bersih periode berjalan di ekuitas · ${currencySettings.code}`}
                     lines={balance.lines}
                     currency={currencySettings.code}
                     locale={currencySettings.locale}
-                    emptyMessage="No posted balances through this period end."
+                    emptyMessage="Belum ada saldo terposting sampai akhir periode ini."
                   />
                 </div>
               </TabsContent>
@@ -509,7 +508,7 @@ export function FinancialStatementsPage() {
                       <CardHeader className="pb-2">
                         <CardDescription className="flex items-center gap-1.5">
                           <LandmarkIcon className="size-3.5" />
-                          Opening cash
+                          Kas awal
                         </CardDescription>
                         <CardTitle className="text-lg tabular-nums">
                           {formatMoney(cashFlow.openingCash, {
@@ -521,7 +520,7 @@ export function FinancialStatementsPage() {
                     </Card>
                     <Card size="sm">
                       <CardHeader className="pb-2">
-                        <CardDescription>Net change</CardDescription>
+                        <CardDescription>Perubahan bersih</CardDescription>
                         <CardTitle
                           className={cn(
                             "text-lg tabular-nums",
@@ -537,7 +536,7 @@ export function FinancialStatementsPage() {
                     </Card>
                     <Card size="sm">
                       <CardHeader className="pb-2">
-                        <CardDescription>Closing cash</CardDescription>
+                        <CardDescription>Kas akhir</CardDescription>
                         <CardTitle className="text-lg tabular-nums">
                           {formatMoney(cashFlow.closingCash, {
                             code: cashFlow.currency,
@@ -548,12 +547,12 @@ export function FinancialStatementsPage() {
                     </Card>
                   </div>
                   <StatementTable
-                    title="Cash Flow Statement"
-                    subtitle={`Simplified classification of cash movements for ${periodLabel} · ${currencySettings.code}`}
+                    title="Laporan Arus Kas"
+                    subtitle={`Klasifikasi sederhana mutasi kas untuk ${periodLabel} · ${currencySettings.code}`}
                     lines={cashFlow.lines}
                     currency={currencySettings.code}
                     locale={currencySettings.locale}
-                    emptyMessage="No cash account movements in this period. Cash-affecting journals appear here."
+                    emptyMessage="Belum ada mutasi akun kas di periode ini. Jurnal yang memengaruhi kas akan tampil di sini."
                   />
                 </div>
               </TabsContent>

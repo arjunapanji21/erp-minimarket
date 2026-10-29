@@ -31,6 +31,10 @@ export type PosSecurityPolicy = {
   requireOpeningCash: boolean
   defaultOpeningCash: number
   requireCloseCount: boolean
+  /**
+   * @deprecated r8 — toleransi selisih kas kini kebijakan toko di master (`StorePolicy`,
+   * default kosong). Field dipertahankan agar kebijakan tersimpan lama tetap terbaca.
+   */
   cashVarianceTolerance: number
   approvalSessionSeconds: number
   rules: {
@@ -58,7 +62,7 @@ export function presetPolicy(preset: Exclude<PosPreset, "custom">): PosSecurityP
       requireOpeningCash: false,
       defaultOpeningCash: 0,
       requireCloseCount: false,
-      cashVarianceTolerance: 10,
+      cashVarianceTolerance: 10_000,
       approvalSessionSeconds: 120,
       rules: {
         voidLine: { mode: "reason", freeUpTo: 0 },
@@ -97,17 +101,47 @@ export function presetPolicy(preset: Exclude<PosPreset, "custom">): PosSecurityP
     requireOpeningCash: true,
     defaultOpeningCash: 0,
     requireCloseCount: true,
-    cashVarianceTolerance: 5,
+    // E20: ambang dalam Rupiah (bukan skala USD 25/50/10).
+    cashVarianceTolerance: 5_000,
     approvalSessionSeconds: 60,
     rules: {
-      voidLine: { mode: "supervisor", freeUpTo: 25 },
-      clearCart: { mode: "supervisor", freeUpTo: 50 },
-      discardHeldBill: { mode: "supervisor", freeUpTo: 50 },
+      voidLine: { mode: "supervisor", freeUpTo: 20_000 },
+      clearCart: { mode: "supervisor", freeUpTo: 50_000 },
+      discardHeldBill: { mode: "supervisor", freeUpTo: 50_000 },
       resumeOtherHeldBill: { mode: "supervisor", freeUpTo: 0 },
-      refundSale: { mode: "supervisor", freeUpTo: 0 },
-      manualDiscount: { mode: "supervisor", freeUpTo: 10 },
+      // r8: default longgar — refund/void cukup alasan (tercatat di audit). Approval manager
+      // diaktifkan lewat "Refund/void butuh approval manager" di Kebijakan & Keamanan Toko.
+      refundSale: { mode: "reason", freeUpTo: 0 },
+      manualDiscount: { mode: "supervisor", freeUpTo: 5_000 },
     },
   }
+}
+
+/** Nilai preset lama (skala USD) — kebijakan tersimpan yang persis sama dinaikkan ke Rupiah (E20). */
+const LEGACY_USD_BALANCED = { voidLine: 25, clearCart: 50, discardHeldBill: 50, manualDiscount: 10 } as const
+
+export function upgradeLegacyPolicy(parsed: Partial<PosSecurityPolicy>): Partial<PosSecurityPolicy> {
+  const rules = parsed.rules as Partial<PosSecurityPolicy["rules"]> | undefined
+  const tolerance = parsed.cashVarianceTolerance
+  if (parsed.preset === "balanced") {
+    const legacyRules =
+      !rules ||
+      (Object.keys(LEGACY_USD_BALANCED) as Array<keyof typeof LEGACY_USD_BALANCED>).every(
+        (key) => rules[key] === undefined || rules[key]?.freeUpTo === LEGACY_USD_BALANCED[key],
+      )
+    if (legacyRules && (tolerance === undefined || tolerance === 5)) {
+      const fresh = presetPolicy("balanced")
+      return { ...parsed, cashVarianceTolerance: fresh.cashVarianceTolerance, rules: fresh.rules }
+    }
+  }
+  // r8: preset Seimbang lama (refund = PIN supervisor) → cukup alasan. Kustom tidak disentuh.
+  if (parsed.preset === "balanced" && rules?.refundSale?.mode === "supervisor" && rules.refundSale.freeUpTo === 0) {
+    return { ...parsed, rules: { ...(rules as PosSecurityPolicy["rules"]), refundSale: { mode: "reason", freeUpTo: 0 } } }
+  }
+  if (parsed.preset === "autopilot" && tolerance === 10) {
+    return { ...parsed, cashVarianceTolerance: presetPolicy("autopilot").cashVarianceTolerance }
+  }
+  return parsed
 }
 
 export const DEFAULT_POS_POLICY: PosSecurityPolicy = presetPolicy("balanced")
@@ -116,7 +150,7 @@ export function loadPosPolicy(): PosSecurityPolicy {
   try {
     const raw = localStorage.getItem(POS_SECURITY_KEY)
     if (!raw) return { ...DEFAULT_POS_POLICY }
-    const parsed = JSON.parse(raw) as Partial<PosSecurityPolicy>
+    const parsed = upgradeLegacyPolicy(JSON.parse(raw) as Partial<PosSecurityPolicy>)
     const base = presetPolicy(
       parsed.preset === "autopilot" || parsed.preset === "strict" ? parsed.preset : "balanced",
     )
@@ -227,11 +261,16 @@ async function hashPin(pin: string, salt: string): Promise<string> {
   }
 }
 
-export async function setPosPin(username: string, pin: string): Promise<void> {
+export async function setPosPin(
+  username: string,
+  pin: string,
+  options: { skipMaster?: boolean } = {},
+): Promise<void> {
   const salt = randomSalt()
   const credentials = loadCredentials()
   credentials[username] = { salt, hash: await hashPin(pin, salt), updatedAt: new Date().toISOString() }
   localStorage.setItem(POS_PIN_KEY, JSON.stringify(credentials))
+  if (options.skipMaster) return
   // Dual-write Nest (scrypt) agar slave verifikasi ke master.
   try {
     const { registerUserOnMaster } = await import("@/lib/pos-master-sync")
@@ -331,6 +370,11 @@ export type PosShiftRecord = {
   openingCash: number
   transactionCount: number
   cashSalesTotal: number
+  /** Retur/refund yang dibayar tunai dari laci shift ini (E12). */
+  cashRefundTotal?: number
+  /** Kas masuk/keluar yang sudah tercatat di master sebelum shift dilanjutkan di perangkat ini. */
+  priorCashIn?: number
+  priorCashOut?: number
   virtual: boolean
 }
 
@@ -467,7 +511,13 @@ export function expectedShiftCash(
   shift: PosShiftRecord,
   movements: { kind: "cash-in" | "cash-out"; amount: number; shiftId: string }[] = [],
 ): number {
-  let total = shift.openingCash + shift.cashSalesTotal
+  // modal + tunai − retur/refund tunai + kas masuk − kas keluar (E12)
+  let total =
+    shift.openingCash +
+    shift.cashSalesTotal -
+    (shift.cashRefundTotal ?? 0) +
+    (shift.priorCashIn ?? 0) -
+    (shift.priorCashOut ?? 0)
   for (const m of movements) {
     if (m.shiftId !== shift.id) continue
     total += m.kind === "cash-in" ? m.amount : -m.amount

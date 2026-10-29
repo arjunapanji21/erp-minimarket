@@ -65,6 +65,18 @@ master/instansi (HWID Tauri; Installation ID server pada mode full-online), buka
 perangkat slave. Pencabutan offline tidak bisa instan — mitigasi resminya adalah masa
 berlaku terbatas. Lihat `docs/architecture.md` §10 dan `docs/decisions.md` ADR-008.
 
+### Slave mengikuti lisensi master (implementasi ADR-008)
+
+- Kunci hanya diaktifkan di PC master. Saat boot/aktivasi, master menerbitkan
+  `{ hwid master, kunci LIC1, awal masa diam }` ke koleksi `license_status`
+  (hanya perangkat ber-peran master yang boleh menulis; lihat `backends/api/src/access`).
+- Slave menarik status itu saat hydrate dan memverifikasi kunci dengan public key
+  terhadap **HWID master**. Slave tidak memiliki trial 30 hari sendiri: mode baca-saja
+  slave mengikuti masa diam / masa berlaku master. Sebelum pernah tersambung ke master
+  (instal baru), slave memakai jendela lokal.
+- Status tersimpan di cache lokal slave sehingga slave tetap beroperasi saat master
+  sementara tidak terjangkau.
+
 ## Cara vendor membuat lisensi
 
 ```bash
@@ -81,6 +93,23 @@ node tools/license-generator/generate-license.mjs \
 Penyimpanan private key: file `.license-keys/` sudah di-`.gitignore` (mode 0600);
 untuk produksi pindahkan ke secret manager / HSM, akses hanya mesin/personel vendor.
 Public key **bukan rahasia** — aman di env client / bundle.
+
+### Pemulihan tanpa kunjungan: kode permintaan `REQ1` (R10)
+
+Untuk ganti PC, instal ulang, atau perpanjangan, pelanggan membuka **Pengaturan → Lisensi →
+Salin kode permintaan lisensi** dan mengirim kode `REQ1.<payload base64url>.<checksum fnv1a>`.
+Kode berisi HWID perangkat, alasan (`activation` / `hardware-change` / `reinstall` / `renewal`),
+serta pemegang, edisi, fitur, dan kedaluwarsa dari lisensi lama yang tersimpan — **tanpa**
+kunci lisensinya sendiri. Checksum menolak kode yang terpotong saat disalin (bukan tanda tangan).
+
+```bash
+LICENSE_PRIVATE_KEY_FILE=.license-keys/private-key.txt \
+node tools/license-generator/generate-license.mjs --request 'REQ1.xxxx.yyyy' --expires 2027-12-31
+# hwid, licensee, edition, features diambil dari kode; flag eksplisit tetap menang.
+```
+
+Vendor memeriksa baris `Permintaan: …` di stderr (alasan, pemegang, HWID) sebelum mengirim
+kunci `LIC1.…`. Lihat juga `docs/runbook-operator.md` §9.
 
 ## Mengaktifkan enforcement penuh
 

@@ -3,6 +3,7 @@
  */
 
 import { createAuthAccount, hasAnyAuthAccount } from "@/lib/auth-accounts"
+import { validateOwner, validateStoreName } from "@/lib/setup-validation"
 import { setSession } from "@/lib/auth"
 import { saveCompanyProfile } from "@/lib/company-info"
 import { createOutlet } from "@/lib/outlets-store"
@@ -10,6 +11,7 @@ import { syncStorageKeyToNest } from "@/lib/business-collections"
 import { recordAudit } from "@/lib/audit-store"
 import { ensureTrialStarted } from "@/lib/licensing/entitlements"
 import { isLanSlaveDevice, loadLanDeviceToken } from "@/lib/lan-role-store"
+import { businessDate } from "@/lib/business-day"
 
 export const SETUP_COMPLETED_KEY = "starter.setup.completed"
 export const TEAM_STORAGE_KEY = "starter.team"
@@ -65,7 +67,7 @@ function writeOwnerTeamMember(input: {
     phone: "—",
     role: "superadmin",
     status: "active",
-    joinedAt: new Date().toISOString().slice(0, 10),
+    joinedAt: businessDate(new Date()),
   }
   let existing: unknown[] = []
   try {
@@ -95,7 +97,16 @@ function writeOwnerTeamMember(input: {
 
 export async function completeSetup(input: SetupWizardInput): Promise<void> {
   const companyName = input.companyName.trim()
-  if (!companyName) throw new Error("Nama usaha wajib diisi")
+  const nameError = validateStoreName(companyName)
+  if (nameError) throw new Error(nameError)
+  const ownerErrors = validateOwner({
+    ownerName: input.ownerName,
+    ownerEmail: input.ownerEmail,
+    password: input.password,
+    password2: input.password,
+  })
+  const firstOwnerError = Object.values(ownerErrors)[0]
+  if (firstOwnerError) throw new Error(firstOwnerError)
 
   ensureTrialStarted()
 

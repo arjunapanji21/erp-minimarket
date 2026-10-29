@@ -1,5 +1,6 @@
 "use client"
 
+import { formatTanggal } from "@/lib/format-date"
 import { useEffect, useMemo, useState, type FormEvent } from "react"
 import {
   AlertTriangleIcon,
@@ -110,6 +111,8 @@ import {
   type CurrencySettings,
 } from "@/lib/currency-settings"
 import { cn } from "@/lib/utils"
+import { businessDate } from "@/lib/business-day"
+import { useLatestHandlers } from "@/lib/use-latest-handlers"
 
 const vendorColumnHelper = createResourceColumnHelper<ApVendorRow>()
 const billColumnHelper = createResourceColumnHelper<ApBill>()
@@ -143,7 +146,7 @@ function emptyBillForm(
   currency: CurrencyCode,
   number = "",
 ): BillFormState {
-  const today = new Date().toISOString().slice(0, 10)
+  const today = businessDate(new Date())
   const due = new Date()
   due.setDate(due.getDate() + 30)
   return {
@@ -153,7 +156,7 @@ function emptyBillForm(
     amount: "",
     currency,
     issueDate: today,
-    dueDate: due.toISOString().slice(0, 10),
+    dueDate: businessDate(due),
     memo: "",
   }
 }
@@ -169,7 +172,7 @@ function emptyApPaymentForm(billId = ""): ApPaymentFormState {
   return {
     billId,
     amount: "",
-    date: new Date().toISOString().slice(0, 10),
+    date: businessDate(new Date()),
     memo: "",
   }
 }
@@ -531,7 +534,7 @@ export function AccountsPayablePage() {
   function onSaveVendor(event: FormEvent) {
     event.preventDefault()
     if (!vendorForm.name.trim()) {
-      toast.error("Name is required")
+      toast.error("Nama wajib diisi")
       return
     }
 
@@ -542,7 +545,7 @@ export function AccountsPayablePage() {
         return
       }
       commitStore(result)
-      toast.success("Vendor updated")
+      toast.success("Pemasok diperbarui")
     } else {
       const vendor = createApVendor(vendorForm)
       commitStore({
@@ -550,7 +553,7 @@ export function AccountsPayablePage() {
         vendors: [vendor, ...store.vendors],
       })
       setSelectedVendorId(vendor.id)
-      toast.success("Vendor added")
+      toast.success("Pemasok ditambahkan")
     }
 
     setVendorSheetOpen(false)
@@ -567,7 +570,7 @@ export function AccountsPayablePage() {
     if (selectedVendorId === id) {
       setSelectedVendorId(result.vendors[0]?.id ?? null)
     }
-    toast.success("Vendor removed")
+    toast.success("Pemasok dihapus")
   }
 
   function onBulkDeleteVendors(ids: string[]) {
@@ -582,23 +585,23 @@ export function AccountsPayablePage() {
       setSelectedVendorId(next.vendors[0]?.id ?? null)
     }
     toast.success(
-      `Removed ${ids.length} vendor${ids.length > 1 ? "s" : ""}`,
+      `${ids.length} pemasok dihapus`,
     )
   }
 
   function onSaveBill(event: FormEvent) {
     event.preventDefault()
     if (!billForm.number.trim()) {
-      toast.error("Bill number is required")
+      toast.error("Nomor tagihan wajib diisi")
       return
     }
     if (!billForm.vendorId) {
-      toast.error("Select a vendor")
+      toast.error("Pilih pemasok")
       return
     }
     const amount = Number(billForm.amount)
     if (!Number.isFinite(amount) || amount < 0) {
-      toast.error("Enter a valid amount")
+      toast.error("Masukkan nominal yang valid")
       return
     }
 
@@ -618,7 +621,7 @@ export function AccountsPayablePage() {
         return
       }
       commitStore(result)
-      toast.success("Bill updated")
+      toast.success("Tagihan diperbarui")
     } else {
       const bill = createApBill({
         number: billForm.number,
@@ -635,7 +638,7 @@ export function AccountsPayablePage() {
         bills: [bill, ...store.bills],
       })
       setSelectedVendorId(bill.vendorId)
-      toast.success("Bill created")
+      toast.success("Tagihan dibuat")
     }
 
     setBillSheetOpen(false)
@@ -649,7 +652,7 @@ export function AccountsPayablePage() {
       return
     }
     commitStore(result)
-    toast.success("Bill removed")
+    toast.success("Tagihan dihapus")
   }
 
   function onBulkDeleteBills(ids: string[]) {
@@ -661,7 +664,7 @@ export function AccountsPayablePage() {
     }
     commitStore(next)
     toast.success(
-      `Removed ${ids.length} bill${ids.length > 1 ? "s" : ""}`,
+      `${ids.length} tagihan dihapus`,
     )
   }
 
@@ -673,14 +676,14 @@ export function AccountsPayablePage() {
       return
     }
     commitStore(result)
-    toast.success("Bill marked as received")
+    toast.success("Tagihan ditandai diterima")
   }
 
   function onConfirmPayment(event: FormEvent) {
     event.preventDefault()
     const amount = Number(paymentForm.amount)
     if (!Number.isFinite(amount) || amount <= 0) {
-      toast.error("Enter a valid amount")
+      toast.error("Masukkan nominal yang valid")
       return
     }
     const result = recordApPayment(store, {
@@ -695,16 +698,17 @@ export function AccountsPayablePage() {
     }
     commitStore(result)
     setPaymentOpen(false)
-    toast.success("Payment recorded")
+    toast.success("Pembayaran dicatat")
   }
 
+  const rowActions2 = useLatestHandlers({ onDeleteVendor, openCreateBill })
   const vendorColumns = useMemo(
     () =>
       vendorColumnHelper.columns([
         ...resourceBaseColumns<ApVendorRow>(),
         vendorColumnHelper.accessor("name", {
           header: ({ column }) => (
-            <ResourceColumnHeader column={column} title="Vendor" />
+            <ResourceColumnHeader column={column} title="Pemasok" />
           ),
           cell: ({ row }) => (
             <button
@@ -724,7 +728,7 @@ export function AccountsPayablePage() {
         }),
         vendorColumnHelper.accessor("outstanding", {
           header: ({ column }) => (
-            <ResourceColumnHeader column={column} title="Outstanding" />
+            <ResourceColumnHeader column={column} title="Belum dibayar" />
           ),
           cell: ({ row }) => (
             <span className="tabular-nums font-medium">
@@ -734,7 +738,7 @@ export function AccountsPayablePage() {
         }),
         vendorColumnHelper.accessor("overdue", {
           header: ({ column }) => (
-            <ResourceColumnHeader column={column} title="Overdue" />
+            <ResourceColumnHeader column={column} title="Jatuh tempo lewat" />
           ),
           cell: ({ row }) => (
             <span
@@ -749,7 +753,7 @@ export function AccountsPayablePage() {
         }),
         vendorColumnHelper.accessor("openBills", {
           header: ({ column }) => (
-            <ResourceColumnHeader column={column} title="Open" />
+            <ResourceColumnHeader column={column} title="Terbuka" />
           ),
           cell: ({ row }) => (
             <span className="tabular-nums text-muted-foreground">
@@ -777,7 +781,7 @@ export function AccountsPayablePage() {
                   onClick={(event) => event.stopPropagation()}
                 >
                   <EllipsisVerticalIcon />
-                  <span className="sr-only">Open menu</span>
+                  <span className="sr-only">Buka menu</span>
                 </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end" className="w-44">
@@ -786,12 +790,12 @@ export function AccountsPayablePage() {
                     selectVendor(row.original.id, { switchToBills: true })
                   }
                 >
-                  View bills
+                  Lihat tagihan
                 </DropdownMenuItem>
                 <DropdownMenuItem
-                  onClick={() => openCreateBill(row.original.id)}
+                  onClick={() => rowActions2.openCreateBill(row.original.id)}
                 >
-                  New bill
+                  Tagihan baru
                 </DropdownMenuItem>
                 <DropdownMenuItem onClick={() => openEditVendor(row.original)}>
                   Edit
@@ -799,25 +803,26 @@ export function AccountsPayablePage() {
                 <DropdownMenuSeparator />
                 <DropdownMenuItem
                   variant="destructive"
-                  onClick={() => onDeleteVendor(row.original.id)}
+                  onClick={() => rowActions2.onDeleteVendor(row.original.id)}
                 >
-                  Delete
+                  Hapus
                 </DropdownMenuItem>
               </DropdownMenuContent>
             </DropdownMenu>
           ),
         }),
       ]),
-    [currencySettings.code, store.vendors, store.bills],
+    [currencySettings.code, store.vendors, store.bills, rowActions2],
   )
 
+  const rowActions = useLatestHandlers({ onDeleteBill, onMarkReceived, openPayment })
   const billColumns = useMemo(
     () =>
       billColumnHelper.columns([
         ...resourceBaseColumns<ApBill>(),
         billColumnHelper.accessor("number", {
           header: ({ column }) => (
-            <ResourceColumnHeader column={column} title="Bill" />
+            <ResourceColumnHeader column={column} title="Tagihan" />
           ),
           cell: ({ row }) => (
             <div className="flex min-w-0 flex-col gap-0.5">
@@ -831,7 +836,7 @@ export function AccountsPayablePage() {
         }),
         billColumnHelper.accessor("vendorId", {
           header: ({ column }) => (
-            <ResourceColumnHeader column={column} title="Vendor" />
+            <ResourceColumnHeader column={column} title="Pemasok" />
           ),
           cell: ({ row }) => {
             const vendor = vendorById.get(row.original.vendorId)
@@ -841,7 +846,7 @@ export function AccountsPayablePage() {
                 className="text-left font-medium hover:underline"
                 onClick={() => selectVendor(row.original.vendorId)}
               >
-                {vendor?.name ?? "Unknown"}
+                {vendor?.name ?? "Tidak diketahui"}
               </button>
             )
           },
@@ -856,7 +861,7 @@ export function AccountsPayablePage() {
         }),
         billColumnHelper.accessor("amount", {
           header: ({ column }) => (
-            <ResourceColumnHeader column={column} title="Amount" />
+            <ResourceColumnHeader column={column} title="Jumlah" />
           ),
           cell: ({ row }) => (
             <span className="tabular-nums font-medium">
@@ -867,7 +872,7 @@ export function AccountsPayablePage() {
         billColumnHelper.display({
           id: "outstanding",
           header: ({ column }) => (
-            <ResourceColumnHeader column={column} title="Balance" />
+            <ResourceColumnHeader column={column} title="Saldo" />
           ),
           cell: ({ row }) => {
             const outstanding = billOutstanding(row.original)
@@ -887,7 +892,7 @@ export function AccountsPayablePage() {
         }),
         billColumnHelper.accessor("dueDate", {
           header: ({ column }) => (
-            <ResourceColumnHeader column={column} title="Due" />
+            <ResourceColumnHeader column={column} title="Jatuh tempo" />
           ),
           cell: ({ row }) => {
             const days = daysPastDue(row.original.dueDate)
@@ -895,7 +900,7 @@ export function AccountsPayablePage() {
             return (
               <div className="flex flex-col gap-0.5">
                 <span className="tabular-nums text-muted-foreground">
-                  {row.original.dueDate}
+                  {formatTanggal(row.original.dueDate)}
                 </span>
                 {outstanding > 0 && row.original.status !== "draft" ? (
                   <span
@@ -909,9 +914,9 @@ export function AccountsPayablePage() {
                     )}
                   >
                     {days > 0
-                      ? `${days}d overdue`
+                      ? `Lewat ${days} hari`
                       : days === 0
-                        ? "Due today"
+                        ? "Jatuh tempo hari ini"
                         : `In ${Math.abs(days)}d`}
                   </span>
                 ) : null}
@@ -935,7 +940,7 @@ export function AccountsPayablePage() {
                     onClick={(event) => event.stopPropagation()}
                   >
                     <EllipsisVerticalIcon />
-                    <span className="sr-only">Open menu</span>
+                    <span className="sr-only">Buka menu</span>
                   </Button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end" className="w-44">
@@ -946,24 +951,24 @@ export function AccountsPayablePage() {
                   </DropdownMenuItem>
                   {row.original.status === "draft" ? (
                     <DropdownMenuItem
-                      onClick={() => onMarkReceived(row.original)}
+                      onClick={() => rowActions.onMarkReceived(row.original)}
                     >
-                      Mark as received
+                      Tandai diterima
                     </DropdownMenuItem>
                   ) : null}
                   {canPay ? (
                     <DropdownMenuItem
-                      onClick={() => openPayment(row.original.id)}
+                      onClick={() => rowActions.openPayment(row.original.id)}
                     >
-                      Record payment
+                      Catat pembayaran
                     </DropdownMenuItem>
                   ) : null}
                   <DropdownMenuSeparator />
                   <DropdownMenuItem
                     variant="destructive"
-                    onClick={() => onDeleteBill(row.original.id)}
+                    onClick={() => rowActions.onDeleteBill(row.original.id)}
                   >
-                    Delete
+                    Hapus
                   </DropdownMenuItem>
                 </DropdownMenuContent>
               </DropdownMenu>
@@ -971,7 +976,7 @@ export function AccountsPayablePage() {
           },
         }),
       ]),
-    [vendorById, store.bills],
+    [vendorById, store.bills, rowActions],
   )
 
   const selectedVendorRow = filteredVendors.find(
@@ -985,11 +990,10 @@ export function AccountsPayablePage() {
           <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
             <div>
               <h2 className="text-lg font-semibold tracking-tight">
-                Accounts Payable
+                Utang Usaha
               </h2>
               <p className="text-sm text-muted-foreground">
-                Vendor balances, bills, and payments — stored offline in
-                localStorage.
+                Saldo pemasok, tagihan, dan pembayaran.
               </p>
             </div>
             <div className="flex flex-wrap gap-2">
@@ -1000,7 +1004,7 @@ export function AccountsPayablePage() {
                 disabled={payableBills.length === 0}
               >
                 <BanknoteIcon />
-                Record payment
+                Catat pembayaran
               </Button>
               <Button
                 variant="outline"
@@ -1008,11 +1012,11 @@ export function AccountsPayablePage() {
                 onClick={() => openCreateVendor()}
               >
                 <UsersIcon />
-                Add vendor
+                Tambah pemasok
               </Button>
               <Button size="sm" onClick={() => openCreateBill()}>
                 <PlusIcon />
-                New bill
+                Tagihan baru
               </Button>
             </div>
           </div>
@@ -1022,7 +1026,7 @@ export function AccountsPayablePage() {
               <CardHeader className="pb-2">
                 <CardDescription className="flex items-center gap-1.5">
                   <WalletIcon className="size-3.5" />
-                  Total payable
+                  Total utang
                 </CardDescription>
                 <CardTitle className="text-2xl tabular-nums">
                   {formatMoney(payable.totalPayable, {
@@ -1033,7 +1037,7 @@ export function AccountsPayablePage() {
               </CardHeader>
               <CardContent>
                 <Badge variant="secondary">
-                  {payable.openBillCount} open · {payable.currency}
+                  {payable.openBillCount} terbuka · {payable.currency}
                 </Badge>
               </CardContent>
             </Card>
@@ -1041,7 +1045,7 @@ export function AccountsPayablePage() {
               <CardHeader className="pb-2">
                 <CardDescription className="flex items-center gap-1.5">
                   <AlertTriangleIcon className="size-3.5" />
-                  Overdue
+                  Jatuh tempo lewat
                 </CardDescription>
                 <CardTitle className="text-2xl tabular-nums text-destructive">
                   {formatMoney(payable.overdue, {
@@ -1055,8 +1059,8 @@ export function AccountsPayablePage() {
                   variant="outline"
                   className="border-destructive/30 text-destructive"
                 >
-                  {payable.overdueBillCount} bill
-                  {payable.overdueBillCount === 1 ? "" : "s"}
+                  {payable.overdueBillCount} tagihan
+                  
                 </Badge>
               </CardContent>
             </Card>
@@ -1064,7 +1068,7 @@ export function AccountsPayablePage() {
               <CardHeader className="pb-2">
                 <CardDescription className="flex items-center gap-1.5">
                   <ClockIcon className="size-3.5" />
-                  Due soon
+                  Segera jatuh tempo
                 </CardDescription>
                 <CardTitle className="text-2xl tabular-nums">
                   {formatMoney(payable.dueSoon, {
@@ -1075,7 +1079,7 @@ export function AccountsPayablePage() {
               </CardHeader>
               <CardContent>
                 <Badge variant="outline">
-                  Next {AP_DUE_SOON_DAYS} days · {payable.currency}
+                  Dalam {AP_DUE_SOON_DAYS} hari · {payable.currency}
                 </Badge>
               </CardContent>
             </Card>
@@ -1102,7 +1106,7 @@ export function AccountsPayablePage() {
 
           {selectedVendor ? (
             <div className="flex flex-wrap items-center gap-2 rounded-lg border bg-muted/30 px-3 py-2">
-              <span className="text-sm text-muted-foreground">Selected:</span>
+              <span className="text-sm text-muted-foreground">Dipilih:</span>
               <span className="text-sm font-medium">
                 {selectedVendor.name}
               </span>
@@ -1112,7 +1116,7 @@ export function AccountsPayablePage() {
                     selectedVendorRow.outstanding,
                     currencySettings.code,
                   )}{" "}
-                  outstanding
+                  belum dibayar
                 </span>
               ) : null}
               <div className="ml-auto flex flex-wrap gap-1.5">
@@ -1122,7 +1126,7 @@ export function AccountsPayablePage() {
                   onClick={() => openCreateBill(selectedVendor.id)}
                 >
                   <ReceiptIcon />
-                  New bill
+                  Tagihan baru
                 </Button>
                 <Button
                   size="sm"
@@ -1136,7 +1140,7 @@ export function AccountsPayablePage() {
                   variant="ghost"
                   onClick={() => selectVendor(null)}
                 >
-                  Clear
+                  Bersihkan
                 </Button>
               </div>
             </div>
@@ -1152,7 +1156,7 @@ export function AccountsPayablePage() {
               className="w-full justify-start"
             >
               <TabsTrigger value="vendors">
-                Vendors
+                Pemasok
                 <Badge
                   variant="secondary"
                   className="ms-1 h-5 px-1.5 text-[10px]"
@@ -1161,7 +1165,7 @@ export function AccountsPayablePage() {
                 </Badge>
               </TabsTrigger>
               <TabsTrigger value="bills">
-                Bills
+                Tagihan
                 <Badge
                   variant="secondary"
                   className="ms-1 h-5 px-1.5 text-[10px]"
@@ -1175,11 +1179,10 @@ export function AccountsPayablePage() {
               <div className="flex flex-col gap-3">
                 <div>
                   <h3 className="text-base font-semibold tracking-tight">
-                    Vendors
+                    Pemasok
                   </h3>
                   <p className="text-sm text-muted-foreground">
-                    Outstanding payables and overdue amounts in workspace
-                    currency ({currencySettings.code}).
+                    Utang berjalan dan yang lewat jatuh tempo dalam mata uang toko ({currencySettings.code}).
                   </p>
                 </div>
                 <ResourceDataTable
@@ -1187,10 +1190,10 @@ export function AccountsPayablePage() {
                   columns={vendorColumns}
                   searchValue={vendorQuery}
                   onSearchChange={setVendorQuery}
-                  searchPlaceholder="Search name, company, email…"
-                  batchEntityName="vendor"
+                  searchPlaceholder="Cari nama, perusahaan, email…"
+                  batchEntityName="pemasok"
                   onBatchDelete={onBulkDeleteVendors}
-                  addLabel="Add vendor"
+                  addLabel="Tambah pemasok"
                   onAddClick={openCreateVendor}
                   filterSlot={
                     <div className="flex flex-wrap items-center gap-2">
@@ -1220,12 +1223,12 @@ export function AccountsPayablePage() {
                 <div className="flex flex-col gap-1 sm:flex-row sm:items-end sm:justify-between">
                   <div>
                     <h3 className="text-base font-semibold tracking-tight">
-                      Bills
+                      Tagihan
                     </h3>
                     <p className="text-sm text-muted-foreground">
                       {selectedVendor
-                        ? `Bills for ${selectedVendor.name}.`
-                        : "All vendor bills and payment status."}
+                        ? `Tagihan untuk ${selectedVendor.name}.`
+                        : "Semua tagihan pemasok dan status pembayarannya."}
                     </p>
                   </div>
                   {selectedVendorId ? (
@@ -1234,7 +1237,7 @@ export function AccountsPayablePage() {
                       size="sm"
                       onClick={() => selectVendor(null)}
                     >
-                      Show all vendors
+                      Tampilkan semua pemasok
                     </Button>
                   ) : null}
                 </div>
@@ -1243,10 +1246,10 @@ export function AccountsPayablePage() {
                   columns={billColumns}
                   searchValue={billQuery}
                   onSearchChange={setBillQuery}
-                  searchPlaceholder="Search bill, vendor, memo…"
-                  batchEntityName="bill"
+                  searchPlaceholder="Cari tagihan, pemasok, memo…"
+                  batchEntityName="tagihan"
                   onBatchDelete={onBulkDeleteBills}
-                  addLabel="New bill"
+                  addLabel="Tagihan baru"
                   onAddClick={() => openCreateBill()}
                   filterSlot={
                     <div className="flex flex-wrap items-center gap-2">
@@ -1277,12 +1280,12 @@ export function AccountsPayablePage() {
       <CreateSheet
         open={vendorSheetOpen}
         onOpenChange={onVendorSheetOpenChange}
-        title={editingVendorId ? "Edit vendor" : "New vendor"}
-        description="Vendors used on AP bills. Balances are computed from open bills."
+        title={editingVendorId ? "Ubah pemasok" : "Pemasok baru"}
+        description="Pemasok pada tagihan utang. Saldo dihitung dari tagihan yang belum lunas."
         footer={
           <CreateSheetSubmit form="ap-vendor-form">
             <PlusIcon />
-            {editingVendorId ? "Save changes" : "Add vendor"}
+            {editingVendorId ? "Simpan perubahan" : "Tambah pemasok"}
           </CreateSheetSubmit>
         }
       >
@@ -1292,7 +1295,7 @@ export function AccountsPayablePage() {
           onSubmit={onSaveVendor}
         >
           <div className="grid gap-2">
-            <Label htmlFor="ap-vendor-name">Name</Label>
+            <Label htmlFor="ap-vendor-name">Nama</Label>
             <Input
               id="ap-vendor-name"
               value={vendorForm.name}
@@ -1303,7 +1306,7 @@ export function AccountsPayablePage() {
             />
           </div>
           <div className="grid gap-2">
-            <Label htmlFor="ap-vendor-company">Company</Label>
+            <Label htmlFor="ap-vendor-company">Perusahaan</Label>
             <Input
               id="ap-vendor-company"
               value={vendorForm.company}
@@ -1313,7 +1316,7 @@ export function AccountsPayablePage() {
                   company: e.target.value,
                 }))
               }
-              placeholder="e.g. PaperTrail Office Supplies"
+              placeholder="mis. CV Sumber Kertas"
             />
           </div>
           <div className="grid gap-2">
@@ -1357,16 +1360,16 @@ export function AccountsPayablePage() {
       <CreateSheet
         open={billSheetOpen}
         onOpenChange={onBillSheetOpenChange}
-        title={editingBillId ? "Edit bill" : "New bill"}
+        title={editingBillId ? "Ubah tagihan" : "Tagihan baru"}
         description={
           editingBillId
-            ? "Update bill details. Payments are recorded separately."
-            : "Create a vendor bill in the local AP ledger."
+            ? "Perbarui detail tagihan. Pembayaran dicatat terpisah."
+            : "Buat tagihan pemasok di buku utang."
         }
         footer={
           <CreateSheetSubmit form="ap-bill-form">
             <PlusIcon />
-            {editingBillId ? "Save changes" : "Create bill"}
+            {editingBillId ? "Simpan perubahan" : "Buat tagihan"}
           </CreateSheetSubmit>
         }
       >
@@ -1377,7 +1380,7 @@ export function AccountsPayablePage() {
         >
           <div className="grid grid-cols-2 gap-3">
             <div className="grid gap-2">
-              <Label htmlFor="ap-bill-number">Number</Label>
+              <Label htmlFor="ap-bill-number">Nomor</Label>
               <Input
                 id="ap-bill-number"
                 value={billForm.number}
@@ -1417,7 +1420,7 @@ export function AccountsPayablePage() {
             </div>
           </div>
           <div className="grid gap-2">
-            <Label>Vendor</Label>
+            <Label>Pemasok</Label>
             <Select
               value={billForm.vendorId}
               onValueChange={(value) =>
@@ -1425,7 +1428,7 @@ export function AccountsPayablePage() {
               }
             >
               <SelectTrigger className="w-full">
-                <SelectValue placeholder="Select vendor" />
+                <SelectValue placeholder="Pilih pemasok" />
               </SelectTrigger>
               <SelectContent>
                 {store.vendors.map((vendor) => (
@@ -1439,7 +1442,7 @@ export function AccountsPayablePage() {
           </div>
           <div className="grid grid-cols-2 gap-3">
             <div className="grid gap-2">
-              <Label htmlFor="ap-bill-amount">Amount</Label>
+              <Label htmlFor="ap-bill-amount">Jumlah</Label>
               <Input
                 id="ap-bill-amount"
                 type="number"
@@ -1457,7 +1460,7 @@ export function AccountsPayablePage() {
               />
             </div>
             <div className="grid gap-2">
-              <Label>Currency</Label>
+              <Label>Mata uang</Label>
               <Select
                 value={billForm.currency}
                 onValueChange={(value) =>
@@ -1468,7 +1471,7 @@ export function AccountsPayablePage() {
                 }
               >
                 <SelectTrigger className="w-full">
-                  <SelectValue placeholder="Currency" />
+                  <SelectValue placeholder="Mata uang" />
                 </SelectTrigger>
                 <SelectContent>
                   {CURRENCY_OPTIONS.map((option) => (
@@ -1482,7 +1485,7 @@ export function AccountsPayablePage() {
           </div>
           <div className="grid grid-cols-2 gap-3">
             <div className="grid gap-2">
-              <Label htmlFor="ap-bill-issue">Issue date</Label>
+              <Label htmlFor="ap-bill-issue">Tanggal terbit</Label>
               <Input
                 id="ap-bill-issue"
                 type="date"
@@ -1496,7 +1499,7 @@ export function AccountsPayablePage() {
               />
             </div>
             <div className="grid gap-2">
-              <Label htmlFor="ap-bill-due">Due date</Label>
+              <Label htmlFor="ap-bill-due">Jatuh tempo</Label>
               <Input
                 id="ap-bill-due"
                 type="date"
@@ -1518,7 +1521,7 @@ export function AccountsPayablePage() {
               onChange={(e) =>
                 setBillForm((prev) => ({ ...prev, memo: e.target.value }))
               }
-              placeholder="Optional note"
+              placeholder="Catatan opsional"
               rows={3}
             />
           </div>
@@ -1533,15 +1536,14 @@ export function AccountsPayablePage() {
       >
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
-            <DialogTitle>Record payment</DialogTitle>
+            <DialogTitle>Catat pembayaran</DialogTitle>
             <DialogDescription>
-              Apply a collection against an open bill. Reduces outstanding
-              balance.
+              Catat pembayaran atas tagihan terbuka. Mengurangi saldo utang.
             </DialogDescription>
           </DialogHeader>
           <form className="grid gap-4" onSubmit={onConfirmPayment}>
             <div className="grid gap-2">
-              <Label>Bill</Label>
+              <Label>Tagihan</Label>
               <Select
                 value={paymentForm.billId}
                 onValueChange={(value) => {
@@ -1558,14 +1560,14 @@ export function AccountsPayablePage() {
                 }}
               >
                 <SelectTrigger className="w-full">
-                  <SelectValue placeholder="Select bill" />
+                  <SelectValue placeholder="Pilih tagihan" />
                 </SelectTrigger>
                 <SelectContent>
                   {payableBills.map((bill) => {
                     const vendor = vendorById.get(bill.vendorId)
                     return (
                       <SelectItem key={bill.id} value={bill.id}>
-                        {bill.number} · {vendor?.name ?? "Unknown"} (
+                        {bill.number} · {vendor?.name ?? "Tidak diketahui"} (
                         {formatApMoney(
                           billOutstanding(bill),
                           bill.currency,
@@ -1579,7 +1581,7 @@ export function AccountsPayablePage() {
             </div>
             {paymentBill ? (
               <p className="text-sm text-muted-foreground">
-                Outstanding{" "}
+                Belum dibayar{" "}
                 <span className="font-medium text-foreground">
                   {formatApMoney(
                     billOutstanding(paymentBill),
@@ -1590,7 +1592,7 @@ export function AccountsPayablePage() {
             ) : null}
             <div className="grid grid-cols-2 gap-3">
               <div className="grid gap-2">
-                <Label htmlFor="ap-pay-amount">Amount</Label>
+                <Label htmlFor="ap-pay-amount">Jumlah</Label>
                 <Input
                   id="ap-pay-amount"
                   type="number"
@@ -1608,7 +1610,7 @@ export function AccountsPayablePage() {
                 />
               </div>
               <div className="grid gap-2">
-                <Label htmlFor="ap-pay-date">Date</Label>
+                <Label htmlFor="ap-pay-date">Tanggal</Label>
                 <Input
                   id="ap-pay-date"
                   type="date"
@@ -1633,7 +1635,7 @@ export function AccountsPayablePage() {
                     memo: e.target.value,
                   }))
                 }
-                placeholder="Optional note"
+                placeholder="Catatan opsional"
                 rows={3}
               />
             </div>
@@ -1643,9 +1645,9 @@ export function AccountsPayablePage() {
                 variant="outline"
                 onClick={() => setPaymentOpen(false)}
               >
-                Cancel
+                Batal
               </Button>
-              <Button type="submit">Record payment</Button>
+              <Button type="submit">Catat pembayaran</Button>
             </DialogFooter>
           </form>
         </DialogContent>

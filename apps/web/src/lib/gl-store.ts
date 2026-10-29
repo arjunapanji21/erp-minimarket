@@ -7,6 +7,7 @@ import {
   loadCurrencySettings,
   roundMoney,
 } from "@/lib/currency-settings"
+import { businessDate } from "@/lib/business-day"
 
 export const GL_STORAGE_KEY = "starter.finance.gl"
 
@@ -86,19 +87,19 @@ export const GL_ACCOUNT_TYPES: {
   label: string
   value: GlAccountType
 }[] = [
-  { label: "Asset", value: "asset" },
-  { label: "Liability", value: "liability" },
-  { label: "Equity", value: "equity" },
-  { label: "Revenue", value: "revenue" },
-  { label: "Expense", value: "expense" },
+  { label: "Aset", value: "asset" },
+  { label: "Kewajiban", value: "liability" },
+  { label: "Ekuitas", value: "equity" },
+  { label: "Pendapatan", value: "revenue" },
+  { label: "Beban", value: "expense" },
 ]
 
 export const GL_ACCOUNT_STATUSES: {
   label: string
   value: GlAccountStatus
 }[] = [
-  { label: "Active", value: "active" },
-  { label: "Inactive", value: "inactive" },
+  { label: "Aktif", value: "active" },
+  { label: "Nonaktif", value: "inactive" },
 ]
 
 export const GL_JOURNAL_STATUSES: {
@@ -106,7 +107,7 @@ export const GL_JOURNAL_STATUSES: {
   value: GlJournalStatus
 }[] = [
   { label: "Draft", value: "draft" },
-  { label: "Posted", value: "posted" },
+  { label: "Terposting", value: "posted" },
 ]
 
 export function accountTypeLabel(type: GlAccountType): string {
@@ -156,7 +157,7 @@ function createLineId(): string {
 }
 
 function today(): string {
-  return new Date().toISOString().slice(0, 10)
+  return businessDate(new Date())
 }
 
 function nowIso(): string {
@@ -605,7 +606,7 @@ export function updateGlAccount(
   patch: Partial<Pick<GlAccount, "code" | "name" | "type" | "status">>,
 ): GlStore | { error: string } {
   const existing = store.accounts.find((item) => item.id === id)
-  if (!existing) return { error: "Account not found" }
+  if (!existing) return { error: "Akun tidak ditemukan" }
 
   const code = (patch.code?.trim() || existing.code).trim()
   if (
@@ -613,7 +614,7 @@ export function updateGlAccount(
       (account) => account.id !== id && account.code === code,
     )
   ) {
-    return { error: "Account code already exists" }
+    return { error: "Kode akun sudah ada" }
   }
 
   return {
@@ -643,10 +644,10 @@ export function addGlAccount(
 ): GlStore | { error: string } {
   const code = input.code.trim()
   const name = input.name.trim()
-  if (!code) return { error: "Account code is required" }
-  if (!name) return { error: "Account name is required" }
+  if (!code) return { error: "Kode akun wajib diisi" }
+  if (!name) return { error: "Nama akun wajib diisi" }
   if (store.accounts.some((account) => account.code === code)) {
-    return { error: "Account code already exists" }
+    return { error: "Kode akun sudah ada" }
   }
   const account = createGlAccount({
     code,
@@ -667,13 +668,13 @@ export function deleteGlAccount(
   id: string,
 ): GlStore | { error: string } {
   if (!store.accounts.some((item) => item.id === id)) {
-    return { error: "Account not found" }
+    return { error: "Akun tidak ditemukan" }
   }
   const used = store.journals.some((journal) =>
     journal.lines.some((line) => line.accountId === id),
   )
   if (used) {
-    return { error: "Account is used in journal entries" }
+    return { error: "Akun dipakai di jurnal" }
   }
   return {
     ...store,
@@ -694,7 +695,7 @@ export function upsertGlJournal(
 ): GlStore | { error: string } {
   const currency = loadCurrencySettings().code
   const number = input.number.trim()
-  if (!number) return { error: "Journal number is required" }
+  if (!number) return { error: "Nomor jurnal wajib diisi" }
 
   const lines = input.lines
     .map((line) =>
@@ -715,16 +716,16 @@ export function upsertGlJournal(
 
   if (input.id) {
     const existing = store.journals.find((item) => item.id === input.id)
-    if (!existing) return { error: "Journal entry not found" }
+    if (!existing) return { error: "Jurnal tidak ditemukan" }
     if (existing.status === "posted") {
-      return { error: "Posted entries cannot be edited" }
+      return { error: "Jurnal terposting tidak bisa diubah" }
     }
     if (
       store.journals.some(
         (journal) => journal.id !== input.id && journal.number === number,
       )
     ) {
-      return { error: "Journal number already exists" }
+      return { error: "Nomor jurnal sudah ada" }
     }
     const status: GlJournalStatus =
       input.status === "posted" ? "posted" : "draft"
@@ -751,7 +752,7 @@ export function upsertGlJournal(
   }
 
   if (store.journals.some((journal) => journal.number === number)) {
-    return { error: "Journal number already exists" }
+    return { error: "Nomor jurnal sudah ada" }
   }
 
   const entry = createGlJournalEntry({
@@ -778,9 +779,9 @@ export function postGlJournal(
 ): GlStore | { error: string } {
   const currency = loadCurrencySettings().code
   const existing = store.journals.find((item) => item.id === id)
-  if (!existing) return { error: "Journal entry not found" }
+  if (!existing) return { error: "Jurnal tidak ditemukan" }
   if (existing.status === "posted") {
-    return { error: "Journal entry is already posted" }
+    return { error: "Jurnal sudah diposting" }
   }
   const lineError = validateJournalLines(
     existing.lines,
@@ -804,9 +805,9 @@ export function deleteGlJournal(
   id: string,
 ): GlStore | { error: string } {
   const existing = store.journals.find((item) => item.id === id)
-  if (!existing) return { error: "Journal entry not found" }
+  if (!existing) return { error: "Jurnal tidak ditemukan" }
   if (existing.status === "posted") {
-    return { error: "Posted entries cannot be deleted" }
+    return { error: "Jurnal terposting tidak bisa dihapus" }
   }
   return {
     ...store,

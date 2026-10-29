@@ -7,6 +7,7 @@ import { Button } from "@starter/ui/button"
 import { Input } from "@starter/ui/input"
 import { Label } from "@starter/ui/label"
 import { useTx } from "@/lib/i18n"
+import { LanDevicesCard } from "@/components/lan-devices-card"
 import { resetKitDataClient } from "@/lib/kit-data-client"
 import {
   LAN_ROLE_EVENT,
@@ -17,13 +18,14 @@ import {
   persistLanMasterHost,
   resolveLanApiBaseUrl,
   resolveLanDeviceRole,
-  resolveMasterPairingCode,
+  createSlavePairingCode,
 } from "@/lib/lan-role-store"
 import {
   clearPosOutboxDeadLetters,
   POS_OUTBOX_EVENT,
   posOutboxDeadCount,
   posOutboxPendingCount,
+  requeuePosDeadLetters,
   retryPosOutboxFlush,
 } from "@/lib/pos-master-sync"
 
@@ -33,11 +35,13 @@ export function LanRoleSettingsPanel() {
   const [role, setRole] = useState(() => resolveLanDeviceRole())
   const [apiPreview, setApiPreview] = useState(() => resolveLanApiBaseUrl())
   const [pairingCode, setPairingCode] = useState("")
+  const [pairingExpiresAt, setPairingExpiresAt] = useState<string | null>(null)
   const [slaveCode, setSlaveCode] = useState("")
   const [slaveName, setSlaveName] = useState("Kasir")
   const [paired, setPaired] = useState(() => Boolean(loadLanDeviceToken()))
   const [busy, setBusy] = useState(false)
   const [sidecarHealth, setSidecarHealth] = useState<string | null>(null)
+  const [masterAddresses, setMasterAddresses] = useState<string[]>([])
   const [outboxPending, setOutboxPending] = useState(() => posOutboxPendingCount())
   const [outboxDead, setOutboxDead] = useState(() => posOutboxDeadCount())
 
@@ -63,16 +67,30 @@ export function LanRoleSettingsPanel() {
   useEffect(() => {
     if (role !== "master") {
       setPairingCode("")
+      setPairingExpiresAt(null)
       return
     }
-    let cancelled = false
-    void resolveMasterPairingCode().then((code) => {
-      if (!cancelled) setPairingCode(code)
-    })
-    return () => {
-      cancelled = true
-    }
+    // Tampilkan IP LAN master tanpa harus klik — kasir perlu IP ini saat pairing.
+    void checkSidecarHealth(true)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [role])
+
+  async function generatePairingCode() {
+    setBusy(true)
+    try {
+      const result = await createSlavePairingCode()
+      setPairingCode(result.code)
+      setPairingExpiresAt(result.expiresAt)
+    } catch (error) {
+      toast.error(
+        error instanceof Error
+          ? error.message
+          : tx("Could not create a pairing code", "Gagal membuat kode pairing"),
+      )
+    } finally {
+      setBusy(false)
+    }
+  }
 
   function save() {
     if (!persistLanMasterHost(host)) {
@@ -109,34 +127,35 @@ export function LanRoleSettingsPanel() {
     }
   }
 
-  async function checkSidecarHealth() {
+  async function checkSidecarHealth(silent = false) {
     setBusy(true)
     setSidecarHealth(null)
     try {
+      let body: { status?: string; time?: string; lanAddresses?: string[] }
       if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
         const { invoke } = await import("@tauri-apps/api/core")
-        const body = await invoke<{ status?: string; time?: string }>("get_sidecar_health")
-        const label = body?.status === "ok"
-          ? tx("Sidecar OK", "Sidecar OK") + (body.time ? ` · ${body.time}` : "")
-          : JSON.stringify(body)
-        setSidecarHealth(label)
-        toast.success(label)
+        body = await invoke<typeof body>("get_sidecar_health")
       } else {
         const base = resolveLanApiBaseUrl() ?? "http://127.0.0.1:8787"
         const res = await fetch(`${base}/health`)
         if (!res.ok) throw new Error(`HTTP ${res.status}`)
-        const body = (await res.json()) as { status?: string; time?: string }
-        const label = tx("API OK", "API OK") + (body.time ? ` · ${body.time}` : "")
-        setSidecarHealth(label)
-        toast.success(label)
+        body = (await res.json()) as typeof body
       }
+      if (body?.status !== "ok") throw new Error(tx("Local server is not healthy", "Server lokal tidak sehat"))
+      setMasterAddresses(Array.isArray(body.lanAddresses) ? body.lanAddresses : [])
+      const at = body.time
+        ? new Date(body.time).toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit", second: "2-digit", timeZone: "Asia/Jakarta" }) + " WIB"
+        : ""
+      const label = tx("Local server running", "Server lokal berjalan") + (at ? ` · ${at}` : "")
+      setSidecarHealth(label)
+      if (!silent) toast.success(label)
     } catch (error) {
-      const msg =
-        error instanceof Error
-          ? error.message
-          : tx("Sidecar / API unreachable", "Sidecar / API tidak terjangkau")
+      const msg = tx(
+        "Local server is not responding — restart the app on this master PC.",
+        "Server lokal tidak merespons — tutup lalu buka lagi aplikasi di PC master ini.",
+      ) + (error instanceof Error && error.message ? ` (${error.message})` : "")
       setSidecarHealth(msg)
-      toast.error(msg)
+      if (!silent) toast.error(msg)
     } finally {
       setBusy(false)
     }
@@ -152,8 +171,10 @@ export function LanRoleSettingsPanel() {
       await pairWithMaster({ code: slaveCode, name: slaveName })
       resetKitDataClient()
       try {
-        const { hydrateAllBusinessCollections } = await import("@/lib/business-collections")
-        await hydrateAllBusinessCollections()
+        const { hydrateAllBusinessCollections, bindingsForModules, CORE_MODULE } = await import("@/lib/business-collections")
+        const { loadEnabledModules } = await import("@/lib/erp-modules")
+        const enabled = Object.entries(loadEnabledModules()).filter(([, on]) => on).map(([id]) => id)
+        await hydrateAllBusinessCollections(bindingsForModules([CORE_MODULE, ...enabled]))
       } catch {
         /* hydrate best-effort — login bisa refresh auth lagi */
       }
@@ -255,8 +276,23 @@ export function LanRoleSettingsPanel() {
             <Button
               type="button"
               size="sm"
+              variant="outline"
+              onClick={() => {
+                const n = requeuePosDeadLetters()
+                setOutboxDead(0)
+                toast.message(tx(`${n} item(s) re-queued`, `${n} item dikirim ulang`))
+              }}
+            >
+              {tx("Re-send dead letters", "Kirim ulang dead letter")}
+            </Button>
+          ) : null}
+          {outboxDead > 0 ? (
+            <Button
+              type="button"
+              size="sm"
               variant="ghost"
               onClick={() => {
+                if (!window.confirm(tx("Delete failed items permanently?", "Hapus item gagal secara permanen? Data penjualan ini tidak akan sampai ke master."))) return
                 clearPosOutboxDeadLetters()
                 setOutboxDead(0)
                 toast.message(tx("Dead letters cleared", "Dead letter dibersihkan"))
@@ -277,7 +313,7 @@ export function LanRoleSettingsPanel() {
       {role === "master" ? (
         <div className="grid gap-3">
           <div className="grid gap-2 rounded-lg border p-3">
-            <Label>{tx("Nest sidecar (SoT)", "Sidecar Nest (SoT)")}</Label>
+            <Label>{tx("Master local server", "Server lokal master")}</Label>
             <div className="flex flex-wrap items-center gap-2">
               <Button
                 type="button"
@@ -286,36 +322,63 @@ export function LanRoleSettingsPanel() {
                 disabled={busy}
                 onClick={() => void checkSidecarHealth()}
               >
-                {tx("Check /health", "Cek /health")}
+                {tx("Check connection", "Cek koneksi")}
               </Button>
               {sidecarHealth ? (
                 <span className="text-xs text-muted-foreground tabular-nums">{sidecarHealth}</span>
               ) : null}
             </div>
+            {masterAddresses.length ? (
+              <p className="text-sm">
+                {tx("Enter this IP on each cashier PC:", "Isi IP ini di setiap PC kasir:")}{" "}
+                {masterAddresses.map((ip) => (
+                  <code key={ip} className="bg-muted me-1 rounded px-1.5 py-0.5 font-mono">{ip}</code>
+                ))}
+              </p>
+            ) : null}
             <p className="text-xs text-muted-foreground">
               {tx(
-                "Master must keep the Nest sidecar running (KIT_API_ENTRY or bundled api/main.js + Node on PATH).",
-                "Master wajib menjalankan sidecar Nest (KIT_API_ENTRY atau api/main.js terbundel + Node di PATH).",
+                "Keep this master PC on and the app open while cashiers are selling.",
+                "Biarkan PC master ini menyala dan aplikasi tetap terbuka selama kasir berjualan.",
               )}
             </p>
           </div>
           <div className="grid gap-2 rounded-lg border p-3">
             <Label>{tx("Slave pairing code", "Kode pairing slave")}</Label>
             <div className="flex flex-wrap items-center gap-2">
-              <code className="bg-muted rounded-md px-3 py-2 font-mono text-sm tracking-widest">
-                {pairingCode || "……"}
-              </code>
-              <Button type="button" size="sm" variant="outline" disabled={!pairingCode} onClick={() => void copyPairingCode()}>
-                {tx("Copy", "Salin")}
+              <Button type="button" size="sm" disabled={busy} onClick={() => void generatePairingCode()}>
+                {tx("Create one-time code", "Buat kode pairing")}
               </Button>
+              {pairingCode ? (
+                <>
+                  <code className="bg-muted rounded-md px-3 py-2 font-mono text-sm tracking-widest">
+                    {pairingCode}
+                  </code>
+                  <Button type="button" size="sm" variant="outline" onClick={() => void copyPairingCode()}>
+                    {tx("Copy", "Salin")}
+                  </Button>
+                </>
+              ) : null}
             </div>
+            {pairingExpiresAt ? (
+              <p className="text-xs text-muted-foreground">
+                {tx("Valid once, until", "Berlaku sekali, sampai")}{" "}
+                {new Date(pairingExpiresAt).toLocaleTimeString("id-ID", {
+                  hour: "2-digit",
+                  minute: "2-digit",
+                  timeZone: "Asia/Jakarta",
+                })}{" "}
+                WIB
+              </p>
+            ) : null}
             <p className="text-xs text-muted-foreground">
               {tx(
-                "Share this code only on the store LAN. Slaves must enter it once under Settings → LAN Role. Restart the desktop app after changing KIT_PAIRING_CODE.",
-                "Bagikan kode ini hanya di LAN toko. Slave memasukkannya sekali di Settings → Peran LAN. Restart app desktop setelah mengubah KIT_PAIRING_CODE.",
+                "Each code works for one cashier PC and expires after 10 minutes. Enter it on the slave under Settings → LAN Role (or the first-run wizard).",
+                "Setiap kode hanya untuk satu PC kasir dan kedaluwarsa dalam 10 menit. Masukkan di slave lewat Pengaturan → Peran LAN (atau wizard awal).",
               )}
             </p>
           </div>
+          <LanDevicesCard />
         </div>
       ) : (
         <div className="grid gap-3 rounded-lg border p-3">

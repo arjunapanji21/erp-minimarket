@@ -1,7 +1,7 @@
 {
   "name": "erp-minimarket",
   "private": true,
-  "version": "0.1.0",
+  "version": "1.0.0-rc.1",
   "type": "module",
   "description": "LUNAKERAS ERP — POS & Back Office (offline-first LAN, Nest+SQLite, Tauri)",
   "scripts": {
@@ -16,6 +16,7 @@
     "build:landing": "pnpm --filter @starter/landing build",
     "build:desktop": "pnpm package:sidecar && pnpm --filter @starter/web tauri:build",
     "lint": "pnpm -r lint",
+    "test": "pnpm -r --if-present test",
     "assert:go-live": "node scripts/assert-go-live.mjs",
     "package:sidecar": "bash scripts/package-nest-sidecar.sh",
     "package:node": "bash scripts/fetch-portable-node.sh",

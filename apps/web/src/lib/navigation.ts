@@ -73,7 +73,7 @@ function buildNavItems(): NavItem[] {
       moduleId: 'settings',
     },
     {
-      title: 'Approval Workflows',
+      title: 'Alur Persetujuan',
       path: '/settings?tab=approvals',
       breadcrumbs: ['Settings', 'Approval Workflows'],
       section: 'secondary',

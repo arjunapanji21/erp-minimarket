@@ -7,6 +7,7 @@ import {
   loadCurrencySettings,
   roundMoney,
 } from "@/lib/currency-settings"
+import { businessDate } from "@/lib/business-day"
 
 export const AR_STORAGE_KEY = "starter.finance.ar"
 
@@ -80,8 +81,8 @@ export const AR_CUSTOMER_STATUSES: {
   label: string
   value: ArCustomerStatus
 }[] = [
-  { label: "Active", value: "active" },
-  { label: "Inactive", value: "inactive" },
+  { label: "Aktif", value: "active" },
+  { label: "Nonaktif", value: "inactive" },
 ]
 
 export const AR_INVOICE_STATUSES: {
@@ -89,20 +90,20 @@ export const AR_INVOICE_STATUSES: {
   value: ArInvoiceStatus
 }[] = [
   { label: "Draft", value: "draft" },
-  { label: "Sent", value: "sent" },
-  { label: "Partial", value: "partial" },
-  { label: "Paid", value: "paid" },
-  { label: "Overdue", value: "overdue" },
+  { label: "Terkirim", value: "sent" },
+  { label: "Sebagian", value: "partial" },
+  { label: "Lunas", value: "paid" },
+  { label: "Lewat jatuh tempo", value: "overdue" },
 ]
 
 export const AR_AGING_BUCKETS: {
   label: string
   value: ArAgingBucket
 }[] = [
-  { label: "Current", value: "current" },
-  { label: "1–30 days", value: "1-30" },
-  { label: "31–60 days", value: "31-60" },
-  { label: "61+ days", value: "61+" },
+  { label: "Belum jatuh tempo", value: "current" },
+  { label: "1–30 hari", value: "1-30" },
+  { label: "31–60 hari", value: "31-60" },
+  { label: "61+ hari", value: "61+" },
 ]
 
 /** Invoices due within this many days count as “due soon”. */
@@ -152,7 +153,7 @@ function createPaymentId(): string {
 }
 
 function today(): string {
-  return new Date().toISOString().slice(0, 10)
+  return businessDate(new Date())
 }
 
 function nowIso(): string {
@@ -586,7 +587,7 @@ export function updateArCustomer(
   patch: Partial<Pick<ArCustomer, "name" | "email" | "company" | "status">>,
 ): ArStore | { error: string } {
   if (!store.customers.some((item) => item.id === id)) {
-    return { error: "Customer not found" }
+    return { error: "Pelanggan tidak ditemukan" }
   }
   return {
     ...store,
@@ -628,7 +629,7 @@ export function updateArInvoice(
   >,
 ): ArStore | { error: string } {
   const existing = store.invoices.find((item) => item.id === id)
-  if (!existing) return { error: "Invoice not found" }
+  if (!existing) return { error: "Faktur tidak ditemukan" }
 
   const currency = isCurrencyCode(patch.currency)
     ? patch.currency
@@ -695,7 +696,7 @@ export function deleteArInvoice(
   id: string,
 ): ArStore | { error: string } {
   if (!store.invoices.some((item) => item.id === id)) {
-    return { error: "Invoice not found" }
+    return { error: "Faktur tidak ditemukan" }
   }
   return {
     ...store,
@@ -709,7 +710,7 @@ export function deleteArCustomer(
   id: string,
 ): ArStore | { error: string } {
   if (!store.customers.some((item) => item.id === id)) {
-    return { error: "Customer not found" }
+    return { error: "Pelanggan tidak ditemukan" }
   }
   const invoiceIds = new Set(
     store.invoices
@@ -735,16 +736,16 @@ export function recordArPayment(
   },
 ): ArStore | { error: string } {
   const invoice = store.invoices.find((item) => item.id === input.invoiceId)
-  if (!invoice) return { error: "Invoice not found" }
+  if (!invoice) return { error: "Faktur tidak ditemukan" }
   if (invoice.status === "draft") {
-    return { error: "Send the invoice before recording payment" }
+    return { error: "Kirim faktur sebelum mencatat pembayaran" }
   }
   if (invoice.status === "paid" || invoiceOutstanding(invoice) <= 0) {
-    return { error: "Invoice is already paid" }
+    return { error: "Faktur sudah lunas" }
   }
 
   const amount = Math.abs(Number(input.amount) || 0)
-  if (amount <= 0) return { error: "Amount must be greater than zero" }
+  if (amount <= 0) return { error: "Nominal harus lebih dari nol" }
 
   const rounded = roundMoney(amount, {
     code: invoice.currency,
@@ -752,7 +753,7 @@ export function recordArPayment(
   })
   const outstanding = invoiceOutstanding(invoice)
   if (rounded > outstanding) {
-    return { error: "Payment exceeds outstanding balance" }
+    return { error: "Pembayaran melebihi sisa saldo" }
   }
 
   const amountPaid = roundMoney(invoice.amountPaid + rounded, {

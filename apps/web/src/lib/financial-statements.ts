@@ -320,44 +320,44 @@ export function buildIncomeStatement(
 
   const periodLabel = formatPeriodLabel(period)
   const lines: StatementLine[] = [
-    { id: "sec_rev", label: "Revenue", amount: 0, role: "section" },
+    { id: "sec_rev", label: "Pendapatan", amount: 0, role: "section" },
     ...revenue,
     {
       id: "sub_rev",
-      label: "Total revenue",
+      label: "Total pendapatan",
       amount: totalRevenue,
       role: "subtotal",
     },
-    { id: "sec_cogs", label: "Cost of goods sold", amount: 0, role: "section" },
+    { id: "sec_cogs", label: "Harga pokok penjualan", amount: 0, role: "section" },
     ...cogs,
     {
       id: "sub_cogs",
-      label: "Total COGS",
+      label: "Total HPP",
       amount: totalCogs,
       role: "subtotal",
     },
     {
       id: "tot_gp",
-      label: "Gross profit",
+      label: "Laba kotor",
       amount: grossProfit,
       role: "total",
     },
     {
       id: "sec_opex",
-      label: "Operating expenses",
+      label: "Beban operasional",
       amount: 0,
       role: "section",
     },
     ...operatingExpenses,
     {
       id: "sub_opex",
-      label: "Total operating expenses",
+      label: "Total beban operasional",
       amount: totalOperatingExpenses,
       role: "subtotal",
     },
     {
       id: "tot_ni",
-      label: "Net income",
+      label: "Laba bersih",
       amount: netIncome,
       role: "total",
     },
@@ -426,7 +426,7 @@ export function buildBalanceSheet(
       ? [
           {
             id: "eq_ni",
-            label: `Net income (${formatPeriodLabel(period)})`,
+            label: `Laba bersih (${formatPeriodLabel(period)})`,
             amount: netIncome,
             role: "line" as const,
           },
@@ -464,7 +464,7 @@ export function buildBalanceSheet(
       0,
       {
         id: "eq_prior_ni",
-        label: "Retained earnings (prior periods)",
+        label: "Laba ditahan (periode sebelumnya)",
         amount: priorNet,
         role: "line",
       },
@@ -484,11 +484,11 @@ export function buildBalanceSheet(
   const periodLabel = formatPeriodLabel(period)
   const asOfLabel = `As of ${end}`
   const lines: StatementLine[] = [
-    { id: "sec_assets", label: "Assets", amount: 0, role: "section" },
+    { id: "sec_assets", label: "Aset", amount: 0, role: "section" },
     ...assets,
     {
       id: "tot_assets",
-      label: "Total assets",
+      label: "Total aset",
       amount: totalAssets,
       role: "total",
     },
@@ -500,11 +500,11 @@ export function buildBalanceSheet(
       amount: totalLiabilities,
       role: "subtotal",
     },
-    { id: "sec_eq", label: "Equity", amount: 0, role: "section" },
+    { id: "sec_eq", label: "Ekuitas", amount: 0, role: "section" },
     ...equity,
     {
       id: "sub_eq",
-      label: "Total equity",
+      label: "Total ekuitas",
       amount: totalEquity,
       role: "subtotal",
     },
@@ -644,7 +644,7 @@ export function buildCashFlow(
     ...operating.lines,
     {
       id: "sub_cfo",
-      label: "Net cash from operating",
+      label: "Kas bersih dari operasi",
       amount: operating.total,
       role: "subtotal",
     },
@@ -652,7 +652,7 @@ export function buildCashFlow(
     ...investing.lines,
     {
       id: "sub_cfi",
-      label: "Net cash from investing",
+      label: "Kas bersih dari investasi",
       amount: investing.total,
       role: "subtotal",
     },
@@ -666,19 +666,19 @@ export function buildCashFlow(
     },
     {
       id: "tot_net",
-      label: "Net change in cash",
+      label: "Perubahan kas bersih",
       amount: netChange,
       role: "total",
     },
     {
       id: "open_cash",
-      label: "Opening cash",
+      label: "Kas awal",
       amount: openingCash,
       role: "line",
     },
     {
       id: "close_cash",
-      label: "Closing cash",
+      label: "Kas akhir",
       amount: closingCash,
       role: "total",
     },

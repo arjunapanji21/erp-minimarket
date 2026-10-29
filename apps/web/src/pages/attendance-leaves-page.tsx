@@ -397,7 +397,7 @@ export function AttendanceLeavesPage() {
     const stamp = today
     if (activeTab === "leaves") {
       downloadCsv(`leave-requests-${stamp}.csv`,
-        ["Employee", "Department", "Type", "Start", "End", "Working Days", "Calendar Days", "Status", "Reason", "Approver Note"],
+        ["Karyawan", "Departemen", "Jenis", "Mulai", "Selesai", "Hari Kerja", "Hari Kalender", "Status", "Alasan", "Catatan Penyetuju"],
         filteredLeaves.map((l) => { const d = leaveDays(l); return [l.employeeName, l.department, leaveTypeLabel(l.leaveType), l.startDate, l.endDate, d.working, d.calendar, leaveStatusLabel(l.status), l.reason ?? "", l.approverNote ?? ""] }),
         { title: "Attendance & Leaves — Leave Requests" })
       toast.success(`Exported ${filteredLeaves.length} leave request${filteredLeaves.length === 1 ? "" : "s"}`)
@@ -405,7 +405,7 @@ export function AttendanceLeavesPage() {
     }
     if (activeTab === "balances") {
       downloadCsv(`leave-balances-${currentYear}-${stamp}.csv`,
-        ["Employee", "Department", `Annual Entitlement (${currentYear})`, "Used (Approved Annual)", "Pending (Annual)", "Remaining", "Sick Taken"],
+        ["Karyawan", "Departemen", `Jatah Cuti Tahunan (${currentYear})`, "Terpakai (Disetujui)", "Menunggu (Tahunan)", "Sisa", "Sakit"],
         filteredBalances.map((r) => [r.employeeName, r.department, r.entitlement, r.used, r.pending, r.remaining, r.sickTaken]),
         { title: `Attendance & Leaves — Leave Balances ${currentYear}` })
       toast.success(`Exported ${filteredBalances.length} balance row${filteredBalances.length === 1 ? "" : "s"}`)

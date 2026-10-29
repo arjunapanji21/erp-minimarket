@@ -10,6 +10,7 @@ import {
   type SalesOrder,
   type SalesOrderLine,
 } from "@/lib/sales-order-store"
+import { businessDate } from "@/lib/business-day"
 
 /**
  * Delivery Orders (Sales & CRM) — frontend/localStorage only.
@@ -92,9 +93,9 @@ export type DoSummary = {
 
 export const DO_STATUSES: { label: string; value: DoStatus }[] = [
   { label: "Draft", value: "draft" },
-  { label: "Shipped", value: "shipped" },
-  { label: "Delivered", value: "delivered" },
-  { label: "Cancelled", value: "cancelled" },
+  { label: "Dikirim", value: "shipped" },
+  { label: "Terkirim", value: "delivered" },
+  { label: "Dibatalkan", value: "cancelled" },
 ]
 
 export function doStatusLabel(status: DoStatus): string {
@@ -102,7 +103,7 @@ export function doStatusLabel(status: DoStatus): string {
 }
 
 function today(): string {
-  return new Date().toISOString().slice(0, 10)
+  return businessDate(new Date())
 }
 function nowIso(): string {
   return new Date().toISOString()
@@ -424,8 +425,8 @@ function validateLines(store: DoStore, input: DoInput, excludeDoId?: string): Do
     const n = normalizeLine(l)
     if (n) lines.push(n)
   }
-  if (lines.length === 0) return { error: "Add at least one line item" }
-  if (!lines.some((l) => l.shipQty > 0)) return { error: "Enter a ship quantity on at least one line" }
+  if (lines.length === 0) return { error: "Tambahkan minimal satu baris item" }
+  if (!lines.some((l) => l.shipQty > 0)) return { error: "Isi qty kirim pada minimal satu baris" }
   if (input.soId) {
     const so = findSalesOrder(input.soId)
     if (so) {
@@ -436,7 +437,7 @@ function validateLines(store: DoStore, input: DoInput, excludeDoId?: string): Do
         if (!soLine) continue
         const remaining = remainingQtyForSoLine(soLine, delivered, shipped)
         if (line.shipQty > remaining) {
-          return { error: `Ship qty for "${line.description}" exceeds remaining (${fmtQty(remaining)})` }
+          return { error: `Qty kirim untuk "${line.description}" melebihi sisa (${fmtQty(remaining)})` }
         }
       }
     }
@@ -463,10 +464,10 @@ function buildOrder(input: DoInput, lines: DoLine[]): Omit<DeliveryOrder, "id" |
 }
 
 export function createDeliveryOrder(store: DoStore, input: DoInput): DeliveryOrder | { error: string } {
-  if (!input.number.trim()) return { error: "DO number is required" }
-  if (!input.customerName.trim() && !input.company.trim()) return { error: "Customer name or company is required" }
+  if (!input.number.trim()) return { error: "Nomor surat jalan wajib diisi" }
+  if (!input.customerName.trim() && !input.company.trim()) return { error: "Nama pelanggan atau perusahaan wajib diisi" }
   if (store.orders.some((o) => o.number.trim().toLowerCase() === input.number.trim().toLowerCase())) {
-    return { error: "DO number already exists" }
+    return { error: "Nomor surat jalan sudah ada" }
   }
   const lines = validateLines(store, input)
   if ("error" in lines) return lines
@@ -475,12 +476,12 @@ export function createDeliveryOrder(store: DoStore, input: DoInput): DeliveryOrd
 
 export function updateDeliveryOrder(store: DoStore, id: string, input: DoInput): DoStore | { error: string } {
   const existing = store.orders.find((o) => o.id === id)
-  if (!existing) return { error: "Delivery order not found" }
-  if (existing.status !== "draft") return { error: "Only draft delivery orders can be edited" }
-  if (!input.number.trim()) return { error: "DO number is required" }
-  if (!input.customerName.trim() && !input.company.trim()) return { error: "Customer name or company is required" }
+  if (!existing) return { error: "Surat jalan tidak ditemukan" }
+  if (existing.status !== "draft") return { error: "Hanya surat jalan draf yang bisa diubah" }
+  if (!input.number.trim()) return { error: "Nomor surat jalan wajib diisi" }
+  if (!input.customerName.trim() && !input.company.trim()) return { error: "Nama pelanggan atau perusahaan wajib diisi" }
   if (store.orders.some((o) => o.id !== id && o.number.trim().toLowerCase() === input.number.trim().toLowerCase())) {
-    return { error: "DO number already exists" }
+    return { error: "Nomor surat jalan sudah ada" }
   }
   const lines = validateLines(store, input, id)
   if ("error" in lines) return lines
@@ -489,8 +490,8 @@ export function updateDeliveryOrder(store: DoStore, id: string, input: DoInput):
 
 export function deleteDeliveryOrder(store: DoStore, id: string): DoStore | { error: string } {
   const existing = store.orders.find((o) => o.id === id)
-  if (!existing) return { error: "Delivery order not found" }
-  if (existing.status !== "draft") return { error: "Only draft delivery orders can be deleted" }
+  if (!existing) return { error: "Surat jalan tidak ditemukan" }
+  if (existing.status !== "draft") return { error: "Hanya surat jalan draf yang bisa dihapus" }
   return { orders: store.orders.filter((o) => o.id !== id) }
 }
 
@@ -514,15 +515,15 @@ function stockShortages(order: DeliveryOrder): string[] {
 /** draft → shipped. Dispatch only: no stock deduction, no SO sync (both happen via SO at Delivered). */
 export function shipDeliveryOrder(store: DoStore, id: string): DoStore | { error: string } {
   const existing = store.orders.find((o) => o.id === id)
-  if (!existing) return { error: "Delivery order not found" }
-  if (existing.status !== "draft") return { error: "Only draft delivery orders can be shipped" }
+  if (!existing) return { error: "Surat jalan tidak ditemukan" }
+  if (existing.status !== "draft") return { error: "Hanya surat jalan draf yang bisa dikirim" }
   if (existing.lines.length === 0 || !existing.lines.some((l) => l.shipQty > 0)) {
-    return { error: "Enter a ship quantity on at least one line" }
+    return { error: "Isi qty kirim pada minimal satu baris" }
   }
   const linesCheck = validateLines(store, { ...existing, notes: existing.notes }, id)
   if ("error" in linesCheck) return linesCheck
   const shortages = stockShortages(existing)
-  if (shortages.length > 0) return { error: `Insufficient stock to ship — ${shortages.join("; ")}` }
+  if (shortages.length > 0) return { error: `Stok tidak cukup untuk dikirim — ${shortages.join("; ")}` }
   return { orders: store.orders.map((o) => (o.id === id ? { ...o, status: "shipped" as const, updatedAt: nowIso() } : o)) }
 }
 
@@ -534,8 +535,8 @@ export function shipDeliveryOrder(store: DoStore, id: string): DoStore | { error
  */
 export function deliverDeliveryOrder(store: DoStore, id: string): DoStore | { error: string } {
   const existing = store.orders.find((o) => o.id === id)
-  if (!existing) return { error: "Delivery order not found" }
-  if (existing.status !== "shipped") return { error: "Only shipped delivery orders can be confirmed delivered" }
+  if (!existing) return { error: "Surat jalan tidak ditemukan" }
+  if (existing.status !== "shipped") return { error: "Hanya surat jalan yang sudah dikirim yang bisa dikonfirmasi diterima" }
 
   let stockApplied = existing.stockApplied
   if (existing.soId && !existing.soSynced) {
@@ -554,7 +555,7 @@ export function deliverDeliveryOrder(store: DoStore, id: string): DoStore | { er
             const need = targets[l.id] ?? 0
             if (item.quantity < need) shortages.push(`${item.name} (${item.sku}): need ${fmtQty(need)}, have ${fmtQty(item.quantity)}`)
           }
-          if (shortages.length > 0) return { error: `Insufficient stock to complete ${so.number} — ${shortages.join("; ")}` }
+          if (shortages.length > 0) return { error: `Stok tidak cukup untuk menyelesaikan ${so.number} — ${shortages.join("; ")}` }
         } catch { /* inventory unavailable: SO helper still guards exactly-once */ }
       }
       const result = updateFulfillment(soStore, so.id, targets)
@@ -577,14 +578,14 @@ export function deliverDeliveryOrder(store: DoStore, id: string): DoStore | { er
  */
 export function cancelDeliveryOrder(store: DoStore, id: string): DoStore | { error: string } {
   const existing = store.orders.find((o) => o.id === id)
-  if (!existing) return { error: "Delivery order not found" }
-  if (existing.status === "cancelled") return { error: "Delivery order is already cancelled" }
+  if (!existing) return { error: "Surat jalan tidak ditemukan" }
+  if (existing.status === "cancelled") return { error: "Surat jalan sudah dibatalkan" }
   if (existing.status === "delivered" && existing.soSynced && existing.soId) {
     const soStore = loadSalesOrderStore()
     const so = soStore.orders.find((o) => o.id === existing.soId)
     if (so?.fulfillmentApplied) {
       return {
-        error: `${so.number} is fully delivered and stock was already deducted via the sales order — cancel or adjust it on the Sales Order / stock side first`,
+        error: `${so.number} sudah terkirim penuh dan stok sudah dipotong lewat pesanan penjualan — batalkan atau sesuaikan dulu di Pesanan Penjualan / stok`,
       }
     }
     if (so) {

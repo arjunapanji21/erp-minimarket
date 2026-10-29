@@ -145,8 +145,14 @@ if (!bridge.includes('name === "inventory"') || !bridge.includes("quantity")) {
 // 14) Sidecar hanya master (B09)
 const lanRoleRs = read("apps/web/src-tauri/src/lan_role.rs")
 const libRs = read("apps/web/src-tauri/src/lib.rs")
-if (!lanRoleRs.includes("is_slave_device") || !libRs.includes("is_slave_device")) {
-  errors.push("Tauri harus skip sidecar saat is_slave_device")
+// Sidecar hanya untuk master; PC baru menunggu wizard (peran "unset" → tidak listen di LAN).
+if (
+  !lanRoleRs.includes("should_start_sidecar") ||
+  !/Some\("slave"\) => return false/.test(lanRoleRs) ||
+  !/None => existing_master_db/.test(lanRoleRs) ||
+  !libRs.includes("should_start_sidecar")
+) {
+  errors.push("Tauri harus skip sidecar untuk slave dan sebelum peran dipilih (should_start_sidecar)")
 }
 
 // 15) Default IDR + PPN (B21/B22)
@@ -160,8 +166,35 @@ if (!/label:\s*"PPN"/.test(tax) || !/ratePercent:\s*11/.test(tax)) {
 }
 
 // 16) Auth secrets stripped by default (B11)
-if (!entitiesSvc.includes("SECRET_KEYS") || !entitiesSvc.includes("includeSecrets")) {
-  errors.push("entities.service.ts wajib strip secrets + includeSecrets opt-in")
+// SECRET_KEYS kini terpusat di access/collection-policy.ts (dipakai /collections dan /sync);
+// includeSecrets hanya dihormati untuk PC master (mayReadSecrets).
+const policySrc = read("backends/api/src/access/collection-policy.ts")
+const entitiesCtl = read("backends/api/src/entities/entities.controller.ts")
+if (
+  !policySrc.includes("SECRET_KEYS") ||
+  !policySrc.includes("mayReadSecrets") ||
+  !entitiesSvc.includes("stripSecretFields") ||
+  !entitiesSvc.includes("includeSecrets") ||
+  !entitiesCtl.includes("mayReadSecrets(")
+) {
+  errors.push("secrets wajib di-strip (SECRET_KEYS di collection-policy) + includeSecrets hanya untuk master")
+}
+
+// 17) Sidecar memakai API + Node BAWAAN (E01): resource dipetakan ke <resource_dir>/api
+// dan <resource_dir>/node — tempat yang dicari sidecar.rs. Glob "resources/api/**/*"
+// mempertahankan path relatif (<resource_dir>/resources/api) sehingga dulu tak terpakai.
+try {
+  const tauriConf = JSON.parse(read("apps/web/src-tauri/tauri.conf.json"))
+  const res = tauriConf?.bundle?.resources
+  const mapped = res && !Array.isArray(res) && typeof res === "object" ? res : null
+  if (!mapped || mapped["resources/api/"] !== "api/" || mapped["resources/node/"] !== "node/") {
+    errors.push('tauri.conf.json bundle.resources wajib memetakan {"resources/api/": "api/", "resources/node/": "node/"} (E01)')
+  }
+} catch (e) {
+  errors.push(`tauri.conf.json: ${e instanceof Error ? e.message : e}`)
+}
+if (!sidecarRs.includes("bundled_api_entry") || !sidecarRs.includes("bundled_node_bin")) {
+  errors.push("sidecar.rs wajib mencari api/main.js & node bawaan di resource_dir (E01)")
 }
 
 if (errors.length) {

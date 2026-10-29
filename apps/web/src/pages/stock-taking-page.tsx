@@ -1,5 +1,8 @@
 "use client"
 
+import { formatTanggal } from "@/lib/format-date"
+import { StockLocationSelect } from "@/components/stock-location-select"
+import { currentActorName, defaultCountLocationId } from "@/lib/stock-locations"
 import { useEffect, useMemo, useState, type FormEvent } from "react"
 import {
   CheckCircle2Icon,
@@ -49,7 +52,6 @@ import {
   locationLabel,
   loadMovementStore,
   persistMovementStore,
-  STOCK_LOCATIONS,
 } from "@/lib/movement-store"
 import {
   canCancelSession, canCompleteSession, canDeleteSession, canEditSession, canStartCounting,
@@ -61,6 +63,8 @@ import {
   type StockTakingSession, type StockTakingStatus, type StockTakingStore,
 } from "@/lib/stock-taking-store"
 import { cn } from "@/lib/utils"
+import { businessDate } from "@/lib/business-day"
+import { useLatestHandlers } from "@/lib/use-latest-handlers"
 
 const columnHelper = createResourceColumnHelper<StockTakingSession>()
 
@@ -95,9 +99,9 @@ function newLineKey() { lineKeySeq += 1; return `line_${lineKeySeq}_${Date.now()
 function emptyForm(number = ""): FormState {
   return {
     number,
-    date: new Date().toISOString().slice(0, 10),
-    locationId: "warehouse",
-    countedBy: "Warehouse Admin",
+    date: businessDate(new Date()),
+    locationId: defaultCountLocationId(),
+    countedBy: currentActorName(),
     notes: "",
     status: "draft",
     lines: [],
@@ -305,7 +309,7 @@ export function StockTakingPage() {
       if (generated.length === 0) { toast.info(tx("All inventory items are already in this session", "Semua item inventaris sudah ada di sesi ini")); return prev }
       toast.success(
         tx(
-          `Added ${generated.length} item${generated.length === 1 ? "" : "s"} from inventory`,
+          `${generated.length} item ditambahkan dari inventaris`,
           `${generated.length} item ditambahkan dari inventaris`,
         ),
       )
@@ -392,7 +396,7 @@ export function StockTakingPage() {
     commitStore(
       next,
       tx(
-        `Removed ${removed} session${removed > 1 ? "s" : ""}`,
+        `${removed} sesi dihapus`,
         `${removed} sesi dihapus`,
       ),
     )
@@ -421,13 +425,14 @@ export function StockTakingPage() {
     toast.success(
       totals.varianceLines > 0
         ? tx(
-            `Completed — inventory adjusted on ${totals.varianceLines} variance line${totals.varianceLines === 1 ? "" : "s"}`,
+            `Selesai — stok disesuaikan pada ${totals.varianceLines} baris selisih`,
             `Selesai — inventaris disesuaikan pada ${totals.varianceLines} baris selisih`,
           )
         : tx("Completed — counts matched system quantities", "Selesai — hitungan sesuai qty sistem"),
     )
   }
 
+  const rowActions = useLatestHandlers({ onDelete, onStart, onCancel, onComplete })
   const columns = useMemo(
     () =>
       columnHelper.columns([
@@ -442,7 +447,7 @@ export function StockTakingPage() {
         }),
         columnHelper.accessor("date", {
           header: ({ column }) => <ResourceColumnHeader column={column} title={tx("Date", "Tanggal")} />,
-          cell: ({ row }) => <span className="tabular-nums text-muted-foreground">{row.original.date}</span>,
+          cell: ({ row }) => <span className="tabular-nums text-muted-foreground">{formatTanggal(row.original.date)}</span>,
         }),
         columnHelper.accessor("locationId", {
           header: ({ column }) => <ResourceColumnHeader column={column} title={tx("Location", "Lokasi")} />,
@@ -497,18 +502,18 @@ export function StockTakingPage() {
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end" className="w-52">
                   <DropdownMenuItem onClick={() => openEdit(s)}>{canEditSession(s.status) ? tx("Edit / count", "Edit / hitung") : tx("View details", "Lihat detail")}</DropdownMenuItem>
-                  {canStartCounting(s.status) ? <DropdownMenuItem onClick={() => onStart(s.id)}><PlayIcon className="size-3.5" />{tx("Start counting", "Mulai hitung")}</DropdownMenuItem> : null}
-                  {canCompleteSession(s.status) ? <DropdownMenuItem onClick={() => onComplete(s.id)}><CheckCircle2Icon className="size-3.5" />{tx("Complete & post adjustments", "Selesai & posting penyesuaian")}</DropdownMenuItem> : null}
-                  {canCancelSession(s.status) ? <DropdownMenuItem onClick={() => onCancel(s.id)}><XCircleIcon className="size-3.5" />{tx("Cancel", "Batalkan")}</DropdownMenuItem> : null}
+                  {canStartCounting(s.status) ? <DropdownMenuItem onClick={() => rowActions.onStart(s.id)}><PlayIcon className="size-3.5" />{tx("Start counting", "Mulai hitung")}</DropdownMenuItem> : null}
+                  {canCompleteSession(s.status) ? <DropdownMenuItem onClick={() => rowActions.onComplete(s.id)}><CheckCircle2Icon className="size-3.5" />{tx("Complete & post adjustments", "Selesai & posting penyesuaian")}</DropdownMenuItem> : null}
+                  {canCancelSession(s.status) ? <DropdownMenuItem onClick={() => rowActions.onCancel(s.id)}><XCircleIcon className="size-3.5" />{tx("Cancel", "Batalkan")}</DropdownMenuItem> : null}
                   <DropdownMenuSeparator />
-                  <DropdownMenuItem variant="destructive" disabled={!canDeleteSession(s.status)} onClick={() => onDelete(s.id)}>{tx("Delete", "Hapus")}</DropdownMenuItem>
+                  <DropdownMenuItem variant="destructive" disabled={!canDeleteSession(s.status)} onClick={() => rowActions.onDelete(s.id)}>{tx("Delete", "Hapus")}</DropdownMenuItem>
                 </DropdownMenuContent>
               </DropdownMenu>
             )
           },
         }),
       ]),
-    [store, items, tx],
+    [store, items, tx, rowActions],
   )
 
   const summaryCards = useMemo(
@@ -661,14 +666,11 @@ export function StockTakingPage() {
           <div className="grid grid-cols-2 gap-3">
             <div className="grid gap-2">
               <Label>{tx("Location", "Lokasi")}</Label>
-              <Select value={form.locationId} onValueChange={(v) => setForm((p) => ({ ...p, locationId: v }))} disabled={formReadOnly}>
-                <SelectTrigger className="w-full"><SelectValue placeholder={tx("Location", "Lokasi")} /></SelectTrigger>
-                <SelectContent>{STOCK_LOCATIONS.map((l) => <SelectItem key={l.id} value={l.id}>{l.name}</SelectItem>)}</SelectContent>
-              </Select>
+              <StockLocationSelect testId="st-location" value={form.locationId} onChange={(v) => setForm((p) => ({ ...p, locationId: v }))} placeholder={tx("Location", "Lokasi")} disabled={formReadOnly} />
             </div>
             <div className="grid gap-2">
               <Label htmlFor="st-counted-by">{tx("Counted By", "Dihitung oleh")}</Label>
-              <Input id="st-counted-by" value={form.countedBy} onChange={(e) => setForm((p) => ({ ...p, countedBy: e.target.value }))} placeholder={tx("Warehouse Admin", "Admin Gudang")} disabled={formReadOnly} />
+              <Input id="st-counted-by" value={form.countedBy} onChange={(e) => setForm((p) => ({ ...p, countedBy: e.target.value }))} placeholder={tx("Counter name", "Nama penghitung")} disabled={formReadOnly} />
             </div>
           </div>
 

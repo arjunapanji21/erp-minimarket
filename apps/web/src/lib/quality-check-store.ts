@@ -9,6 +9,7 @@ import {
   adjustmentMovementsFor,
   type MovementStore,
 } from "@/lib/movement-store"
+import { businessDate } from "@/lib/business-day"
 
 /**
  * Quality Checks (Output QC) — frontend/localStorage only.
@@ -84,7 +85,7 @@ export type QualityCheckStore = { checks: QualityCheck[] }
 export const QUALITY_CHECK_STATUSES: { label: string; value: QualityCheckStatus }[] = [
   { label: "Draft", value: "draft" },
   { label: "Finalized", value: "finalized" },
-  { label: "Cancelled", value: "cancelled" },
+  { label: "Dibatalkan", value: "cancelled" },
 ]
 export const QUALITY_CHECK_RESULTS: { label: string; value: QualityCheckResult }[] = [
   { label: "Passed", value: "passed" },
@@ -112,7 +113,7 @@ export function defaultChecklist(): ChecklistItem[] {
   return CHECKLIST_LABELS.map((label, i) => ({ id: `chk_${i + 1}`, label, result: "pass" as const }))
 }
 
-function today(): string { return new Date().toISOString().slice(0, 10) }
+function today(): string { return businessDate(new Date()) }
 function nowIso(): string { return new Date().toISOString() }
 function createId(prefix: string): string {
   return `${prefix}_${Math.random().toString(36).slice(2, 10)}${Date.now().toString(36).slice(-4)}`

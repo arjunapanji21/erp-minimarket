@@ -53,6 +53,7 @@ import {
   upsertAuthAccount,
 } from "@/lib/auth-accounts"
 import { syncStorageKeyToNest } from "@/lib/business-collections"
+import { businessDate } from "@/lib/business-day"
 
 const TEAM_KEY = "starter.team"
 
@@ -96,9 +97,9 @@ const ROLE_ICONS: Record<string, typeof ShieldIcon> = {
 }
 
 const STATUS_OPTIONS: { label: string; value: MemberStatus }[] = [
-  { label: "Active", value: "active" },
-  { label: "Inactive", value: "inactive" },
-  { label: "Suspended", value: "suspended" },
+  { label: "Aktif", value: "active" },
+  { label: "Nonaktif", value: "inactive" },
+  { label: "Ditangguhkan", value: "suspended" },
 ]
 
 const SEED_MEMBERS: TeamMember[] = []
@@ -143,7 +144,7 @@ function normalizeMember(raw: StoredMember): TeamMember {
     phone: raw.phone?.trim() || "—",
     role: normalizeRole(raw.role),
     status: normalizeStatus(raw.status),
-    joinedAt: raw.joinedAt ?? new Date().toISOString().slice(0, 10),
+    joinedAt: raw.joinedAt ?? businessDate(new Date()),
   }
 }
 
@@ -251,27 +252,27 @@ export function TeamPage({ embedded = false }: { embedded?: boolean } = {}) {
   function onSaveRole(event: FormEvent) {
     event.preventDefault()
     const name = roleName.trim()
-    if (!name) { toast.error("Role name is required"); return }
+    if (!name) { toast.error("Nama peran wajib diisi"); return }
     const duplicate = roles.some((r) => r.name.toLowerCase() === name.toLowerCase() && r.id !== editingRoleId)
-    if (duplicate) { toast.error("A role with this name already exists"); return }
+    if (duplicate) { toast.error("Peran dengan nama ini sudah ada"); return }
     if (editingRoleId) {
       updateRoles(roles.map((r) => (r.id === editingRoleId ? { ...r, name, description: roleDescription.trim(), permissions: rolePermissions } : r)))
-      toast.success("Role updated")
+      toast.success("Peran diperbarui")
     } else {
       let id = slugifyRoleName(name)
       if (roles.some((r) => r.id === id)) id = `${id}-${crypto.randomUUID().slice(0, 4)}`
       updateRoles([...roles, { id, name, description: roleDescription.trim(), isSystem: false, permissions: rolePermissions }])
-      toast.success("Role added")
+      toast.success("Peran ditambahkan")
     }
     setRoleDialogOpen(false)
   }
 
   function onDeleteRole(roleDef: RoleDefinition) {
-    if (roleDef.isSystem) { toast.error("System roles cannot be deleted"); return }
+    if (roleDef.isSystem) { toast.error("Peran sistem tidak bisa dihapus"); return }
     const count = userCountByRole.get(roleDef.id) ?? 0
-    if (count > 0) { toast.error(`Cannot delete role: ${count} user${count > 1 ? "s are" : " is"} assigned to it`); return }
+    if (count > 0) { toast.error(`Peran tidak bisa dihapus: ${count} pengguna memakainya`); return }
     updateRoles(roles.filter((r) => r.id !== roleDef.id))
-    toast.success("Role deleted")
+    toast.success("Peran dihapus")
   }
 
   const queryFiltered = useMemo(() => {
@@ -386,35 +387,35 @@ export function TeamPage({ embedded = false }: { embedded?: boolean } = {}) {
       .join(" ")
 
     if (!username.trim()) {
-      toast.error("Username is required")
+      toast.error("Username wajib diisi")
       return
     }
     if (!displayName) {
-      toast.error("Name is required")
+      toast.error("Nama wajib diisi")
       return
     }
     if (!email.trim()) {
-      toast.error("Email is required")
+      toast.error("Email wajib diisi")
       return
     }
 
     if (dialogMode === "create") {
       if (!password.trim()) {
-        toast.error("Password is required")
+        toast.error("Kata sandi wajib diisi")
         return
       }
       if (password.length < 8) {
-        toast.error("Password must be at least 8 characters")
+        toast.error("Kata sandi minimal 8 karakter")
         return
       }
       if (password !== confirmPassword) {
-        toast.error("Passwords do not match")
+        toast.error("Kata sandi tidak cocok")
         return
       }
 
       const memberEmail = email.trim().toLowerCase()
       if (members.some((m) => m.email === memberEmail)) {
-        toast.error("Email already exists")
+        toast.error("Email sudah terdaftar")
         return
       }
 
@@ -428,7 +429,7 @@ export function TeamPage({ embedded = false }: { embedded?: boolean } = {}) {
         })
       } catch (error) {
         toast.error(
-          error instanceof Error ? error.message : "Could not create login account",
+          error instanceof Error ? error.message : "Gagal membuat akun login",
         )
         return
       }
@@ -441,11 +442,11 @@ export function TeamPage({ embedded = false }: { embedded?: boolean } = {}) {
         phone: phone.trim() || "—",
         role,
         status: "active",
-        joinedAt: new Date().toISOString().slice(0, 10),
+        joinedAt: businessDate(new Date()),
       }
 
       updateMembers([member, ...members])
-      toast.success("User added — can sign in with username or email & password")
+      toast.success("Pengguna ditambahkan — bisa masuk dengan username atau email & kata sandi")
       recordAudit({
         action: "create",
         module: "Settings",
@@ -458,11 +459,11 @@ export function TeamPage({ embedded = false }: { embedded?: boolean } = {}) {
 
       if (password || confirmPassword) {
         if (password.length < 8) {
-          toast.error("Password must be at least 8 characters")
+          toast.error("Kata sandi minimal 8 karakter")
           return
         }
         if (password !== confirmPassword) {
-          toast.error("Passwords do not match")
+          toast.error("Kata sandi tidak cocok")
           return
         }
       }
@@ -471,7 +472,7 @@ export function TeamPage({ embedded = false }: { embedded?: boolean } = {}) {
       if (
         members.some((m) => m.id !== editingId && m.email === nextEmail)
       ) {
-        toast.error("Email already exists")
+        toast.error("Email sudah terdaftar")
         return
       }
 
@@ -497,13 +498,13 @@ export function TeamPage({ embedded = false }: { embedded?: boolean } = {}) {
           })
           if (!profile) {
             toast.message(
-              "No login yet — set a password to let this user sign in.",
+              "Belum punya login — atur kata sandi agar pengguna ini bisa masuk.",
             )
           }
         }
       } catch (error) {
         toast.error(
-          error instanceof Error ? error.message : "Could not update login account",
+          error instanceof Error ? error.message : "Gagal memperbarui akun login",
         )
         return
       }
@@ -525,8 +526,8 @@ export function TeamPage({ embedded = false }: { embedded?: boolean } = {}) {
       )
       toast.success(
         password
-          ? "User updated — can sign in with the new password"
-          : "User updated",
+          ? "Pengguna diperbarui — bisa masuk dengan kata sandi baru"
+          : "Pengguna diperbarui",
       )
       recordAudit({
         action: "update",
@@ -552,7 +553,7 @@ export function TeamPage({ embedded = false }: { embedded?: boolean } = {}) {
         details: `Removed user “${removed.name}”.`,
       })
     }
-    toast.success("User removed")
+    toast.success("Pengguna dihapus")
   }
 
   function onBulkDelete(ids: string[]) {
@@ -564,7 +565,7 @@ export function TeamPage({ embedded = false }: { embedded?: boolean } = {}) {
     }
     updateMembers(members.filter((member) => !idSet.has(member.id)))
     toast.success(
-      `Removed ${removed} user${removed > 1 ? "s" : ""}`,
+      `${removed} pengguna dihapus`,
     )
     recordAudit({
       action: "delete",
@@ -615,13 +616,13 @@ export function TeamPage({ embedded = false }: { embedded?: boolean } = {}) {
         }),
         columnHelper.accessor("name", {
           header: ({ column }) => (
-            <ResourceColumnHeader column={column} title="Name" />
+            <ResourceColumnHeader column={column} title="Nama" />
           ),
           cell: ({ row }) => row.original.name,
         }),
         columnHelper.accessor("phone", {
           header: ({ column }) => (
-            <ResourceColumnHeader column={column} title="Phone" />
+            <ResourceColumnHeader column={column} title="Telepon" />
           ),
           cell: ({ row }) => (
             <span className="tabular-nums text-muted-foreground">
@@ -647,7 +648,7 @@ export function TeamPage({ embedded = false }: { embedded?: boolean } = {}) {
         }),
         columnHelper.accessor("role", {
           header: ({ column }) => (
-            <ResourceColumnHeader column={column} title="Role" />
+            <ResourceColumnHeader column={column} title="Peran" />
           ),
           cell: ({ row }) => {
             const Icon = roleIcon(row.original.role)
@@ -671,7 +672,7 @@ export function TeamPage({ embedded = false }: { embedded?: boolean } = {}) {
                   size="icon"
                 >
                   <EllipsisVerticalIcon />
-                  <span className="sr-only">Open menu</span>
+                  <span className="sr-only">Buka menu</span>
                 </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end" className="w-40">
@@ -682,7 +683,7 @@ export function TeamPage({ embedded = false }: { embedded?: boolean } = {}) {
                   <DropdownMenuItem
                     onClick={() => onBulkActivate([row.original.id])}
                   >
-                    Activate
+                    Aktifkan
                   </DropdownMenuItem>
                 ) : null}
                 <DropdownMenuSeparator />
@@ -690,7 +691,7 @@ export function TeamPage({ embedded = false }: { embedded?: boolean } = {}) {
                   variant="destructive"
                   onClick={() => onDelete(row.original.id)}
                 >
-                  Delete
+                  Hapus
                 </DropdownMenuItem>
               </DropdownMenuContent>
             </DropdownMenu>
@@ -707,7 +708,7 @@ export function TeamPage({ embedded = false }: { embedded?: boolean } = {}) {
       roleColumnHelper.columns([
         ...resourceBaseColumns<RoleDefinition>(),
         roleColumnHelper.accessor("name", {
-          header: ({ column }) => <ResourceColumnHeader column={column} title="Role" />,
+          header: ({ column }) => <ResourceColumnHeader column={column} title="Peran" />,
           cell: ({ row }) => {
             const Icon = roleIcon(row.original.id)
             return (
@@ -720,33 +721,33 @@ export function TeamPage({ embedded = false }: { embedded?: boolean } = {}) {
           enableHiding: false,
         }),
         roleColumnHelper.accessor("description", {
-          header: ({ column }) => <ResourceColumnHeader column={column} title="Description" />,
+          header: ({ column }) => <ResourceColumnHeader column={column} title="Deskripsi" />,
           cell: ({ row }) => <span className="text-muted-foreground">{row.original.description || "—"}</span>,
         }),
         roleColumnHelper.display({
           id: "users",
-          header: "Users",
+          header: "Pengguna",
           cell: ({ row }) => <span className="tabular-nums">{userCountByRole.get(row.original.id) ?? 0}</span>,
         }),
         roleColumnHelper.display({
           id: "type",
-          header: "Type",
+          header: "Jenis",
           cell: ({ row }) => (
-            <Badge variant={row.original.isSystem ? "secondary" : "outline"}>{row.original.isSystem ? "System" : "Custom"}</Badge>
+            <Badge variant={row.original.isSystem ? "secondary" : "outline"}>{row.original.isSystem ? "Sistem" : "Kustom"}</Badge>
           ),
         }),
         roleColumnHelper.accessor("permissions", {
-          header: ({ column }) => <ResourceColumnHeader column={column} title="Permissions" />,
+          header: ({ column }) => <ResourceColumnHeader column={column} title="Hak akses" />,
           cell: ({ row }) => {
             const perms = row.original.permissions
             const shown = perms.slice(0, 3)
             return (
               <div className="flex flex-wrap items-center gap-1" title={perms.map(permissionLabel).join(", ")}>
-                <span className="text-sm text-muted-foreground">{perms.length} permission{perms.length === 1 ? "" : "s"}</span>
+                <span className="text-sm text-muted-foreground">{perms.length} hak akses</span>
                 {shown.map((p) => (
                   <Badge key={p} variant="outline" className="max-w-28 truncate">{permissionLabel(p)}</Badge>
                 ))}
-                {perms.length > 3 ? <Badge variant="secondary">+{perms.length - 3} more</Badge> : null}
+                {perms.length > 3 ? <Badge variant="secondary">+{perms.length - 3} lainnya</Badge> : null}
               </div>
             )
           },
@@ -758,15 +759,15 @@ export function TeamPage({ embedded = false }: { embedded?: boolean } = {}) {
               <DropdownMenuTrigger asChild>
                 <Button variant="ghost" className="flex size-8 text-muted-foreground data-[state=open]:bg-muted" size="icon">
                   <EllipsisVerticalIcon />
-                  <span className="sr-only">Open menu</span>
+                  <span className="sr-only">Buka menu</span>
                 </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end" className="w-40">
-                <DropdownMenuItem onClick={() => openEditRole(row.original)}>Edit</DropdownMenuItem>
+                <DropdownMenuItem onClick={() => openEditRole(row.original)}>Ubah</DropdownMenuItem>
                 {!row.original.isSystem ? (
                   <>
                     <DropdownMenuSeparator />
-                    <DropdownMenuItem variant="destructive" onClick={() => onDeleteRole(row.original)}>Delete</DropdownMenuItem>
+                    <DropdownMenuItem variant="destructive" onClick={() => onDeleteRole(row.original)}>Hapus</DropdownMenuItem>
                   </>
                 ) : null}
               </DropdownMenuContent>
@@ -786,7 +787,7 @@ export function TeamPage({ embedded = false }: { embedded?: boolean } = {}) {
   const actionButtons = (
     <Button type="button" onClick={openCreateDialog}>
       <PlusIcon data-icon="inline-start" />
-      Add User
+      Tambah Pengguna
     </Button>
   )
 
@@ -800,14 +801,13 @@ export function TeamPage({ embedded = false }: { embedded?: boolean } = {}) {
     >
       {!embedded ? (
         <div className="max-w-2xl space-y-1">
-          <h2 className="text-2xl font-bold tracking-tight">Users &amp; Roles</h2>
+          <h2 className="text-2xl font-bold tracking-tight">Pengguna &amp; Peran</h2>
           <p className="text-muted-foreground">
-            Login accounts and roles (RBAC). People without system access belong
-            in the{" "}
+            Akun login dan peran (RBAC). Orang tanpa akses sistem cukup dicatat di{" "}
             <Link to="/hr/employees" className="text-foreground underline underline-offset-4">
-              Employee Directory
+              Direktori Karyawan
             </Link>
-            , not here.
+            , bukan di sini.
           </p>
         </div>
       ) : null}
@@ -815,15 +815,15 @@ export function TeamPage({ embedded = false }: { embedded?: boolean } = {}) {
       <Tabs value={activeTab} onValueChange={setActiveTab} className="min-w-0">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <TabsList variant="line" className="justify-start">
-            <TabsTrigger value="users">Users<Badge variant="secondary" className="ms-1 h-5 px-1.5 text-[10px]">{members.length}</Badge></TabsTrigger>
-            <TabsTrigger value="roles">Roles<Badge variant="secondary" className="ms-1 h-5 px-1.5 text-[10px]">{roles.length}</Badge></TabsTrigger>
+            <TabsTrigger value="users">Pengguna<Badge variant="secondary" className="ms-1 h-5 px-1.5 text-[10px]">{members.length}</Badge></TabsTrigger>
+            <TabsTrigger value="roles">Peran<Badge variant="secondary" className="ms-1 h-5 px-1.5 text-[10px]">{roles.length}</Badge></TabsTrigger>
           </TabsList>
           {activeTab === "users" ? (
             <div className="flex flex-wrap gap-2">{actionButtons}</div>
           ) : (
             <Button type="button" onClick={openCreateRole}>
               <PlusIcon data-icon="inline-start" />
-              Add Role
+              Tambah Peran
             </Button>
           )}
         </div>
@@ -834,9 +834,9 @@ export function TeamPage({ embedded = false }: { embedded?: boolean } = {}) {
             columns={columns}
             searchValue={query}
             onSearchChange={setQuery}
-            searchPlaceholder="Filter users..."
+            searchPlaceholder="Saring pengguna..."
             showToolbarAddButton={false}
-            batchEntityName="user"
+            batchEntityName="pengguna"
             renderBatchActions={(context) => (
               <UsersTableBatchActions
                 context={context}
@@ -847,7 +847,7 @@ export function TeamPage({ embedded = false }: { embedded?: boolean } = {}) {
             filterSlot={
               <div className="flex flex-wrap items-center gap-2">
                 <DataTableFacetedFilter title="Status" options={STATUS_OPTIONS} value={statusFilters} onValueChange={setStatusFilters} facets={statusFacets} />
-                <DataTableFacetedFilter title="Role" options={roles.map((r) => ({ label: r.name, value: r.id }))} value={roleFilters} onValueChange={setRoleFilters} facets={roleFacets} />
+                <DataTableFacetedFilter title="Peran" options={roles.map((r) => ({ label: r.name, value: r.id }))} value={roleFilters} onValueChange={setRoleFilters} facets={roleFacets} />
                 {isFiltered ? <DataTableToolbarReset onReset={resetFilters} /> : null}
               </div>
             }
@@ -856,13 +856,13 @@ export function TeamPage({ embedded = false }: { embedded?: boolean } = {}) {
 
         <TabsContent value="roles" className="min-w-0 outline-none">
           <div className="flex flex-col gap-3">
-            <p className="text-sm text-muted-foreground">Permissions are definitions for now; enforcement coming soon.</p>
+            <p className="text-sm text-muted-foreground">Hak akses saat ini berupa definisi; penegakan per halaman mengikuti peran bawaan.</p>
             <ResourceDataTable
               data={filteredRoles}
               columns={roleColumns}
               searchValue={roleQuery}
               onSearchChange={setRoleQuery}
-              searchPlaceholder="Filter roles..."
+              searchPlaceholder="Saring peran..."
               showToolbarAddButton={false}
             />
           </div>
@@ -897,26 +897,26 @@ export function TeamPage({ embedded = false }: { embedded?: boolean } = {}) {
       <Dialog open={roleDialogOpen} onOpenChange={setRoleDialogOpen}>
         <DialogContent className="sm:max-w-lg">
           <DialogHeader className="text-start">
-            <DialogTitle>{editingRoleId ? "Edit Role" : "Add Role"}</DialogTitle>
+            <DialogTitle>{editingRoleId ? "Ubah Peran" : "Tambah Peran"}</DialogTitle>
             <DialogDescription>
-              {editingRoleId ? "Update the role here." : "Create a custom role here."} Click save when you&apos;re done.
-              {editingRoleId && roles.find((r) => r.id === editingRoleId)?.isSystem ? " System roles can be edited but not deleted or renamed by id." : null}
+              {editingRoleId ? "Perbarui peran di sini." : "Buat peran kustom di sini."} Klik simpan bila sudah selesai.
+              {editingRoleId && roles.find((r) => r.id === editingRoleId)?.isSystem ? "Peran sistem bisa diubah tetapi tidak bisa dihapus atau diganti ID-nya." : null}
             </DialogDescription>
           </DialogHeader>
           <form id="role-form" className="space-y-4" onSubmit={onSaveRole}>
             <div className="space-y-2">
-              <Label htmlFor="role-name">Name</Label>
-              <Input id="role-name" value={roleName} onChange={(e) => setRoleName(e.target.value)} placeholder="Warehouse Lead" autoComplete="off" />
+              <Label htmlFor="role-name">Nama</Label>
+              <Input id="role-name" value={roleName} onChange={(e) => setRoleName(e.target.value)} placeholder="Kepala Gudang" autoComplete="off" />
               {!editingRoleId && roleName.trim() ? (
                 <p className="text-xs text-muted-foreground">ID: {slugifyRoleName(roleName)}</p>
               ) : null}
             </div>
             <div className="space-y-2">
-              <Label htmlFor="role-description">Description</Label>
-              <Textarea id="role-description" value={roleDescription} onChange={(e) => setRoleDescription(e.target.value)} placeholder="What this role can do" rows={2} />
+              <Label htmlFor="role-description">Deskripsi</Label>
+              <Textarea id="role-description" value={roleDescription} onChange={(e) => setRoleDescription(e.target.value)} placeholder="Apa yang bisa dilakukan peran ini" rows={2} />
             </div>
             <div className="space-y-2">
-              <Label>Permissions</Label>
+              <Label>Hak akses</Label>
               <div className="max-h-64 space-y-4 overflow-y-auto rounded-md border p-3">
                 {PERMISSION_GROUPS.map((group) => (
                   <div key={group.moduleId} className="space-y-2">
@@ -940,11 +940,11 @@ export function TeamPage({ embedded = false }: { embedded?: boolean } = {}) {
                   </div>
                 ))}
               </div>
-              <p className="text-xs text-muted-foreground">{rolePermissions.length} permission{rolePermissions.length === 1 ? "" : "s"} selected</p>
+              <p className="text-xs text-muted-foreground">{rolePermissions.length} hak akses terpilih</p>
             </div>
           </form>
           <DialogFooter>
-            <Button type="submit" form="role-form">Save changes</Button>
+            <Button type="submit" form="role-form">Simpan perubahan</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

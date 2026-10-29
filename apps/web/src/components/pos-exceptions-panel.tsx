@@ -1,4 +1,5 @@
-import { useMemo, useState } from "react"
+import { useEffect, useMemo, useState } from "react"
+import { Link } from "react-router-dom"
 import { TriangleAlertIcon } from "lucide-react"
 import { Badge } from "@starter/ui/badge"
 import { Button } from "@starter/ui/button"
@@ -14,7 +15,14 @@ import {
 import { loadEntries, type AuditEntry } from "@/lib/audit-store"
 import { formatMoney, loadCurrencySettings } from "@/lib/currency-settings"
 import { loadPosSales } from "@/lib/pos-sales-store"
-import { loadPosPolicy, loadShiftHistory } from "@/lib/pos-security-store"
+import { loadShiftHistory } from "@/lib/pos-security-store"
+import { businessDate } from "@/lib/business-day"
+import {
+  fetchMasterExceptionData,
+  loadCachedStorePolicy,
+  type MasterClosedShift,
+  type MasterPosException,
+} from "@/lib/pos-master-sync"
 
 const REVIEW_KEY = "starter.pos.exception-reviews"
 type ReviewStatus = "wajar" | "tindak-lanjut"
@@ -28,7 +36,7 @@ function loadReviews(): Record<string, ReviewStatus> {
 }
 
 function isToday(iso: string): boolean {
-  return iso.slice(0, 10) === new Date().toISOString().slice(0, 10)
+  return businessDate(iso) === businessDate(new Date())
 }
 
 function amountOf(entry: AuditEntry): number {
@@ -43,13 +51,28 @@ function amountOf(entry: AuditEntry): number {
  */
 export function PosExceptionsPanel() {
   const currency = loadCurrencySettings()
-  const policy = loadPosPolicy()
+  // r8: toleransi selisih kas = kebijakan toko (master); kosong → selisih hanya di Z-report.
+  const [tolerance] = useState(() => loadCachedStorePolicy().cashVarianceTolerance)
   const [reviews, setReviews] = useState<Record<string, ReviewStatus>>(loadReviews)
   const [showAll, setShowAll] = useState(false)
 
   const entries = useMemo(() => loadEntries().filter((e) => e.module === "Point of Sale"), [])
   const sales = useMemo(() => loadPosSales(), [])
   const shiftHistory = useMemo(() => loadShiftHistory(), [])
+  // E16: data lintas register dari master (stok kurang, selisih kas, review penjualan).
+  const [master, setMaster] = useState<{ exceptions: MasterPosException[]; closedShifts: MasterClosedShift[] } | null>(null)
+  const [masterState, setMasterState] = useState<"loading" | "ok" | "offline">("loading")
+  useEffect(() => {
+    let alive = true
+    void fetchMasterExceptionData().then((data) => {
+      if (!alive) return
+      setMaster(data)
+      setMasterState(data ? "ok" : "offline")
+    })
+    return () => {
+      alive = false
+    }
+  }, [])
 
   const todayEntries = entries.filter((e) => isToday(e.at))
   const todaySales = sales.filter((s) => isToday(s.completedAt))
@@ -57,9 +80,22 @@ export function PosExceptionsPanel() {
   const deletedValue = deletes.reduce((sum, e) => sum + amountOf(e), 0)
   const offlineApprovals = todayEntries.filter((e) => e.metadata?.approvalSource === "offline-local")
   const salesTotal = todaySales.reduce((sum, s) => sum + s.total, 0)
-  const varianceShifts = shiftHistory.filter(
-    (s) => s.variance !== null && Math.abs(s.variance) > policy.cashVarianceTolerance,
-  )
+  // Gabungkan histori lokal + shift tertutup di master (semua register), unik per id.
+  const varianceShifts = useMemo(() => {
+    const byId = new Map<string, { id: string; registerCode: string; cashierName: string; variance: number; closedAt: string }>()
+    for (const s of shiftHistory) {
+      if (s.variance === null || s.variance === undefined) continue
+      byId.set(s.id, { id: s.id, registerCode: "", cashierName: s.cashierName, variance: s.variance, closedAt: s.closedAt ?? "" })
+    }
+    for (const s of master?.closedShifts ?? []) {
+      if (typeof s.variance !== "number") continue
+      byId.set(s.id, { id: s.id, registerCode: s.registerCode ?? "", cashierName: s.cashierName ?? s.cashierUsername ?? "", variance: s.variance, closedAt: s.closedAt ?? "" })
+    }
+    return [...byId.values()].filter(
+      (s) => tolerance !== null && Math.abs(s.variance) > tolerance && (!s.closedAt || isToday(s.closedAt)),
+    )
+  }, [shiftHistory, master, tolerance])
+  const stockShortages = (master?.exceptions ?? []).filter((e) => e.type === "stock-shortage" && isToday(e.createdAt))
 
   const cashierRows = useMemo(() => {
     const map = new Map<string, { name: string; sales: number; salesTotal: number; voids: number; exceptions: number }>()
@@ -90,8 +126,18 @@ export function PosExceptionsPanel() {
   if (offlineApprovals.length > 0) {
     flags.push({ level: "tinjau", text: `${offlineApprovals.length} approval offline belum divalidasi master — periksa sumber "offline-local".` })
   }
-  if (varianceShifts.length > 0) {
-    flags.push({ level: "tinggi", text: `${varianceShifts.length} shift tertutup dengan selisih kas di atas toleransi.` })
+  for (const shift of varianceShifts) {
+    flags.push({
+      level: "tinggi",
+      text: `Selisih kas ${formatMoney(shift.variance, currency)} pada shift ${shift.registerCode || shift.id} (${shift.cashierName}) — di atas toleransi ${formatMoney(tolerance ?? 0, currency)}.`,
+    })
+  }
+  if (stockShortages.length > 0) {
+    const names = [...new Set(stockShortages.map((e) => e.name ?? "?"))].slice(0, 5).join(", ")
+    flags.push({
+      level: "tinjau",
+      text: `${stockShortages.length} penjualan melebihi stok sistem (${names}) — cek fisik/GR, stok tercatat minus.`,
+    })
   }
   for (const row of cashierRows) {
     if (row.sales > 0 && row.voids > Math.max(3, row.sales)) {
@@ -114,24 +160,26 @@ export function PosExceptionsPanel() {
   const cards = [
     { label: "Penjualan hari ini", value: `${todaySales.length} · ${formatMoney(salesTotal, currency)}` },
     { label: "Penghapusan (void/clear/discard)", value: `${deletes.length} · ${formatMoney(deletedValue, currency)}` },
-    { label: "Approval offline", value: String(offlineApprovals.length) },
+    { label: "Persetujuan offline", value: String(offlineApprovals.length) },
     { label: "Shift berselisih besar", value: String(varianceShifts.length) },
+    { label: "Stok kurang saat jual", value: String(stockShortages.length) },
   ]
 
   return (
     <div className="space-y-6">
       <div className="space-y-1">
         <h3 className="flex items-center gap-2 text-lg font-medium">
-          <TriangleAlertIcon className="size-5" /> POS Exceptions
+          <TriangleAlertIcon className="size-5" /> Pengecualian POS
         </h3>
         <p className="text-muted-foreground text-sm">
-          Ringkasan anomali POS untuk owner — dari audit, ledger penjualan, dan histori shift perangkat ini.
-          Menandai tinjauan tidak mengubah audit asli.
+          Ringkasan anomali POS untuk owner — dari audit, ledger penjualan, histori shift, dan exception master
+          (semua register). Menandai tinjauan tidak mengubah audit asli.
+          {masterState === "offline" ? " Master tidak terjangkau — hanya data perangkat ini." : ""}
         </p>
       </div>
       <Separator />
 
-      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
         {cards.map((card) => (
           <div key={card.label} className="rounded-lg border p-4">
             <p className="text-xl font-semibold tabular-nums">{card.value}</p>
@@ -240,6 +288,75 @@ export function PosExceptionsPanel() {
           )}
         </div>
       </div>
+    </div>
+  )
+}
+
+function exceptionText(e: MasterPosException, currency: ReturnType<typeof loadCurrencySettings>): string {
+  if (e.type === "cash-variance") {
+    return e.message ?? `Selisih kas ${formatMoney(Number(e.variance ?? 0), currency)} (shift ${e.registerCode ?? e.shiftId ?? "-"})`
+  }
+  if (e.type === "stock-shortage") {
+    return `Stok kurang saat jual: ${e.name ?? "-"} kurang ${e.shortBy ?? "?"}${e.saleNo ? ` · ${e.saleNo}` : ""}`
+  }
+  if (e.type === "clock-skew") {
+    return (e as { message?: string }).message ?? `Jam perangkat kasir lebih cepat dari PC master${e.saleNo ? ` · ${e.saleNo}` : ""}`
+  }
+  return `${e.type}${e.saleNo ? ` · ${e.saleNo}` : ""}`
+}
+
+/**
+ * E16: kartu di Inbox Persetujuan — exception POS terbuka dari master (selisih kas,
+ * stok kurang, review penjualan) agar owner tidak harus membuka Pengaturan.
+ */
+export function PosExceptionInboxCard() {
+  const currency = loadCurrencySettings()
+  const [data, setData] = useState<MasterPosException[] | null>(null)
+  const [offline, setOffline] = useState(false)
+  useEffect(() => {
+    let alive = true
+    void fetchMasterExceptionData().then((res) => {
+      if (!alive) return
+      setOffline(!res)
+      setData((res?.exceptions ?? []).filter((e) => (e.status ?? "open") === "open"))
+    })
+    return () => {
+      alive = false
+    }
+  }, [])
+  const rows = (data ?? []).slice(0, 20)
+  return (
+    <div className="space-y-3 rounded-lg border p-4" data-testid="inbox-pos-exceptions">
+      <div className="flex items-center justify-between gap-2">
+        <h3 className="flex items-center gap-2 text-sm font-medium">
+          <TriangleAlertIcon className="size-4" /> Pengecualian POS perlu ditinjau
+          <Badge variant={rows.length ? "destructive" : "secondary"}>{data?.length ?? 0}</Badge>
+        </h3>
+        <Button type="button" size="sm" variant="outline" asChild>
+          <Link to="/settings?tab=pos-exceptions">Buka Pengecualian POS</Link>
+        </Button>
+      </div>
+      {data === null ? (
+        <p className="text-muted-foreground text-sm">Memuat…</p>
+      ) : offline ? (
+        <p className="text-muted-foreground text-sm">Master tidak terjangkau — exception POS belum bisa dimuat.</p>
+      ) : rows.length === 0 ? (
+        <p className="text-muted-foreground text-sm">Tidak ada exception POS terbuka.</p>
+      ) : (
+        <ul className="space-y-1 text-sm">
+          {rows.map((e) => (
+            <li key={e.id} className="flex flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-2">
+              <span className="min-w-0 truncate">
+                <Badge variant={e.type === "cash-variance" ? "destructive" : "secondary"} className="mr-2">
+                  {e.type === "cash-variance" ? "Selisih kas" : e.type === "stock-shortage" ? "Stok kurang" : e.type === "clock-skew" ? "Jam kasir salah" : "Tinjau"}
+                </Badge>
+                {exceptionText(e, currency)}
+              </span>
+              <span className="text-muted-foreground text-xs">{new Date(e.createdAt).toLocaleString("id-ID")}</span>
+            </li>
+          ))}
+        </ul>
+      )}
     </div>
   )
 }

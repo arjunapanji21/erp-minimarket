@@ -8,7 +8,8 @@
     "build": "tsc -p tsconfig.build.json",
     "start": "node dist/main.js",
     "dev": "tsc -p tsconfig.build.json && node dist/main.js",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test": "tsc -p tsconfig.build.json && node scripts/enforcement-test.mts && node scripts/device-migration-test.mts && node scripts/stock-locations-test.mts && node scripts/sidecar-lifecycle-test.mts && node scripts/system-health-test.mts"
   },
   "dependencies": {
     "@nestjs/common": "^11.1.6",

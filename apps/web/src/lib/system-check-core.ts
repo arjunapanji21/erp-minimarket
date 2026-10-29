@@ -1,0 +1,224 @@
+/**
+ * R10 "Cek & Perbaiki Sistem" — inti orkestrasi (tanpa import browser, dites di
+ * scripts/system-check-self-check.ts). Urutan: layanan/jaringan → BACKUP DULU →
+ * cek server (database, backup, disk, jam, stok, shift, kerapian data) → antrean
+ * kirim → lisensi → laporan. Perbaikan otomatis hanya yang aman & bisa dibalik:
+ * jalankan ulang layanan milik aplikasi, kirim ulang antrean, lengkapi kartu stok
+ * di bawah ambang. Aksi berisiko (pulihkan database, rekonsiliasi besar) menunggu
+ * konfirmasi PIN pemilik dari pengguna.
+ */
+
+export type StepStatus = "pending" | "running" | "ok" | "warn" | "error" | "skipped"
+
+export type StepFix = { action: string; label: string; needsPin: boolean }
+
+export type CheckStep = {
+  id: string
+  title: string
+  status: StepStatus
+  message: string
+  fix?: StepFix | null
+  autoFixed?: string
+  data?: Record<string, unknown>
+}
+
+export type ServerCheckResult = {
+  id: string
+  title: string
+  status: "ok" | "warn" | "error"
+  message: string
+  fix?: StepFix | null
+  data?: Record<string, unknown>
+}
+
+export type ProbeResult = {
+  ok: boolean
+  latencyMs: number
+  error?: string
+  health?: { status?: string; db?: string; time?: string; lanAddresses?: string[]; version?: string } | null
+}
+
+export type SystemCheckDeps = {
+  role: "master" | "slave"
+  isDesktop: boolean
+  masterHost: string
+  probe(): Promise<ProbeResult>
+  sidecarHealthy?(): Promise<boolean>
+  restartSidecar?(): Promise<void>
+  backup(): Promise<{ name: string }>
+  serverChecks(clientTime: string): Promise<ServerCheckResult[]>
+  reconcileApply(): Promise<{ applied: number }>
+  outbox(): { pending: number; dead: number }
+  flushOutbox(): Promise<number>
+  licence(): { status: "ok" | "warn" | "error"; message: string }
+  now(): Date
+}
+
+export const STEP_TITLES: Record<string, string> = {
+  service: "Layanan PC master",
+  lan: "Jaringan ke PC master",
+  backup_now: "Backup sebelum perbaikan",
+  db: "Database",
+  backup: "Backup",
+  disk: "Ruang disk",
+  clock: "Jam komputer",
+  stock: "Stok vs kartu stok",
+  shifts: "Shift kasir",
+  invariants: "Kerapian data",
+  queue: "Antrean kirim ke master",
+  licence: "Lisensi",
+}
+
+/** Kemungkinan penyebab master tak terjangkau — bahasa kasir, urut dari yang paling sering. */
+export function lanCauses(masterHost: string): string[] {
+  return [
+    "PC master mati atau aplikasi di PC master belum dibuka",
+    "Kabel LAN / Wi-Fi PC ini atau PC master terlepas",
+    `Alamat IP PC master berubah (sekarang diisi: ${masterHost || "-"}). Lihat IP di PC master: Pengaturan → Peran LAN`,
+    "Windows Firewall di PC master memblokir port 8787 (lihat panduan operator)",
+  ]
+}
+
+export function worstStatus(steps: Pick<CheckStep, "status">[]): "ok" | "warn" | "error" {
+  if (steps.some((s) => s.status === "error")) return "error"
+  if (steps.some((s) => s.status === "warn")) return "warn"
+  return "ok"
+}
+
+export function summaryText(steps: Pick<CheckStep, "status">[]): string {
+  const w = worstStatus(steps)
+  if (w === "ok") return "Semua beres. Toko siap dipakai."
+  if (w === "warn") return "Toko tetap bisa dipakai, tetapi ada hal yang perlu dibereskan (lihat tanda kuning)."
+  return "Ada masalah serius (tanda merah). Ikuti saran di bawah; bila belum beres, ekspor paket support dan kirim ke teknisi."
+}
+
+function errText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
+export async function runSystemCheck(deps: SystemCheckDeps, onUpdate: (steps: CheckStep[]) => void): Promise<CheckStep[]> {
+  const steps: CheckStep[] = []
+  const emit = () => onUpdate(steps.map((s) => ({ ...s })))
+  const add = (id: string, init: Partial<CheckStep> = {}): CheckStep => {
+    const step: CheckStep = { id, title: STEP_TITLES[id] ?? id, status: "running", message: "Memeriksa…", ...init }
+    steps.push(step)
+    emit()
+    return step
+  }
+  const set = (step: CheckStep, patch: Partial<CheckStep>) => {
+    Object.assign(step, patch)
+    emit()
+  }
+
+  // 1) Layanan (PC master desktop) / jaringan (PC kasir).
+  let probe = await deps.probe()
+  if (deps.role === "master") {
+    const step = add("service")
+    let healthy = probe.ok
+    if (deps.sidecarHealthy) healthy = healthy && (await deps.sidecarHealthy().catch(() => false))
+    if (!healthy && deps.restartSidecar) {
+      set(step, { message: "Layanan tidak menjawab — menjalankan ulang…" })
+      try {
+        await deps.restartSidecar()
+        probe = await deps.probe()
+        healthy = probe.ok
+        if (healthy) step.autoFixed = "Layanan dijalankan ulang otomatis"
+      } catch (error) {
+        set(step, { status: "error", message: errText(error) })
+      }
+    }
+    if (step.status === "running") {
+      const ips = probe.health?.lanAddresses?.length ? probe.health.lanAddresses.join(", ") : "-"
+      set(
+        step,
+        healthy
+          ? { status: "ok", message: `Layanan berjalan (${probe.latencyMs} ms). IP PC master untuk diisi di PC kasir: ${ips} port 8787.` }
+          : {
+              status: "error",
+              message: "Layanan PC master tidak menjawab. Tutup lalu buka ulang aplikasi; bila tetap gagal, restart Windows.",
+              fix: deps.restartSidecar ? { action: "restart-service", label: "Jalankan ulang layanan", needsPin: false } : null,
+            },
+      )
+    }
+  } else {
+    const step = add("lan")
+    set(
+      step,
+      probe.ok
+        ? { status: probe.latencyMs > 800 ? "warn" : "ok", message: probe.latencyMs > 800 ? `PC master terhubung tetapi lambat (${probe.latencyMs} ms). Periksa kabel/Wi-Fi.` : `PC master terhubung (${probe.latencyMs} ms).` }
+        : {
+            status: "error",
+            message: `PC master tidak terjangkau. Penjualan tetap disimpan di PC ini dan dikirim otomatis. Kemungkinan penyebab: ${lanCauses(deps.masterHost).join("; ")}.`,
+          },
+    )
+  }
+
+  const serverUp = probe.ok
+  const dbHealthy = serverUp && (probe.health?.db ?? "ok") === "ok"
+
+  // 2) Backup dulu, selalu (kecuali database rusak — backup sehat terakhir dipakai).
+  const bstep = add("backup_now")
+  if (!serverUp) set(bstep, { status: "skipped", message: "Dilewati — PC master tidak terjangkau." })
+  else if (!dbHealthy) set(bstep, { status: "skipped", message: "Database rusak — backup baru tidak dibuat agar backup sehat terakhir tidak tertimpa." })
+  else {
+    try {
+      const b = await deps.backup()
+      set(bstep, { status: "ok", message: `Backup dibuat & diverifikasi: ${b.name}` })
+    } catch (error) {
+      set(bstep, { status: "error", message: `Backup gagal: ${errText(error)}. Jangan lanjut perbaikan sebelum backup berhasil.` })
+    }
+  }
+
+  // 3) Cek di server.
+  if (serverUp && bstep.status !== "error") {
+    const holder = add("server", { title: "Pemeriksaan data di PC master" })
+    try {
+      const results = await deps.serverChecks(deps.now().toISOString())
+      steps.splice(steps.indexOf(holder), 1)
+      for (const r of results) {
+        const step: CheckStep = { id: r.id, title: r.title || STEP_TITLES[r.id] || r.id, status: r.status, message: r.message, fix: r.fix ?? null, data: r.data }
+        steps.push(step)
+        if (r.id === "stock" && r.status === "warn" && r.fix?.action === "reconcile" && !r.fix.needsPin) {
+          try {
+            const res = await deps.reconcileApply()
+            step.status = "ok"
+            step.autoFixed = `Kartu stok ${res.applied} barang dilengkapi (qty barang tidak diubah)`
+            step.fix = null
+          } catch (error) {
+            step.message += ` (perbaikan otomatis gagal: ${errText(error)})`
+          }
+        }
+      }
+      emit()
+    } catch (error) {
+      set(holder, { status: "error", message: `Pemeriksaan gagal: ${errText(error)}` })
+    }
+  }
+
+  // 4) Antrean kirim (penjualan offline).
+  const q = add("queue")
+  let { pending, dead } = deps.outbox()
+  if (pending > 0 && serverUp) {
+    try {
+      pending = await deps.flushOutbox()
+      dead = deps.outbox().dead
+      if (pending === 0) q.autoFixed = "Antrean dikirim ulang ke master"
+    } catch {
+      /* tetap tertunda */
+    }
+  }
+  set(
+    q,
+    dead > 0
+      ? { status: "warn", message: `${dead} transaksi ditolak master dan perlu dicek supervisor (Pengaturan → Peran LAN → antrean gagal).${pending ? ` ${pending} masih menunggu dikirim.` : ""}`, fix: { action: "requeue", label: "Kirim ulang antrean gagal", needsPin: false } }
+      : pending > 0
+        ? { status: serverUp ? "warn" : "ok", message: `${pending} transaksi menunggu dikirim ke master — aman tersimpan di PC ini dan terkirim otomatis saat terhubung.` }
+        : { status: "ok", message: "Tidak ada transaksi tertunda." },
+  )
+
+  // 5) Lisensi.
+  const lic = deps.licence()
+  add("licence", { status: lic.status, message: lic.message })
+
+  return steps
+}

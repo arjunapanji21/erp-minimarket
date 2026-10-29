@@ -45,10 +45,9 @@ export function loadPrintSettings(): PrintSettings {
 }
 
 export function savePrintSettings(settings: PrintSettings) {
+  // Per perangkat (B29): printer Windows/mode/lebar kertas tiap PC kasir berbeda,
+  // jadi tidak dikirim ke master agar slave lain tidak tertimpa.
   localStorage.setItem(PRINT_SETTINGS_KEY, JSON.stringify(settings))
-  void import("@/lib/business-collections").then(({ syncStorageKeyToNest }) => {
-    syncStorageKeyToNest(PRINT_SETTINGS_KEY, settings)
-  })
 }
 
 function isTauriRuntime(): boolean {

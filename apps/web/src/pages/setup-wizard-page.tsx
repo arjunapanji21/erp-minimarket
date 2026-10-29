@@ -14,12 +14,14 @@ import {
   loadLanMasterHost,
   pairWithMaster,
   persistLanMasterHost,
+  activateMasterRole,
 } from "@/lib/lan-role-store"
 import {
   completeSetup,
   markSlaveSetupCompleted,
   needsSetup,
 } from "@/lib/setup-store"
+import { validateOwner, validateStoreName } from "@/lib/setup-validation"
 import { useTx } from "@/lib/i18n"
 import { cn } from "@/lib/utils"
 
@@ -29,6 +31,15 @@ type Step = 1 | 2 | 3
 const chromeField =
   "border-white/25 bg-white/10 text-primary-foreground placeholder:text-primary-foreground/50 focus-visible:border-white/50 focus-visible:ring-white/25"
 
+function FieldError({ message }: { message?: string }) {
+  if (!message) return null
+  return (
+    <p role="alert" data-testid="setup-field-error" className="text-xs font-medium text-amber-200">
+      {message}
+    </p>
+  )
+}
+
 export function SetupWizardPage() {
   const tx = useTx()
   const navigate = useNavigate()
@@ -36,7 +47,9 @@ export function SetupWizardPage() {
   const [step, setStep] = useState<Step>(1)
   const [busy, setBusy] = useState(false)
 
-  const [companyName, setCompanyName] = useState("LUNAKERAS ERP - POS & Back Office")
+  const [companyName, setCompanyName] = useState("")
+  // E04: pesan validasi per kolom — dibersihkan saat pindah langkah.
+  const [errors, setErrors] = useState<Record<string, string>>({})
   const [companyPhone, setCompanyPhone] = useState("")
   const [companyAddress, setCompanyAddress] = useState("")
   const [ownerName, setOwnerName] = useState("")
@@ -54,34 +67,30 @@ export function SetupWizardPage() {
     return <Navigate to="/login" replace />
   }
 
+  function changeStep(next: Step) {
+    setErrors({})
+    toast.dismiss()
+    setStep(next)
+  }
+
   function goNext() {
     if (step === 1) {
-      if (!companyName.trim()) {
-        toast.error(tx("Enter your store name.", "Masukkan nama usaha."))
+      const nameError = validateStoreName(companyName)
+      if (nameError) {
+        setErrors({ companyName: nameError })
         return
       }
       if (!outletName.trim()) setOutletName(companyName.trim())
-      setStep(2)
+      changeStep(2)
       return
     }
     if (step === 2) {
-      if (!ownerName.trim()) {
-        toast.error(tx("Enter owner name.", "Masukkan nama pemilik."))
+      const ownerErrors = validateOwner({ ownerName, ownerEmail, password, password2 })
+      if (Object.keys(ownerErrors).length > 0) {
+        setErrors(ownerErrors as Record<string, string>)
         return
       }
-      if (!ownerEmail.trim() || !ownerEmail.includes("@")) {
-        toast.error(tx("Enter a valid email.", "Masukkan email yang valid."))
-        return
-      }
-      if (password.length < 8) {
-        toast.error(tx("Password must be at least 8 characters.", "Kata sandi minimal 8 karakter."))
-        return
-      }
-      if (password !== password2) {
-        toast.error(tx("Passwords do not match.", "Kata sandi tidak cocok."))
-        return
-      }
-      setStep(3)
+      changeStep(3)
     }
   }
 
@@ -91,6 +100,16 @@ export function SetupWizardPage() {
     setBusy(true)
     try {
       persistLanMasterHost("")
+      // B09: sidecar baru dinyalakan setelah peran Master dipilih.
+      const ready = await activateMasterRole()
+      if (!ready) {
+        toast.warning(
+          tx(
+            "Local server is still starting; data will sync once it is ready.",
+            "Server lokal masih menyala; data akan tersinkron setelah siap.",
+          ),
+        )
+      }
       await completeSetup({
         companyName,
         companyPhone,
@@ -210,8 +229,8 @@ export function SetupWizardPage() {
               </h2>
               <p className="text-sm text-primary-foreground/70">
                 {tx(
-                  "Ask the master PC for its LAN IP and 8-digit pairing code.",
-                  "Minta IP LAN dan kode pairing 8 digit dari PC master.",
+                  "Ask the master PC for its LAN IP and a one-time pairing code (Settings → LAN Role → Create one-time code, valid 10 minutes).",
+                  "Minta IP LAN dan kode pairing sekali pakai dari PC master (Pengaturan → Peran LAN → Buat kode pairing, berlaku 10 menit).",
                 )}
               </p>
             </div>
@@ -297,6 +316,13 @@ export function SetupWizardPage() {
                 </div>
               ))}
             </div>
+            <div className="-mt-4 mb-6 flex items-center justify-center gap-2 text-[11px] text-primary-foreground/70">
+              {[tx("Store", "Toko"), tx("Owner", "Pemilik"), tx("Outlet", "Outlet")].map((label, i) => (
+                <span key={label} className={cn("w-16 text-center", step === i + 1 && "font-semibold text-primary-foreground")}>
+                  {label}
+                </span>
+              ))}
+            </div>
 
             <div className="space-y-1 text-center">
               <h2 className="text-lg font-semibold tracking-tight">
@@ -323,7 +349,7 @@ export function SetupWizardPage() {
               </p>
             </div>
 
-            <form
+            <form noValidate
               className="mt-6 grid gap-3"
               onSubmit={(e) => {
                 e.preventDefault()
@@ -340,10 +366,13 @@ export function SetupWizardPage() {
                     <Input
                       value={companyName}
                       onChange={(e) => setCompanyName(e.target.value)}
+                      placeholder={tx("e.g. Toko Berkah Jaya", "mis. Toko Berkah Jaya")}
+                      aria-invalid={errors.companyName ? true : undefined}
                       className={chromeField}
                       required
                       autoFocus
                     />
+                    <FieldError message={errors.companyName} />
                   </div>
                   <div className="grid gap-2">
                     <Label className="text-primary-foreground">
@@ -380,6 +409,7 @@ export function SetupWizardPage() {
                       required
                       autoFocus
                     />
+                    <FieldError message={errors.ownerName} />
                   </div>
                   <div className="grid gap-2">
                     <Label className="text-primary-foreground">Email</Label>
@@ -392,6 +422,7 @@ export function SetupWizardPage() {
                       required
                       autoComplete="username"
                     />
+                    <FieldError message={errors.ownerEmail} />
                   </div>
                   <div className="grid gap-2">
                     <Label className="text-primary-foreground">{tx("Password", "Kata sandi")}</Label>
@@ -403,6 +434,7 @@ export function SetupWizardPage() {
                       autoComplete="new-password"
                       placeholder="••••••••"
                     />
+                    <FieldError message={errors.password} />
                   </div>
                   <div className="grid gap-2">
                     <Label className="text-primary-foreground">
@@ -416,6 +448,7 @@ export function SetupWizardPage() {
                       autoComplete="new-password"
                       placeholder="••••••••"
                     />
+                    <FieldError message={errors.password2} />
                   </div>
                 </>
               )}
@@ -440,7 +473,7 @@ export function SetupWizardPage() {
                   className="border-white/25 bg-white/10 text-primary-foreground hover:bg-white/20 hover:text-primary-foreground"
                   disabled={busy}
                   onClick={() => {
-                    if (step > 1) setStep((s) => (s === 3 ? 2 : 1))
+                    if (step > 1) changeStep(step === 3 ? 2 : 1)
                     else setMode("choose")
                   }}
                 >

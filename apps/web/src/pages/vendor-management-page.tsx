@@ -1,5 +1,6 @@
 "use client"
 
+import { paymentTermsLabel, vendorCategoryLabel } from "@/lib/vendor-store"
 import { useEffect, useMemo, useState, type FormEvent } from "react"
 import {
   BanIcon,
@@ -476,7 +477,7 @@ export function VendorManagementPage() {
         return
       }
       commitStore(result)
-      toast.success("Vendor updated")
+      toast.success("Pemasok diperbarui")
     } else {
       const created = createVendor(store, input)
       if ("error" in created) {
@@ -484,7 +485,7 @@ export function VendorManagementPage() {
         return
       }
       commitStore({ vendors: [created, ...store.vendors] })
-      toast.success("Vendor created")
+      toast.success("Pemasok dibuat")
     }
     setSheetOpen(false)
     resetForm()
@@ -497,7 +498,7 @@ export function VendorManagementPage() {
       return
     }
     commitStore(result)
-    toast.success("Vendor removed")
+    toast.success("Pemasok dihapus")
   }
 
   function onBulkDelete(ids: string[]) {
@@ -511,10 +512,10 @@ export function VendorManagementPage() {
     }
     commitStore(next)
     if (removed === 0) {
-      toast.error("No vendors could be deleted")
+      toast.error("Tidak ada pemasok yang bisa dihapus")
       return
     }
-    toast.success(`Removed ${removed} vendor${removed > 1 ? "s" : ""}`)
+    toast.success(`${removed} pemasok dihapus`)
   }
 
   function onSetStatus(id: string, status: VendorStatus): boolean {
@@ -527,7 +528,7 @@ export function VendorManagementPage() {
     if (editingId === id) {
       setForm((prev) => ({ ...prev, status }))
     }
-    toast.success(`Vendor marked as ${vendorStatusLabel(status).toLowerCase()}`)
+    toast.success(`Status pemasok diubah menjadi ${vendorStatusLabel(status).toLowerCase()}`)
     return true
   }
 
@@ -537,7 +538,7 @@ export function VendorManagementPage() {
         ...resourceBaseColumns<Vendor>(),
         columnHelper.accessor("code", {
           header: ({ column }) => (
-            <ResourceColumnHeader column={column} title="Code" />
+            <ResourceColumnHeader column={column} title="Kode" />
           ),
           cell: ({ row }) => (
             <span className="font-medium tabular-nums">{row.original.code}</span>
@@ -545,7 +546,7 @@ export function VendorManagementPage() {
         }),
         columnHelper.accessor("name", {
           header: ({ column }) => (
-            <ResourceColumnHeader column={column} title="Vendor" />
+            <ResourceColumnHeader column={column} title="Pemasok" />
           ),
           cell: ({ row }) => (
             <button
@@ -559,16 +560,16 @@ export function VendorManagementPage() {
         }),
         columnHelper.accessor("category", {
           header: ({ column }) => (
-            <ResourceColumnHeader column={column} title="Category" />
+            <ResourceColumnHeader column={column} title="Kategori" />
           ),
           cell: ({ row }) => (
-            <span className="text-muted-foreground">{row.original.category}</span>
+            <span className="text-muted-foreground">{vendorCategoryLabel(row.original.category)}</span>
           ),
         }),
         columnHelper.display({
           id: "contact",
           header: ({ column }) => (
-            <ResourceColumnHeader column={column} title="Contact" />
+            <ResourceColumnHeader column={column} title="Kontak" />
           ),
           cell: ({ row }) => {
             const { contactPerson, email, phone } = row.original
@@ -589,7 +590,7 @@ export function VendorManagementPage() {
         }),
         columnHelper.accessor("city", {
           header: ({ column }) => (
-            <ResourceColumnHeader column={column} title="City" />
+            <ResourceColumnHeader column={column} title="Kota" />
           ),
           cell: ({ row }) => (
             <span className="text-muted-foreground">{row.original.city || "—"}</span>
@@ -597,17 +598,17 @@ export function VendorManagementPage() {
         }),
         columnHelper.accessor("paymentTerms", {
           header: ({ column }) => (
-            <ResourceColumnHeader column={column} title="Payment Terms" />
+            <ResourceColumnHeader column={column} title="Termin Pembayaran" />
           ),
           cell: ({ row }) => (
             <span className="tabular-nums text-muted-foreground">
-              {row.original.paymentTerms}
+              {paymentTermsLabel(row.original.paymentTerms)}
             </span>
           ),
         }),
         columnHelper.accessor("rating", {
           header: ({ column }) => (
-            <ResourceColumnHeader column={column} title="Rating" />
+            <ResourceColumnHeader column={column} title="Peringkat" />
           ),
           cell: ({ row }) => <RatingCell rating={row.original.rating} />,
         }),
@@ -620,7 +621,7 @@ export function VendorManagementPage() {
         columnHelper.display({
           id: "openPos",
           header: ({ column }) => (
-            <ResourceColumnHeader column={column} title="Open POs" />
+            <ResourceColumnHeader column={column} title="PO terbuka" />
           ),
           cell: ({ row }) => (
             <span className="tabular-nums text-muted-foreground">
@@ -642,19 +643,19 @@ export function VendorManagementPage() {
                     onClick={(event) => event.stopPropagation()}
                   >
                     <EllipsisVerticalIcon />
-                    <span className="sr-only">Open menu</span>
+                    <span className="sr-only">Buka menu</span>
                   </Button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end" className="w-52">
                   <DropdownMenuItem onClick={() => openEdit(item)}>
-                    Edit / View details
+                    Ubah / Lihat detail
                   </DropdownMenuItem>
                   {item.status !== "active" ? (
                     <DropdownMenuItem
                       onClick={() => onSetStatus(item.id, "active")}
                     >
                       <CheckCircle2Icon className="size-3.5" />
-                      Activate
+                      Aktifkan
                     </DropdownMenuItem>
                   ) : null}
                   {item.status !== "on-hold" ? (
@@ -662,7 +663,7 @@ export function VendorManagementPage() {
                       onClick={() => onSetStatus(item.id, "on-hold")}
                     >
                       <ClockIcon className="size-3.5" />
-                      Put on hold
+                      Tahan
                     </DropdownMenuItem>
                   ) : null}
                   {item.status !== "blacklisted" ? (
@@ -678,7 +679,7 @@ export function VendorManagementPage() {
                     variant="destructive"
                     onClick={() => onDelete(item.id)}
                   >
-                    Delete
+                    Hapus
                   </DropdownMenuItem>
                 </DropdownMenuContent>
               </DropdownMenu>
@@ -696,7 +697,7 @@ export function VendorManagementPage() {
         ...resourceBaseColumns<VendorPerformanceRow>(),
         performanceColumnHelper.accessor("name", {
           header: ({ column }) => (
-            <ResourceColumnHeader column={column} title="Vendor" />
+            <ResourceColumnHeader column={column} title="Pemasok" />
           ),
           cell: ({ row }) => (
             <button
@@ -710,15 +711,15 @@ export function VendorManagementPage() {
         }),
         performanceColumnHelper.accessor("category", {
           header: ({ column }) => (
-            <ResourceColumnHeader column={column} title="Category" />
+            <ResourceColumnHeader column={column} title="Kategori" />
           ),
           cell: ({ row }) => (
-            <span className="text-muted-foreground">{row.original.category}</span>
+            <span className="text-muted-foreground">{vendorCategoryLabel(row.original.category)}</span>
           ),
         }),
         performanceColumnHelper.accessor("rating", {
           header: ({ column }) => (
-            <ResourceColumnHeader column={column} title="Rating" />
+            <ResourceColumnHeader column={column} title="Peringkat" />
           ),
           cell: ({ row }) => <RatingCell rating={row.original.rating} />,
         }),
@@ -730,7 +731,7 @@ export function VendorManagementPage() {
         }),
         performanceColumnHelper.accessor("totalPoCount", {
           header: ({ column }) => (
-            <ResourceColumnHeader column={column} title="Total POs" />
+            <ResourceColumnHeader column={column} title="Total PO" />
           ),
           cell: ({ row }) => (
             <span className="tabular-nums">{row.original.totalPoCount}</span>
@@ -738,7 +739,7 @@ export function VendorManagementPage() {
         }),
         performanceColumnHelper.accessor("openPoCount", {
           header: ({ column }) => (
-            <ResourceColumnHeader column={column} title="Open POs" />
+            <ResourceColumnHeader column={column} title="PO terbuka" />
           ),
           cell: ({ row }) => (
             <span className="tabular-nums">{row.original.openPoCount}</span>
@@ -746,7 +747,7 @@ export function VendorManagementPage() {
         }),
         performanceColumnHelper.accessor("grCount", {
           header: ({ column }) => (
-            <ResourceColumnHeader column={column} title="Goods Receipts" />
+            <ResourceColumnHeader column={column} title="Penerimaan Barang" />
           ),
           cell: ({ row }) => (
             <span className="tabular-nums">{row.original.grCount}</span>
@@ -755,7 +756,7 @@ export function VendorManagementPage() {
         performanceColumnHelper.display({
           id: "spend",
           header: ({ column }) => (
-            <ResourceColumnHeader column={column} title="Total PO Value" />
+            <ResourceColumnHeader column={column} title="Total Nilai PO" />
           ),
           cell: ({ row }) =>
             row.original.spendCurrency ? (
@@ -781,7 +782,7 @@ export function VendorManagementPage() {
         facets={statusFacets}
       />
       <DataTableFacetedFilter
-        title="Category"
+        title="Kategori"
         options={categoryOptions}
         value={categoryFilters}
         onValueChange={setCategoryFilters}
@@ -814,7 +815,7 @@ export function VendorManagementPage() {
             </div>
             <Button size="sm" onClick={openCreate}>
               <PlusIcon />
-              New vendor
+              Pemasok baru
             </Button>
           </div>
 
@@ -823,7 +824,7 @@ export function VendorManagementPage() {
               <CardHeader className="pb-2">
                 <CardDescription className="flex items-center gap-1.5">
                   <Building2Icon className="size-3.5" />
-                  Total vendors
+                  Total pemasok
                 </CardDescription>
                 <CardTitle className="text-2xl tabular-nums">
                   {summary.totalCount}
@@ -831,7 +832,7 @@ export function VendorManagementPage() {
               </CardHeader>
               <CardContent>
                 <p className="text-sm text-muted-foreground">
-                  in supplier master
+                  di master pemasok
                 </p>
               </CardContent>
             </Card>
@@ -839,7 +840,7 @@ export function VendorManagementPage() {
               <CardHeader className="pb-2">
                 <CardDescription className="flex items-center gap-1.5">
                   <CheckCircle2Icon className="size-3.5" />
-                  Active vendors
+                  Pemasok aktif
                 </CardDescription>
                 <CardTitle className="text-2xl tabular-nums">
                   {summary.activeCount}
@@ -847,7 +848,7 @@ export function VendorManagementPage() {
               </CardHeader>
               <CardContent>
                 <p className="text-sm text-muted-foreground">
-                  available for new orders
+                  tersedia untuk pesanan baru
                 </p>
               </CardContent>
             </Card>
@@ -855,7 +856,7 @@ export function VendorManagementPage() {
               <CardHeader className="pb-2">
                 <CardDescription className="flex items-center gap-1.5">
                   <BanIcon className="size-3.5" />
-                  On hold / Blacklisted
+                  Ditahan / Daftar hitam
                 </CardDescription>
                 <CardTitle className="text-2xl tabular-nums">
                   {summary.onHoldCount + summary.blacklistedCount}
@@ -863,7 +864,7 @@ export function VendorManagementPage() {
               </CardHeader>
               <CardContent>
                 <p className="text-sm text-muted-foreground">
-                  {summary.onHoldCount} on hold · {summary.blacklistedCount}{" "}
+                  {summary.onHoldCount} ditahan · {summary.blacklistedCount}{" "}
                   blacklisted
                 </p>
               </CardContent>
@@ -872,7 +873,7 @@ export function VendorManagementPage() {
               <CardHeader className="pb-2">
                 <CardDescription className="flex items-center gap-1.5">
                   <ShoppingCartIcon className="size-3.5" />
-                  Vendors with open POs
+                  Pemasok dengan PO terbuka
                 </CardDescription>
                 <CardTitle className="text-2xl tabular-nums">
                   {vendorsWithOpenPos}
@@ -880,7 +881,7 @@ export function VendorManagementPage() {
               </CardHeader>
               <CardContent>
                 <p className="text-sm text-muted-foreground">
-                  draft, sent, or partial POs
+                  PO draf, terkirim, atau sebagian
                 </p>
               </CardContent>
             </Card>
@@ -889,13 +890,13 @@ export function VendorManagementPage() {
           <Tabs value={activeTab} onValueChange={setActiveTab} className="min-w-0 gap-4">
             <TabsList variant="line" className="w-full justify-start">
               <TabsTrigger value="vendors">
-                Vendors
+                Pemasok
                 <Badge variant="secondary" className="ms-1 h-5 px-1.5 text-[10px]">
                   {filtered.length}
                 </Badge>
               </TabsTrigger>
               <TabsTrigger value="performance">
-                Performance
+                Kinerja
                 <Badge variant="secondary" className="ms-1 h-5 px-1.5 text-[10px]">
                   {performanceRows.length}
                 </Badge>
@@ -905,10 +906,9 @@ export function VendorManagementPage() {
             <TabsContent value="vendors" className="min-w-0 outline-none">
               <div className="flex flex-col gap-3">
                 <div>
-                  <h3 className="text-base font-semibold tracking-tight">Vendors</h3>
+                  <h3 className="text-base font-semibold tracking-tight">Pemasok</h3>
                   <p className="text-sm text-muted-foreground">
-                    Open a vendor to view contacts, banking, and related PO /
-                    receipt activity.
+                    Buka pemasok untuk melihat kontak, rekening bank, dan aktivitas PO / penerimaan terkait.
                   </p>
                 </div>
                 <ResourceDataTable
@@ -916,10 +916,10 @@ export function VendorManagementPage() {
                   columns={columns}
                   searchValue={query}
                   onSearchChange={setQuery}
-                  searchPlaceholder="Search code, vendor, contact, city, tag…"
-                  batchEntityName="vendor"
+                  searchPlaceholder="Cari kode, pemasok, kontak, kota, tag…"
+                  batchEntityName="pemasok"
                   onBatchDelete={onBulkDelete}
-                  addLabel="New vendor"
+                  addLabel="Pemasok baru"
                   onAddClick={openCreate}
                   filterSlot={filterSlot}
                 />
@@ -930,11 +930,10 @@ export function VendorManagementPage() {
               <div className="flex flex-col gap-3">
                 <div>
                   <h3 className="text-base font-semibold tracking-tight">
-                    Vendor Performance
+                    Kinerja Pemasok
                   </h3>
                   <p className="text-sm text-muted-foreground">
-                    Rating and PO / goods receipt activity derived read-only
-                    from Purchase Orders and Goods Receipt.
+                    Peringkat dan aktivitas PO / penerimaan barang diambil (hanya-baca) dari Pesanan Pembelian dan Penerimaan Barang.
                   </p>
                 </div>
                 <ResourceDataTable
@@ -942,10 +941,10 @@ export function VendorManagementPage() {
                   columns={performanceColumns}
                   searchValue={query}
                   onSearchChange={setQuery}
-                  searchPlaceholder="Search code, vendor, contact, city, tag…"
-                  batchEntityName="vendor"
+                  searchPlaceholder="Cari kode, pemasok, kontak, kota, tag…"
+                  batchEntityName="pemasok"
                   onBatchDelete={onBulkDelete}
-                  addLabel="New vendor"
+                  addLabel="Pemasok baru"
                   onAddClick={openCreate}
                   filterSlot={filterSlot}
                 />
@@ -958,19 +957,19 @@ export function VendorManagementPage() {
       <CreateSheet
         open={sheetOpen}
         onOpenChange={onSheetOpenChange}
-        title={editingId ? "Edit vendor" : "New vendor"}
-        description="Master record for purchasing, RFQ invitations, and payment terms."
+        title={editingId ? "Ubah pemasok" : "Pemasok baru"}
+        description="Data induk untuk pembelian, undangan RFQ, dan termin pembayaran."
         footer={
           <CreateSheetSubmit form="vendor-form">
             <PlusIcon />
-            {editingId ? "Save changes" : "Create vendor"}
+            {editingId ? "Simpan perubahan" : "Buat pemasok"}
           </CreateSheetSubmit>
         }
       >
         <form id="vendor-form" className="grid gap-4" onSubmit={onSave}>
           <div className="grid grid-cols-2 gap-3">
             <div className="grid gap-2">
-              <Label htmlFor="vendor-code">Code</Label>
+              <Label htmlFor="vendor-code">Kode</Label>
               <Input
                 id="vendor-code"
                 value={form.code}
@@ -978,7 +977,7 @@ export function VendorManagementPage() {
                 placeholder={nextVendorCode(store.vendors)}
               />
               <p className="text-xs text-muted-foreground">
-                Leave as suggested or enter your own unique code.
+                Biarkan sesuai saran atau isi kode unik sendiri.
               </p>
             </div>
             <div className="grid gap-2">
@@ -1004,24 +1003,24 @@ export function VendorManagementPage() {
           </div>
 
           <div className="grid gap-2">
-            <Label htmlFor="vendor-name">Name</Label>
+            <Label htmlFor="vendor-name">Nama</Label>
             <Input
               id="vendor-name"
               value={form.name}
               onChange={(e) => setForm((prev) => ({ ...prev, name: e.target.value }))}
-              placeholder="Vendor or company name"
+              placeholder="Nama pemasok atau perusahaan"
             />
           </div>
 
           <div className="grid grid-cols-2 gap-3">
             <div className="grid gap-2">
-              <Label>Category</Label>
+              <Label>Kategori</Label>
               <Select
                 value={form.category}
                 onValueChange={(value) => setForm((prev) => ({ ...prev, category: value }))}
               >
                 <SelectTrigger className="w-full">
-                  <SelectValue placeholder="Category" />
+                  <SelectValue placeholder="Kategori" />
                 </SelectTrigger>
                 <SelectContent>
                   {categoryOptions.map((option) => (
@@ -1033,7 +1032,7 @@ export function VendorManagementPage() {
               </Select>
             </div>
             <div className="grid gap-2">
-              <Label>Payment Terms</Label>
+              <Label>Termin Pembayaran</Label>
               <Select
                 value={form.paymentTerms}
                 onValueChange={(value) =>
@@ -1041,7 +1040,7 @@ export function VendorManagementPage() {
                 }
               >
                 <SelectTrigger className="w-full">
-                  <SelectValue placeholder="Payment terms" />
+                  <SelectValue placeholder="Termin pembayaran" />
                 </SelectTrigger>
                 <SelectContent>
                   {VENDOR_PAYMENT_TERMS.map((option) => (
@@ -1056,18 +1055,18 @@ export function VendorManagementPage() {
 
           <div className="grid grid-cols-2 gap-3">
             <div className="grid gap-2">
-              <Label htmlFor="vendor-contact">Contact Person</Label>
+              <Label htmlFor="vendor-contact">Narahubung</Label>
               <Input
                 id="vendor-contact"
                 value={form.contactPerson}
                 onChange={(e) =>
                   setForm((prev) => ({ ...prev, contactPerson: e.target.value }))
                 }
-                placeholder="Primary contact"
+                placeholder="Kontak utama"
               />
             </div>
             <div className="grid gap-2">
-              <Label htmlFor="vendor-phone">Phone</Label>
+              <Label htmlFor="vendor-phone">Telepon</Label>
               <Input
                 id="vendor-phone"
                 value={form.phone}
@@ -1084,22 +1083,22 @@ export function VendorManagementPage() {
               type="email"
               value={form.email}
               onChange={(e) => setForm((prev) => ({ ...prev, email: e.target.value }))}
-              placeholder="sales@vendor.example"
+              placeholder="sales@pemasok.co.id"
             />
           </div>
 
           <div className="grid grid-cols-2 gap-3">
             <div className="grid gap-2">
-              <Label htmlFor="vendor-city">City</Label>
+              <Label htmlFor="vendor-city">Kota</Label>
               <Input
                 id="vendor-city"
                 value={form.city}
                 onChange={(e) => setForm((prev) => ({ ...prev, city: e.target.value }))}
-                placeholder="City"
+                placeholder="Kota"
               />
             </div>
             <div className="grid gap-2">
-              <Label htmlFor="vendor-rating">Rating (0–5)</Label>
+              <Label htmlFor="vendor-rating">Peringkat (0–5)</Label>
               <Input
                 id="vendor-rating"
                 type="number"
@@ -1109,25 +1108,25 @@ export function VendorManagementPage() {
                 inputMode="decimal"
                 value={form.rating}
                 onChange={(e) => setForm((prev) => ({ ...prev, rating: e.target.value }))}
-                placeholder="Unrated"
+                placeholder="Belum dinilai"
               />
             </div>
           </div>
 
           <div className="grid gap-2">
-            <Label htmlFor="vendor-address">Address</Label>
+            <Label htmlFor="vendor-address">Alamat</Label>
             <Textarea
               id="vendor-address"
               value={form.address}
               onChange={(e) => setForm((prev) => ({ ...prev, address: e.target.value }))}
-              placeholder="Street address"
+              placeholder="Alamat jalan"
               rows={2}
             />
           </div>
 
           <div className="grid grid-cols-2 gap-3">
             <div className="grid gap-2">
-              <Label htmlFor="vendor-tax">Tax ID (NPWP)</Label>
+              <Label htmlFor="vendor-tax">NPWP</Label>
               <Input
                 id="vendor-tax"
                 value={form.taxId}
@@ -1136,7 +1135,7 @@ export function VendorManagementPage() {
               />
             </div>
             <div className="grid gap-2">
-              <Label htmlFor="vendor-tags">Tags</Label>
+              <Label htmlFor="vendor-tags">Label</Label>
               <Input
                 id="vendor-tags"
                 value={form.tags}
@@ -1148,34 +1147,34 @@ export function VendorManagementPage() {
 
           <div className="grid grid-cols-2 gap-3">
             <div className="grid gap-2">
-              <Label htmlFor="vendor-bank">Bank Name</Label>
+              <Label htmlFor="vendor-bank">Nama Bank</Label>
               <Input
                 id="vendor-bank"
                 value={form.bankName}
                 onChange={(e) => setForm((prev) => ({ ...prev, bankName: e.target.value }))}
-                placeholder="Optional"
+                placeholder="Opsional"
               />
             </div>
             <div className="grid gap-2">
-              <Label htmlFor="vendor-bank-account">Bank Account</Label>
+              <Label htmlFor="vendor-bank-account">Nomor Rekening</Label>
               <Input
                 id="vendor-bank-account"
                 value={form.bankAccount}
                 onChange={(e) =>
                   setForm((prev) => ({ ...prev, bankAccount: e.target.value }))
                 }
-                placeholder="Optional"
+                placeholder="Opsional"
               />
             </div>
           </div>
 
           <div className="grid gap-2">
-            <Label htmlFor="vendor-notes">Notes</Label>
+            <Label htmlFor="vendor-notes">Catatan</Label>
             <Textarea
               id="vendor-notes"
               value={form.notes}
               onChange={(e) => setForm((prev) => ({ ...prev, notes: e.target.value }))}
-              placeholder="Optional internal notes"
+              placeholder="Catatan internal (opsional)"
               rows={2}
             />
           </div>
@@ -1184,33 +1183,33 @@ export function VendorManagementPage() {
             <div className="grid gap-3 rounded-lg border p-3">
               <div className="flex items-center gap-1.5 text-sm font-medium">
                 <TruckIcon className="size-4 text-muted-foreground" />
-                Related Activity
+                Aktivitas Terkait
               </div>
               <div className="grid grid-cols-3 gap-2 text-center">
                 <div className="rounded-md bg-muted/50 px-2 py-2">
                   <p className="text-lg font-semibold tabular-nums">
                     {editingActivity.openPoCount}
                   </p>
-                  <p className="text-xs text-muted-foreground">Open POs</p>
+                  <p className="text-xs text-muted-foreground">PO terbuka</p>
                 </div>
                 <div className="rounded-md bg-muted/50 px-2 py-2">
                   <p className="text-lg font-semibold tabular-nums">
                     {editingActivity.totalPoCount}
                   </p>
-                  <p className="text-xs text-muted-foreground">Total POs</p>
+                  <p className="text-xs text-muted-foreground">Total PO</p>
                 </div>
                 <div className="rounded-md bg-muted/50 px-2 py-2">
                   <p className="text-lg font-semibold tabular-nums">
                     {editingActivity.grCount}
                   </p>
-                  <p className="text-xs text-muted-foreground">Goods receipts</p>
+                  <p className="text-xs text-muted-foreground">Penerimaan barang</p>
                 </div>
               </div>
               {editingActivity.recentPos.length > 0 ? (
                 <div className="grid gap-1">
                   <p className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
                     <UsersIcon className="size-3.5" />
-                    Recent purchase orders
+                    PO terbaru
                   </p>
                   {editingActivity.recentPos.map((order) => (
                     <div
@@ -1226,7 +1225,7 @@ export function VendorManagementPage() {
                 </div>
               ) : (
                 <p className="text-xs text-muted-foreground">
-                  No purchase orders reference this vendor name yet.
+                  Belum ada PO yang memakai nama pemasok ini.
                 </p>
               )}
               <div className="flex flex-wrap gap-2 border-t pt-3">
@@ -1238,7 +1237,7 @@ export function VendorManagementPage() {
                     onClick={() => onSetStatus(editingVendor.id, "active")}
                   >
                     <CheckCircle2Icon />
-                    Activate
+                    Aktifkan
                   </Button>
                 ) : null}
                 {form.status !== "on-hold" ? (
@@ -1249,7 +1248,7 @@ export function VendorManagementPage() {
                     onClick={() => onSetStatus(editingVendor.id, "on-hold")}
                   >
                     <ClockIcon />
-                    Put on hold
+                    Tahan
                   </Button>
                 ) : null}
                 {form.status !== "blacklisted" ? (

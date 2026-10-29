@@ -1,5 +1,6 @@
 "use client"
 
+import { formatTanggal } from "@/lib/format-date"
 import { useEffect, useMemo, useState, type FormEvent } from "react"
 import {
   CheckCircle2Icon,
@@ -105,6 +106,8 @@ import {
 } from "@/lib/pr-store"
 import { cn } from "@/lib/utils"
 import { useTx } from "@/lib/i18n"
+import { businessDate } from "@/lib/business-day"
+import { useLatestHandlers } from "@/lib/use-latest-handlers"
 
 const columnHelper = createResourceColumnHelper<RequestForQuotation>()
 
@@ -143,13 +146,13 @@ function emptyRfqForm(
   currency: CurrencyCode,
   number = "",
 ): RfqFormState {
-  const date = new Date().toISOString().slice(0, 10)
+  const date = businessDate(new Date())
   const due = new Date()
   due.setDate(due.getDate() + 7)
   return {
     number,
     date,
-    dueDate: due.toISOString().slice(0, 10),
+    dueDate: businessDate(due),
     status: "draft",
     currency,
     prKey: NONE_PR,
@@ -414,7 +417,7 @@ export function RequestForQuotationPage() {
   function onSave(event: FormEvent) {
     event.preventDefault()
     if (formReadOnly) {
-      toast.error("This RFQ cannot be edited")
+      toast.error("RFQ ini tidak bisa diubah")
       return
     }
 
@@ -444,7 +447,7 @@ export function RequestForQuotationPage() {
         return
       }
       commitStore(result)
-      toast.success("RFQ updated")
+      toast.success("RFQ diperbarui")
     } else {
       const created = createRequestForQuotation({
         number: form.number,
@@ -468,13 +471,13 @@ export function RequestForQuotationPage() {
           created.number.trim().toLowerCase(),
       )
       if (duplicate) {
-        toast.error("RFQ number already exists")
+        toast.error("Nomor RFQ sudah ada")
         return
       }
       commitStore({
         rfqs: [created, ...store.rfqs],
       })
-      toast.success("RFQ created")
+      toast.success("RFQ dibuat")
     }
 
     setSheetOpen(false)
@@ -488,7 +491,7 @@ export function RequestForQuotationPage() {
       return
     }
     commitStore(result)
-    toast.success("RFQ removed")
+    toast.success("RFQ dihapus")
   }
 
   function onBulkDelete(ids: string[]) {
@@ -502,10 +505,10 @@ export function RequestForQuotationPage() {
     }
     commitStore(next)
     if (removed === 0) {
-      toast.error("No RFQs could be deleted")
+      toast.error("Tidak ada RFQ yang bisa dihapus")
       return
     }
-    toast.success(`Removed ${removed} RFQ${removed > 1 ? "s" : ""}`)
+    toast.success(`${removed} RFQ dihapus`)
   }
 
   function onSend(id: string): boolean {
@@ -515,7 +518,7 @@ export function RequestForQuotationPage() {
       return false
     }
     commitStore(result)
-    toast.success("RFQ sent to invitees")
+    toast.success("RFQ terkirim ke pemasok undangan")
     return true
   }
 
@@ -526,7 +529,7 @@ export function RequestForQuotationPage() {
       return false
     }
     commitStore(result)
-    toast.success("RFQ cancelled")
+    toast.success("RFQ dibatalkan")
     return true
   }
 
@@ -561,7 +564,7 @@ export function RequestForQuotationPage() {
       return
     }
     commitStore(result)
-    toast.success("Vendor quote recorded")
+    toast.success("Penawaran pemasok tercatat")
     setQuoteDialogOpen(false)
     setQuoteRfqId(null)
     if (editingId === quoteRfqId) {
@@ -578,7 +581,7 @@ export function RequestForQuotationPage() {
       return
     }
     commitStore(result)
-    toast.success(`Awarded to ${awardVendor}`)
+    toast.success(`Dimenangkan ${awardVendor}`)
     setAwardDialogOpen(false)
     setAwardRfqId(null)
     if (editingId === awardRfqId) {
@@ -616,6 +619,7 @@ export function RequestForQuotationPage() {
     })
   }
 
+  const rowActions = useLatestHandlers({ onDelete, onSend, onCancel })
   const columns = useMemo(
     () =>
       columnHelper.columns([
@@ -637,7 +641,7 @@ export function RequestForQuotationPage() {
         columnHelper.display({
           id: "pr",
           header: ({ column }) => (
-            <ResourceColumnHeader column={column} title="Linked PR" />
+            <ResourceColumnHeader column={column} title="PR terkait" />
           ),
           cell: ({ row }) =>
             row.original.prNumber ? (
@@ -651,7 +655,7 @@ export function RequestForQuotationPage() {
         columnHelper.display({
           id: "invitees",
           header: ({ column }) => (
-            <ResourceColumnHeader column={column} title="Invitees" />
+            <ResourceColumnHeader column={column} title="Pemasok diundang" />
           ),
           cell: ({ row }) => (
             <Badge variant="secondary" className="tabular-nums">
@@ -661,11 +665,11 @@ export function RequestForQuotationPage() {
         }),
         columnHelper.accessor("date", {
           header: ({ column }) => (
-            <ResourceColumnHeader column={column} title="Date" />
+            <ResourceColumnHeader column={column} title="Tanggal" />
           ),
           cell: ({ row }) => (
             <span className="tabular-nums text-muted-foreground">
-              {row.original.date}
+              {formatTanggal(row.original.date)}
             </span>
           ),
         }),
@@ -677,18 +681,18 @@ export function RequestForQuotationPage() {
         }),
         columnHelper.accessor("dueDate", {
           header: ({ column }) => (
-            <ResourceColumnHeader column={column} title="Due date" />
+            <ResourceColumnHeader column={column} title="Jatuh tempo" />
           ),
           cell: ({ row }) => (
             <span className="tabular-nums text-muted-foreground">
-              {row.original.dueDate}
+              {formatTanggal(row.original.dueDate)}
             </span>
           ),
         }),
         columnHelper.display({
           id: "quotes",
           header: () => (
-            <span className="text-muted-foreground">Quotes</span>
+            <span className="text-muted-foreground">Penawaran harga</span>
           ),
           cell: ({ row }) => (
             <Badge variant="outline" className="tabular-nums">
@@ -710,44 +714,44 @@ export function RequestForQuotationPage() {
                     onClick={(event) => event.stopPropagation()}
                   >
                     <EllipsisVerticalIcon />
-                    <span className="sr-only">Open menu</span>
+                    <span className="sr-only">Buka menu</span>
                   </Button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end" className="w-52">
                   <DropdownMenuItem onClick={() => openEdit(item)}>
-                    {canEditRfq(item.status) ? "Edit" : "View details"}
+                    {canEditRfq(item.status) ? "Edit" : "Lihat detail"}
                   </DropdownMenuItem>
                   {canSendRfq(item.status) ? (
-                    <DropdownMenuItem onClick={() => onSend(item.id)}>
+                    <DropdownMenuItem onClick={() => rowActions.onSend(item.id)}>
                       <SendIcon className="size-3.5" />
-                      Send
+                      Kirim
                     </DropdownMenuItem>
                   ) : null}
                   {canRecordQuote(item.status) ? (
                     <DropdownMenuItem onClick={() => openQuoteDialog(item)}>
                       <InboxIcon className="size-3.5" />
-                      Record quote
+                      Catat penawaran
                     </DropdownMenuItem>
                   ) : null}
                   {canAwardRfq(item.status) ? (
                     <DropdownMenuItem onClick={() => openAwardDialog(item)}>
                       <TrophyIcon className="size-3.5" />
-                      Award
+                      Pilih pemenang
                     </DropdownMenuItem>
                   ) : null}
                   {canCancelRfq(item.status) ? (
-                    <DropdownMenuItem onClick={() => onCancel(item.id)}>
+                    <DropdownMenuItem onClick={() => rowActions.onCancel(item.id)}>
                       <XCircleIcon className="size-3.5" />
-                      Cancel
+                      Batal
                     </DropdownMenuItem>
                   ) : null}
                   <DropdownMenuSeparator />
                   <DropdownMenuItem
                     variant="destructive"
                     disabled={item.status === "awarded"}
-                    onClick={() => onDelete(item.id)}
+                    onClick={() => rowActions.onDelete(item.id)}
                   >
-                    Delete
+                    Hapus
                   </DropdownMenuItem>
                 </DropdownMenuContent>
               </DropdownMenu>
@@ -755,7 +759,7 @@ export function RequestForQuotationPage() {
           },
         }),
       ]),
-    [store.rfqs],
+    [store.rfqs, rowActions],
   )
 
   const prSelectOptions = useMemo(() => {
@@ -797,7 +801,7 @@ export function RequestForQuotationPage() {
             </div>
             <Button size="sm" onClick={openCreate}>
               <PlusIcon />
-              New RFQ
+              RFQ baru
             </Button>
           </div>
 
@@ -814,7 +818,7 @@ export function RequestForQuotationPage() {
               </CardHeader>
               <CardContent>
                 <p className="text-sm text-muted-foreground">
-                  draft + sent + received
+                  draf + terkirim + diterima
                 </p>
               </CardContent>
             </Card>
@@ -822,7 +826,7 @@ export function RequestForQuotationPage() {
               <CardHeader className="pb-2">
                 <CardDescription className="flex items-center gap-1.5">
                   <ClipboardListIcon className="size-3.5" />
-                  Awaiting quotes
+                  Menunggu penawaran
                 </CardDescription>
                 <CardTitle className="text-2xl tabular-nums">
                   {summary.awaitingQuotesCount}
@@ -830,7 +834,7 @@ export function RequestForQuotationPage() {
               </CardHeader>
               <CardContent>
                 <p className="text-sm text-muted-foreground">
-                  sent, no quote yet
+                  terkirim, belum ada penawaran
                 </p>
               </CardContent>
             </Card>
@@ -838,7 +842,7 @@ export function RequestForQuotationPage() {
               <CardHeader className="pb-2">
                 <CardDescription className="flex items-center gap-1.5">
                   <CheckCircle2Icon className="size-3.5" />
-                  Awarded this month
+                  Pemenang bulan ini
                 </CardDescription>
                 <CardTitle className="text-2xl tabular-nums">
                   {summary.awardedThisMonthCount}
@@ -846,7 +850,7 @@ export function RequestForQuotationPage() {
               </CardHeader>
               <CardContent>
                 <p className="text-sm text-muted-foreground">
-                  closed with a winner
+                  ditutup dengan pemenang
                 </p>
               </CardContent>
             </Card>
@@ -855,11 +859,10 @@ export function RequestForQuotationPage() {
           <div className="flex flex-col gap-3">
             <div>
               <h3 className="text-base font-semibold tracking-tight">
-                Quotations
+                Penawaran
               </h3>
               <p className="text-sm text-muted-foreground">
-                Open a row to view or edit. Optionally link an approved purchase
-                requisition when creating.
+                Buka baris untuk melihat atau mengubah. Saat membuat, bisa ditautkan ke PR yang disetujui.
               </p>
             </div>
             <ResourceDataTable
@@ -867,10 +870,10 @@ export function RequestForQuotationPage() {
               columns={columns}
               searchValue={query}
               onSearchChange={setQuery}
-              searchPlaceholder="Search RFQ, PR, vendor, item…"
+              searchPlaceholder="Cari RFQ, PR, pemasok, barang…"
               batchEntityName="RFQ"
               onBatchDelete={onBulkDelete}
-              addLabel="New RFQ"
+              addLabel="RFQ baru"
               onAddClick={openCreate}
               filterSlot={
                 <div className="flex flex-wrap items-center gap-2">
@@ -902,14 +905,14 @@ export function RequestForQuotationPage() {
         title={
           editingId
             ? formReadOnly
-              ? "View request for quotation"
-              : "Edit request for quotation"
-            : "New request for quotation"
+              ? "Lihat permintaan penawaran"
+              : "Ubah permintaan penawaran"
+            : "Permintaan penawaran baru"
         }
         description={
           formReadOnly
-            ? "Sent and later statuses are view-only. Use actions to record quotes, award, or cancel."
-            : "Header, line items, and vendor invitees. Save as draft, then send to vendors."
+            ? "Status terkirim dan setelahnya hanya bisa dilihat. Gunakan aksi untuk mencatat penawaran, memilih pemenang, atau membatalkan."
+            : "Header, item, dan pemasok yang diundang. Simpan sebagai draf, lalu kirim ke pemasok."
         }
         footer={
           formReadOnly ? (
@@ -919,12 +922,12 @@ export function RequestForQuotationPage() {
               className="w-full"
               onClick={() => onSheetOpenChange(false)}
             >
-              Close
+              Tutup
             </Button>
           ) : (
             <CreateSheetSubmit form="rfq-form">
               <PlusIcon />
-              {editingId ? "Save changes" : "Create RFQ"}
+              {editingId ? "Simpan perubahan" : "Buat RFQ"}
             </CreateSheetSubmit>
           )
         }
@@ -932,7 +935,7 @@ export function RequestForQuotationPage() {
         <form id="rfq-form" className="grid gap-4" onSubmit={onSave}>
           <div className="grid grid-cols-2 gap-3">
             <div className="grid gap-2">
-              <Label htmlFor="rfq-number">Number</Label>
+              <Label htmlFor="rfq-number">Nomor</Label>
               <Input
                 id="rfq-number"
                 value={form.number}
@@ -944,7 +947,7 @@ export function RequestForQuotationPage() {
               />
             </div>
             <div className="grid gap-2">
-              <Label>Currency</Label>
+              <Label>Mata uang</Label>
               <Select
                 value={form.currency}
                 onValueChange={(value) =>
@@ -956,7 +959,7 @@ export function RequestForQuotationPage() {
                 disabled={formReadOnly}
               >
                 <SelectTrigger className="w-full">
-                  <SelectValue placeholder="Currency" />
+                  <SelectValue placeholder="Mata uang" />
                 </SelectTrigger>
                 <SelectContent>
                   {CURRENCY_OPTIONS.map((option) => (
@@ -971,7 +974,7 @@ export function RequestForQuotationPage() {
 
           <div className="grid grid-cols-2 gap-3">
             <div className="grid gap-2">
-              <Label htmlFor="rfq-date">Date</Label>
+              <Label htmlFor="rfq-date">Tanggal</Label>
               <Input
                 id="rfq-date"
                 type="date"
@@ -983,7 +986,7 @@ export function RequestForQuotationPage() {
               />
             </div>
             <div className="grid gap-2">
-              <Label htmlFor="rfq-due">Due date</Label>
+              <Label htmlFor="rfq-due">Jatuh tempo</Label>
               <Input
                 id="rfq-due"
                 type="date"
@@ -997,17 +1000,17 @@ export function RequestForQuotationPage() {
           </div>
 
           <div className="grid gap-2">
-            <Label>Linked PR (optional)</Label>
+            <Label>PR terkait (opsional)</Label>
             <Select
               value={form.prKey}
               onValueChange={onLinkPrChange}
               disabled={formReadOnly}
             >
               <SelectTrigger className="w-full">
-                <SelectValue placeholder="None" />
+                <SelectValue placeholder="Tidak ada" />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value={NONE_PR}>None</SelectItem>
+                <SelectItem value={NONE_PR}>Tidak ada</SelectItem>
                 {prSelectOptions.map((pr) => (
                   <SelectItem key={prKeyFor(pr)} value={prKeyFor(pr)}>
                     {pr.number}
@@ -1028,7 +1031,7 @@ export function RequestForQuotationPage() {
           ) : null}
 
           <div className="grid gap-2">
-            <Label htmlFor="rfq-invitees">Vendor invitees</Label>
+            <Label htmlFor="rfq-invitees">Pemasok undangan</Label>
             <Textarea
               id="rfq-invitees"
               value={form.inviteesText}
@@ -1043,19 +1046,19 @@ export function RequestForQuotationPage() {
               disabled={formReadOnly}
             />
             <p className="text-xs text-muted-foreground">
-              Separate names with new lines or commas.
+              Pisahkan nama dengan baris baru atau koma.
             </p>
           </div>
 
           <div className="grid gap-2">
-            <Label htmlFor="rfq-notes">Notes</Label>
+            <Label htmlFor="rfq-notes">Catatan</Label>
             <Textarea
               id="rfq-notes"
               value={form.notes}
               onChange={(e) =>
                 setForm((prev) => ({ ...prev, notes: e.target.value }))
               }
-              placeholder="Optional context for vendors"
+              placeholder="Keterangan untuk pemasok (opsional)"
               rows={2}
               disabled={formReadOnly}
             />
@@ -1063,7 +1066,7 @@ export function RequestForQuotationPage() {
 
           <div className="grid gap-3">
             <div className="flex items-center justify-between">
-              <Label>Line items</Label>
+              <Label>Rincian barang</Label>
               {!formReadOnly ? (
                 <Button
                   type="button"
@@ -1077,7 +1080,7 @@ export function RequestForQuotationPage() {
                   }
                 >
                   <PlusIcon />
-                  Add line
+                  Tambah baris
                 </Button>
               ) : null}
             </div>
@@ -1089,7 +1092,7 @@ export function RequestForQuotationPage() {
               >
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-xs font-medium text-muted-foreground">
-                    Line {index + 1}
+                    Baris {index + 1}
                   </span>
                   {!formReadOnly && form.lines.length > 1 ? (
                     <Button
@@ -1107,18 +1110,18 @@ export function RequestForQuotationPage() {
                       }
                     >
                       <Trash2Icon className="size-3.5" />
-                      <span className="sr-only">Remove line</span>
+                      <span className="sr-only">Hapus baris</span>
                     </Button>
                   ) : null}
                 </div>
                 <div className="grid gap-2">
-                  <Label className="sr-only">Item / description</Label>
+                  <Label className="sr-only">Barang / deskripsi</Label>
                   <Input
                     value={line.description}
                     onChange={(e) =>
                       updateLine(line.key, { description: e.target.value })
                     }
-                    placeholder="Item or description"
+                    placeholder="Barang atau deskripsi"
                     disabled={formReadOnly}
                   />
                 </div>
@@ -1138,7 +1141,7 @@ export function RequestForQuotationPage() {
                     />
                   </div>
                   <div className="grid gap-1.5">
-                    <Label className="text-xs">Unit</Label>
+                    <Label className="text-xs">Satuan</Label>
                     <Input
                       value={line.unit}
                       onChange={(e) =>
@@ -1155,7 +1158,7 @@ export function RequestForQuotationPage() {
 
           {editingRfq && editingRfq.quotes.length > 0 ? (
             <div className="grid gap-2">
-              <Label>Recorded quotes</Label>
+              <Label>Penawaran tercatat</Label>
               <div className="grid gap-2">
                 {editingRfq.quotes.map((quote) => (
                   <div
@@ -1184,7 +1187,7 @@ export function RequestForQuotationPage() {
               </div>
               {editingRfq.awardedVendor ? (
                 <p className="text-xs text-muted-foreground">
-                  Awarded to {editingRfq.awardedVendor}
+                  Dimenangkan {editingRfq.awardedVendor}
                 </p>
               ) : null}
             </div>
@@ -1204,7 +1207,7 @@ export function RequestForQuotationPage() {
                   }}
                 >
                   <SendIcon />
-                  Send
+                  Kirim
                 </Button>
               ) : null}
               {canRecordQuote(form.status) && editingRfq ? (
@@ -1215,7 +1218,7 @@ export function RequestForQuotationPage() {
                   onClick={() => openQuoteDialog(editingRfq)}
                 >
                   <InboxIcon />
-                  Record quote
+                  Catat penawaran
                 </Button>
               ) : null}
               {canAwardRfq(form.status) && editingRfq ? (
@@ -1226,7 +1229,7 @@ export function RequestForQuotationPage() {
                   onClick={() => openAwardDialog(editingRfq)}
                 >
                   <TrophyIcon />
-                  Award
+                  Pilih pemenang
                 </Button>
               ) : null}
               {canCancelRfq(form.status) ? (
@@ -1241,7 +1244,7 @@ export function RequestForQuotationPage() {
                   }}
                 >
                   <XCircleIcon />
-                  Cancel
+                  Batal
                 </Button>
               ) : null}
             </div>
@@ -1252,22 +1255,22 @@ export function RequestForQuotationPage() {
       <Dialog open={quoteDialogOpen} onOpenChange={setQuoteDialogOpen}>
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
-            <DialogTitle>Record vendor quote</DialogTitle>
+            <DialogTitle>Catat penawaran pemasok</DialogTitle>
             <DialogDescription>
               {quoteTarget
-                ? `Capture a quote for ${quoteTarget.number}.`
-                : "Capture a vendor quote."}
+                ? `Catat penawaran untuk ${quoteTarget.number}.`
+                : "Catat penawaran pemasok."}
             </DialogDescription>
           </DialogHeader>
           <form className="grid gap-4" onSubmit={onSubmitQuote}>
             <div className="grid gap-2">
-              <Label>Vendor</Label>
+              <Label>Pemasok</Label>
               <Select
                 value={quoteVendor}
                 onValueChange={setQuoteVendor}
               >
                 <SelectTrigger className="w-full">
-                  <SelectValue placeholder="Select invitee" />
+                  <SelectValue placeholder="Pilih pemasok undangan" />
                 </SelectTrigger>
                 <SelectContent>
                   {(quoteTarget?.invitees ?? []).map((name) => (
@@ -1279,7 +1282,7 @@ export function RequestForQuotationPage() {
               </Select>
             </div>
             <div className="grid gap-2">
-              <Label htmlFor="rfq-quote-amount">Amount</Label>
+              <Label htmlFor="rfq-quote-amount">Jumlah</Label>
               <Input
                 id="rfq-quote-amount"
                 type="number"
@@ -1292,12 +1295,12 @@ export function RequestForQuotationPage() {
               />
             </div>
             <div className="grid gap-2">
-              <Label htmlFor="rfq-quote-notes">Notes</Label>
+              <Label htmlFor="rfq-quote-notes">Catatan</Label>
               <Textarea
                 id="rfq-quote-notes"
                 value={quoteNotes}
                 onChange={(e) => setQuoteNotes(e.target.value)}
-                placeholder="Optional"
+                placeholder="Opsional"
                 rows={2}
               />
             </div>
@@ -1307,9 +1310,9 @@ export function RequestForQuotationPage() {
                 variant="outline"
                 onClick={() => setQuoteDialogOpen(false)}
               >
-                Close
+                Tutup
               </Button>
-              <Button type="submit">Save quote</Button>
+              <Button type="submit">Simpan penawaran</Button>
             </DialogFooter>
           </form>
         </DialogContent>
@@ -1318,19 +1321,19 @@ export function RequestForQuotationPage() {
       <Dialog open={awardDialogOpen} onOpenChange={setAwardDialogOpen}>
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
-            <DialogTitle>Award RFQ</DialogTitle>
+            <DialogTitle>Tetapkan pemenang RFQ</DialogTitle>
             <DialogDescription>
               {awardTarget
-                ? `Choose the winning vendor for ${awardTarget.number}.`
-                : "Choose the winning vendor."}
+                ? `Pilih pemasok pemenang untuk ${awardTarget.number}.`
+                : "Pilih pemasok pemenang."}
             </DialogDescription>
           </DialogHeader>
           <form className="grid gap-4" onSubmit={onSubmitAward}>
             <div className="grid gap-2">
-              <Label>Vendor</Label>
+              <Label>Pemasok</Label>
               <Select value={awardVendor} onValueChange={setAwardVendor}>
                 <SelectTrigger className="w-full">
-                  <SelectValue placeholder="Select quote" />
+                  <SelectValue placeholder="Pilih penawaran" />
                 </SelectTrigger>
                 <SelectContent>
                   {(awardTarget?.quotes ?? []).map((quote) => (
@@ -1354,9 +1357,9 @@ export function RequestForQuotationPage() {
                 variant="outline"
                 onClick={() => setAwardDialogOpen(false)}
               >
-                Close
+                Tutup
               </Button>
-              <Button type="submit">Award</Button>
+              <Button type="submit">Pilih pemenang</Button>
             </DialogFooter>
           </form>
         </DialogContent>

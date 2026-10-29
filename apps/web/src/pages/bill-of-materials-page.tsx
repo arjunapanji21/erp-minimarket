@@ -49,6 +49,7 @@ import {
   type Bom, type BomStatus, type BomStore,
 } from "@/lib/bom-store"
 import { cn } from "@/lib/utils"
+import { businessDate } from "@/lib/business-day"
 
 const columnHelper = createResourceColumnHelper<Bom>()
 
@@ -213,7 +214,7 @@ export function BillOfMaterialsPage() {
     commit(next, `Removed ${removed} BoM${removed > 1 ? "s" : ""}`)
   }
   function onExportCsv() {
-    const stamp = new Date().toISOString().slice(0, 10)
+    const stamp = businessDate(new Date())
     downloadCsv(`bill-of-materials-${stamp}.csv`,
       ["Code", "Finished Product", "SKU", "Output Qty", "Unit", "Version", "Status", "Components", "Material Cost / Batch", "Material Cost / Unit", "Updated"],
       sorted.map((b) => [b.code, b.productName, b.productSku, b.outputQty, b.unit, b.version, bomStatusLabel(b.status), b.components.length, bomBatchCost(b).toFixed(2), bomUnitCost(b).toFixed(2), b.updatedAt.slice(0, 10)]),

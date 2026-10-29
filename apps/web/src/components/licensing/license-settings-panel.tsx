@@ -9,6 +9,7 @@ import { recordAudit } from '@/lib/audit-store'
 import { pushNotification } from '@/lib/notifications-inbox'
 import { isLicenseConfigured } from '@/lib/licensing/config'
 import { LICENSE_REASON_MESSAGES } from '@/lib/licensing/messages'
+import { buildLicenseRequestCode, REQUEST_REASON_LABEL } from '@/lib/licensing/request-code'
 import { useLicenseAccess, useSharedLicense } from './license-access-context'
 import { LicenseStatusBadge } from './license-status-badge'
 
@@ -31,6 +32,17 @@ export function LicenseSettingsPanel() {
       toast.success('HWID disalin — tempel ke license generator internal')
     } catch {
       toast.message(device.hwid)
+    }
+  }
+
+  async function copyRequestCode() {
+    if (!device?.hwid) return
+    const { code, reason } = await buildLicenseRequestCode({ hwid: device.hwid, licensed: state.phase === 'licensed' })
+    try {
+      await navigator.clipboard.writeText(code)
+      toast.success(`Kode permintaan (${REQUEST_REASON_LABEL[reason]}) disalin — kirim ke admin Lunakeras lewat WhatsApp/email`)
+    } catch {
+      toast.message(code)
     }
   }
 
@@ -84,7 +96,7 @@ export function LicenseSettingsPanel() {
   return (
     <div className="space-y-6">
       <div className="space-y-1">
-        <h3 className="text-lg font-medium">License</h3>
+        <h3 className="text-lg font-medium">Lisensi</h3>
         <p className="text-muted-foreground text-sm">
           Salin HWID ke license generator Lunakeras, tempel kunci{' '}
           <code className="text-xs">LIC1.…</code> di bawah. Setelah valid, masa uji coba
@@ -129,6 +141,18 @@ export function LicenseSettingsPanel() {
               Kirim HWID ini ke admin Lunakeras untuk diterbitkan kunci lisensi.
             </p>
           )}
+        </div>
+
+        <div className="space-y-2 rounded-md border p-3" data-testid="license-request-code">
+          <p className="text-sm font-medium">Ganti PC / instal ulang?</p>
+          <p className="text-muted-foreground text-xs">
+            Tekan tombol di bawah, kirim kode permintaan ke admin Lunakeras (WhatsApp/email), lalu tempel
+            kunci baru di kolom aktivasi. Tidak perlu teknisi datang dan aplikasi tidak menghubungi internet.
+          </p>
+          <Button type="button" size="sm" variant="outline" disabled={!device?.hwid} onClick={() => void copyRequestCode()}>
+            <CopyIcon className="size-3.5" />
+            Salin kode permintaan lisensi
+          </Button>
         </div>
 
         {status ? (

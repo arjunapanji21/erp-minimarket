@@ -31,7 +31,7 @@ export const CURRENCY_OPTIONS: CurrencyOption[] = [
   },
   {
     code: "IDR",
-    label: "Indonesian Rupiah (IDR)",
+    label: "Rupiah Indonesia (IDR)",
     defaultLocale: "id-ID",
     tenderDenoms: [1_000, 2_000, 5_000, 10_000, 20_000, 50_000, 100_000],
     fractionDigits: 0,
@@ -84,13 +84,13 @@ export const DEFAULT_CURRENCY_SETTINGS: CurrencySettings = {
 }
 
 const LOCALE_PRESETS = [
-  { value: "en-US", label: "English (United States)" },
+  { value: "en-US", label: "Inggris (Amerika Serikat)" },
   { value: "id-ID", label: "Indonesian (Indonesia)" },
   { value: "de-DE", label: "German (Germany)" },
-  { value: "en-GB", label: "English (United Kingdom)" },
+  { value: "en-GB", label: "Inggris (Britania Raya)" },
   { value: "en-SG", label: "English (Singapore)" },
-  { value: "ja-JP", label: "Japanese (Japan)" },
-  { value: "en-AU", label: "English (Australia)" },
+  { value: "ja-JP", label: "Jepang (Jepang)" },
+  { value: "en-AU", label: "Inggris (Australia)" },
   { value: "fr-FR", label: "French (France)" },
 ] as const
 

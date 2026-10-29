@@ -1,4 +1,5 @@
 import { isSeedBlank } from "@/lib/seed-profile"
+import { isKnownStockLocation } from "@/lib/stock-locations"
 import {
   createSeedInventory,
   deriveInventoryStatus,
@@ -8,9 +9,9 @@ import {
 import { syncStorageKeyToNest } from "@/lib/business-collections"
 import {
   adjustmentMovementsFor,
-  STOCK_LOCATIONS,
   type MovementStore,
 } from "@/lib/movement-store"
+import { businessDate } from "@/lib/business-day"
 
 /**
  * Stock Taking (Stock Opname) — frontend/localStorage only.
@@ -88,9 +89,9 @@ export const STOCK_TAKING_STATUSES: {
   value: StockTakingStatus
 }[] = [
   { label: "Draft", value: "draft" },
-  { label: "Counting", value: "counting" },
-  { label: "Completed", value: "completed" },
-  { label: "Cancelled", value: "cancelled" },
+  { label: "Sedang dihitung", value: "counting" },
+  { label: "Selesai", value: "completed" },
+  { label: "Dibatalkan", value: "cancelled" },
 ]
 
 export function stockTakingStatusLabel(status: StockTakingStatus): string {
@@ -98,7 +99,7 @@ export function stockTakingStatusLabel(status: StockTakingStatus): string {
 }
 
 function today(): string {
-  return new Date().toISOString().slice(0, 10)
+  return businessDate(new Date())
 }
 
 function nowIso(): string {
@@ -332,7 +333,7 @@ function normalizeSession(
     date: String(raw.date || today()).slice(0, 10),
     locationId: String(raw.locationId || "warehouse"),
     status: isStatus(raw.status) ? raw.status : "draft",
-    countedBy: String(raw.countedBy || "Warehouse Admin"),
+    countedBy: String(raw.countedBy || "-"),
     lines,
     notes: raw.notes ? String(raw.notes).trim() : undefined,
     createdAt: String(raw.createdAt || nowIso()),
@@ -418,7 +419,7 @@ function validateInput(
     )
   )
     return "Session number already exists"
-  if (!STOCK_LOCATIONS.some((l) => l.id === input.locationId)) return "Select a location"
+  if (!isKnownStockLocation(input.locationId)) return "Pilih lokasi"
   if (input.lines.length === 0) return "Add at least one count line"
   const seen = new Set<string>()
   for (const line of input.lines) {
@@ -462,7 +463,7 @@ export function createStockTakingSession(
     date: (input.date || today()).slice(0, 10),
     locationId: input.locationId,
     status: "draft",
-    countedBy: input.countedBy.trim() || "Warehouse Admin",
+    countedBy: input.countedBy.trim() || "-",
     lines: toLines(input),
     notes: input.notes?.trim() || undefined,
     createdAt: nowIso(),
@@ -477,9 +478,9 @@ export function updateStockTakingSession(
   input: StockTakingInput,
 ): StockTakingStore | { error: string } {
   const existing = store.sessions.find((s) => s.id === id)
-  if (!existing) return { error: "Session not found" }
+  if (!existing) return { error: "Sesi tidak ditemukan" }
   if (!canEditSession(existing.status))
-    return { error: "Only draft or counting sessions can be edited" }
+    return { error: "Hanya sesi draf atau sedang dihitung yang bisa diubah" }
   const error = validateInput(store, input, id)
   if (error) return { error }
   return {
@@ -505,9 +506,9 @@ export function deleteStockTakingSession(
   id: string,
 ): StockTakingStore | { error: string } {
   const existing = store.sessions.find((s) => s.id === id)
-  if (!existing) return { error: "Session not found" }
+  if (!existing) return { error: "Sesi tidak ditemukan" }
   if (!canDeleteSession(existing.status))
-    return { error: `${stockTakingStatusLabel(existing.status)} sessions cannot be deleted` }
+    return { error: `Sesi berstatus ${stockTakingStatusLabel(existing.status)} tidak bisa dihapus` }
   return { sessions: store.sessions.filter((s) => s.id !== id) }
 }
 
@@ -517,9 +518,9 @@ export function startCountingSession(
   id: string,
 ): StockTakingStore | { error: string } {
   const existing = store.sessions.find((s) => s.id === id)
-  if (!existing) return { error: "Session not found" }
-  if (existing.status !== "draft") return { error: "Only draft sessions can start counting" }
-  if (existing.lines.length === 0) return { error: "Add at least one count line before counting" }
+  if (!existing) return { error: "Sesi tidak ditemukan" }
+  if (existing.status !== "draft") return { error: "Hanya sesi draf yang bisa mulai dihitung" }
+  if (existing.lines.length === 0) return { error: "Tambahkan minimal satu baris hitung sebelum mulai menghitung" }
   return {
     sessions: store.sessions.map((s) =>
       s.id === id ? { ...s, status: "counting" as const, updatedAt: nowIso() } : s,
@@ -532,10 +533,10 @@ export function cancelStockTakingSession(
   id: string,
 ): StockTakingStore | { error: string } {
   const existing = store.sessions.find((s) => s.id === id)
-  if (!existing) return { error: "Session not found" }
+  if (!existing) return { error: "Sesi tidak ditemukan" }
   if (!canCancelSession(existing.status))
     return {
-      error: `Cannot cancel a ${stockTakingStatusLabel(existing.status).toLowerCase()} session`,
+      error: `Sesi berstatus ${stockTakingStatusLabel(existing.status).toLowerCase()} tidak bisa dibatalkan`,
     }
   return {
     sessions: store.sessions.map((s) =>
@@ -564,15 +565,15 @@ export function completeStockTakingSession(
   movementStore: MovementStore,
 ): PostStockTakingResult | { error: string } {
   const existing = store.sessions.find((s) => s.id === id)
-  if (!existing) return { error: "Session not found" }
-  if (existing.status === "completed") return { error: "This session has already been completed" }
+  if (!existing) return { error: "Sesi tidak ditemukan" }
+  if (existing.status === "completed") return { error: "Sesi ini sudah selesai" }
   if (existing.status !== "counting")
-    return { error: "Start counting before completing this session" }
-  if (existing.lines.length === 0) return { error: "Add at least one count line before completing" }
+    return { error: "Mulai hitung sebelum menyelesaikan sesi ini" }
+  if (existing.lines.length === 0) return { error: "Tambahkan minimal satu baris hitung sebelum menyelesaikan" }
   const uncounted = existing.lines.filter((l) => l.countedQty === null)
   if (uncounted.length > 0)
     return {
-      error: `${uncounted.length} line${uncounted.length === 1 ? " is" : "s are"} not counted yet — enter a counted qty for every line`,
+      error: `${uncounted.length} baris belum dihitung — isi qty hitung di setiap baris`,
     }
 
   const completed: StockTakingSession = {
