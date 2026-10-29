@@ -510,7 +510,8 @@ export class SystemService implements OnModuleInit, OnModuleDestroy {
             id: "db",
             title: "Database",
             status: "error",
-            message: `Database rusak (${integrity.detail.slice(0, 2).join("; ")}). Pulihkan dari backup sehat terakhir — transaksi setelah jam backup perlu dicek.`,
+            // Detail teknis SQLite hanya di `data` (ikut paket support), bukan di pesan untuk pemilik toko.
+            message: "Database rusak dan tidak bisa dipakai dengan aman. Pulihkan dari backup sehat terakhir — transaksi setelah jam backup perlu dicek.",
             fix: { action: "restore", label: "Pulihkan dari backup sehat", needsPin: true },
             data: { detail: integrity.detail.slice(0, 10) },
           },
