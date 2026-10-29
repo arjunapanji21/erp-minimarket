@@ -1,6 +1,6 @@
 import { networkInterfaces } from "node:os";
-import { Controller, Get, Module } from "@nestjs/common";
-import { createDataStore, DATA_STORE } from "./database";
+import { Controller, Get, Inject, Module } from "@nestjs/common";
+import { createDataStore, DATA_STORE, type DataStore } from "./database";
 import { DeviceAuthGuard } from "./devices/device-auth.guard";
 import { DevicesController } from "./devices/devices.controller";
 import { DevicesService } from "./devices/devices.service";
@@ -15,6 +15,9 @@ import { AuthController } from "./auth/auth.controller";
 import { AdminController } from "./admin/admin.controller";
 import { UserSessionsService } from "./auth/user-sessions.service";
 import { StockLocationsSeeder } from "./inventory/stock-locations";
+import { SystemController as SystemToolsController, SystemEmergencyController } from "./system/system.controller";
+import { SystemService } from "./system/system.service";
+import { appVersion } from "./system/version";
 
 /** IPv4 LAN (non-loopback) PC ini — ditampilkan di master agar kasir tahu IP yang diisi di slave. */
 export function lanIPv4Addresses(): string[] {
@@ -29,9 +32,20 @@ export function lanIPv4Addresses(): string[] {
 
 @Controller()
 class SystemController {
+  constructor(@Inject(DATA_STORE) private readonly db: DataStore) {}
+
   @Get("health")
   health() {
-    return { status: "ok", service: "@starter/api", time: new Date().toISOString(), lanAddresses: lanIPv4Addresses() };
+    // R10: `time` dipakai klien mengukur selisih jam; `db` = mode darurat bila database rusak.
+    const db = this.db.health?.();
+    return {
+      status: db && !db.ok ? "degraded" : "ok",
+      service: "@starter/api",
+      time: new Date().toISOString(),
+      lanAddresses: lanIPv4Addresses(),
+      db: db ? db.state : "ok",
+      version: appVersion(),
+    };
   }
 
   /** Kapabilitas backend (kontrak: modul memeriksa kapabilitas, bukan jenis backend). */
@@ -48,7 +62,7 @@ class SystemController {
 }
 
 @Module({
-  controllers: [SystemController, EntitiesController, DevicesController, SyncController, PublicController, PosController, AuthController, AdminController],
+  controllers: [SystemController, EntitiesController, DevicesController, SyncController, PublicController, PosController, AuthController, AdminController, SystemToolsController, SystemEmergencyController],
   providers: [
     { provide: DATA_STORE, useFactory: createDataStore },
     EntitiesService,
@@ -58,6 +72,7 @@ class SystemController {
     PosService,
     UserSessionsService,
     StockLocationsSeeder,
+    SystemService,
   ],
 })
 export class AppModule {}

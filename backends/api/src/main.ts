@@ -2,6 +2,7 @@ import "reflect-metadata";
 import { NestFactory } from "@nestjs/core";
 import { AppModule } from "./app.module";
 import { registerShutdown, requestShutdown, startParentWatchdog } from "./lifecycle";
+import { logEvent } from "./system/logger";
 
 /** Origin WebView Tauri + Vite / loopback LAN untuk preflight browser. */
 function isAllowedOrigin(origin: string | undefined): boolean {
@@ -52,8 +53,20 @@ async function bootstrap() {
       // E14: sesi pengguna (role) dari PC kasir/slave.
       "x-user-session",
       "x-publish-secret",
+      // R10: sesi "Cek & Perbaiki Sistem" (didapat dari PIN pemilik).
+      "x-system-token",
     ],
-    exposedHeaders: ["X-Total-Count"],
+    exposedHeaders: ["X-Total-Count", "Content-Disposition", "X-Bundle-Entries"],
+  });
+  // R10: setiap respons 5xx tercatat di log terstruktur (diagnosis jarak jauh via paket support).
+  app.use((req: { method: string; url: string }, res: { statusCode: number; on(e: string, cb: () => void): void }, next: () => void) => {
+    const started = Date.now();
+    res.on("finish", () => {
+      if (res.statusCode >= 500) {
+        logEvent("error", "http.5xx", { method: req.method, path: String(req.url).split("?")[0], status: res.statusCode, ms: Date.now() - started });
+      }
+    });
+    next();
   });
   registerShutdown(() => app.close());
   for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"] as const) {
@@ -66,4 +79,14 @@ async function bootstrap() {
   console.log(`@starter/api listening on :${port}`);
 }
 
-void bootstrap();
+process.on("uncaughtException", (error) => {
+  logEvent("error", "process.uncaught", { detail: error instanceof Error ? `${error.message}\n${error.stack ?? ""}`.slice(0, 2000) : String(error) });
+});
+process.on("unhandledRejection", (reason) => {
+  logEvent("error", "process.unhandled_rejection", { detail: reason instanceof Error ? reason.message : String(reason) });
+});
+
+void bootstrap().catch((error) => {
+  logEvent("error", "server.bootstrap_failed", { detail: error instanceof Error ? error.message : String(error) });
+  process.exitCode = 1;
+});

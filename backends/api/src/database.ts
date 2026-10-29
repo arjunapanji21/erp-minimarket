@@ -1,7 +1,11 @@
 import { DatabaseSync } from "node:sqlite";
-import { mkdirSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, renameSync, rmSync } from "node:fs";
 import { dirname } from "node:path";
 import { Pool } from "pg";
+import { preUpgradeBackup } from "./system/backups";
+import { recordClockSeen } from "./system/clock";
+import { logEvent } from "./system/logger";
+import { appVersion } from "./system/version";
 
 /**
  * Lapisan penyimpanan dialek-netral (ADR-005 Fase F): satu interface,
@@ -75,6 +79,39 @@ export interface DataStore {
   latestCursor(): Promise<number>;
   /** Snapshot konsisten (SQLite `VACUUM INTO`) — aman saat server berjalan (B32). */
   snapshotTo?(file: string): Promise<void>;
+  /**
+   * R10: tulis entitas + baris sync_log dalam SATU transaksi (tahan mati listrik:
+   * tidak ada entitas tanpa log sinkron atau sebaliknya). Hasil = log baru ditulis.
+   */
+  putWithChange?(collection: string, entity: EntityRow, change: ChangeInput): Promise<boolean>;
+  /** R10: kesehatan database saat start (quick_check) — dipakai mode darurat. */
+  health?(): StoreHealth;
+  /** R10: `PRAGMA quick_check` (cepat) atau `integrity_check` (lengkap). */
+  integrityCheck?(full?: boolean): Promise<{ ok: boolean; detail: string[] }>;
+  /** R10: ganti isi database dengan file backup (sudah diverifikasi pemanggil). */
+  restoreFrom?(file: string): Promise<void>;
+  /** Path file database (null = memori / Postgres). */
+  filePath?(): string | null;
+}
+
+export type StoreHealth = {
+  ok: boolean;
+  /** ok | corrupt (quick_check gagal) | unreadable (bukan file database / tidak bisa dibuka). */
+  state: "ok" | "corrupt" | "unreadable";
+  detail: string[];
+  checkedAt: string;
+};
+
+/** Entitas + log sinkron secara atomik bila store mendukung (SQLite), selain itu berurutan. */
+export async function putAndLog(db: DataStore, collection: string, entity: EntityRow, change: ChangeInput): Promise<boolean> {
+  if (db.putWithChange) return db.putWithChange(collection, entity, change);
+  await db.put(collection, entity);
+  return db.appendChange(change);
+}
+
+/** Store sehat? (Postgres / store tanpa `health` dianggap sehat.) */
+export function storeHealthy(db: DataStore): boolean {
+  return db.health ? db.health().ok : true;
 }
 
 const SQL_CREATE = `
@@ -155,10 +192,48 @@ export function filterRowsInMemory(rows: EntityRow[], where: WhereClause = {}, o
 
 class SqliteStore implements DataStore {
   private db: DatabaseSync;
+  private state: StoreHealth = { ok: true, state: "ok", detail: [], checkedAt: new Date().toISOString() };
 
-  constructor(file: string) {
+  constructor(private readonly file: string) {
     if (file !== ":memory:") mkdirSync(dirname(file), { recursive: true });
     this.db = new DatabaseSync(file);
+  }
+
+  filePath(): string | null {
+    return this.file === ":memory:" ? null : this.file;
+  }
+
+  health(): StoreHealth {
+    return this.state;
+  }
+
+  async integrityCheck(full = false): Promise<{ ok: boolean; detail: string[] }> {
+    try {
+      const rows = this.db.prepare(full ? "PRAGMA integrity_check(50)" : "PRAGMA quick_check(50)").all() as Array<Record<string, unknown>>;
+      const detail = rows.map((r) => String(Object.values(r)[0] ?? ""));
+      const ok = detail.length === 1 && detail[0] === "ok";
+      return { ok, detail: ok ? [] : detail };
+    } catch (error) {
+      return { ok: false, detail: [error instanceof Error ? error.message : String(error)] };
+    }
+  }
+
+  async restoreFrom(source: string): Promise<void> {
+    if (this.file === ":memory:") throw new Error("Database memori tidak bisa dipulihkan dari file");
+    // Sinkron dari awal sampai akhir: tidak ada request lain yang menyelip di tengah.
+    const tmp = `${this.file}.restore-tmp`;
+    copyFileSync(source, tmp);
+    try {
+      this.db.close();
+    } catch {
+      /* koneksi rusak — tetap lanjut */
+    }
+    for (const suffix of ["-wal", "-shm", "-journal"]) {
+      if (existsSync(this.file + suffix)) rmSync(this.file + suffix, { force: true });
+    }
+    renameSync(tmp, this.file);
+    this.db = new DatabaseSync(this.file);
+    await this.init();
   }
 
   async snapshotTo(file: string): Promise<void> {
@@ -167,15 +242,57 @@ class SqliteStore implements DataStore {
   }
 
   async init(): Promise<void> {
-    // WAL: pembaca tidak memblok penulis (2+ kasir bersamaan); FULL = tahan mati listrik.
-    this.db.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA busy_timeout = 5000;");
-    // sync_log SQLite memakai seq AUTOINCREMENT lokal.
-    this.db.exec(SQL_CREATE.replace("CREATE TABLE IF NOT EXISTS sync_log (", "CREATE TABLE IF NOT EXISTS sync_log (\n    seq INTEGER PRIMARY KEY AUTOINCREMENT,"));
-    for (const [name, fields] of SQLITE_JSON_INDEXES) {
-      const cols = fields.map((f) => `json_extract(data, '$.${assertField(f)}')`).join(", ");
-      this.db.exec(`CREATE INDEX IF NOT EXISTS ${name} ON entities(collection, ${cols})`);
+    const checkedAt = new Date().toISOString();
+    try {
+      // WAL: pembaca tidak memblok penulis (2+ kasir bersamaan); FULL = tahan mati listrik
+      // (data POS bernilai uang — sedikit lebih lambat dari NORMAL, tidak ada transaksi hilang).
+      this.db.exec(
+        "PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON;",
+      );
+    } catch (error) {
+      // R10: file bukan database / rusak berat — server tetap hidup (mode darurat) agar
+      // "Cek & Perbaiki Sistem" bisa memulihkan dari backup tanpa teknisi datang.
+      this.state = { ok: false, state: "unreadable", detail: [error instanceof Error ? error.message : String(error)], checkedAt };
+      return;
     }
-    this.db.exec("CREATE INDEX IF NOT EXISTS idx_sync_origin ON sync_log(origin_device_id, seq)");
+    const quick = await this.integrityCheck(false);
+    this.state = quick.ok
+      ? { ok: true, state: "ok", detail: [], checkedAt }
+      : { ok: false, state: "corrupt", detail: quick.detail, checkedAt };
+    try {
+      // sync_log SQLite memakai seq AUTOINCREMENT lokal.
+      this.db.exec(SQL_CREATE.replace("CREATE TABLE IF NOT EXISTS sync_log (", "CREATE TABLE IF NOT EXISTS sync_log (\n    seq INTEGER PRIMARY KEY AUTOINCREMENT,"));
+      for (const [name, fields] of SQLITE_JSON_INDEXES) {
+        const cols = fields.map((f) => `json_extract(data, '$.${assertField(f)}')`).join(", ");
+        this.db.exec(`CREATE INDEX IF NOT EXISTS ${name} ON entities(collection, ${cols})`);
+      }
+      this.db.exec("CREATE INDEX IF NOT EXISTS idx_sync_origin ON sync_log(origin_device_id, seq)");
+    } catch (error) {
+      this.state = {
+        ok: false,
+        state: this.state.state === "ok" ? "unreadable" : this.state.state,
+        detail: [...this.state.detail, error instanceof Error ? error.message : String(error)],
+        checkedAt,
+      };
+    }
+  }
+
+  async putWithChange(collection: string, entity: EntityRow, change: ChangeInput): Promise<boolean> {
+    // Sinkron penuh di antara BEGIN..COMMIT (tanpa await) — aman dari request lain.
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      this.putSync(collection, entity);
+      const added = this.appendSync(change);
+      this.db.exec("COMMIT");
+      return added;
+    } catch (error) {
+      try {
+        this.db.exec("ROLLBACK");
+      } catch {
+        /* sudah di-rollback SQLite */
+      }
+      throw error;
+    }
   }
 
   private whereSql(
@@ -248,6 +365,10 @@ class SqliteStore implements DataStore {
   }
 
   async put(collection: string, entity: EntityRow): Promise<void> {
+    this.putSync(collection, entity);
+  }
+
+  private putSync(collection: string, entity: EntityRow): void {
     this.db
       .prepare(
         `INSERT INTO entities (collection, id, data, version, deleted_at, updated_at)
@@ -293,6 +414,10 @@ class SqliteStore implements DataStore {
   }
 
   async appendChange(change: ChangeInput): Promise<boolean> {
+    return this.appendSync(change);
+  }
+
+  private appendSync(change: ChangeInput): boolean {
     const result = this.db
       .prepare(
         `INSERT OR IGNORE INTO sync_log
@@ -525,5 +650,18 @@ export async function createDataStore(): Promise<DataStore> {
         )
       : new SqliteStore(process.env.DATABASE_FILE ?? ":memory:");
   await store.init();
+  if (store.filePath?.()) {
+    // R10: backup sebelum migrasi start-up versi baru + catat jam (deteksi jam mundur).
+    if (storeHealthy(store)) {
+      try {
+        await preUpgradeBackup(store, appVersion());
+      } catch (error) {
+        logEvent("error", "backup.pre_upgrade_failed", { detail: error instanceof Error ? error.message : String(error) });
+      }
+    } else {
+      logEvent("error", "db.unhealthy_at_start", { ...store.health?.() });
+    }
+    recordClockSeen(store);
+  }
   return store;
 }

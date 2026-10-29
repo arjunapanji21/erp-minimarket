@@ -12,7 +12,7 @@ import {
 } from "../access/collection-policy";
 import type { AuthedDevice } from "../devices/device-auth.guard";
 import type { AuthedUser } from "../auth/user-sessions.service";
-import { DATA_STORE, type DataStore } from "../database";
+import { DATA_STORE, putAndLog, type DataStore } from "../database";
 import { withPriceHistory } from "../pos/pos-rules";
 import { PosService } from "../pos/pos.service";
 import { STOCK_MOVEMENTS } from "../inventory/stock-ledger";
@@ -58,7 +58,6 @@ export class SyncService {
       if (
         existing &&
         change.operation !== "delete" &&
-        device.role !== "master" &&
         isAppendOnlyForSlave(entityName) &&
         !isSoftDeletePayload(change.payload)
       ) {
@@ -110,8 +109,7 @@ export class SyncService {
         change.entity === "inventory" && existing && change.operation !== "delete"
           ? withPriceHistory(existing, payload, now)
           : payload;
-      await this.db.put(change.entity, stored);
-      await this.db.appendChange({
+      await putAndLog(this.db, change.entity, stored, {
         changeId: change.changeId,
         collection: change.entity,
         entityId: change.entityId,

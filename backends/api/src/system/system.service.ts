@@ -1,0 +1,697 @@
+import {
+  BadRequestException,
+  ForbiddenException,
+  Inject,
+  Injectable,
+  type OnModuleDestroy,
+  type OnModuleInit,
+  ServiceUnavailableException,
+  UnauthorizedException,
+} from "@nestjs/common";
+import { randomBytes, randomUUID, scryptSync, timingSafeEqual } from "node:crypto";
+import { copyFileSync, existsSync, openSync, readSync, closeSync, readdirSync, statSync, statfsSync } from "node:fs";
+import { arch, platform, release } from "node:os";
+import { basename, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { businessDate } from "../business-day";
+import { DATA_STORE, putAndLog, storeHealthy, type DataStore, type EntityRow } from "../database";
+import { normalizeRole } from "../auth/user-sessions.service";
+import { PosService } from "../pos/pos.service";
+import { STOCK_LEDGER, STOCK_MOVEMENTS } from "../inventory/stock-ledger";
+import {
+  backupsDirOf,
+  BACKUP_FILE_RE,
+  createVerifiedBackup,
+  dataDirOf,
+  listBackupFiles,
+  readState,
+  runScheduledBackups,
+  stamp,
+  uniqueStamp,
+  verifyBackupFile,
+  writeState,
+} from "./backups";
+import { acknowledgeClock, CLOCK_SKEW_ERROR_MS, CLOCK_SKEW_WARN_MS, describeSkew, recordClockSeen } from "./clock";
+import { logEvent, logsDir } from "./logger";
+import { redactText, redactValue } from "./redact";
+import { appVersion } from "./version";
+import { buildZip, type ZipEntry } from "./zip";
+
+/** Role yang boleh menjalankan "Cek & Perbaiki Sistem". */
+export const SYSTEM_OWNER_ROLES = new Set(["owner", "superadmin", "admin"]);
+/** Rekonsiliasi di atas ambang ini wajib konfirmasi ulang PIN pemilik. */
+export const RECONCILE_PIN_THRESHOLD = { items: 10, absQuantity: 50 };
+/** Shift terbuka lebih lama dari ini dianggap "lupa ditutup". */
+export const STALE_SHIFT_MS = 18 * 3_600_000;
+const TOKEN_TTL_MS = 20 * 60_000;
+const LEDGER_COUNTED = new Set(["applied", "applied-by-pos", "opening-balance", "reconcile"]);
+
+export type CheckStatus = "ok" | "warn" | "error";
+export type CheckResult = {
+  id: string;
+  title: string;
+  status: CheckStatus;
+  message: string;
+  /** Langkah perbaikan yang ditawarkan (UI menampilkan tombol). */
+  fix?: { action: string; label: string; needsPin: boolean } | null;
+  data?: Record<string, unknown>;
+};
+
+export type ReconcileLine = { itemId: string; sku: string; name: string; quantity: number; ledgerSum: number; diff: number };
+
+function norm(v: unknown): string {
+  return String(v ?? "").trim().toLowerCase();
+}
+
+function pinMatches(user: EntityRow | null | undefined, pin: string): boolean {
+  if (!user || user.deletedAt || !/^\d{4,6}$/.test(pin ?? "")) return false;
+  const candidate = Buffer.from(scryptSync(pin, String(user.pinSalt ?? ""), 32).toString("hex"), "hex");
+  const stored = Buffer.from(String(user.pinHash ?? ""), "hex");
+  return candidate.length === stored.length && timingSafeEqual(candidate, stored);
+}
+
+/** Baca user POS dari file database lain (mis. backup) — read-only. */
+function userFromFile(file: string, username: string): EntityRow | null {
+  let db: DatabaseSync | null = null;
+  try {
+    db = new DatabaseSync(file, { readOnly: true });
+    const row = db.prepare("SELECT data FROM entities WHERE collection = 'pos_users' AND id = ? AND deleted_at IS NULL").get(username) as
+      | { data: string }
+      | undefined;
+    return row ? (JSON.parse(row.data) as EntityRow) : null;
+  } catch {
+    return null;
+  } finally {
+    try {
+      db?.close();
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
+function tailFile(file: string, maxBytes: number): string {
+  const size = statSync(file).size;
+  const start = Math.max(0, size - maxBytes);
+  const fd = openSync(file, "r");
+  try {
+    const buf = Buffer.alloc(size - start);
+    readSync(fd, buf, 0, buf.length, start);
+    const text = buf.toString("utf8");
+    return start > 0 ? text.slice(text.indexOf("\n") + 1) : text;
+  } finally {
+    closeSync(fd);
+  }
+}
+
+@Injectable()
+export class SystemService implements OnModuleInit, OnModuleDestroy {
+  private readonly startedAt = new Date();
+  private timers: NodeJS.Timeout[] = [];
+  private readonly tokens = new Map<string, { username: string; role: string; expiresAt: number }>();
+  private readonly offlineAttempts = new Map<string, { count: number; lockedUntil: number }>();
+  private backupRunning = false;
+
+  constructor(
+    @Inject(DATA_STORE) private readonly db: DataStore,
+    private readonly pos: PosService,
+  ) {}
+
+  onModuleInit(): void {
+    const health = this.db.health?.();
+    logEvent(health && !health.ok ? "error" : "info", "server.start", {
+      version: appVersion(),
+      node: process.version,
+      db: health ? { state: health.state, detail: health.detail.slice(0, 5) } : { state: "ok" },
+    });
+    if (!backupsDirOf(this.db)) return;
+    const initial = Number(process.env.KIT_BACKUP_INITIAL_DELAY_MS ?? 60_000);
+    const every = Number(process.env.KIT_BACKUP_INTERVAL_MS ?? 30 * 60_000);
+    if (initial >= 0) {
+      const first = setTimeout(() => void this.scheduledTick(), initial);
+      first.unref();
+      this.timers.push(first);
+      const loop = setInterval(() => void this.scheduledTick(), Math.max(10_000, every));
+      loop.unref();
+      this.timers.push(loop);
+    }
+    const clock = setInterval(() => this.clockTick(), 5 * 60_000);
+    clock.unref();
+    this.timers.push(clock);
+  }
+
+  onModuleDestroy(): void {
+    for (const t of this.timers) clearTimeout(t);
+    this.timers = [];
+  }
+
+  clockTick(now = new Date()): void {
+    if (dataDirOf(this.db)) recordClockSeen(this.db, now);
+  }
+
+  async scheduledTick(): Promise<void> {
+    this.clockTick();
+    if (!storeHealthy(this.db) || this.backupRunning) return;
+    this.backupRunning = true;
+    try {
+      await runScheduledBackups(this.db);
+    } catch (error) {
+      logEvent("error", "backup.schedule_failed", { detail: error instanceof Error ? error.message : String(error) });
+    } finally {
+      this.backupRunning = false;
+    }
+  }
+
+  /* ── otorisasi pemilik ── */
+
+  private assertNotLocked(key: string): void {
+    const state = this.offlineAttempts.get(key);
+    if (state && state.lockedUntil > Date.now()) {
+      throw new UnauthorizedException("PIN terkunci sementara akibat terlalu banyak percobaan. Tunggu 5 menit.");
+    }
+  }
+
+  private noteFailure(key: string): void {
+    const count = (this.offlineAttempts.get(key)?.count ?? 0) + 1;
+    this.offlineAttempts.set(key, { count, lockedUntil: count >= 5 ? Date.now() + 5 * 60_000 : 0 });
+  }
+
+  /** File backup sehat terbaru (dipakai memverifikasi PIN saat database utama rusak). */
+  latestHealthyBackup(): string | null {
+    const dir = backupsDirOf(this.db);
+    for (const f of listBackupFiles(dir)) {
+      if (f.kind === "pre-restore") continue;
+      const file = join(dir as string, f.name);
+      if (verifyBackupFile(file).ok) return file;
+    }
+    return null;
+  }
+
+  /**
+   * PIN pemilik (role owner/superadmin/admin di daftar user POS). Database sehat →
+   * diverifikasi di database aktif; rusak → di backup yang akan dipulihkan / backup
+   * sehat terbaru (PIN pada saat backup dibuat).
+   */
+  async verifyOwnerPin(username: unknown, pin: unknown, againstFile?: string | null): Promise<{ username: string; role: string }> {
+    const name = norm(username);
+    const code = String(pin ?? "");
+    if (!name || !code) throw new UnauthorizedException("Masukkan nama pengguna dan PIN pemilik");
+    let user: EntityRow | null = null;
+    if (storeHealthy(this.db) && !againstFile) {
+      if (!(await this.pos.verifyPin(name, code))) {
+        logEvent("warn", "system.pin_failed", { username: name });
+        throw new UnauthorizedException("PIN pemilik salah");
+      }
+      user = await this.db.get("pos_users", name);
+    } else {
+      const file = againstFile ?? this.latestHealthyBackup();
+      if (!file) throw new ServiceUnavailableException("Database rusak dan belum ada backup sehat untuk memverifikasi PIN");
+      this.assertNotLocked(name);
+      user = userFromFile(file, name);
+      if (!pinMatches(user, code)) {
+        this.noteFailure(name);
+        logEvent("warn", "system.pin_failed", { username: name, offline: true });
+        throw new UnauthorizedException("PIN pemilik salah");
+      }
+      this.offlineAttempts.delete(name);
+    }
+    const role = normalizeRole(user?.role ?? "");
+    if (!SYSTEM_OWNER_ROLES.has(role)) {
+      throw new ForbiddenException("Hanya pemilik/admin yang boleh menjalankan Cek & Perbaiki Sistem");
+    }
+    return { username: name, role };
+  }
+
+  async issueToken(username: unknown, pin: unknown): Promise<{ token: string; expiresAt: string; username: string; role: string }> {
+    const who = await this.verifyOwnerPin(username, pin);
+    const token = randomBytes(24).toString("base64url");
+    const expiresAt = Date.now() + TOKEN_TTL_MS;
+    this.tokens.set(token, { ...who, expiresAt });
+    for (const [k, v] of this.tokens) if (v.expiresAt < Date.now()) this.tokens.delete(k);
+    logEvent("info", "system.auth", { username: who.username, role: who.role });
+    return { token, expiresAt: new Date(expiresAt).toISOString(), ...who };
+  }
+
+  resolveToken(token: unknown): { username: string; role: string } {
+    const row = typeof token === "string" ? this.tokens.get(token) : undefined;
+    if (!row || row.expiresAt < Date.now()) {
+      throw new UnauthorizedException("Sesi Cek & Perbaiki Sistem berakhir — masukkan PIN pemilik lagi");
+    }
+    return { username: row.username, role: row.role };
+  }
+
+  /* ── audit (append-only) ── */
+
+  async audit(actor: { username: string; role: string }, action: string, details: string, metadata: Record<string, unknown> = {}): Promise<void> {
+    logEvent("info", `audit.${action}`, { actor: actor.username, details });
+    if (!storeHealthy(this.db)) return;
+    const now = new Date().toISOString();
+    const row: EntityRow = {
+      id: `audit-system-${randomUUID()}`,
+      createdAt: now,
+      updatedAt: now,
+      version: 1,
+      deletedAt: null,
+      originDeviceId: "pos-master",
+      at: now,
+      actor: { name: actor.username, email: "", role: actor.role },
+      action,
+      module: "Settings",
+      entity: "Cek & Perbaiki Sistem",
+      details,
+      metadata,
+    };
+    try {
+      await putAndLog(this.db, "audit_logs", row, {
+        changeId: `sys-${randomUUID()}`,
+        collection: "audit_logs",
+        entityId: String(row.id),
+        operation: "insert",
+        payload: row,
+        version: 1,
+        originDeviceId: "pos-master",
+        changedAt: now,
+      });
+    } catch (error) {
+      logEvent("error", "audit.write_failed", { detail: error instanceof Error ? error.message : String(error) });
+    }
+  }
+
+  /* ── backup & pemulihan ── */
+
+  async backupNow(actor: { username: string; role: string }, reason = "pre-repair") {
+    if (!storeHealthy(this.db)) throw new ServiceUnavailableException("Database rusak — backup baru tidak dibuat (pakai backup sehat terakhir)");
+    const outcome = await createVerifiedBackup(this.db, "pre-repair", `backup_pre-repair_${uniqueStamp()}.db`);
+    if (!outcome.ok) throw new ServiceUnavailableException(outcome.detail);
+    await this.audit(actor, "system-backup", `Backup ${reason} dibuat & diverifikasi: ${outcome.record.name}`, { ...outcome.record });
+    return outcome.record;
+  }
+
+  listBackups() {
+    const dir = backupsDirOf(this.db);
+    return { dir: dir ? basename(dir) : null, files: listBackupFiles(dir), state: readState(this.db).lastBackup ?? null };
+  }
+
+  async restore(name: unknown, username: unknown, pin: unknown) {
+    const dir = backupsDirOf(this.db);
+    const file = String(name ?? "");
+    if (!dir || !this.db.restoreFrom) throw new BadRequestException("Pemulihan file tidak didukung backend ini");
+    if (!BACKUP_FILE_RE.test(file) || file.includes("/") || file.includes("\\")) throw new BadRequestException("Nama file backup tidak valid");
+    const source = join(dir, file);
+    const check = verifyBackupFile(source);
+    if (!check.ok) throw new BadRequestException(`Backup ${file} tidak sehat (${check.detail}) — pilih backup lain`);
+    const healthy = storeHealthy(this.db);
+    // Konfirmasi ulang PIN (aksi berisiko) — di database aktif bila sehat, selain itu di backup tujuan.
+    const actor = await this.verifyOwnerPin(username, pin, healthy ? null : source);
+    const dbFile = this.db.filePath?.() as string;
+    const preName = `pre_restore_${Date.now()}.db`;
+    const pre = join(dir, preName);
+    if (healthy && this.db.snapshotTo) {
+      await this.db.snapshotTo(pre);
+    } else if (existsSync(dbFile)) {
+      // Database rusak: simpan salinan mentah untuk ditelusuri teknisi (bukan untuk dipulihkan).
+      copyFileSync(dbFile, pre);
+      if (existsSync(`${dbFile}-wal`)) copyFileSync(`${dbFile}-wal`, `${pre}-wal`);
+    }
+    const before = this.db.health?.();
+    await this.db.restoreFrom(source);
+    const after = this.db.health?.();
+    logEvent("warn", "system.restore", { from: file, preRestore: preName, before: before?.state, after: after?.state, by: actor.username });
+    await this.audit(
+      actor,
+      "system-restore",
+      `Database dipulihkan dari backup ${file} (cadangan kondisi sebelumnya: ${preName}). Transaksi setelah waktu backup perlu dicek ulang.`,
+      { from: file, preRestore: preName, entities: check.entities, previousState: before?.state ?? null },
+    );
+    return { ok: Boolean(after?.ok ?? true), restoredFrom: file, preRestore: preName, health: after ?? null };
+  }
+
+  /* ── rekonsiliasi stok vs kartu stok ── */
+
+  async reconcilePlan(): Promise<{ lines: ReconcileLine[]; checked: number; needsPin: boolean; totalAbs: number }> {
+    const items = await this.db.find("inventory", {});
+    const ledger = await this.db.all(STOCK_LEDGER);
+    const sums = new Map<string, number>();
+    for (const row of ledger) {
+      if (row.deletedAt || !LEDGER_COUNTED.has(String(row.status ?? ""))) continue;
+      const id = String(row.itemId ?? "");
+      const delta = Number(row.delta ?? 0);
+      if (!id || !Number.isFinite(delta)) continue;
+      sums.set(id, (sums.get(id) ?? 0) + delta);
+    }
+    const lines: ReconcileLine[] = [];
+    for (const item of items) {
+      const qty = Number(item.quantity ?? 0) || 0;
+      const sum = Math.round((sums.get(String(item.id)) ?? 0) * 1e6) / 1e6;
+      const diff = Math.round((qty - sum) * 1e6) / 1e6;
+      if (Math.abs(diff) > 1e-6) {
+        lines.push({ itemId: String(item.id), sku: String(item.sku ?? ""), name: String(item.name ?? ""), quantity: qty, ledgerSum: sum, diff });
+      }
+    }
+    const totalAbs = lines.reduce((s, l) => s + Math.abs(l.diff), 0);
+    const needsPin = lines.length > RECONCILE_PIN_THRESHOLD.items || lines.some((l) => Math.abs(l.diff) > RECONCILE_PIN_THRESHOLD.absQuantity);
+    return { lines, checked: items.length, needsPin, totalAbs };
+  }
+
+  /**
+   * Samakan kartu stok dengan saldo: qty barang TIDAK diubah (qty master adalah
+   * hasil semua transaksi yang tercatat server); selisih historis (data lama
+   * sebelum kartu stok lengkap, dll.) dicatat sebagai mutasi informatif
+   * `stock_reconcile` + baris ledger — dapat ditelusuri & dibalik.
+   */
+  async reconcileApply(actor: { username: string; role: string }, confirmPin?: unknown) {
+    const plan = await this.reconcilePlan();
+    if (plan.lines.length === 0) return { applied: 0, plan };
+    if (plan.needsPin) {
+      if (!confirmPin) {
+        throw new ForbiddenException({ message: "Selisih besar — konfirmasi PIN pemilik diperlukan", code: "PIN_REQUIRED", plan });
+      }
+      await this.verifyOwnerPin(actor.username, confirmPin);
+    }
+    const ref = `REKON-${stamp()}`;
+    const now = new Date().toISOString();
+    for (const line of plan.lines) {
+      const id = `reconcile-${line.itemId}-${Date.now().toString(36)}-${randomBytes(2).toString("hex")}`;
+      const row: EntityRow = {
+        id,
+        createdAt: now,
+        updatedAt: now,
+        version: 1,
+        deletedAt: null,
+        originDeviceId: "pos-master",
+        _kind: "movement",
+        date: businessDate(now),
+        type: "stock_reconcile",
+        itemId: line.itemId,
+        sku: line.sku,
+        name: line.name,
+        unit: "",
+        quantity: line.diff,
+        fromLocationId: "",
+        toLocationId: "",
+        locationId: "loc-toko",
+        refNumber: ref,
+        transferId: "",
+        notes: `Rekonsiliasi Cek & Perbaiki Sistem oleh ${actor.username}: kartu stok ${line.ledgerSum} → saldo ${line.quantity} (qty barang tidak diubah)`,
+        source: "system-check",
+      };
+      await putAndLog(this.db, STOCK_MOVEMENTS, row, {
+        changeId: `sys-${randomUUID()}`,
+        collection: STOCK_MOVEMENTS,
+        entityId: id,
+        operation: "insert",
+        payload: row,
+        version: 1,
+        originDeviceId: "pos-master",
+        changedAt: now,
+      });
+      await this.db.put(STOCK_LEDGER, {
+        id,
+        createdAt: now,
+        updatedAt: now,
+        version: 1,
+        deletedAt: null,
+        originDeviceId: "pos-master",
+        itemId: line.itemId,
+        type: "stock_reconcile",
+        delta: line.diff,
+        refNumber: ref,
+        status: "reconcile",
+        before: line.ledgerSum,
+        after: line.quantity,
+      });
+    }
+    await this.audit(actor, "system-reconcile", `Rekonsiliasi kartu stok ${plan.lines.length} barang (ref ${ref}); qty barang tidak diubah`, {
+      ref,
+      lines: plan.lines.slice(0, 200),
+    });
+    return { applied: plan.lines.length, ref, plan };
+  }
+
+  acknowledgeClock(actor: { username: string; role: string }) {
+    acknowledgeClock(this.db);
+    void this.audit(actor, "system-clock-ack", "Pemilik menyatakan jam PC master sudah benar");
+    return { ok: true };
+  }
+
+  /* ── diagnostik & cek ── */
+
+  private disk(): { freeBytes: number; totalBytes: number } | null {
+    const dir = dataDirOf(this.db);
+    if (!dir) return null;
+    try {
+      const st = statfsSync(dir);
+      return { freeBytes: Number(st.bavail) * Number(st.bsize), totalBytes: Number(st.blocks) * Number(st.bsize) };
+    } catch {
+      return null;
+    }
+  }
+
+  async diagnostics(clientTime?: unknown) {
+    const health = this.db.health?.() ?? { ok: true, state: "ok", detail: [], checkedAt: this.startedAt.toISOString() };
+    const file = this.db.filePath?.() ?? null;
+    const size = (f: string) => (existsSync(f) ? statSync(f).size : 0);
+    const state = readState(this.db);
+    const backups = listBackupFiles(backupsDirOf(this.db));
+    const now = Date.now();
+    const client = Date.parse(String(clientTime ?? ""));
+    const counts: Record<string, number | null> = {};
+    if (health.ok) {
+      for (const c of ["inventory", "pos_sales", "pos_users", "stock_movements", "audit_logs"]) {
+        counts[c] = await this.db.count(c).catch(() => null);
+      }
+      counts.openShifts = await this.db.count("pos_shifts", { status: "open" }).catch(() => null);
+      counts.openExceptions = await this.db.count("pos_exceptions", { status: "open" }).catch(() => null);
+      counts.syncCursor = await this.db.latestCursor().catch(() => null);
+    }
+    return {
+      version: appVersion(),
+      node: process.version,
+      os: { platform: platform(), release: release(), arch: arch() },
+      startedAt: this.startedAt.toISOString(),
+      uptimeSec: Math.round(process.uptime()),
+      serverTime: new Date(now).toISOString(),
+      db: {
+        kind: file ? "sqlite" : "memory/postgres",
+        file: file ? basename(file) : null,
+        bytes: file ? size(file) : null,
+        walBytes: file ? size(`${file}-wal`) : null,
+        health,
+      },
+      backups: {
+        count: backups.length,
+        latest: backups.slice(0, 12),
+        lastBackup: state.lastBackup ?? null,
+        lastBackupError: state.lastBackupError ?? null,
+        extraConfigured: Boolean(state.extraBackupDir),
+        lastExtraCopy: state.lastExtraCopy ?? null,
+      },
+      disk: this.disk(),
+      clock: {
+        serverTime: new Date(now).toISOString(),
+        clientTime: Number.isFinite(client) ? new Date(client).toISOString() : null,
+        skewMs: Number.isFinite(client) ? now - client : null,
+        jump: state.clockJump ?? null,
+      },
+      counts,
+    };
+  }
+
+  async runChecks(clientTime?: unknown, full = false): Promise<{ results: CheckResult[]; diagnostics: Awaited<ReturnType<SystemService["diagnostics"]>> }> {
+    const diag = await this.diagnostics(clientTime);
+    const results: CheckResult[] = [];
+
+    // 1) Integritas database.
+    const integrity = storeHealthy(this.db) && this.db.integrityCheck ? await this.db.integrityCheck(full) : { ok: diag.db.health.ok, detail: diag.db.health.detail };
+    results.push(
+      integrity.ok
+        ? { id: "db", title: "Database", status: "ok", message: full ? "Database sehat (pemeriksaan lengkap)." : "Database sehat." }
+        : {
+            id: "db",
+            title: "Database",
+            status: "error",
+            message: `Database rusak (${integrity.detail.slice(0, 2).join("; ")}). Pulihkan dari backup sehat terakhir — transaksi setelah jam backup perlu dicek.`,
+            fix: { action: "restore", label: "Pulihkan dari backup sehat", needsPin: true },
+            data: { detail: integrity.detail.slice(0, 10) },
+          },
+    );
+
+    // 2) Backup.
+    const last = diag.backups.latest.find((b) => b.kind !== "pre-restore");
+    const ageH = last ? (Date.now() - Date.parse(last.modifiedAt)) / 3_600_000 : Infinity;
+    const extraFailed = diag.backups.lastExtraCopy && !diag.backups.lastExtraCopy.ok;
+    results.push({
+      id: "backup",
+      title: "Backup",
+      status: !last || ageH > 72 ? "error" : ageH > 26 || diag.backups.lastBackupError || extraFailed ? "warn" : "ok",
+      message: !last
+        ? "Belum ada backup sama sekali. Tekan \"Backup sekarang\"."
+        : `Backup terakhir ${Math.round(ageH)} jam lalu (${last.name}).` +
+          (diag.backups.lastBackupError ? ` Backup otomatis terakhir gagal: ${diag.backups.lastBackupError.detail}.` : "") +
+          (extraFailed ? ` Salinan ke flashdisk/drive tambahan gagal: ${diag.backups.lastExtraCopy?.detail}.` : "") +
+          (!diag.backups.extraConfigured ? " Saran: atur folder backup tambahan (flashdisk/drive lain)." : ""),
+      fix: storeHealthy(this.db) ? { action: "backup", label: "Backup sekarang", needsPin: false } : null,
+    });
+
+    // 3) Ruang disk.
+    if (diag.disk) {
+      const gb = diag.disk.freeBytes / 1024 ** 3;
+      results.push({
+        id: "disk",
+        title: "Ruang disk",
+        status: gb < 0.5 ? "error" : gb < 2 ? "warn" : "ok",
+        message: gb < 2 ? `Sisa ruang disk tinggal ${gb.toFixed(1)} GB — hapus file yang tidak perlu agar backup tetap berjalan.` : `Sisa ruang disk ${gb.toFixed(1)} GB.`,
+      });
+    }
+
+    // 4) Jam.
+    const skew = diag.clock.skewMs;
+    const jump = diag.clock.jump;
+    if (jump) {
+      results.push({
+        id: "clock",
+        title: "Jam komputer",
+        status: "error",
+        message: `Jam PC master mundur ${Math.round(jump.backwardMs / 60_000)} menit dibanding sebelumnya. Perbaiki jam & tanggal Windows (otomatis). Bila jam sekarang memang sudah benar, tekan "Jam sudah benar".`,
+        fix: { action: "clock-ack", label: "Jam sudah benar", needsPin: false },
+      });
+    } else if (skew !== null && Math.abs(skew) > CLOCK_SKEW_WARN_MS) {
+      results.push({
+        id: "clock",
+        title: "Jam komputer",
+        status: Math.abs(skew) > CLOCK_SKEW_ERROR_MS ? "error" : "warn",
+        message: `Jam komputer ini ${describeSkew(skew)}. Samakan jam & tanggal Windows agar tanggal transaksi dan laporan benar.`,
+      });
+    } else {
+      results.push({ id: "clock", title: "Jam komputer", status: "ok", message: "Jam komputer sesuai dengan PC master." });
+    }
+
+    if (storeHealthy(this.db)) {
+      // 5) Stok vs kartu stok.
+      const plan = await this.reconcilePlan();
+      results.push(
+        plan.lines.length === 0
+          ? { id: "stock", title: "Stok vs kartu stok", status: "ok", message: `Saldo ${plan.checked} barang cocok dengan kartu stok.` }
+          : {
+              id: "stock",
+              title: "Stok vs kartu stok",
+              status: "warn",
+              message: `${plan.lines.length} barang saldonya tidak cocok dengan riwayat kartu stok (biasanya data lama). Qty barang tidak diubah; perbaikan hanya melengkapi kartu stok.`,
+              fix: { action: "reconcile", label: "Lengkapi kartu stok", needsPin: plan.needsPin },
+              data: { lines: plan.lines.slice(0, 50), needsPin: plan.needsPin, total: plan.lines.length },
+            },
+      );
+
+      // 6) Shift lupa ditutup.
+      const open = await this.db.find("pos_shifts", { status: "open" });
+      const stale = open.filter((s) => Date.now() - Date.parse(String(s.openedAt ?? s.createdAt ?? "")) > STALE_SHIFT_MS);
+      results.push(
+        stale.length === 0
+          ? { id: "shifts", title: "Shift kasir", status: "ok", message: open.length ? `${open.length} shift sedang berjalan.` : "Tidak ada shift terbuka." }
+          : {
+              id: "shifts",
+              title: "Shift kasir",
+              status: "warn",
+              message: `${stale.length} shift terbuka lebih dari 18 jam (lupa ditutup?): ${stale
+                .map((s) => `${String(s.registerCode ?? "?")} / ${String(s.cashierName ?? s.cashierUsername ?? "?")}`)
+                .join(", ")}. Tutup lewat POS → Tutup Shift (hitung kas dulu). Tidak ditutup otomatis karena menyangkut uang kas.`,
+              data: { shifts: stale.map((s) => ({ id: s.id, registerCode: s.registerCode, openedAt: s.openedAt })) },
+            },
+      );
+
+      // 7) Invarian lain.
+      const problems: string[] = [];
+      const shiftIds = new Set((await this.db.find("pos_shifts", {}, { includeDeleted: true })).map((s) => String(s.id)));
+      const recent = await this.db.find("pos_sales", {}, { order: "desc", limit: 2000 });
+      const orphanSales = recent.filter((s) => s.shiftId && !shiftIds.has(String(s.shiftId)));
+      if (orphanSales.length) problems.push(`${orphanSales.length} penjualan menunjuk shift yang tidak ada`);
+      const skipped = (await this.db.all(STOCK_LEDGER)).filter((r) => r.status === "skipped").length;
+      if (skipped) problems.push(`${skipped} mutasi stok dilewati karena barangnya sudah dihapus`);
+      const openExc = Number(diag.counts.openExceptions ?? 0);
+      if (openExc) problems.push(`${openExc} catatan "Perlu ditinjau" di menu POS → Pengecualian belum diselesaikan`);
+      results.push(
+        problems.length
+          ? { id: "invariants", title: "Kerapian data", status: "warn", message: problems.join("; ") + ".", data: { orphanSales: orphanSales.slice(0, 20).map((s) => s.saleNo) } }
+          : { id: "invariants", title: "Kerapian data", status: "ok", message: "Tidak ada data yatim / catatan yang tertunda." },
+      );
+    }
+    return { results, diagnostics: diag };
+  }
+
+  async saveReport(actor: { username: string; role: string }, report: unknown) {
+    const safe = redactValue(report) as Record<string, unknown>;
+    const at = new Date().toISOString();
+    writeState(this.db, { lastCheck: { at, by: actor.username, report: safe } });
+    const summary = Array.isArray((safe as { steps?: unknown[] })?.steps)
+      ? ((safe as { steps: Array<{ title?: string; status?: string }> }).steps.map((s) => `${s.title}: ${s.status}`).join(", "))
+      : "laporan disimpan";
+    await this.audit(actor, "system-check", `Cek & Perbaiki Sistem dijalankan — ${summary}`.slice(0, 900), { at });
+    return { ok: true, at };
+  }
+
+  /* ── paket support ── */
+
+  async supportBundle(client: unknown, actor: { username: string; role: string } | null): Promise<{ file: string; zip: Buffer; entries: string[] }> {
+    const entries: ZipEntry[] = [];
+    let diagnostics: unknown;
+    let checks: unknown = null;
+    try {
+      const run = await this.runChecks((client as { clientTime?: unknown })?.clientTime);
+      diagnostics = run.diagnostics;
+      checks = run.results;
+    } catch (error) {
+      diagnostics = { error: error instanceof Error ? error.message : String(error), partial: await this.diagnostics().catch(() => null) };
+    }
+    const state = readState(this.db);
+    entries.push({
+      name: "BACA-SAYA.txt",
+      data: [
+        "Paket support LUNAKERAS ERP",
+        `Dibuat: ${new Date().toISOString()} oleh ${actor?.username ?? "darurat"}`,
+        "",
+        "Isi: versi, diagnostik, hasil cek, daftar backup (nama & ukuran saja), dan log yang sudah disaring.",
+        "TIDAK berisi: database, file backup, PIN, token perangkat, kode pairing, kunci lisensi, email/telepon.",
+      ].join("\n"),
+    });
+    entries.push({ name: "versi.json", data: JSON.stringify({ app: appVersion(), node: process.version, os: { platform: platform(), release: release(), arch: arch() } }, null, 2) });
+    entries.push({ name: "diagnostik.json", data: JSON.stringify(redactValue(diagnostics), null, 2) });
+    entries.push({ name: "hasil-cek-server.json", data: JSON.stringify(redactValue(checks), null, 2) });
+    entries.push({ name: "laporan-cek-terakhir.json", data: JSON.stringify(redactValue(state.lastCheck ?? null), null, 2) });
+    entries.push({ name: "perangkat-ini.json", data: JSON.stringify(redactValue(client ?? null), null, 2) });
+    entries.push({ name: "backup.json", data: JSON.stringify({ files: listBackupFiles(backupsDirOf(this.db)), lastBackup: state.lastBackup ?? null, lastBackupError: state.lastBackupError ?? null, extraConfigured: Boolean(state.extraBackupDir) }, null, 2) });
+    const dir = logsDir();
+    if (dir && existsSync(dir)) {
+      const logs = readdirSync(dir)
+        .filter((n) => /\.(log|jsonl)(\.\d+)?$/.test(n))
+        .sort()
+        .slice(0, 12);
+      for (const name of logs) {
+        try {
+          entries.push({ name: `log/${name}`, data: redactText(tailFile(join(dir, name), 1024 * 1024)) });
+        } catch {
+          /* lewati */
+        }
+      }
+    }
+    const zip = buildZip(entries);
+    const file = `paket-support_${stamp()}.zip`;
+    logEvent("info", "system.support_bundle", { by: actor?.username ?? "darurat", entries: entries.length, bytes: zip.length });
+    if (actor) await this.audit(actor, "system-support-bundle", `Paket support diekspor (${entries.length} file, ${Math.round(zip.length / 1024)} KB)`);
+    return { file, zip, entries: entries.map((e) => e.name) };
+  }
+
+  settingsView() {
+    const state = readState(this.db);
+    return { extraBackupDir: state.extraBackupDir ?? null };
+  }
+
+  async updateSettings(actor: { username: string; role: string }, patch: { extraBackupDir?: unknown }) {
+    const raw = patch?.extraBackupDir;
+    const next = raw === null || raw === "" ? null : String(raw ?? "").trim();
+    if (next !== null && !/^([A-Za-z]:[\\/]|\/|\\\\)/.test(next)) throw new BadRequestException("Folder backup tambahan harus path lengkap, mis. E:\\ atau D:\\Backup");
+    if (next !== null && !existsSync(next)) throw new BadRequestException("Folder tidak ditemukan — pastikan flashdisk/drive terpasang");
+    writeState(this.db, { extraBackupDir: next });
+    await this.audit(actor, "system-settings", next ? "Folder backup tambahan diatur" : "Folder backup tambahan dimatikan", { extraBackupDir: next ? "(diatur)" : null });
+    return this.settingsView();
+  }
+}

@@ -75,7 +75,10 @@ const SLAVE_CASHIER_WRITABLE = new Set([
 /** Data sensitif: dari slave hanya bisa dibaca dengan sesi manager+ (akun, jejak audit, gaji). */
 const SLAVE_MANAGER_READ_ONLY = new Set(["auth_accounts", "users", "audit_logs", "payroll"]);
 
-/** Log append-only: slave hanya boleh menambah baris, tidak mengubah/menghapus. */
+/**
+ * Log append-only: hanya boleh menambah baris, tidak mengubah/menghapus — R10: berlaku
+ * juga untuk PC master (jejak audit perbaikan sistem tidak bisa dihapus siapa pun).
+ */
 const SLAVE_APPEND_ONLY = new Set(["audit_logs"]);
 
 export type WriteOperation = "insert" | "update" | "delete";
@@ -121,10 +124,10 @@ export function assertCollectionWritable(
   if (MASTER_WRITE_ONLY.has(name) && device.role !== "master") {
     throw new ForbiddenException(`Koleksi ${name} hanya bisa diubah dari PC master`);
   }
-  if (device.role === "master") return;
   if (SLAVE_APPEND_ONLY.has(name) && operation !== "insert") {
     throw new ForbiddenException(`Data ${name} hanya bisa ditambah, tidak bisa diubah/dihapus`);
   }
+  if (device.role === "master") return;
   if (!SLAVE_CASHIER_WRITABLE.has(name) && !isManagerUser(user)) {
     throw new ForbiddenException(
       `Data ${name} hanya bisa diubah oleh owner/admin/manager (login ulang di perangkat ini atau gunakan PC master)`,

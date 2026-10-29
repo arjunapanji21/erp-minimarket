@@ -48,7 +48,7 @@ export class EntitiesController {
     const clientId = typeof body?.id === "string" ? body.id.trim() : "";
     const existing = clientId ? await this.entities.getById(name, clientId) : null;
     // POST dengan id yang sudah ada = overwrite → diperlakukan sebagai update (E14).
-    if (existing && device.role !== "master" && isAppendOnlyForSlave(name)) {
+    if (existing && isAppendOnlyForSlave(name)) {
       assertCollectionWritable(name, device, user, "insert");
       return existing; // log append-only: kirim ulang baris lama = no-op (idempoten)
     }
@@ -113,7 +113,7 @@ export class EntitiesController {
     // Log append-only (audit) dari slave: isi lama tidak boleh berubah, tetapi
     // sinkron UI yang mengirim ulang baris (mis. beda normalisasi) jangan
     // gagal berulang → no-op idempoten yang mengembalikan baris asli (E14).
-    if (device.role !== "master" && isAppendOnlyForSlave(name) && !isSoftDeletePayload(body)) {
+    if (isAppendOnlyForSlave(name) && !isSoftDeletePayload(body)) {
       assertCollectionWritable(name, device, user, "insert");
       const existing = await this.entities.getById(name, id);
       if (!existing) throw new NotFoundException("Entity not found");

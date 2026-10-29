@@ -1,18 +1,19 @@
 import { ConflictException, Inject, Injectable } from "@nestjs/common";
 import { collectionHasSecrets, stripSecretFields } from "../access/collection-policy";
 import { randomUUID } from "node:crypto";
-import { DATA_STORE, type DataStore } from "../database";
+import { DATA_STORE, putAndLog, type DataStore } from "../database";
 import { withPriceHistory } from "../pos/pos-rules";
 import { PosService } from "../pos/pos.service";
 import { STOCK_MOVEMENTS } from "../inventory/stock-ledger";
 
-async function logChange(
+/** R10: entitas + log sinkron dalam satu transaksi SQLite (tahan mati listrik). */
+async function saveWithChange(
   db: DataStore,
   collection: string,
   entity: Entity,
   operation: "insert" | "update" | "delete",
 ): Promise<void> {
-  await db.appendChange({
+  await putAndLog(db, collection, entity, {
     changeId: `srv-${randomUUID()}`,
     collection,
     entityId: entity.id,
@@ -83,8 +84,7 @@ export class EntitiesService {
     // mengirim ulang baris lama yang sudah ada di master).
     const isNewRow = !(await this.db.get(collection, entity.id));
     const isNewMovement = collection === STOCK_MOVEMENTS && isNewRow;
-    await this.db.put(collection, entity);
-    await logChange(this.db, collection, entity, "insert");
+    await saveWithChange(this.db, collection, entity, "insert");
     if (isNewMovement) await this.pos.applyStockMovement(entity, entity.originDeviceId);
     if (collection === "inventory" && isNewRow) await this.pos.recordOpeningBalance(entity, entity.originDeviceId);
     return entity;
@@ -171,8 +171,7 @@ export class EntitiesService {
       originDeviceId: this.deviceOf(input, deviceId),
     };
     if (collection === "inventory") next = withPriceHistory(existing, next, next.updatedAt) as Entity;
-    await this.db.put(collection, next);
-    await logChange(this.db, collection, next, "update");
+    await saveWithChange(this.db, collection, next, "update");
     return next;
   }
 
@@ -186,8 +185,7 @@ export class EntitiesService {
       deletedAt: new Date().toISOString(),
       originDeviceId: this.deviceOf({}, deviceId),
     };
-    await this.db.put(collection, next);
-    await logChange(this.db, collection, next, "delete");
+    await saveWithChange(this.db, collection, next, "delete");
     return next;
   }
 }

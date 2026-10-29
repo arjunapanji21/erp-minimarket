@@ -11,7 +11,7 @@ import {
   UnprocessableEntityException,
 } from "@nestjs/common";
 import { randomBytes, randomUUID, scryptSync, timingSafeEqual } from "node:crypto";
-import { DATA_STORE, type DataStore, type EntityRow, type WhereClause } from "../database";
+import { DATA_STORE, putAndLog, type DataStore, type EntityRow, type WhereClause } from "../database";
 import type { AuthedDevice } from "../devices/device-auth.guard";
 import { isManagerUser, type AuthedUser } from "../auth/user-sessions.service";
 import { DEVICE_META, DevicesService } from "../devices/devices.service";
@@ -157,6 +157,8 @@ function baseFields(originDeviceId = "pos-master"): EntityRow {
 
 /** Lokasi penjualan (rak toko) — sama dengan DEFAULT_STOCK_LOCATIONS[0] di inventory/stock-locations. */
 const DEFAULT_STORE_LOCATION_ID = "loc-toko";
+/** R10: transaksi bercap waktu > 10 menit di depan jam master ditandai (jam kasir salah). */
+const CLOCK_AHEAD_REVIEW_MS = 10 * 60_000;
 
 type SaleLine = Record<string, unknown> & {
   productId?: string;
@@ -195,8 +197,7 @@ export class PosService {
     operation: "insert" | "update" | "delete",
     deviceId = "pos-master",
   ): Promise<void> {
-    await this.db.put(collection, row);
-    await this.db.appendChange({
+    await putAndLog(this.db, collection, row, {
       changeId: `pos-${randomUUID()}`,
       collection,
       entityId: String(row.id),
@@ -1060,6 +1061,22 @@ export class PosService {
     const delayed = Number.isFinite(completedAt) && now - completedAt > OFFLINE_GRACE_MS;
     const reviewReasons: string[] = [];
     const exceptions: EntityRow[] = [];
+    // R10: jam kasir jauh di depan master → tanggal bisnis transaksi bisa salah; tandai untuk ditinjau.
+    const aheadMs = Number.isFinite(completedAt) ? completedAt - now : 0;
+    if (aheadMs > CLOCK_AHEAD_REVIEW_MS) {
+      reviewReasons.push("jam-kasir-maju");
+      exceptions.push(
+        this.exception(device, "clock-skew", {
+          saleId: id,
+          saleNo: sale.saleNo,
+          registerCode: sale.registerCode ?? null,
+          deviceTime: String(sale.completedAt ?? ""),
+          masterTime: new Date(now).toISOString(),
+          aheadMinutes: Math.round(aheadMs / 60_000),
+          message: `Jam perangkat kasir ${Math.round(aheadMs / 60_000)} menit lebih cepat dari PC master saat transaksi ${String(sale.saleNo)}`,
+        }),
+      );
+    }
     if (duplicateOf) {
       reviewReasons.push(`nomor-struk-ganda:${duplicateOf}`);
       exceptions.push(
