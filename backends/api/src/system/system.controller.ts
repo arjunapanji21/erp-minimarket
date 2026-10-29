@@ -148,6 +148,35 @@ export class SystemEmergencyController {
     return this.system.restore(body?.name, actor.username, body?.ownerPin);
   }
 
+  @Post("reconcile")
+  @HttpCode(200)
+  async reconcile(@Req() req: unknown, @Headers("x-system-token") token: string, @Body() body: { apply?: boolean; ownerPin?: string }) {
+    assertLoopback(req);
+    const actor = this.system.resolveToken(token);
+    if (!body?.apply) return this.system.reconcilePlan();
+    return this.system.reconcileApply(actor, body.ownerPin);
+  }
+
+  @Post("clock/ack")
+  @HttpCode(200)
+  clockAck(@Req() req: unknown, @Headers("x-system-token") token: string) {
+    assertLoopback(req);
+    return this.system.acknowledgeClock(this.system.resolveToken(token));
+  }
+
+  @Get("settings")
+  settings(@Req() req: unknown, @Headers("x-system-token") token: string) {
+    assertLoopback(req);
+    this.system.resolveToken(token);
+    return this.system.settingsView();
+  }
+
+  @Put("settings")
+  updateSettings(@Req() req: unknown, @Headers("x-system-token") token: string, @Body() body: { extraBackupDir?: string | null }) {
+    assertLoopback(req);
+    return this.system.updateSettings(this.system.resolveToken(token), body ?? {});
+  }
+
   @Post("report")
   @HttpCode(200)
   report(@Req() req: unknown, @Headers("x-system-token") token: string, @Body() body: { report?: unknown }) {

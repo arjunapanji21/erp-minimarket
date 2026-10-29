@@ -234,6 +234,36 @@ fn restart_sidecar(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
     })
 }
 
+/// Nama file aman untuk disimpan (tanpa folder / karakter terlarang Windows).
+pub(crate) fn safe_download_name(name: &str) -> Option<String> {
+    let cleaned: String = name
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        .collect();
+    let trimmed = cleaned.trim_start_matches('.').to_string();
+    if trimmed.is_empty() || trimmed.len() > 120 || !(trimmed.ends_with(".zip") || trimmed.ends_with(".json") || trimmed.ends_with(".txt")) {
+        None
+    } else {
+        Some(trimmed)
+    }
+}
+
+/// R10: simpan paket support ke folder Downloads pengguna (WebView tidak selalu bisa mengunduh blob).
+#[tauri::command]
+fn save_download(file_name: String, bytes: Vec<u8>) -> Result<String, String> {
+    let name = safe_download_name(&file_name).ok_or_else(|| "Nama file tidak valid".to_string())?;
+    let home = std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")).ok();
+    let downloads = home.map(|h| PathBuf::from(h).join("Downloads")).filter(|p| p.is_dir());
+    let dir = match downloads {
+        Some(d) => d,
+        None => db_backup::data_dir()?.join("support"),
+    };
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let path = dir.join(name);
+    std::fs::write(&path, bytes).map_err(|e| format!("Gagal menyimpan file: {e}"))?;
+    Ok(path.to_string_lossy().into_owned())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app = tauri::Builder::default()
@@ -246,6 +276,7 @@ pub fn run() {
             lan_role::set_lan_device_role,
             sidecar::get_sidecar_health,
             restart_sidecar,
+            save_download,
             db_backup::backup_master_db,
             db_backup::restore_master_db,
             db_backup::list_master_backups,
@@ -296,4 +327,17 @@ pub fn run() {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::safe_download_name;
+
+    #[test]
+    fn download_names_cannot_escape_folder() {
+        assert_eq!(safe_download_name("paket-support_20261029-1500.zip").as_deref(), Some("paket-support_20261029-1500.zip"));
+        assert_eq!(safe_download_name("../../Windows/evil.zip").as_deref(), Some("Windowsevil.zip"));
+        assert_eq!(safe_download_name("C:\\x\\a.exe"), None);
+        assert_eq!(safe_download_name(""), None);
+    }
 }
