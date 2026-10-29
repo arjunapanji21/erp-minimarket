@@ -8,6 +8,8 @@ import { getPlaceholderItems } from '@/lib/erp-modules'
 import { LicenseGate } from '@/components/licensing/license-gate'
 import { LanStatusBanner } from '@/components/lan-status-banner'
 import { RouteFallback } from '@/components/route-fallback'
+import { SystemCheckPage } from '@/pages/system-check-page'
+import { isSystemCheckUrl } from '@/lib/system-check-url'
 
 // 2f: halaman dimuat per rute (bundle awal kecil; Tauri memuat chunk dari disk lokal).
 const AnalyticsPage = lazy(() => import('@/pages/analytics-page').then((m) => ({ default: m.AnalyticsPage })))
@@ -67,6 +69,14 @@ const otherPlaceholders = allPlaceholders.filter(
 )
 
 export default function App() {
+  // R10: halaman darurat Cek & Perbaiki Sistem — di luar gerbang lisensi & login.
+  if (isSystemCheckUrl()) {
+    return (
+      <AppProviders>
+        <SystemCheckPage />
+      </AppProviders>
+    )
+  }
   return (
     <AppProviders>
       <LanStatusBanner />

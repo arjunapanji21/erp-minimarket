@@ -33,6 +33,8 @@ export type MovementType =
   | "purchase_out"
   /** R9-04: saldo awal item baru (informatif — qty tidak diubah lagi oleh master). */
   | "opening_balance"
+  /** R10: rekonsiliasi kartu stok dari Cek & Perbaiki Sistem (informatif — qty tidak diubah). */
+  | "stock_reconcile"
 
 export type { StockLocation } from "@/lib/stock-locations"
 
@@ -111,6 +113,7 @@ export const MOVEMENT_TYPES: { label: string; value: MovementType }[] = [
   { label: "Pembelian masuk (penerimaan barang)", value: "purchase_in" },
   { label: "Pembelian keluar (balik penerimaan)", value: "purchase_out" },
   { label: "Saldo awal", value: "opening_balance" },
+  { label: "Rekonsiliasi kartu stok", value: "stock_reconcile" },
 ]
 
 export function transferStatusLabel(status: TransferStatus): string {
@@ -148,7 +151,8 @@ function isMovementType(v: unknown): v is MovementType {
     v === "production_in" ||
     v === "purchase_in" ||
     v === "purchase_out" ||
-    v === "opening_balance"
+    v === "opening_balance" ||
+    v === "stock_reconcile"
   )
 }
 

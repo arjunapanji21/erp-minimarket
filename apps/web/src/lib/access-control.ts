@@ -30,7 +30,7 @@ const PATH_PERMISSIONS: Record<string, string | "personal"> = {
 /** Tab Settings → permission yang dibutuhkan (selain personal). */
 const SETTINGS_TAB_PERMISSION: Record<
   string,
-  string | "personal" | "any-settings" | "owner-only"
+  string | "personal" | "any-settings" | "owner-only" | "full-access"
 > = {
   profile: "personal",
   notifications: "personal",
@@ -53,6 +53,8 @@ const SETTINGS_TAB_PERMISSION: Record<
   lan: "settings:settings-home",
   cloud: "settings:settings-home",
   printing: "settings:settings-home",
+  /** R10: Cek & Perbaiki Sistem — hanya owner/admin/superadmin. */
+  "system-check": "full-access",
 }
 
 const FULL_ACCESS_ROLES = new Set(["superadmin", "admin", "owner"])
@@ -186,6 +188,8 @@ export function permissionForPath(
     )
     const tab = params.get("tab") || "profile"
     const mapped = SETTINGS_TAB_PERMISSION[tab]
+    // null = hanya role full-access (owner/admin/superadmin).
+    if (mapped === "full-access") return null
     if (mapped) return mapped
     return "settings:settings-home"
   }
@@ -208,6 +212,9 @@ export function canAccessSettingsTab(
   if (mapped === "personal") return Boolean(session?.email)
   if (mapped === "owner-only") {
     return isLicenseOwnerRole(resolveCurrentRole(session))
+  }
+  if (mapped === "full-access") {
+    return FULL_ACCESS_ROLES.has(normalizeRoleId(resolveCurrentRole(session)) ?? "")
   }
   if (mapped === "any-settings") {
     return (

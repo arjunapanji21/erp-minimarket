@@ -21,6 +21,7 @@ import {
   PrinterIcon,
   CloudUploadIcon,
   DatabaseBackupIcon,
+  StethoscopeIcon,
   RulerIcon,
   LayoutGridIcon,
   ShieldCheckIcon,
@@ -106,6 +107,7 @@ import { LanRoleSettingsPanel } from "@/components/lan-role-settings-panel";
 import { ErpModulesSettingsPanel } from "@/components/erp-modules-settings-panel";
 import { CloudPublishSettingsPanel } from "@/components/cloud-publish-settings-panel";
 import { DbBackupPanel } from "@/components/db-backup-panel";
+import { SystemCheckSettings } from "@/components/system-check-settings";
 import { OutletsSettingsPanel } from "@/components/outlets-settings-panel";
 import { useIsErpModuleEnabled } from "@/hooks/use-enabled-erp-modules";
 
@@ -133,6 +135,7 @@ type SettingsTab =
   | "lan"
   | "cloud"
   | "backup"
+  | "system-check"
   | "printing";
 
 /** Same order as NAV_GROUPS below (Personal → Company → System → This Device). */
@@ -156,6 +159,7 @@ const SETTINGS_TABS: SettingsTab[] = [
   "lan",
   "cloud",
   "backup",
+  "system-check",
   "printing",
 ];
 
@@ -278,6 +282,7 @@ function buildSettingsNavGroups(billingEnabled: boolean): {
         { id: "lan", label: "Peran LAN", icon: <NetworkIcon /> },
         { id: "cloud", label: "Publikasi Cloud", icon: <CloudUploadIcon /> },
         { id: "backup", label: "Backup & Pemulihan", icon: <DatabaseBackupIcon /> },
+        { id: "system-check", label: "Cek & Perbaiki Sistem", icon: <StethoscopeIcon /> },
         { id: "printing", label: "Pencetakan", icon: <PrinterIcon /> },
       ],
     },
@@ -1765,6 +1770,7 @@ export function SettingsPage() {
 
           {tab === "cloud" ? <CloudPublishSettingsPanel /> : null}
           {tab === "backup" ? <DbBackupPanel /> : null}
+          {tab === "system-check" ? <SystemCheckSettings /> : null}
 
           {tab === "printing" ? <PrintSettingsPanel /> : null}
         </div>

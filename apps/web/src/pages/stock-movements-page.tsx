@@ -108,6 +108,7 @@ function movementTypeTx(
   if (type === "production_in") return tx("Production in", "Produksi masuk")
   if (type === "purchase_in") return tx("Purchase in (GRN)", "Pembelian masuk (GRN)")
   if (type === "opening_balance") return tx("Opening balance", "Saldo awal")
+  if (type === "stock_reconcile") return tx("Stock card reconciliation", "Rekonsiliasi kartu stok")
   return tx("Purchase out (GRN reverse)", "Pembelian keluar (balik GRN)")
 }
 

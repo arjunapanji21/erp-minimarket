@@ -598,8 +598,9 @@ async function autoFlushTick(): Promise<void> {
   }
   const pending = loadOutbox().length
   if (pending === 0) {
-    // Tetap pantau status master agar banner offline hilang saat master kembali.
-    if (getLanStatus() === "offline" && isLanSlaveDevice()) await probeMaster(2_000)
+    // Tetap pantau status master agar banner offline hilang saat master kembali;
+    // R10: probe berkala juga mengukur selisih jam kasir vs master.
+    if (isLanSlaveDevice()) await probeMaster(2_000)
     autoFlushDelay = 5_000
     scheduleAutoFlush(getLanStatus() === "offline" ? 10_000 : 30_000)
     return

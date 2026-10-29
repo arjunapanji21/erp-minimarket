@@ -3,6 +3,9 @@
  * auto-flush outbox. Sumber: probe /health, hasil flush outbox, event browser.
  */
 import { resolveLanApiBaseUrl } from "@/lib/lan-role-store"
+import { computeClockSkew, clockSkewMessage, CLOCK_SKEW_WARN_MS } from "@/lib/clock-skew"
+
+export { computeClockSkew, clockSkewMessage, CLOCK_SKEW_WARN_MS }
 
 export type LanStatus = "unknown" | "connecting" | "online" | "offline"
 
@@ -11,6 +14,27 @@ export const LAN_STATUS_EVENT = "starter:lan-status"
 export const LAN_RECONNECTED_EVENT = "starter:lan-reconnected"
 
 let current: LanStatus = "unknown"
+
+/**
+ * R10: selisih jam perangkat ini terhadap PC master (ms; positif = jam di sini lebih lambat).
+ * Diukur dari `time` di /health dengan koreksi setengah waktu tempuh.
+ */
+export const CLOCK_SKEW_EVENT = "starter:clock-skew"
+let clockSkewMs: number | null = null
+
+export function getMasterClockSkewMs(): number | null {
+  return clockSkewMs
+}
+
+function setClockSkew(next: number | null): void {
+  clockSkewMs = next
+  if (typeof window === "undefined") return
+  try {
+    window.dispatchEvent(new CustomEvent(CLOCK_SKEW_EVENT, { detail: { skewMs: next } }))
+  } catch {
+    /* ignore */
+  }
+}
 
 export function getLanStatus(): LanStatus {
   return current
@@ -38,11 +62,21 @@ export async function probeMaster(timeoutMs = 1500): Promise<boolean> {
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), timeoutMs)
   try {
+    const sentAt = Date.now()
     const res = await globalThis.fetch(`${base}/health`, {
       signal: controller.signal,
       cache: "no-store",
     })
+    const receivedAt = Date.now()
     const ok = res.ok
+    if (ok) {
+      try {
+        const body = (await res.json()) as { time?: string }
+        setClockSkew(computeClockSkew(body?.time, sentAt, receivedAt))
+      } catch {
+        /* body bukan JSON — abaikan */
+      }
+    }
     setLanStatus(ok ? "online" : "offline")
     return ok
   } catch {

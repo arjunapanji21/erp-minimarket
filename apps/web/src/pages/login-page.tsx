@@ -84,6 +84,12 @@ export function LoginPage() {
               .
             </p>
 
+            <p className="text-center text-xs text-primary-foreground/60">
+              <a href="/?cek-sistem=1" className="underline underline-offset-4 hover:opacity-80" data-testid="login-system-check">
+                Aplikasi bermasalah? Cek &amp; Perbaiki Sistem (pemilik)
+              </a>
+            </p>
+
             <SiteCredit tone="chrome" className="pt-4" />
           </div>
         </motion.div>

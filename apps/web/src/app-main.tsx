@@ -2,6 +2,7 @@ import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import './index.css'
 import App from './App.tsx'
+import { AppErrorBoundary } from '@/components/app-error-boundary'
 import { purgeDemoStorageIfNeeded } from '@/lib/purge-demo-storage'
 import { CORE_MODULE, hydrateModules, setBusinessHydrationEnabled } from '@/lib/business-collections'
 import { ERP_MODULES_CHANGED_EVENT, loadEnabledModules } from '@/lib/erp-modules'
@@ -88,7 +89,9 @@ async function boot() {
 
   createRoot(document.getElementById('root')!).render(
     <StrictMode>
-      <App />
+      <AppErrorBoundary>
+        <App />
+      </AppErrorBoundary>
     </StrictMode>,
   )
 
