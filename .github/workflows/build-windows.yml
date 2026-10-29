@@ -1,5 +1,11 @@
 name: Build Windows (.exe)
 
+# Rilis: push tag v* (mis. v1.0.0-rc.1) → verify → installer NSIS → GitHub Release
+# (installer + SHA256SUMS.txt + panduan operator). Tag berisi "-" = prerelease.
+# Versi di tauri.conf.json / Cargo.toml / package.json WAJIB sama dengan tag
+# (scripts/check-release-version.mjs). Installer belum ditandatangani (code signing)
+# → Windows SmartScreen akan memperingatkan saat instal.
+
 on:
   workflow_dispatch:
   push:
@@ -28,6 +34,9 @@ jobs:
         with:
           node-version: 24
           cache: pnpm
+      - name: Versi aplikasi = tag rilis
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: node scripts/check-release-version.mjs "${{ github.ref_name }}"
       - run: pnpm install --frozen-lockfile
       - name: Go-live assert
         run: node scripts/assert-go-live.mjs
@@ -143,3 +152,66 @@ jobs:
           path: |
             apps/web/src-tauri/target/release/bundle/nsis/*.exe
           if-no-files-found: error
+
+  release:
+    needs: build-windows
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Versi aplikasi = tag rilis
+        run: node scripts/check-release-version.mjs "${{ github.ref_name }}"
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: lunakeras-erp-windows
+          path: dist-in
+
+      - name: Siapkan aset rilis (nama file tanpa spasi + SHA256)
+        id: assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="${GITHUB_REF_NAME#v}"
+          mkdir -p dist
+          SRC=$(ls dist-in/*.exe | head -1)
+          test -n "$SRC"
+          EXE="LUNAKERAS-ERP-Setup-${VERSION}-x64.exe"
+          cp "$SRC" "dist/$EXE"
+          cp docs/runbook-operator.md "dist/Panduan-Operator-LUNAKERAS-ERP.md"
+          (cd dist && sha256sum "$EXE" "Panduan-Operator-LUNAKERAS-ERP.md" > SHA256SUMS.txt)
+          cat dist/SHA256SUMS.txt
+          SHA=$(cut -d' ' -f1 <(grep "$EXE" dist/SHA256SUMS.txt))
+          SIZE=$(stat -c %s "dist/$EXE")
+          cat > notes.md <<EOF_NOTES
+          ## LUNAKERAS ERP ${VERSION} — installer Windows (x64)
+
+          **File:** \`${EXE}\` ($(( SIZE / 1024 / 1024 )) MB)
+          **SHA256:** \`${SHA}\`
+
+          ### Cara instal di PC toko
+          1. Unduh \`${EXE}\`. Cek SHA256 (PowerShell): \`Get-FileHash .\\${EXE} -Algorithm SHA256\`
+          2. Installer **belum ditandatangani**. Bila muncul *Windows protected your PC* (SmartScreen): klik **More info → Run anyway**.
+          3. Setujui jendela izin admin (UAC) agar installer membuat aturan firewall *LUNAKERAS ERP API (LAN 8787)* — diperlukan di PC master supaya PC kasir bisa terhubung. Pastikan jaringan Windows bertipe **Private**.
+          4. Data & backup otomatis: \`%APPDATA%\\LUNAKERAS ERP\\\` (backup di subfolder \`backups\`).
+          5. Pasang di PC master dulu, lalu PC kasir. Ikuti **Panduan-Operator-LUNAKERAS-ERP.md** (terlampir): peran LAN, Cek & Perbaiki Sistem, backup, lisensi (kode permintaan REQ1).
+          EOF_NOTES
+          sed -i 's/^          //' notes.md
+          echo "exe=$EXE" >> "$GITHUB_OUTPUT"
+
+      - name: Buat GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: LUNAKERAS ERP ${{ github.ref_name }}
+          body_path: notes.md
+          generate_release_notes: true
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          fail_on_unmatched_files: true
+          files: |
+            dist/${{ steps.assets.outputs.exe }}
+            dist/SHA256SUMS.txt
+            dist/Panduan-Operator-LUNAKERAS-ERP.md
