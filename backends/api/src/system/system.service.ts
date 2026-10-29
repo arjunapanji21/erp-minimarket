@@ -551,7 +551,8 @@ export class SystemService implements OnModuleInit, OnModuleDestroy {
       results.push({
         id: "clock",
         title: "Jam komputer",
-        status: "error",
+        // Mundur ≥ 24 jam = tanggal bisnis/lisensi bisa salah → merah; di bawah itu kuning.
+        status: jump.backwardMs >= CLOCK_SKEW_ERROR_MS ? "error" : "warn",
         message: `Jam PC master mundur ${Math.round(jump.backwardMs / 60_000)} menit dibanding sebelumnya. Perbaiki jam & tanggal Windows (otomatis). Bila jam sekarang memang sudah benar, tekan "Jam sudah benar".`,
         fix: { action: "clock-ack", label: "Jam sudah benar", needsPin: false },
       });

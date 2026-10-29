@@ -239,15 +239,25 @@ async function main() {
     await stop(child);
     const stateFile = join(dataDir, "system-state.json");
     const st = JSON.parse(readFileSync(stateFile, "utf8"));
-    st.lastSeenAt = new Date(Date.now() + 24 * 3_600_000).toISOString();
+    st.lastSeenAt = new Date(Date.now() + 25 * 3_600_000).toISOString();
     writeFileSync(stateFile, JSON.stringify(st));
     child = await start(dbFile);
     const sys3 = { "x-system-token": (await call("POST", "/system/auth", master, { ownerUsername: "owner", ownerPin: OWNER_PIN })).body.token };
     const jumped = await call("POST", "/system/check", master, { clientTime: new Date().toISOString() }, sys3);
-    check("jam PC master mundur 1 hari → merah + tombol 'Jam sudah benar'", byId(jumped, "clock")?.status === "error" && byId(jumped, "clock")?.fix?.action === "clock-ack", byId(jumped, "clock"));
+    check("jam PC master mundur > 1 hari → merah + tombol 'Jam sudah benar'", byId(jumped, "clock")?.status === "error" && byId(jumped, "clock")?.fix?.action === "clock-ack", byId(jumped, "clock"));
     await call("POST", "/system/clock/ack", master, {}, sys3);
     const acked = await call("POST", "/system/check", master, { clientTime: new Date().toISOString() }, sys3);
     check("setelah konfirmasi pemilik → jam hijau", byId(acked, "clock")?.status === "ok", byId(acked, "clock"));
+    await stop(child);
+    const stJump = JSON.parse(readFileSync(stateFile, "utf8"));
+    stJump.lastSeenAt = new Date(Date.now() + 30 * 60_000).toISOString();
+    writeFileSync(stateFile, JSON.stringify(stJump));
+    child = await start(dbFile);
+    const sys4 = { "x-system-token": (await call("POST", "/system/auth", master, { ownerUsername: "owner", ownerPin: OWNER_PIN })).body.token };
+    const small = await call("POST", "/system/check", master, { clientTime: new Date().toISOString() }, sys4);
+    check("jam PC master mundur 30 menit → kuning (bukan merah) + tombol 'Jam sudah benar'", byId(small, "clock")?.status === "warn" && byId(small, "clock")?.fix?.action === "clock-ack", byId(small, "clock"));
+    await call("POST", "/system/clock/ack", master, {}, sys4);
+    sys3["x-system-token"] = sys4["x-system-token"]; // server dijalankan ulang → token lama tidak berlaku
 
     console.log("Rekonsiliasi stok vs kartu stok");
     const plan0 = await call("POST", "/system/reconcile", master, {}, sys3);
