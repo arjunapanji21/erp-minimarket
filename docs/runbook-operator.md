@@ -1,0 +1,104 @@
+# Panduan Operator — LUNAKERAS ERP Minimarket (PC master + PC kasir)
+
+Panduan singkat untuk pemilik/admin toko agar sebagian besar masalah bisa dibereskan
+**tanpa teknisi datang**. Semua langkah memakai menu di aplikasi kecuali bagian firewall.
+
+## 1. Cek harian (1 menit)
+
+1. Nyalakan **PC master dulu**, buka aplikasi, baru nyalakan PC kasir.
+2. Di PC kasir, tidak ada pita merah di atas layar. Bila ada tulisan
+   *"x transaksi menunggu dikirim"* — tidak apa-apa, transaksi aman di PC kasir dan
+   terkirim otomatis saat PC master terjangkau lagi.
+3. Bila muncul pita merah **"Jam komputer ini … lebih lambat/cepat dari PC master"**:
+   samakan jam & tanggal Windows (klik kanan jam → *Adjust date/time* → *Sync now*).
+4. Seminggu sekali buka **Pengaturan → Cek & Perbaiki Sistem** dan tekan **Mulai Cek & Perbaiki**.
+
+## 2. Cek & Perbaiki Sistem
+
+Lokasi: **Pengaturan → Perangkat Ini → Cek & Perbaiki Sistem** (hanya pemilik/admin).
+Bila aplikasi tidak bisa masuk / layar error: klik **"Cek & Perbaiki Sistem"** di layar
+masuk atau di layar error (alamat darurat `/?cek-sistem=1`).
+
+1. Isi **nama pengguna + PIN pemilik/admin**, tekan **Mulai Cek & Perbaiki**.
+2. Aplikasi otomatis:
+   - memeriksa layanan PC master (dijalankan ulang otomatis bila macet) / jaringan ke master;
+   - **membuat backup dulu** (selalu, sebelum perbaikan apa pun);
+   - memeriksa database, umur backup, ruang disk, jam komputer, stok vs kartu stok,
+     shift yang lupa ditutup, kerapian data, antrean kirim, lisensi.
+3. Hasil berwarna: **hijau** = beres, **kuning** = toko tetap jalan tetapi perlu dibereskan,
+   **merah** = masalah serius.
+4. Perbaikan yang **otomatis** (aman & bisa dibalik): jalankan ulang layanan, kirim ulang
+   antrean, melengkapi kartu stok untuk selisih kecil (qty barang tidak diubah).
+5. Perbaikan yang **minta PIN lagi**: pulihkan database dari backup, rekonsiliasi kartu stok
+   besar (> 10 barang atau selisih > 50).
+6. Shift yang lupa ditutup **tidak** ditutup otomatis (menyangkut uang kas) — tutup lewat POS
+   oleh kasir/supervisor dengan hitung kas.
+7. Semua perbaikan tercatat di **log audit** (tidak bisa dihapus).
+
+## 3. Database rusak → pulihkan
+
+Gejala: layar error, data tidak muncul, atau Cek & Perbaiki menampilkan *Database* merah.
+
+1. Buka Cek & Perbaiki Sistem **di PC master** (dari layar masuk/error bila perlu).
+2. Pada langkah *Database* tekan **Pulihkan dari backup sehat**, pilih backup (yang teratas =
+   terbaru & sudah diverifikasi), isi ulang PIN, lalu tekan **Lanjutkan**.
+3. Sebelum memulihkan, aplikasi menyimpan salinan database saat ini (`pre_restore_…`) —
+   tidak ada data yang dibuang.
+4. Setelah selesai, tutup lalu buka ulang aplikasi; jalankan Cek & Perbaiki sekali lagi.
+5. Transaksi setelah jam backup yang masih tersimpan di PC kasir akan terkirim ulang
+   otomatis. Transaksi yang hanya ada di PC master setelah jam backup perlu dicatat ulang.
+
+## 4. Backup
+
+- Otomatis: harian (simpan 7) + mingguan (simpan 4), sebelum update aplikasi, sebelum
+  perbaikan, dan sebelum pemulihan. Setiap backup diverifikasi (dibuka & dicek) setelah dibuat.
+- Lokasi: `%APPDATA%\LUNAKERAS ERP\backups` di PC master.
+- **Salinan kedua (disarankan):** di Cek & Perbaiki Sistem isi *Folder backup tambahan*
+  dengan drive lain atau flashdisk (mis. `D:\` atau `E:\`). Aplikasi menyalin backup harian
+  ke `…\LUNAKERAS-ERP-backup`. Bila flashdisk dicabut, backup utama tetap jalan dan
+  Cek & Perbaiki menampilkan kuning.
+
+## 5. PC kasir tidak terhubung ke PC master
+
+Penjualan **tetap bisa** di PC kasir; semua tersimpan dan dikirim otomatis nanti.
+Periksa berurutan:
+
+1. PC master menyala dan aplikasi sudah dibuka.
+2. Kabel LAN / Wi-Fi kedua PC.
+3. IP PC master berubah: lihat IP di PC master (Pengaturan → Peran LAN atau hasil Cek &
+   Perbaiki langkah *Layanan PC master*), isi ulang di PC kasir.
+4. Windows Firewall memblokir port 8787. Installer sudah menambah aturan otomatis; bila
+   terhapus, jalankan di PC master (Command Prompt **Run as administrator**):
+
+   ```bat
+   netsh advfirewall firewall add rule name="LUNAKERAS ERP API (LAN 8787)" dir=in action=allow protocol=TCP localport=8787 profile=private,domain
+   ```
+
+   Pastikan jaringan Windows bertipe **Private** (bukan Public).
+
+## 6. PC master mati saat transaksi
+
+Tidak perlu panik: transaksi di PC kasir disimpan di antrean lokal dan dikirim ulang
+otomatis. Pengiriman ulang **tidak membuat transaksi ganda** dan stok tidak terpotong dua kali.
+Setelah PC master menyala, tunggu pita "menunggu dikirim" hilang di PC kasir.
+
+## 7. Jam komputer salah
+
+- Bila jam PC kasir lebih cepat > 10 menit, penjualan tetap diterima tetapi ditandai
+  **"Jam kasir salah"** di Inbox Persetujuan untuk ditinjau.
+- Bila jam PC master mundur, Cek & Perbaiki menampilkan peringatan; setelah jam benar,
+  tekan **Jam sudah benar** pada langkah *Jam komputer*.
+
+## 8. Paket support untuk teknisi
+
+Bila masalah belum beres: Cek & Perbaiki Sistem → **Ekspor paket support**. File
+`paket-support-….zip` tersimpan di folder **Downloads**. Kirim file itu ke teknisi
+(WhatsApp/email). Isinya: versi, hasil cek, ringkasan backup, log yang sudah disamarkan.
+**Tidak** berisi database, PIN, kunci lisensi, token, email, atau nomor telepon.
+
+## 9. Ganti PC / instal ulang (lisensi)
+
+1. Instal aplikasi di PC baru, buka **Pengaturan → Lisensi**.
+2. Tekan **Salin kode permintaan lisensi** dan kirim kode `REQ1.…` ke vendor.
+3. Vendor membalas dengan kunci aktivasi `LIC1.…` → tempel di layar aktivasi.
+4. Data dipulihkan dari backup (salin file backup ke PC baru, lalu Cek & Perbaiki → Pulihkan).

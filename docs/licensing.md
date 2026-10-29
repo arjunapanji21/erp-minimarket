@@ -94,6 +94,23 @@ Penyimpanan private key: file `.license-keys/` sudah di-`.gitignore` (mode 0600)
 untuk produksi pindahkan ke secret manager / HSM, akses hanya mesin/personel vendor.
 Public key **bukan rahasia** — aman di env client / bundle.
 
+### Pemulihan tanpa kunjungan: kode permintaan `REQ1` (R10)
+
+Untuk ganti PC, instal ulang, atau perpanjangan, pelanggan membuka **Pengaturan → Lisensi →
+Salin kode permintaan lisensi** dan mengirim kode `REQ1.<payload base64url>.<checksum fnv1a>`.
+Kode berisi HWID perangkat, alasan (`activation` / `hardware-change` / `reinstall` / `renewal`),
+serta pemegang, edisi, fitur, dan kedaluwarsa dari lisensi lama yang tersimpan — **tanpa**
+kunci lisensinya sendiri. Checksum menolak kode yang terpotong saat disalin (bukan tanda tangan).
+
+```bash
+LICENSE_PRIVATE_KEY_FILE=.license-keys/private-key.txt \
+node tools/license-generator/generate-license.mjs --request 'REQ1.xxxx.yyyy' --expires 2027-12-31
+# hwid, licensee, edition, features diambil dari kode; flag eksplisit tetap menang.
+```
+
+Vendor memeriksa baris `Permintaan: …` di stderr (alasan, pemegang, HWID) sebelum mengirim
+kunci `LIC1.…`. Lihat juga `docs/runbook-operator.md` §9.
+
 ## Mengaktifkan enforcement penuh
 
 Default workspace ini **tidak terkunci**: gate pass-through dengan `console.warn` bila
