@@ -520,6 +520,7 @@ export class SystemService implements OnModuleInit, OnModuleDestroy {
         health,
       },
       backups: {
+        dir: backupsDirOf(this.db),
         count: backups.length,
         latest: backups.slice(0, 12),
         lastBackup: state.lastBackup ?? null,

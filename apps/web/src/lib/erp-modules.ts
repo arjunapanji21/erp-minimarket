@@ -413,6 +413,14 @@ export const ERP_MODULES: ErpModule[] = [
         page: "real",
         description: "POS and sales order reports",
       },
+      {
+        id: "shifts",
+        title: "Shift History",
+        url: "/sales/shifts",
+        icon: HistoryIcon,
+        page: "real",
+        description: "Cashier shift ledger, cash count, and variance",
+      },
     ],
   },
   {

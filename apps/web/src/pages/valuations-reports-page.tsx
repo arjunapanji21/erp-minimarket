@@ -27,11 +27,6 @@ import { printPrintRootAfterPaint } from "@/lib/browser-print"
 import { Badge } from "@starter/ui/badge"
 import { Button } from "@starter/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@starter/ui/card"
-import {
-  AmountInput,
-  formatNominalDisplay,
-  parseNominalInput,
-} from "@/components/amount-input"
 import { Label } from "@starter/ui/label"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@starter/ui/select"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@starter/ui/tabs"
@@ -65,7 +60,6 @@ import {
   downloadCsv,
   loadValuationStore,
   persistValuationStore,
-  setItemUnitCost,
   setValuationMethod,
   summarizeValuation,
   unitCostFor,
@@ -118,8 +112,8 @@ function methodShortTx(method: ValuationMethod, tx: Tx): string {
 function methodDescTx(method: ValuationMethod, tx: Tx): string {
   if (method === "average") {
     return tx(
-      "Every unit is valued at the current average unit cost. Editing a unit cost below updates that average directly.",
-      "Setiap unit dinilai pada biaya satuan rata-rata saat ini. Mengedit biaya satuan di bawah memperbarui rata-rata tersebut.",
+      "Every unit is valued at the current average unit cost (HPP from Item Master / import). This report is read-only.",
+      "Setiap unit dinilai pada biaya satuan rata-rata saat ini (HPP dari Master Item / impor). Laporan ini hanya baca.",
     )
   }
   if (method === "fifo") {
@@ -165,29 +159,6 @@ function StatusBadge({ status }: { status: InventoryItem["status"] }) {
   if (status === "low_stock") return <Badge variant="outline" className="border-amber-500/25 bg-amber-500/10 px-1.5 text-amber-700 dark:text-amber-400">{statusLabel(status)}</Badge>
   if (status === "archived") return <Badge variant="secondary" className="px-1.5">{statusLabel(status)}</Badge>
   return <Badge variant="outline" className="border-emerald-500/25 bg-emerald-500/10 px-1.5 text-emerald-700 dark:text-emerald-400">{statusLabel(status)}</Badge>
-}
-
-/** Inline unit-cost editor — commits on blur / Enter, persists to the valuation cost map. */
-function UnitCostCell({ row, onCommit }: { row: ValuationRow; onCommit: (item: InventoryItem, value: number) => void }) {
-  const [draft, setDraft] = useState<string | null>(null)
-  const value = draft ?? (row.unitCost ? formatNominalDisplay(row.unitCost) : "")
-  function commit() {
-    if (draft === null) return
-    const parsed = parseNominalInput(draft)
-    onCommit(row.item, Number.isFinite(parsed) ? parsed : 0)
-    setDraft(null)
-  }
-  return (
-    <AmountInput
-      placeholder="0"
-      aria-label={`Unit cost for ${row.item.name}`}
-      className="h-8 w-28 print:border-0 print:bg-transparent"
-      value={value}
-      onValueChange={(v) => setDraft(v)}
-      onBlur={commit}
-      onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); (e.target as HTMLInputElement).blur() } if (e.key === "Escape") setDraft(null) }}
-    />
-  )
 }
 
 function buildSummaryRows(rows: ValuationRow[], dimension: "category" | "status", totalValue: number): SummaryRow[] {
@@ -349,12 +320,6 @@ export function ValuationsReportsPage() {
       ),
     )
   }
-  function onUnitCostCommit(item: InventoryItem, value: number) {
-    const nextCost = Math.max(0, Number.isFinite(value) ? value : 0)
-    if (nextCost === unitCostFor(valuation, item)) return
-    commitValuation(setItemUnitCost(valuation, item, nextCost))
-  }
-
   /* ── Derived data ─────────────────────────────────────────────── */
   const rows = useMemo(() => buildValuationRows(items, valuation), [items, valuation])
   const summary = useMemo(() => summarizeValuation(rows), [rows])
@@ -454,9 +419,13 @@ export function ValuationsReportsPage() {
       header: ({ column }) => <ResourceColumnHeader column={column} title={tx("Qty on Hand", "Qty di tangan")} />,
       cell: ({ row }) => <span className="tabular-nums">{fmtQty(row.original.quantity)} <span className="text-xs text-muted-foreground">{row.original.item.unit}</span></span>,
     }),
-    valuationHelper.display({
-      id: "unitCost", header: ({ column }) => <ResourceColumnHeader column={column} title={tx("Unit Cost", "Biaya satuan")} />,
-      cell: ({ row }) => <UnitCostCell row={row.original} onCommit={onUnitCostCommit} />,
+    valuationHelper.accessor("unitCost", {
+      header: ({ column }) => <ResourceColumnHeader column={column} title={tx("Unit Cost", "Biaya satuan")} />,
+      cell: ({ row }) => (
+        <span className="tabular-nums text-muted-foreground" title={tx("Set HPP on Item Master or CSV import", "Atur HPP di Master Item atau impor CSV")}>
+          {row.original.unitCost > 0 ? formatMoney(row.original.unitCost) : "—"}
+        </span>
+      ),
     }),
     valuationHelper.accessor((r) => methodShortTx(r.method, tx), {
       id: "method", header: ({ column }) => <ResourceColumnHeader column={column} title={tx("Method", "Metode")} />,
@@ -689,7 +658,7 @@ export function ValuationsReportsPage() {
                   <div className="flex flex-col gap-3 lg:flex-row lg:items-end lg:justify-between print:hidden">
                     <div>
                       <h3 className="text-base font-semibold tracking-tight">{tx("Inventory Valuation", "Valuasi Persediaan")}</h3>
-                      <p className="text-sm text-muted-foreground">{tx("Per-item value at qty on hand × unit cost. Edit a unit cost inline — it saves to the valuation cost map and never changes Item Master.", "Nilai per item = qty di tangan × HPP satuan. Edit HPP inline — tersimpan di peta biaya valuasi, tidak mengubah Master Item.")}</p>
+                      <p className="text-sm text-muted-foreground">{tx("Per-item value at qty on hand × unit cost (HPP). Read-only here — change HPP on Item Master or via CSV import.", "Nilai per item = qty di tangan × HPP satuan. Hanya baca di sini — ubah HPP di Master Item atau lewat impor CSV.")}</p>
                     </div>
                     <div className="grid gap-1.5 sm:w-64">
                       <Label htmlFor="valuation-method">{tx("Valuation Method", "Metode Valuasi")}</Label>
@@ -924,8 +893,8 @@ export function ValuationsReportsPage() {
           <p className="flex items-start gap-1.5 text-xs text-muted-foreground print:hidden">
             <PackageIcon className="mt-0.5 size-3.5 shrink-0" />
             {tx(
-              `Quantities come from Item Master (${INVENTORY_STORAGE_KEY}), movements from ${MOVEMENT_STORAGE_KEY}, and variances from ${STOCK_TAKING_STORAGE_KEY}. Only unit costs and the valuation method are stored by this page, in ${VALUATION_STORAGE_KEY}.`,
-              `Kuantitas dari Master Item (${INVENTORY_STORAGE_KEY}), pergerakan dari ${MOVEMENT_STORAGE_KEY}, dan selisih dari ${STOCK_TAKING_STORAGE_KEY}. Hanya biaya satuan dan metode valuasi yang disimpan halaman ini, di ${VALUATION_STORAGE_KEY}.`,
+              `Quantities come from Item Master (${INVENTORY_STORAGE_KEY}), movements from ${MOVEMENT_STORAGE_KEY}, and variances from ${STOCK_TAKING_STORAGE_KEY}. Unit costs (HPP) and the valuation method live in ${VALUATION_STORAGE_KEY}; HPP is set on Item Master / CSV import — this page is read-only for costs.`,
+              `Kuantitas dari Master Item (${INVENTORY_STORAGE_KEY}), pergerakan dari ${MOVEMENT_STORAGE_KEY}, dan selisih dari ${STOCK_TAKING_STORAGE_KEY}. HPP dan metode valuasi di ${VALUATION_STORAGE_KEY}; HPP diatur di Master Item / impor CSV — halaman ini hanya baca untuk biaya.`,
             )}
           </p>
         </div>

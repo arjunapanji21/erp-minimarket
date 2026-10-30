@@ -1662,14 +1662,14 @@ export function InventoryPage() {
                 id="inv-hpp"
                 value={form.hpp}
                 onValueChange={(hpp) => setForm((prev) => ({ ...prev, hpp }))}
-                placeholder={tx("From valuation", "Dari valuasi")}
+                placeholder={tx("Cost per base unit", "HPP per satuan dasar")}
               />
             </div>
           </div>
           <p className="text-muted-foreground -mt-2 text-xs">
             {tx(
-              "Sell price = POS. HPP is stored in valuation (not as a margin %). Set sell 0 to hide from POS unless an alternate unit has a price.",
-              "Harga jual = POS. HPP disimpan di valuasi (bukan % margin). Harga jual 0 menyembunyikan dari POS kecuali satuan alternatif punya harga.",
+              "Sell price = POS. HPP is set here (or CSV import) and used by valuation reports — those reports are read-only. Set sell 0 to hide from POS unless an alternate unit has a price.",
+              "Harga jual = POS. HPP diatur di sini (atau impor CSV) dan dipakai laporan valuasi — laporan itu hanya baca. Harga jual 0 menyembunyikan dari POS kecuali satuan alternatif punya harga.",
             )}
           </p>
           <div className="grid gap-2 rounded-lg border p-3">

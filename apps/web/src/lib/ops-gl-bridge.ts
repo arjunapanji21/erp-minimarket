@@ -30,6 +30,15 @@ function alreadyPosted(store: GlStore, memoTag: string): boolean {
   return store.journals.some((j) => (j.memo ?? "").toLowerCase().includes(tag))
 }
 
+/** Idempotency helpers — dipakai reconcile penjualan slave di master. */
+export function isPosSalePostedToGl(saleNo: string): boolean {
+  return alreadyPosted(loadGlStore(), `[POS-SALE ${saleNo}]`)
+}
+
+export function isPosRefundPostedToGl(saleNo: string): boolean {
+  return alreadyPosted(loadGlStore(), `[POS-REFUND ${saleNo}]`)
+}
+
 function postBalanced(
   store: GlStore,
   input: {

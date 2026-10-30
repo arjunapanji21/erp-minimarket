@@ -21,15 +21,21 @@ export function DbBackupPanel() {
   const isMaster = resolveLanDeviceRole() === "master"
   const [busy, setBusy] = useState(false)
   const [files, setFiles] = useState<string[]>([])
+  const [backupsDir, setBackupsDir] = useState("")
 
   const refresh = useCallback(async () => {
     if (!isTauri() || !isMaster) return
     try {
       const { invoke } = await import("@tauri-apps/api/core")
-      const list = await invoke<string[]>("list_master_backups")
+      const [list, dir] = await Promise.all([
+        invoke<string[]>("list_master_backups"),
+        invoke<string>("get_backups_dir").catch(() => ""),
+      ])
       setFiles(list)
+      setBackupsDir(dir)
     } catch {
       setFiles([])
+      setBackupsDir("")
     }
   }, [isMaster])
 
@@ -85,8 +91,8 @@ export function DbBackupPanel() {
             </CardTitle>
             <CardDescription>
               {tx(
-                "Copies kit-master.db to backups/. Cloud Publish is a sales snapshot — this is the operational restore path.",
-                "Menyalin kit-master.db ke backups/. Cloud Publish = snapshot omzet; ini jalur restore operasional.",
+                "Copies kit-master.db next to the app install folder (same drive as the app — e.g. D:\\…\\backups). Survives a C: drive wipe if the app is installed elsewhere. Cloud Publish is a sales snapshot only.",
+                "Menyalin kit-master.db ke folder instalasi aplikasi (drive yang sama — mis. D:\\…\\backups). Tetap aman bila C: rusak selama app terpasang di drive lain. Cloud Publish hanya snapshot omzet.",
               )}
             </CardDescription>
           </CardHeader>
@@ -103,6 +109,11 @@ export function DbBackupPanel() {
                   "file backup tersimpan (harian ×7, mingguan ×4, sebelum perbaikan — dibuat & diverifikasi otomatis).",
                 )}
               </p>
+              {backupsDir ? (
+                <p className="break-all font-mono text-xs text-muted-foreground" title={backupsDir}>
+                  {tx("Location", "Lokasi")}: {backupsDir}
+                </p>
+              ) : null}
             </div>
           </CardContent>
         </Card>

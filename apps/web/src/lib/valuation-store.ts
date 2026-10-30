@@ -12,17 +12,16 @@ import {
  *
  * Item Master (`starter.inventory`) intentionally has NO cost field, so unit
  * costs live in this separate map keyed by item id (SKU as fallback on read).
- * Keeping costs here avoids migrating / overwriting the inventory schema:
- * POS and Item Master stay untouched, and this page owns cost editing.
+ * HPP is written from Item Master form / CSV import (`mergeItemUnitCosts`);
+ * the Valuations & Reports UI is read-only for unit cost (report surface).
  *
  * Valuation methods: the app tracks one global quantity per item and there
  * are no purchase cost layers (PO lines are free-text descriptions with no
  * clean SKU mapping, Goods Receipts do not persist per-receipt cost layers),
  * so FIFO / LIFO / Weighted Average all consume the single current cost
  * layer and therefore yield the same total today. The selected method is
- * persisted and labelled on every row; Weighted Average edits that layer
- * directly. If receipt layers are introduced later, FIFO/LIFO can consume
- * them without changing this store's shape.
+ * persisted and labelled on every row. If receipt layers are introduced later,
+ * FIFO/LIFO can consume them without changing this store's shape.
  */
 export const VALUATION_STORAGE_KEY = "starter.inventory.valuation"
 export const VALUATION_UPDATED_EVENT = "starter:valuation-updated"
@@ -41,7 +40,7 @@ export const VALUATION_METHODS: { label: string; value: ValuationMethod; shortLa
     label: "Rata-rata Tertimbang",
     shortLabel: "Average",
     value: "average",
-    description: "Setiap unit dinilai dengan harga pokok rata-rata saat ini. Mengubah harga pokok di bawah langsung memperbarui rata-rata tersebut.",
+    description: "Setiap unit dinilai dengan harga pokok rata-rata saat ini (HPP dari Master Item / impor). Laporan valuasi tidak mengedit HPP.",
   },
   {
     label: "FIFO (Masuk Pertama, Keluar Pertama)",

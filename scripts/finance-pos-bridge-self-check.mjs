@@ -38,4 +38,14 @@ const enabledByDefault = [
 
 console.log("expected disabled features:", disabledByDefault.join(", "))
 console.log("expected enabled features:", enabledByDefault.join(", "))
-console.log("finance-pos-bridge-self-check: PASS (money-input + catalog expectations)")
+// Memo needles used by master reconcile (must stay in sync with pos-finance-bridge)
+function hasMemo(movements, needle) {
+  const n = needle.toLowerCase()
+  return movements.some((m) => String(m.memo ?? "").toLowerCase().includes(n))
+}
+assert.equal(hasMemo([{ memo: "POS penjualan K2-001 · Tunai" }], "POS penjualan K2-001"), true)
+assert.equal(hasMemo([{ memo: "POS penjualan K2-002 · Tunai" }], "POS penjualan K2-001"), false)
+assert.equal(hasMemo([{ memo: "POS retur/refund K2-001" }], "POS retur/refund K2-001"), true)
+console.log("pos-sale cash memo dedup OK")
+
+console.log("finance-pos-bridge-self-check: PASS (money-input + catalog expectations + reconcile memo)")

@@ -82,7 +82,8 @@ pub(crate) fn spawn_api_sidecar(resource_dir: Option<PathBuf>) -> Option<Child> 
     };
     let node_bin = sidecar::resolve_node_bin(resource_dir.as_ref());
     // SQLite file: KIT_API_DB, else <data>/kit-master.db — %APPDATA%/LUNAKERAS ERP
-    // (Windows) atau ~/.local/share/LUNAKERAS ERP; sama dengan backup/restore.
+    // (Windows) atau ~/.local/share/LUNAKERAS ERP.
+    // Backup: folder instalasi app (`{exe}/backups`) agar Drive D ikut tersimpan.
     // Tidak pernah relatif ke cwd (dulu membuat kit-master.db di repo).
     let db_file = match db_backup::db_path() {
         Ok(path) => path.to_string_lossy().into_owned(),
@@ -91,6 +92,14 @@ pub(crate) fn spawn_api_sidecar(resource_dir: Option<PathBuf>) -> Option<Child> 
             return None;
         }
     };
+    let backups_dir = match db_backup::backups_dir() {
+        Ok(path) => path.to_string_lossy().into_owned(),
+        Err(error) => {
+            log::error!("API sidecar: folder backup tidak tersedia: {error}");
+            return None;
+        }
+    };
+    log::info!("Folder backup: {backups_dir}");
     // Pairing code wajib non-kosong saat REQUIRE_DEVICE_TOKEN (produksi LAN).
     let pairing_code = pairing::ensure_pairing_code();
     log::info!("LAN pairing code siap ({} digit)", pairing_code.len());
@@ -111,6 +120,7 @@ pub(crate) fn spawn_api_sidecar(resource_dir: Option<PathBuf>) -> Option<Child> 
         .env("PORT", port.to_string())
         .env("DATABASE_KIND", "sqlite")
         .env("DATABASE_FILE", db_file)
+        .env("KIT_BACKUPS_DIR", &backups_dir)
         .env("REQUIRE_DEVICE_TOKEN", "true")
         .env("PAIRING_CODE", pairing_code)
         // E02: stdin = pipe milik app; tertutup saat app mati apa pun sebabnya → API berhenti.
@@ -287,6 +297,7 @@ pub fn run() {
             db_backup::backup_master_db,
             db_backup::restore_master_db,
             db_backup::list_master_backups,
+            db_backup::get_backups_dir,
             print::list_printers,
             print::print_raw,
             html_print::print_html,

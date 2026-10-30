@@ -1,5 +1,6 @@
 import {
   loadCashMovements,
+  loadPosSales,
   mergePosSalesFromMaster,
   remapCashMovementsShift,
   type PosSaleRecord,
@@ -392,10 +393,20 @@ export type MasterClosedShift = {
   registerCode?: string
   cashierUsername?: string
   cashierName?: string
+  openedAt?: string
   closedAt?: string
+  openingCash?: number
   variance?: number | null
   expectedCash?: number
   countedCash?: number | null
+  serverCashSales?: number
+  serverCashRefunds?: number
+  serverCashIn?: number
+  serverCashOut?: number
+  transactionCount?: number
+  closedByUsername?: string
+  forceClose?: boolean
+  status?: string
 }
 
 /** Data pengecualian lintas register dari master; `null` bila master tak terjangkau. */
@@ -412,6 +423,26 @@ export async function fetchMasterExceptionData(): Promise<{
     return {
       exceptions: Array.isArray(exceptions) ? exceptions : [],
       closedShifts: Array.isArray(closedShifts) ? closedShifts : [],
+    }
+  } catch {
+    return null
+  }
+}
+
+/** Riwayat shift tertutup (+ opsional terbuka) dari master untuk halaman owner. */
+export async function fetchMasterShiftLedger(limit = 300): Promise<{
+  closed: MasterClosedShift[]
+  open: MasterClosedShift[]
+} | null> {
+  if (!posMasterEnabled()) return null
+  try {
+    const [closed, open] = await Promise.all([
+      getJson<MasterClosedShift[]>(`/pos/shifts?status=closed&limit=${limit}`, 8_000),
+      getJson<MasterClosedShift[]>(`/pos/shifts?status=open&limit=100`, 5_000),
+    ])
+    return {
+      closed: Array.isArray(closed) ? closed : [],
+      open: Array.isArray(open) ? open : [],
     }
   } catch {
     return null
@@ -655,6 +686,7 @@ export function coercePosSale(raw: Record<string, unknown>): PosSaleRecord | nul
       : {}),
     change: Number(raw.change ?? 0),
     paymentReference: (raw.paymentReference as string | null) ?? null,
+    paymentAccountId: (raw.paymentAccountId as string | null | undefined) ?? null,
     status: (raw.status as PosSaleRecord["status"]) || "completed",
     promoId: (raw.promoId as string | null | undefined) ?? null,
     promoCode: (raw.promoCode as string | null | undefined) ?? null,
@@ -697,20 +729,43 @@ export async function fetchPosSalesPage(input: {
 /** Ledger lokal menyimpan 500 nota terbaru; riwayat lama dibuka per halaman dari master (B31). */
 export const POS_SALES_HYDRATE_LIMIT = 500
 
+/** Master: posting Kas & Bank + GL untuk nota yang belum punya jurnal (idempotent). */
+async function reconcileHydratedSalesToFinance(sales: PosSaleRecord[]): Promise<void> {
+  if (sales.length === 0 || typeof window === "undefined" || isLanSlaveDevice()) return
+  try {
+    const { reconcileMasterPosSalesToFinance } = await import("@/lib/pos-finance-bridge")
+    reconcileMasterPosSalesToFinance(sales)
+  } catch {
+    // finance bridge optional — jangan gagalkan hydrate penjualan
+  }
+}
+
 /** Tarik penjualan terbaru dari Nest agar dashboard master melihat penjualan slave. */
 export async function hydratePosSalesFromMaster(): Promise<number> {
   const base = apiUrl()
-  if (!base) return 0
+  if (!base) {
+    await reconcileHydratedSalesToFinance(loadPosSales())
+    return 0
+  }
   try {
     await ensureLanDeviceToken()
     const res = await fetch(`${base}/pos/sales?limit=${POS_SALES_HYDRATE_LIMIT}`, { headers: await authHeaders() })
-    if (!res.ok) return 0
+    if (!res.ok) {
+      await reconcileHydratedSalesToFinance(loadPosSales())
+      return 0
+    }
     const rows = (await res.json()) as Record<string, unknown>[]
-    if (!Array.isArray(rows)) return 0
+    if (!Array.isArray(rows)) {
+      await reconcileHydratedSalesToFinance(loadPosSales())
+      return 0
+    }
     const sales = rows.map(coercePosSale).filter((s): s is PosSaleRecord => Boolean(s))
-    mergePosSalesFromMaster(sales)
+    const merged = mergePosSalesFromMaster(sales)
+    // Slave tidak menulis ledger keuangan; master merekonsiliasi setelah merge.
+    await reconcileHydratedSalesToFinance(merged)
     return sales.length
   } catch {
+    await reconcileHydratedSalesToFinance(loadPosSales())
     return 0
   }
 }

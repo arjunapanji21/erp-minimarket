@@ -176,6 +176,11 @@ export function PosExceptionsPanel() {
           (semua register). Menandai tinjauan tidak mengubah audit asli.
           {masterState === "offline" ? " Master tidak terjangkau — hanya data perangkat ini." : ""}
         </p>
+        <p className="text-sm">
+          <Link to="/sales/shifts" className="text-primary underline-offset-4 hover:underline">
+            Buka riwayat shift lengkap (selisih kas per shift) →
+          </Link>
+        </p>
       </div>
       <Separator />
 

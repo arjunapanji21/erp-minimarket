@@ -1,12 +1,13 @@
 /**
  * Document printing (laporan A4 / nota / label).
  *
- * - **Tauri (native):** `invoke("print_html")` → dialog print OS
+ * - **Tauri (native):** `invoke("print_html")` → jendela cetak visible + dialog OS
  *   (macOS NSPrintPanel, Windows ShowPrintUI SYSTEM, Linux GTK).
- * - **Browser (web):** popup / iframe + `window.print()` (dialog browser).
+ *   Command Rust async — sync + jendela hidden membekukan app di Windows.
+ * - **Fallback desktop:** iframe/`window.print()` bila native gagal.
+ * - **Browser (web):** popup / iframe + `window.print()`.
  *
- * `window.print()` di main WebView sering no-op; jalur native + popup terpisah
- * lebih andal. Struk thermal/dot-matrix tetap lewat `print-service` / `print_raw`.
+ * Struk thermal/dot-matrix tetap lewat `print-service` / `print_raw`.
  */
 
 import { isDesktopRuntime } from "@/lib/save-blob"
@@ -303,7 +304,21 @@ function printViaIframe(html: string): BrowserPrintResult {
 
 async function printDocumentHtml(html: string, options?: PrintOptions): Promise<BrowserPrintResult> {
   if (isDesktopRuntime()) {
-    return printViaNative(html, options?.title)
+    const native = await printViaNative(html, options?.title)
+    if (native.ok) return native
+    // Jangan biarkan app stuck tanpa dialog: coba iframe lalu popup.
+    const iframe = printViaIframe(html)
+    if (iframe.ok) return iframe
+    const popup = printViaPopup(html)
+    if (popup.ok) return popup
+    return {
+      ok: false,
+      error:
+        native.error ||
+        iframe.error ||
+        popup.error ||
+        "Dialog cetak tidak tersedia di lingkungan desktop ini.",
+    }
   }
 
   const popup = printViaPopup(html)

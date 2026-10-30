@@ -84,15 +84,9 @@ export function loadRoles(): RoleDefinition[] {
         } else {
           const sys = DEFAULT_ROLES.find((s) => s.id === r.id)
           if (sys) {
-            // Migrasi permission ekstra baru (mis. dashboard:approvals) ke role sistem.
-            for (const extra of Object.values(EXTRA_PERMISSIONS_BY_MODULE).flat()) {
-              if (
-                sys.permissions.includes(extra.id) &&
-                valid.has(extra.id) &&
-                !permissions.includes(extra.id)
-              ) {
-                permissions.push(extra.id)
-              }
+            // Migrasi permission baru dari katalog/default (mis. sales:shifts) ke role sistem.
+            for (const pid of sys.permissions) {
+              if (valid.has(pid) && !permissions.includes(pid)) permissions.push(pid)
             }
           }
         }

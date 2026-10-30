@@ -134,7 +134,22 @@ export function dataDirOf(store: DataStore): string | null {
   return file ? dirname(file) : null;
 }
 
+/**
+ * Folder backup file `.db`.
+ * Prefer `KIT_BACKUPS_DIR` (diisi Tauri = `{folder instalasi}/backups`) agar
+ * backup ikut drive aplikasi (mis. D:), bukan selalu di AppData di C:.
+ * Fallback: `<dataDir>/backups` di samping file database.
+ */
 export function backupsDirOf(store: DataStore): string | null {
+  const explicit = process.env.KIT_BACKUPS_DIR?.trim();
+  if (explicit) {
+    try {
+      mkdirSync(explicit, { recursive: true });
+    } catch {
+      /* create best-effort; caller may still fail on write */
+    }
+    return explicit;
+  }
   const dir = dataDirOf(store);
   return dir ? join(dir, "backups") : null;
 }

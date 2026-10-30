@@ -3,6 +3,8 @@
  * - Kas masuk/keluar laci → deposit/withdrawal akun kas POS
  * - Penjualan → deposit ke akun metode bayar (dari master Kas & Bank)
  * - Jurnal GL otomatis via akun sistem (ensure-on-use)
+ * - Master: reconcileMasterPosSalesToFinance setelah hydrate Nest
+ *   (penjualan slave tidak pernah menulis ledger keuangan lokal)
  */
 
 import {
@@ -15,12 +17,16 @@ import {
 } from "@/lib/cash-bank-store"
 import { loadCurrencySettings } from "@/lib/currency-settings"
 import { businessDate } from "@/lib/business-day"
+import { isLanSlaveDevice } from "@/lib/lan-role-store"
 import {
+  isPosRefundPostedToGl,
+  isPosSalePostedToGl,
   postPosCashInToGl,
   postPosCashOutToGl,
   postPosRefundToGl,
   postPosSaleToGl,
 } from "@/lib/ops-gl-bridge"
+import type { PosSaleRecord } from "@/lib/pos-sales-store"
 
 export const POS_DRAWER_ACCOUNT_ID = "cba_pos_drawer"
 export const POS_DRAWER_ACCOUNT_REF = "POS-CASH"
@@ -232,4 +238,147 @@ export function postPosRefundToLedger(input: {
   })
   if (!gl.ok) return { ok: false, error: `Kas & Bank OK; GL gagal: ${gl.error}` }
   return { ok: true }
+}
+
+function posSaleCashNeedle(saleNo: string): string {
+  return `POS penjualan ${saleNo}`.toLowerCase()
+}
+
+function posRefundCashNeedle(saleNo: string): string {
+  return `POS retur/refund ${saleNo}`.toLowerCase()
+}
+
+/** Apakah Kas & Bank sudah punya setoran untuk nota ini (anti-duplikat reconcile). */
+export function hasPosSaleCashMovement(saleNo: string): boolean {
+  const needle = posSaleCashNeedle(saleNo)
+  return loadCashBankStore().movements.some((m) => (m.memo ?? "").toLowerCase().includes(needle))
+}
+
+export function hasPosRefundCashMovement(saleNo: string): boolean {
+  const needle = posRefundCashNeedle(saleNo)
+  return loadCashBankStore().movements.some((m) => (m.memo ?? "").toLowerCase().includes(needle))
+}
+
+function resolveAccountForHydratedSale(sale: {
+  paymentAccountId?: string | null
+  paymentMethod?: string
+}): PosPaymentOption {
+  const byId = resolvePosPaymentOption(sale.paymentAccountId)
+  if (sale.paymentAccountId && byId && byId.accountId === sale.paymentAccountId) return byId
+
+  const method = String(sale.paymentMethod ?? "cash").toLowerCase()
+  const options = listPosPaymentOptions()
+  if (method === "cash" || method === "tunai") {
+    return options.find((o) => o.kind === "cash") ?? byId ?? options[0]!
+  }
+  return options.find((o) => o.kind === "bank") ?? byId ?? options[0]!
+}
+
+/**
+ * Pastikan satu nota POS sudah tercatat di Kas & Bank + GL (idempotent).
+ * Dipakai master saat hydrate penjualan dari Nest (termasuk penjualan slave).
+ * Slave tidak menulis ledger keuangan lokal.
+ */
+export function reconcilePosSaleToLedger(sale: PosSaleRecord):
+  | { ok: true; salePosted: boolean; refundPosted: boolean }
+  | { ok: false; error: string } {
+  if (isLanSlaveDevice()) {
+    return { ok: true, salePosted: false, refundPosted: false }
+  }
+
+  const amount = Math.max(0, Number(sale.total) || 0)
+  if (amount <= 0 && !(Number(sale.returnedAmount) > 0)) {
+    return { ok: true, salePosted: false, refundPosted: false }
+  }
+
+  const option = resolveAccountForHydratedSale(sale)
+  if (!option) return { ok: false, error: "Tidak ada akun Kas & Bank aktif" }
+
+  let salePosted = false
+  let refundPosted = false
+
+  const needSaleCash = amount > 0 && !hasPosSaleCashMovement(sale.saleNo)
+  const needSaleGl = amount > 0 && !isPosSalePostedToGl(sale.saleNo)
+
+  if (needSaleCash || needSaleGl) {
+    if (needSaleCash) {
+      const err = persistOk(
+        recordDeposit(loadCashBankStore(), {
+          accountId: option.accountId,
+          amount,
+          memo: `POS penjualan ${sale.saleNo} · ${option.label}`,
+          date: (sale.completedAt || today()).slice(0, 10),
+        }),
+      )
+      if (err) return { ok: false, error: err }
+      salePosted = true
+    }
+    if (needSaleGl) {
+      const gl = postPosSaleToGl({
+        saleNo: sale.saleNo,
+        amount,
+        paymentKind: option.kind,
+      })
+      if (!gl.ok) return { ok: false, error: gl.error }
+      salePosted = true
+    }
+  }
+
+  const refundAmount =
+    sale.status === "voided" || sale.status === "refunded"
+      ? amount
+      : Math.max(0, Number(sale.returnedAmount) || 0)
+
+  if (refundAmount > 0) {
+    const needRefundCash = !hasPosRefundCashMovement(sale.saleNo)
+    const needRefundGl = !isPosRefundPostedToGl(sale.saleNo)
+    if (needRefundCash || needRefundGl) {
+      if (needRefundCash) {
+        const err = persistOk(
+          recordWithdrawal(loadCashBankStore(), {
+            accountId: option.accountId,
+            amount: refundAmount,
+            memo: `POS retur/refund ${sale.saleNo}`,
+            date: today(),
+            allowOverdraft: true,
+          }),
+        )
+        if (err) return { ok: false, error: err }
+        refundPosted = true
+      }
+      if (needRefundGl) {
+        const gl = postPosRefundToGl({
+          saleNo: sale.saleNo,
+          amount: refundAmount,
+          paymentKind: option.kind,
+        })
+        if (!gl.ok) return { ok: false, error: gl.error }
+        refundPosted = true
+      }
+    }
+  }
+
+  return { ok: true, salePosted, refundPosted }
+}
+
+/** Rekonsiliasi batch penjualan setelah hydrate di master. */
+export function reconcileMasterPosSalesToFinance(sales: PosSaleRecord[]): {
+  processed: number
+  posted: number
+  errors: string[]
+} {
+  if (isLanSlaveDevice()) return { processed: 0, posted: 0, errors: [] }
+
+  let posted = 0
+  const errors: string[] = []
+  for (const sale of sales) {
+    if (!sale?.saleNo) continue
+    const result = reconcilePosSaleToLedger(sale)
+    if (!result.ok) {
+      errors.push(`${sale.saleNo}: ${result.error}`)
+      continue
+    }
+    if (result.salePosted || result.refundPosted) posted += 1
+  }
+  return { processed: sales.length, posted, errors }
 }

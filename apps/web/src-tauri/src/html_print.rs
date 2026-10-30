@@ -4,12 +4,18 @@
 //! - Windows: WebView2 `ShowPrintUI(SYSTEM)` → dialog cetak OS
 //! - Linux: `window.print()` di WebKitGTK (dialog sistem GTK)
 //!
+//! **Windows freeze notes:**
+//! - `WebviewWindowBuilder::build` dari *sync* command → deadlock (dok Tauri/WebView2).
+//!   Command ini **async**.
+//! - `ShowPrintUI` pada jendela `.visible(false)` sering tidak menampilkan dialog /
+//!   mengunci UI — jendela cetak harus **visible + focused** sebelum print.
+//!
 //! UI membangun HTML mandiri (CSS di-inline) lalu memanggil command `print_html`.
 //! Struk thermal/dot-matrix tetap lewat `print_raw` (senyap).
 
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
@@ -51,7 +57,7 @@ fn close_previous_print_window(app: &AppHandle) {
 
 fn schedule_cleanup(app: AppHandle, label: String, html_path: PathBuf) {
     std::thread::spawn(move || {
-        std::thread::sleep(std::time::Duration::from_secs(180));
+        std::thread::sleep(Duration::from_secs(120));
         if let Some(win) = app.get_webview_window(&label) {
             let _ = win.close();
         }
@@ -64,7 +70,15 @@ fn schedule_cleanup(app: AppHandle, label: String, html_path: PathBuf) {
     });
 }
 
+fn prepare_print_window(window: &WebviewWindow) {
+    let _ = window.show();
+    let _ = window.unminimize();
+    let _ = window.set_focus();
+}
+
 fn trigger_native_print(window: &WebviewWindow) -> Result<(), String> {
+    prepare_print_window(window);
+
     #[cfg(target_os = "macos")]
     {
         window
@@ -75,6 +89,10 @@ fn trigger_native_print(window: &WebviewWindow) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     {
         use std::sync::mpsc;
+        use std::sync::mpsc::RecvTimeoutError;
+
+        // ShowPrintUI sering modal di UI thread. Jangan blok spawn thread tanpa batas
+        // menunggu dialog ditutup — timeout berarti dialog sudah tampil / sedang dibuka.
         let (tx, rx) = mpsc::channel::<Result<(), String>>();
         window
             .with_webview(move |platform| {
@@ -101,15 +119,34 @@ fn trigger_native_print(window: &WebviewWindow) -> Result<(), String> {
                 let _ = tx.send(result);
             })
             .map_err(|e| format!("Gagal akses WebView2: {e}"))?;
-        rx.recv()
-            .map_err(|_| "Channel cetak Windows tertutup".to_string())?
+
+        match rx.recv_timeout(Duration::from_secs(3)) {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(e)) => {
+                // Fallback: window.print() di WebView2 juga membuka dialog cetak.
+                log::warn!("html_print ShowPrintUI gagal, fallback window.print(): {e}");
+                window
+                    .eval("try { window.focus(); window.print(); } catch (e) {}")
+                    .map_err(|err| format!("{e}; fallback print juga gagal: {err}"))
+            }
+            Err(RecvTimeoutError::Timeout) => {
+                // Dialog kemungkinan masih terbuka (ShowPrintUI blocking) — anggap OK.
+                Ok(())
+            }
+            Err(RecvTimeoutError::Disconnected) => {
+                log::warn!("html_print channel putus, fallback window.print()");
+                window
+                    .eval("try { window.focus(); window.print(); } catch (e) {}")
+                    .map_err(|e| format!("Gagal fallback cetak Windows: {e}"))
+            }
+        }
     }
 
     #[cfg(all(unix, not(target_os = "macos")))]
     {
         // WebKitGTK: window.print() → dialog sistem (GTK).
         window
-            .eval("window.print()")
+            .eval("try { window.focus(); window.print(); } catch (e) {}")
             .map_err(|e| format!("Gagal membuka dialog cetak Linux: {e}"))
     }
 
@@ -142,12 +179,15 @@ fn open_print_window(app: &AppHandle, html: String, title: String) -> Result<Htm
     let printed_flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let printed_flag_handler = printed_flag.clone();
 
+    // WAJIB visible di Windows: ShowPrintUI pada jendela tersembunyi sering
+    // tidak menampilkan dialog dan membuat app tampak freeze.
     WebviewWindowBuilder::new(app, &label, WebviewUrl::External(file_url))
         .title(title)
         .inner_size(960.0, 720.0)
         .resizable(true)
-        .visible(false)
-        .skip_taskbar(true)
+        .visible(true)
+        .focused(true)
+        .skip_taskbar(false)
         .on_page_load(move |window, payload| {
             if payload.event() != tauri::webview::PageLoadEvent::Finished {
                 return;
@@ -158,7 +198,8 @@ fn open_print_window(app: &AppHandle, html: String, title: String) -> Result<Htm
             let win = window.clone();
             std::thread::spawn(move || {
                 // Tunggu stylesheet/gambar (barcode SVG, logo) settle.
-                std::thread::sleep(std::time::Duration::from_millis(450));
+                std::thread::sleep(Duration::from_millis(500));
+                prepare_print_window(&win);
                 if let Err(err) = trigger_native_print(&win) {
                     log::error!("html_print: {err}");
                 }
@@ -191,8 +232,15 @@ fn open_print_window(app: &AppHandle, html: String, title: String) -> Result<Htm
 }
 
 /// Tampilkan dialog print native untuk dokumen HTML lengkap (DOCTYPE + head + body).
+///
+/// **Async** — di Windows, membuat WebviewWindow dari sync command deadlocks
+/// (lihat dok `WebviewWindowBuilder::new`).
 #[tauri::command]
-pub fn print_html(app: AppHandle, html: String, title: Option<String>) -> Result<HtmlPrintResult, String> {
+pub async fn print_html(
+    app: AppHandle,
+    html: String,
+    title: Option<String>,
+) -> Result<HtmlPrintResult, String> {
     if html.trim().is_empty() {
         return Err("Dokumen cetak kosong".into());
     }
@@ -201,5 +249,6 @@ pub fn print_html(app: AppHandle, html: String, title: Option<String>) -> Result
         .filter(|t| !t.is_empty())
         .unwrap_or_else(|| "Cetak".into());
 
+    // Build jendela di task async (bukan sync IPC handler).
     open_print_window(&app, html, title)
 }

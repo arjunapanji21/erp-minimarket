@@ -1,10 +1,16 @@
-//! Backup / restore file SQLite SoT (`kit-master.db`) di folder data aplikasi.
+//! Backup / restore file SQLite SoT (`kit-master.db`).
+//!
+//! Folder backup preferensi = **folder instalasi aplikasi** (`{exe}/backups`),
+//! agar bila app dipasang di Drive D backup ikut di D (selamat bila C: rusak).
+//! Fallback ke `%APPDATA%` / XDG bila folder instalasi tidak bisa ditulis
+//! (mis. Program Files tanpa hak admin).
 //! Nama file dibentuk di UI: `backup_{outlet}_{yyyymmdd}_{hhiiss}.db`
 
 use std::fs;
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
+use std::sync::Once;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use tauri::Manager;
@@ -29,6 +35,66 @@ pub(crate) fn data_dir() -> Result<PathBuf, String> {
     }
 }
 
+/// Folder yang berisi executable aplikasi (lokasi instalasi / portable).
+pub(crate) fn app_install_dir() -> Result<PathBuf, String> {
+    let exe = std::env::current_exe().map_err(|e| format!("Gagal baca path aplikasi: {e}"))?;
+    exe.parent()
+        .map(|p| p.to_path_buf())
+        .ok_or_else(|| "Folder aplikasi tidak ditemukan".into())
+}
+
+fn dir_is_writable(dir: &Path) -> bool {
+    if fs::create_dir_all(dir).is_err() {
+        return false;
+    }
+    let probe = dir.join(".lunakeras-write-test");
+    match fs::write(&probe, b"ok") {
+        Ok(()) => {
+            let _ = fs::remove_file(&probe);
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+/// Salin sekali backup lama dari AppData → folder instalasi (tanpa menimpa).
+fn migrate_legacy_backups_once(new_dir: &Path) {
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| {
+        let Ok(legacy) = data_dir().map(|d| d.join("backups")) else {
+            return;
+        };
+        if legacy == *new_dir || !legacy.is_dir() {
+            return;
+        }
+        let Ok(entries) = fs::read_dir(&legacy) else {
+            return;
+        };
+        let mut copied = 0u32;
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|x| x.to_str()) != Some("db") {
+                continue;
+            }
+            let Some(name) = path.file_name() else { continue };
+            let dest = new_dir.join(name);
+            if dest.exists() {
+                continue;
+            }
+            if fs::copy(&path, &dest).is_ok() {
+                copied += 1;
+            }
+        }
+        if copied > 0 {
+            log::info!(
+                "Migrasi {copied} file backup dari {} → {}",
+                legacy.display(),
+                new_dir.display()
+            );
+        }
+    });
+}
+
 pub(crate) fn db_path() -> Result<PathBuf, String> {
     if let Ok(custom) = std::env::var("KIT_API_DB") {
         let trimmed = custom.trim();
@@ -39,7 +105,36 @@ pub(crate) fn db_path() -> Result<PathBuf, String> {
     Ok(data_dir()?.join("kit-master.db"))
 }
 
-fn backups_dir() -> Result<PathBuf, String> {
+/// Folder backup: instalasi app (Drive D, dll.) → fallback data_dir.
+pub(crate) fn backups_dir() -> Result<PathBuf, String> {
+    if let Ok(custom) = std::env::var("KIT_BACKUPS_DIR") {
+        let trimmed = custom.trim();
+        if !trimmed.is_empty() {
+            let dir = PathBuf::from(trimmed);
+            fs::create_dir_all(&dir).map_err(|e| format!("Gagal buat folder backup: {e}"))?;
+            if dir_is_writable(&dir) {
+                migrate_legacy_backups_once(&dir);
+                return Ok(dir);
+            }
+            return Err(format!(
+                "KIT_BACKUPS_DIR tidak bisa ditulis: {}",
+                dir.display()
+            ));
+        }
+    }
+
+    if let Ok(install) = app_install_dir() {
+        let dir = install.join("backups");
+        if dir_is_writable(&dir) {
+            migrate_legacy_backups_once(&dir);
+            return Ok(dir);
+        }
+        log::warn!(
+            "Folder backup di instalasi tidak bisa ditulis ({}) — pakai folder data",
+            dir.display()
+        );
+    }
+
     let dir = data_dir()?.join("backups");
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     Ok(dir)
@@ -189,4 +284,10 @@ pub fn list_master_backups() -> Result<Vec<String>, String> {
     names.sort();
     names.reverse();
     Ok(names)
+}
+
+/// Path absolut folder backup (untuk ditampilkan di UI).
+#[tauri::command]
+pub fn get_backups_dir() -> Result<String, String> {
+    Ok(backups_dir()?.to_string_lossy().into_owned())
 }

@@ -39,6 +39,7 @@ import {
   TableHeader,
   TableRow,
 } from "@starter/ui/table"
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@starter/ui/tabs"
 import { recordAudit } from "@/lib/audit-store"
 import { useTx } from "@/lib/i18n"
 import { loadPosSales, type PosSaleRecord } from "@/lib/pos-sales-store"
@@ -149,6 +150,7 @@ export function PromotionsPage() {
   const [promos, setPromos] = React.useState<Promo[]>(() => loadPromos())
   const [items] = React.useState<InventoryItem[]>(() => loadInventory())
   const [query, setQuery] = React.useState("")
+  const [activeTab, setActiveTab] = React.useState("promos")
   const [formOpen, setFormOpen] = React.useState(false)
   const [editingId, setEditingId] = React.useState<string | null>(null)
   const [form, setForm] = React.useState<PromoFormState>(EMPTY_FORM)
@@ -365,18 +367,19 @@ export function PromotionsPage() {
     setFormOpen(false)
   }
 
+  function openCreateProgram() {
+    setEditingProgramId(null)
+    setProgramForm({ name: "", minSpend: "100", kind: "fixed", value: "5", validityDays: "14", active: true })
+    setProgramFormOpen(true)
+  }
+
   return (
     <ShellMainContent className="flex flex-1 flex-col gap-4 py-4 md:gap-6 md:py-6">
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
-        <div>
-          <h2 className="text-lg font-semibold tracking-tight">{tx("Promotions", "Promosi")}</h2>
-          <p className="text-sm text-muted-foreground">
-            Promo otomatis dan kode voucher untuk Point of Sale. Satu promo terbaik berlaku per transaksi (tidak dapat digabung sesama promo).
-          </p>
-        </div>
-        <Button type="button" onClick={openCreate}>
-          <PlusIcon /> Buat Promo
-        </Button>
+      <div>
+        <h2 className="text-lg font-semibold tracking-tight">{tx("Promotions", "Promosi")}</h2>
+        <p className="text-sm text-muted-foreground">
+          Promo otomatis dan kode voucher untuk Point of Sale. Satu promo terbaik berlaku per transaksi (tidak dapat digabung sesama promo).
+        </p>
       </div>
 
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
@@ -397,246 +400,285 @@ export function PromotionsPage() {
         ))}
       </div>
 
-      <div className="relative max-w-sm">
-        <SearchIcon className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
-        <Input
-          value={query}
-          onChange={(event) => setQuery(event.target.value)}
-          placeholder="Cari nama atau kode promo…"
-          className="ps-8"
-        />
-      </div>
+      <Tabs value={activeTab} onValueChange={setActiveTab} className="min-w-0 gap-4">
+        <TabsList variant="line" className="w-full justify-start">
+          <TabsTrigger value="promos">
+            Promo
+            <Badge variant="secondary" className="ms-1 h-5 px-1.5 text-[10px]">
+              {promos.length}
+            </Badge>
+          </TabsTrigger>
+          <TabsTrigger value="vouchers">
+            Voucher
+            <Badge variant="secondary" className="ms-1 h-5 px-1.5 text-[10px]">
+              {programs.length}
+            </Badge>
+          </TabsTrigger>
+          <TabsTrigger value="report">
+            Laporan
+            <Badge variant="secondary" className="ms-1 h-5 px-1.5 text-[10px]">
+              {promoReport.rows.length}
+            </Badge>
+          </TabsTrigger>
+        </TabsList>
 
-      <Card>
-        <CardContent className="px-0">
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead className="ps-4">Promo</TableHead>
-                <TableHead>Nilai</TableHead>
-                <TableHead>Cakupan</TableHead>
-                <TableHead>Periode</TableHead>
-                <TableHead>Pemakaian</TableHead>
-                <TableHead>Status</TableHead>
-                <TableHead>Aktif</TableHead>
-                <TableHead className="pe-4 text-right">Aksi</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {filtered.length === 0 ? (
-                <TableRow>
-                  <TableCell colSpan={8} className="py-8 text-center text-sm text-muted-foreground">
-                    Belum ada promo yang cocok.
-                  </TableCell>
-                </TableRow>
-              ) : (
-                filtered.map((promo) => {
-                  const status = promoStatus(promo)
-                  return (
-                    <TableRow key={promo.id}>
-                      <TableCell className="ps-4">
-                        <div className="flex items-center gap-2">
-                          <TicketPercentIcon className="size-4 shrink-0 text-muted-foreground" />
-                          <div className="min-w-0">
-                            <p className="truncate font-medium">{promo.name}</p>
-                            <p className="font-mono text-xs text-muted-foreground">
-                              {promo.code ? `Kode ${promo.code}` : "Otomatis (tanpa kode)"}
-                              {promo.memberOnly ? " · Khusus member" : ""}
-                            </p>
-                          </div>
-                        </div>
-                      </TableCell>
-                      <TableCell className="tabular-nums">
-                        {promoKindLabel(promo)}
-                        {promo.kind === "percent" && promo.maxDiscount > 0 ? (
-                          <p className="text-xs text-muted-foreground">
-                            Maks {formatMoney(promo.maxDiscount, currencySettings)}
-                          </p>
-                        ) : null}
-                        {promo.minSubtotal > 0 ? (
-                          <p className="text-xs text-muted-foreground">
-                            Min. {formatMoney(promo.minSubtotal, currencySettings)}
-                          </p>
-                        ) : null}
-                        {promo.minQty > 0 ? (
-                          <p className="text-xs text-muted-foreground">Min. {promo.minQty} item</p>
-                        ) : null}
-                      </TableCell>
-                      <TableCell>{scopeLabel(promo, items)}</TableCell>
-                      <TableCell className="text-sm text-muted-foreground">
-                        {promo.startsAt || "—"} s/d {promo.endsAt || "—"}
-                        <p className="text-xs">{promoScheduleLabel(promo)}</p>
-                      </TableCell>
-                      <TableCell className="tabular-nums">
-                        {promo.usedCount}
-                        {promo.usageLimit > 0 ? ` / ${promo.usageLimit}` : ""}
-                      </TableCell>
-                      <TableCell>
-                        <Badge variant={status === "active" ? "default" : "secondary"}>
-                          {PROMO_STATUS_LABELS[status]}
-                        </Badge>
-                      </TableCell>
-                      <TableCell>
-                        <Switch
-                          checked={promo.active}
-                          onCheckedChange={(checked) =>
-                            save(promos.map((p) => (p.id === promo.id ? { ...p, active: checked } : p)))
-                          }
-                          aria-label={`Aktifkan ${promo.name}`}
-                        />
-                      </TableCell>
-                      <TableCell className="pe-4">
-                        <div className="flex justify-end gap-1">
-                          <Button type="button" size="icon-sm" variant="ghost" onClick={() => openEdit(promo)} aria-label={`Edit ${promo.name}`}>
-                            <PencilIcon />
-                          </Button>
-                          <Button
-                            type="button"
-                            size="icon-sm"
-                            variant="ghost"
-                            className="text-destructive hover:text-destructive"
-                            onClick={() => setDeleting(promo)}
-                            aria-label={`Hapus ${promo.name}`}
-                          >
-                            <Trash2Icon />
-                          </Button>
-                        </div>
-                      </TableCell>
-                    </TableRow>
-                  )
-                })
-              )}
-            </TableBody>
-          </Table>
-        </CardContent>
-      </Card>
-
-      <Card>
-        <CardHeader className="flex-row items-center justify-between">
-          <div>
-            <CardTitle>Voucher Belanja Berikutnya</CardTitle>
-            <p className="text-sm text-muted-foreground">
-              Struk menerbitkan kode voucher sekali pakai bila total belanja mencapai ambang. Program dengan ambang tertinggi yang tercapai yang diterbitkan.
-            </p>
-          </div>
-          <Button
-            type="button"
-            variant="outline"
-            onClick={() => {
-              setEditingProgramId(null)
-              setProgramForm({ name: "", minSpend: "100", kind: "fixed", value: "5", validityDays: "14", active: true })
-              setProgramFormOpen(true)
-            }}
-          >
-            <PlusIcon /> Program Baru
-          </Button>
-        </CardHeader>
-        <CardContent className="grid gap-2">
-          {programs.length === 0 ? (
-            <p className="rounded-lg border border-dashed px-3 py-6 text-center text-sm text-muted-foreground">Belum ada program voucher.</p>
-          ) : (
-            programs.map((program) => (
-              <div key={program.id} className="flex flex-wrap items-center justify-between gap-3 rounded-lg border p-3">
-                <div className="min-w-0">
-                  <p className="truncate font-medium">{program.name}</p>
-                  <p className="text-xs text-muted-foreground tabular-nums">
-                    Belanja ≥ {formatMoney(program.minSpend, currencySettings)} → voucher{" "}
-                    {program.kind === "percent" ? `${program.value}%` : formatMoney(program.value, currencySettings)} ·
-                    berlaku {program.validityDays} hari
-                  </p>
-                </div>
-                <div className="flex items-center gap-1">
-                  <Switch
-                    checked={program.active}
-                    onCheckedChange={(checked) =>
-                      savePrograms(programs.map((entry) => (entry.id === program.id ? { ...entry, active: checked } : entry)))
-                    }
-                    aria-label={`Aktifkan ${program.name}`}
-                  />
-                  <Button
-                    type="button"
-                    size="icon-sm"
-                    variant="ghost"
-                    aria-label={`Edit ${program.name}`}
-                    onClick={() => {
-                      setEditingProgramId(program.id)
-                      setProgramForm({
-                        name: program.name,
-                        minSpend: formatNominalDisplay(program.minSpend),
-                        kind: program.kind,
-                        value: program.kind === "percent" ? String(program.value) : formatNominalDisplay(program.value),
-                        validityDays: String(program.validityDays),
-                        active: program.active,
-                      })
-                      setProgramFormOpen(true)
-                    }}
-                  >
-                    <PencilIcon />
-                  </Button>
-                  <Button
-                    type="button"
-                    size="icon-sm"
-                    variant="ghost"
-                    className="text-destructive hover:text-destructive"
-                    aria-label={`Hapus ${program.name}`}
-                    onClick={() => {
-                      savePrograms(programs.filter((entry) => entry.id !== program.id))
-                      toast.success("Program voucher dihapus")
-                    }}
-                  >
-                    <Trash2Icon />
-                  </Button>
-                </div>
+        <TabsContent value="promos" className="min-w-0 outline-none">
+          <div className="flex flex-col gap-3">
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+              <div>
+                <h3 className="text-base font-semibold tracking-tight">Daftar Promo</h3>
+                <p className="text-sm text-muted-foreground">
+                  Definisi diskon otomatis dan kode voucher yang dipakai di POS.
+                </p>
               </div>
-            ))
-          )}
-        </CardContent>
-      </Card>
+              <Button type="button" onClick={openCreate}>
+                <PlusIcon /> Buat Promo
+              </Button>
+            </div>
+            <div className="relative max-w-sm">
+              <SearchIcon className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
+              <Input
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+                placeholder="Cari nama atau kode promo…"
+                className="ps-8"
+              />
+            </div>
+            <Card>
+              <CardContent className="px-0">
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead className="ps-4">Promo</TableHead>
+                      <TableHead>Nilai</TableHead>
+                      <TableHead>Cakupan</TableHead>
+                      <TableHead>Periode</TableHead>
+                      <TableHead>Pemakaian</TableHead>
+                      <TableHead>Status</TableHead>
+                      <TableHead>Aktif</TableHead>
+                      <TableHead className="pe-4 text-right">Aksi</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {filtered.length === 0 ? (
+                      <TableRow>
+                        <TableCell colSpan={8} className="py-8 text-center text-sm text-muted-foreground">
+                          Belum ada promo yang cocok.
+                        </TableCell>
+                      </TableRow>
+                    ) : (
+                      filtered.map((promo) => {
+                        const status = promoStatus(promo)
+                        return (
+                          <TableRow key={promo.id}>
+                            <TableCell className="ps-4">
+                              <div className="flex items-center gap-2">
+                                <TicketPercentIcon className="size-4 shrink-0 text-muted-foreground" />
+                                <div className="min-w-0">
+                                  <p className="truncate font-medium">{promo.name}</p>
+                                  <p className="font-mono text-xs text-muted-foreground">
+                                    {promo.code ? `Kode ${promo.code}` : "Otomatis (tanpa kode)"}
+                                    {promo.memberOnly ? " · Khusus member" : ""}
+                                  </p>
+                                </div>
+                              </div>
+                            </TableCell>
+                            <TableCell className="tabular-nums">
+                              {promoKindLabel(promo)}
+                              {promo.kind === "percent" && promo.maxDiscount > 0 ? (
+                                <p className="text-xs text-muted-foreground">
+                                  Maks {formatMoney(promo.maxDiscount, currencySettings)}
+                                </p>
+                              ) : null}
+                              {promo.minSubtotal > 0 ? (
+                                <p className="text-xs text-muted-foreground">
+                                  Min. {formatMoney(promo.minSubtotal, currencySettings)}
+                                </p>
+                              ) : null}
+                              {promo.minQty > 0 ? (
+                                <p className="text-xs text-muted-foreground">Min. {promo.minQty} item</p>
+                              ) : null}
+                            </TableCell>
+                            <TableCell>{scopeLabel(promo, items)}</TableCell>
+                            <TableCell className="text-sm text-muted-foreground">
+                              {promo.startsAt || "—"} s/d {promo.endsAt || "—"}
+                              <p className="text-xs">{promoScheduleLabel(promo)}</p>
+                            </TableCell>
+                            <TableCell className="tabular-nums">
+                              {promo.usedCount}
+                              {promo.usageLimit > 0 ? ` / ${promo.usageLimit}` : ""}
+                            </TableCell>
+                            <TableCell>
+                              <Badge variant={status === "active" ? "default" : "secondary"}>
+                                {PROMO_STATUS_LABELS[status]}
+                              </Badge>
+                            </TableCell>
+                            <TableCell>
+                              <Switch
+                                checked={promo.active}
+                                onCheckedChange={(checked) =>
+                                  save(promos.map((p) => (p.id === promo.id ? { ...p, active: checked } : p)))
+                                }
+                                aria-label={`Aktifkan ${promo.name}`}
+                              />
+                            </TableCell>
+                            <TableCell className="pe-4">
+                              <div className="flex justify-end gap-1">
+                                <Button type="button" size="icon-sm" variant="ghost" onClick={() => openEdit(promo)} aria-label={`Edit ${promo.name}`}>
+                                  <PencilIcon />
+                                </Button>
+                                <Button
+                                  type="button"
+                                  size="icon-sm"
+                                  variant="ghost"
+                                  className="text-destructive hover:text-destructive"
+                                  onClick={() => setDeleting(promo)}
+                                  aria-label={`Hapus ${promo.name}`}
+                                >
+                                  <Trash2Icon />
+                                </Button>
+                              </div>
+                            </TableCell>
+                          </TableRow>
+                        )
+                      })
+                    )}
+                  </TableBody>
+                </Table>
+              </CardContent>
+            </Card>
+          </div>
+        </TabsContent>
 
-      <Card>
-        <CardHeader>
-          <CardTitle>Laporan Efektivitas Promo</CardTitle>
-          <p className="text-sm text-muted-foreground">
-            Dari ledger penjualan lokal perangkat ini (status selesai): {promoReport.transactions} transaksi memakai promo,
-            total diskon promo {formatMoney(promoReport.totalDiscount, currencySettings)}.
-          </p>
-        </CardHeader>
-        <CardContent className="px-0">
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead className="ps-4">Promo</TableHead>
-                <TableHead>Transaksi</TableHead>
-                <TableHead>Total Diskon Diberikan</TableHead>
-                <TableHead>Rata-rata / Transaksi</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {promoReport.rows.length === 0 ? (
-                <TableRow>
-                  <TableCell colSpan={4} className="py-8 text-center text-sm text-muted-foreground">
-                    Belum ada pemakaian promo pada ledger penjualan perangkat ini.
-                  </TableCell>
-                </TableRow>
-              ) : (
-                promoReport.rows.map((row) => (
-                  <TableRow key={row.promo.id}>
-                    <TableCell className="ps-4">
-                      <p className="font-medium">{row.promo.name}</p>
-                      <p className="font-mono text-xs text-muted-foreground">{row.promo.code || "Otomatis"}</p>
-                    </TableCell>
-                    <TableCell className="tabular-nums">{row.count || row.promo.usedCount}</TableCell>
-                    <TableCell className="tabular-nums">{formatMoney(row.discount, currencySettings)}</TableCell>
-                    <TableCell className="tabular-nums">
-                      {row.count > 0 ? formatMoney(row.discount / row.count, currencySettings) : "—"}
-                    </TableCell>
-                  </TableRow>
-                ))
-              )}
-            </TableBody>
-          </Table>
-        </CardContent>
-      </Card>
+        <TabsContent value="vouchers" className="min-w-0 outline-none">
+          <div className="flex flex-col gap-3">
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+              <div>
+                <h3 className="text-base font-semibold tracking-tight">Voucher Belanja Berikutnya</h3>
+                <p className="text-sm text-muted-foreground">
+                  Struk menerbitkan kode voucher sekali pakai bila total belanja mencapai ambang. Program dengan ambang tertinggi yang tercapai yang diterbitkan.
+                </p>
+              </div>
+              <Button type="button" variant="outline" onClick={openCreateProgram}>
+                <PlusIcon /> Program Baru
+              </Button>
+            </div>
+            <Card>
+              <CardContent className="grid gap-2 pt-4">
+                {programs.length === 0 ? (
+                  <p className="rounded-lg border border-dashed px-3 py-6 text-center text-sm text-muted-foreground">
+                    Belum ada program voucher.
+                  </p>
+                ) : (
+                  programs.map((program) => (
+                    <div key={program.id} className="flex flex-wrap items-center justify-between gap-3 rounded-lg border p-3">
+                      <div className="min-w-0">
+                        <p className="truncate font-medium">{program.name}</p>
+                        <p className="text-xs text-muted-foreground tabular-nums">
+                          Belanja ≥ {formatMoney(program.minSpend, currencySettings)} → voucher{" "}
+                          {program.kind === "percent" ? `${program.value}%` : formatMoney(program.value, currencySettings)} ·
+                          berlaku {program.validityDays} hari
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-1">
+                        <Switch
+                          checked={program.active}
+                          onCheckedChange={(checked) =>
+                            savePrograms(programs.map((entry) => (entry.id === program.id ? { ...entry, active: checked } : entry)))
+                          }
+                          aria-label={`Aktifkan ${program.name}`}
+                        />
+                        <Button
+                          type="button"
+                          size="icon-sm"
+                          variant="ghost"
+                          aria-label={`Edit ${program.name}`}
+                          onClick={() => {
+                            setEditingProgramId(program.id)
+                            setProgramForm({
+                              name: program.name,
+                              minSpend: formatNominalDisplay(program.minSpend),
+                              kind: program.kind,
+                              value: program.kind === "percent" ? String(program.value) : formatNominalDisplay(program.value),
+                              validityDays: String(program.validityDays),
+                              active: program.active,
+                            })
+                            setProgramFormOpen(true)
+                          }}
+                        >
+                          <PencilIcon />
+                        </Button>
+                        <Button
+                          type="button"
+                          size="icon-sm"
+                          variant="ghost"
+                          className="text-destructive hover:text-destructive"
+                          aria-label={`Hapus ${program.name}`}
+                          onClick={() => {
+                            savePrograms(programs.filter((entry) => entry.id !== program.id))
+                            toast.success("Program voucher dihapus")
+                          }}
+                        >
+                          <Trash2Icon />
+                        </Button>
+                      </div>
+                    </div>
+                  ))
+                )}
+              </CardContent>
+            </Card>
+          </div>
+        </TabsContent>
+
+        <TabsContent value="report" className="min-w-0 outline-none">
+          <div className="flex flex-col gap-3">
+            <div>
+              <h3 className="text-base font-semibold tracking-tight">Laporan Efektivitas Promo</h3>
+              <p className="text-sm text-muted-foreground">
+                Dari ledger penjualan lokal perangkat ini (status selesai): {promoReport.transactions} transaksi memakai promo,
+                total diskon promo {formatMoney(promoReport.totalDiscount, currencySettings)}.
+              </p>
+            </div>
+            <Card>
+              <CardContent className="px-0">
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead className="ps-4">Promo</TableHead>
+                      <TableHead>Transaksi</TableHead>
+                      <TableHead>Total Diskon Diberikan</TableHead>
+                      <TableHead>Rata-rata / Transaksi</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {promoReport.rows.length === 0 ? (
+                      <TableRow>
+                        <TableCell colSpan={4} className="py-8 text-center text-sm text-muted-foreground">
+                          Belum ada pemakaian promo pada ledger penjualan perangkat ini.
+                        </TableCell>
+                      </TableRow>
+                    ) : (
+                      promoReport.rows.map((row) => (
+                        <TableRow key={row.promo.id}>
+                          <TableCell className="ps-4">
+                            <p className="font-medium">{row.promo.name}</p>
+                            <p className="font-mono text-xs text-muted-foreground">{row.promo.code || "Otomatis"}</p>
+                          </TableCell>
+                          <TableCell className="tabular-nums">{row.count || row.promo.usedCount}</TableCell>
+                          <TableCell className="tabular-nums">{formatMoney(row.discount, currencySettings)}</TableCell>
+                          <TableCell className="tabular-nums">
+                            {row.count > 0 ? formatMoney(row.discount / row.count, currencySettings) : "—"}
+                          </TableCell>
+                        </TableRow>
+                      ))
+                    )}
+                  </TableBody>
+                </Table>
+              </CardContent>
+            </Card>
+          </div>
+        </TabsContent>
+      </Tabs>
 
       <Dialog open={programFormOpen} onOpenChange={setProgramFormOpen}>
         <DialogContent className="sm:max-w-md">
