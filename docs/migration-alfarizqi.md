@@ -2,15 +2,23 @@
 
 ## History lane (decided)
 
-**Archive-only** for transactional history. Do **not** replay ~37k sales invoices, posted GRN, retur, opname, or FIFO batches into live Nest `/pos` or stock movements — that double-counts opening qty.
+**Do not** replay ~37k sales invoices into live Nest `/pos` — that double-counts and overwhelms the kit.
 
 | Lane | What | How |
 |------|------|-----|
-| **Live cutover** | Products + UOM/barcode/sell + opening qty + HPP (`average_cost`) + suppliers→vendors | ETL → Item Master / vendor import |
-| **Archive** | Sales, GRN, retur, shifts, batches, journals | Keep on old app / DO backup / BI export; optional Nest read-only later |
-| **Not in scope** | Full FIFO cost layers, price-level matrix, PI↔GRN fidelity | Build later only if required |
+| **Live cutover** | Products + UOM/barcode/sell + opening qty + HPP (`average_cost`) + suppliers→vendors | ETL → **migration pack** (1-klik) atau Item Master / vendor import |
+| **Batch layers** | Remaining `stock_batches` | Pack → `opening_balance` movements (informatif; **tidak** menambah qty) |
+| **Purchase archive** | PO + GRN (default 730 hari) | Pack → dokumen `received` / `posted` **tanpa** apply stok |
+| **Out of pack** | Sales/POS, retur, shifts, journals | Tetap di app lama / DO backup |
 
-Client may revisit a heavy `import-mode` (write `pos_sales` / GRN **without** stock side-effects) later; default remains archive-only.
+### 1-klik di PC master (fresh install)
+
+1. Di PC pengembang (akses readonly DO): `pnpm migrate:alfarizqi:etl` → `scripts/migration/out/migration-pack-alfarizqi.json`
+2. Salin file pack ke USB / PC master baru.
+3. Pengaturan → **Backup & pemulihan** → **Impor migration pack…**
+4. Pack menulis item+HPP, pemasok, batch sisa, arsip PO/GR. Muat ulang app setelah sukses.
+
+Restore `.db` kit (bukan dump Postgres): pilih backup di daftar, atau tempel path file `.db` lalu **Siapkan file** → **Pulihkan** (PIN pemilik).
 
 ## Readonly ETL
 
@@ -20,13 +28,14 @@ export ALFARIZQI_API_ENV=/Users/arjuna/Project/2025/putragroup/erp-master/apps/a
 pnpm migrate:alfarizqi:etl
 # → scripts/migration/out/catalog-alfarizqi.csv
 # → scripts/migration/out/vendors-alfarizqi.json
+# → scripts/migration/out/migration-pack-alfarizqi.json   ← 1-klik di app
 # → scripts/migration/out/etl-summary.json
 
 pnpm migrate:alfarizqi:qa
 # → scripts/migration/out/qa-report.json
 ```
 
-Optional: `--outlet-id=N`, `--out=dir`, `--env=path`.
+Optional: `--outlet-id=N`, `--out=dir`, `--env=path`, `--history-days=730` (0 = semua riwayat PO/GR).
 
 **HPP source:** `inventory_stocks.average_cost` (base unit) → CSV column `hpp` → Item Master import → `valuation-store.costs[itemId]`.
 

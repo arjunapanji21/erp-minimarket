@@ -291,3 +291,76 @@ pub fn list_master_backups() -> Result<Vec<String>, String> {
 pub fn get_backups_dir() -> Result<String, String> {
     Ok(backups_dir()?.to_string_lossy().into_owned())
 }
+
+fn import_backup_name(suggested_name: Option<&str>) -> String {
+    let stamp = epoch_stamp();
+    let base = suggested_name
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("import");
+    let safe: String = base
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '.' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .take(40)
+        .collect();
+    let stem = safe.trim_end_matches(".db");
+    format!("backup_import_{stamp}_{stem}.db")
+}
+
+fn assert_sqlite_file(path: &Path) -> Result<(), String> {
+    let mut file = fs::File::open(path).map_err(|e| format!("Gagal membuka file: {e}"))?;
+    let mut header = [0u8; 16];
+    file.read_exact(&mut header)
+        .map_err(|_| "File database terlalu kecil / kosong".to_string())?;
+    if &header[0..15] != b"SQLite format 3" {
+        return Err("Bukan file SQLite (kit-master / backup_*.db)".into());
+    }
+    Ok(())
+}
+
+/// Salin file `.db` dari path absolut di PC (USB / unduhan) ke folder backups.
+/// Aman untuk file besar — tidak lewat memori UI.
+#[tauri::command]
+pub fn stage_imported_backup_from_path(path: String, suggested_name: Option<String>) -> Result<String, String> {
+    let src = PathBuf::from(path.trim());
+    if !src.is_file() {
+        return Err(format!("File tidak ditemukan: {}", src.display()));
+    }
+    assert_sqlite_file(&src)?;
+    let name = import_backup_name(
+        suggested_name
+            .as_deref()
+            .or_else(|| src.file_name().and_then(|n| n.to_str())),
+    );
+    let dest = backups_dir()?.join(&name);
+    if dest.exists() {
+        return Err(format!("Backup {name} sudah ada"));
+    }
+    fs::copy(&src, &dest).map_err(|e| format!("Gagal menyalin file impor: {e}"))?;
+    Ok(name)
+}
+
+/// Salin byte `.db` (file kecil) ke folder backups. Prefer
+/// `stage_imported_backup_from_path` untuk file besar.
+#[tauri::command]
+pub fn stage_imported_backup(data: Vec<u8>, suggested_name: Option<String>) -> Result<String, String> {
+    if data.len() < 100 {
+        return Err("File database terlalu kecil / kosong".into());
+    }
+    if data.len() < 16 || &data[0..15] != b"SQLite format 3" {
+        return Err("Bukan file SQLite (kit-master / backup_*.db)".into());
+    }
+    let name = import_backup_name(suggested_name.as_deref());
+    let dest = backups_dir()?.join(&name);
+    if dest.exists() {
+        return Err(format!("Backup {name} sudah ada"));
+    }
+    fs::write(&dest, &data).map_err(|e| format!("Gagal menyimpan file impor: {e}"))?;
+    Ok(name)
+}

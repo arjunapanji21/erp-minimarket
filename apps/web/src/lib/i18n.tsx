@@ -128,6 +128,7 @@ export function translateKnownLabel(label: string, lang: UiLanguage): string {
     Approval: "shell.approval",
     Settings: "shell.settings",
     "Get Help": "shell.getHelp",
+    "User guide": "shell.getHelp",
     Search: "shell.search",
   }
   const shellKey = shellMap[label]
@@ -168,7 +169,7 @@ const ID: StringTable = {
   "common.noData": "Belum ada data.",
   // Kerangka aplikasi
   "shell.settings": "Pengaturan",
-  "shell.getHelp": "Bantuan",
+  "shell.getHelp": "Petunjuk",
   "shell.search": "Cari",
   "shell.approval": "Persetujuan",
   "shell.profileAccount": "Profil & Akun",
@@ -317,7 +318,7 @@ const EN: StringTable = {
   "common.description": "Description",
   "common.noData": "No data yet.",
   "shell.settings": "Settings",
-  "shell.getHelp": "Get Help",
+  "shell.getHelp": "User guide",
   "shell.search": "Search",
   "shell.approval": "Approval",
   "shell.profileAccount": "Profile & Account",

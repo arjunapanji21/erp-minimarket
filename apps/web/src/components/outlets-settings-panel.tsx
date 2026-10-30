@@ -27,12 +27,14 @@ import {
   useLicenseAccess,
 } from "@/components/licensing/license-access-context"
 import { useTx } from "@/lib/i18n"
+import { isLanSlaveDevice } from "@/lib/lan-role-store"
 import {
   canCreateAnotherOutlet,
   createOutlet,
   ensurePrimaryOutlet,
   loadOutlets,
   OUTLETS_UPDATED_EVENT,
+  pruneFallbackAutoOutlets,
   updateOutlet,
   type OutletRecord,
 } from "@/lib/outlets-store"
@@ -46,14 +48,28 @@ const KIND_ICON = {
 
 export function OutletsSettingsPanel() {
   const tx = useTx()
-  const canAddOutlet = useCanAddOutlet()
+  const isSlave = isLanSlaveDevice()
+  const canAddOutlet = useCanAddOutlet() && !isSlave
   const entitlements = useLicenseAccess()
   const [outlets, setOutlets] = React.useState(() => loadOutlets())
   const [dialogOpen, setDialogOpen] = React.useState(false)
   const [editing, setEditing] = React.useState<OutletRecord | null>(null)
 
   React.useEffect(() => {
-    ensurePrimaryOutlet()
+    try {
+      const pruned = pruneFallbackAutoOutlets()
+      if (pruned > 0) {
+        toast.success(
+          tx(
+            `Removed ${pruned} auto-created outlet(s) that came from a cashier PC.`,
+            `Menghapus ${pruned} outlet otomatis yang berasal dari PC kasir.`,
+          ),
+        )
+      }
+      ensurePrimaryOutlet()
+    } catch {
+      /* slave: no local create */
+    }
     setOutlets(loadOutlets())
     const sync = () => setOutlets(loadOutlets())
     window.addEventListener(OUTLETS_UPDATED_EVENT, sync)
@@ -62,7 +78,7 @@ export function OutletsSettingsPanel() {
       window.removeEventListener(OUTLETS_UPDATED_EVENT, sync)
       window.removeEventListener("storage", sync)
     }
-  }, [])
+  }, [tx])
 
   const limitLabel = canAddOutlet
     ? tx("Multi-outlet license", "Lisensi multi-outlet")
@@ -72,6 +88,15 @@ export function OutletsSettingsPanel() {
       )
 
   function openCreate() {
+    if (isSlave) {
+      toast.message(
+        tx(
+          "Outlets are managed on the master PC only.",
+          "Outlet hanya dikelola di PC master.",
+        ),
+      )
+      return
+    }
     if (!canCreateAnotherOutlet()) {
       toast.message(
         tx(
@@ -86,6 +111,15 @@ export function OutletsSettingsPanel() {
   }
 
   function openEdit(outlet: OutletRecord) {
+    if (isSlave) {
+      toast.message(
+        tx(
+          "Outlets are managed on the master PC only.",
+          "Outlet hanya dikelola di PC master.",
+        ),
+      )
+      return
+    }
     setEditing(outlet)
     setDialogOpen(true)
   }
@@ -127,10 +161,15 @@ export function OutletsSettingsPanel() {
       <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
         <div className="space-y-1">
           <p className="text-muted-foreground text-sm">
-            {tx(
-              "Manage store and warehouse locations. The active outlet appears in the sidebar switcher.",
-              "Kelola lokasi toko dan gudang. Outlet aktif tampil di pemilih sidebar.",
-            )}
+            {isSlave
+              ? tx(
+                  "This cashier PC shows outlets from the master. Add or edit outlets only on the master PC.",
+                  "PC kasir ini menampilkan outlet dari master. Tambah/ubah outlet hanya di PC master.",
+                )
+              : tx(
+                  "Manage store and warehouse locations. The active outlet appears in the sidebar switcher.",
+                  "Kelola lokasi toko dan gudang. Outlet aktif tampil di pemilih sidebar.",
+                )}
           </p>
           <div className="flex flex-wrap gap-2 pt-1">
             <Badge variant="secondary">{limitLabel}</Badge>
@@ -143,18 +182,27 @@ export function OutletsSettingsPanel() {
             </Badge>
           </div>
         </div>
-        <Button
-          type="button"
-          size="sm"
-          onClick={openCreate}
-          disabled={!canCreateAnotherOutlet()}
-        >
-          <PlusIcon data-icon="inline-start" />
-          {tx("Add outlet", "Tambah outlet")}
-        </Button>
+        {!isSlave ? (
+          <Button
+            type="button"
+            size="sm"
+            onClick={openCreate}
+            disabled={!canCreateAnotherOutlet()}
+          >
+            <PlusIcon data-icon="inline-start" />
+            {tx("Add outlet", "Tambah outlet")}
+          </Button>
+        ) : null}
       </div>
 
-      {!canAddOutlet && outlets.length >= 1 ? (
+      {isSlave ? (
+        <p className="text-muted-foreground text-xs">
+          {tx(
+            "Waiting for sync? Open this screen again after the cashier PC finishes downloading data from the master.",
+            "Belum muncul? Buka lagi layar ini setelah PC kasir selesai mengambil data dari master.",
+          )}
+        </p>
+      ) : !canAddOutlet && outlets.length >= 1 ? (
         <p className="text-muted-foreground text-xs">
           {tx(
             "You can update this outlet anytime. Adding more outlets requires a multi-outlet license — contact your system administrator.",
@@ -168,18 +216,25 @@ export function OutletsSettingsPanel() {
           <CardHeader>
             <CardTitle>{tx("No outlets yet", "Belum ada outlet")}</CardTitle>
             <CardDescription>
-              {tx(
-                "Create your first store location to start selling and tracking stock.",
-                "Buat lokasi toko pertama untuk mulai menjual dan melacak stok.",
-              )}
+              {isSlave
+                ? tx(
+                    "No outlet data from the master yet. Check LAN pairing and wait for sync.",
+                    "Belum ada data outlet dari master. Periksa pairing LAN dan tunggu sinkron.",
+                  )
+                : tx(
+                    "Create your first store location to start selling and tracking stock.",
+                    "Buat lokasi toko pertama untuk mulai menjual dan melacak stok.",
+                  )}
             </CardDescription>
           </CardHeader>
-          <CardContent>
-            <Button type="button" onClick={openCreate}>
-              <PlusIcon data-icon="inline-start" />
-              {tx("Create outlet", "Buat outlet")}
-            </Button>
-          </CardContent>
+          {!isSlave ? (
+            <CardContent>
+              <Button type="button" onClick={openCreate}>
+                <PlusIcon data-icon="inline-start" />
+                {tx("Create outlet", "Buat outlet")}
+              </Button>
+            </CardContent>
+          ) : null}
         </Card>
       ) : (
         <ul className="grid gap-3">
@@ -198,15 +253,17 @@ export function OutletsSettingsPanel() {
                         {outlet.description || outlet.kind}
                       </p>
                     </div>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      onClick={() => openEdit(outlet)}
-                    >
-                      <PencilIcon data-icon="inline-start" />
-                      {tx("Edit", "Ubah")}
-                    </Button>
+                    {!isSlave ? (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={() => openEdit(outlet)}
+                      >
+                        <PencilIcon data-icon="inline-start" />
+                        {tx("Edit", "Ubah")}
+                      </Button>
+                    ) : null}
                   </CardContent>
                 </Card>
               </li>

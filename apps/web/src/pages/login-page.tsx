@@ -1,6 +1,7 @@
-import { useState } from "react"
+import { useEffect, useState } from "react"
 import { motion } from "framer-motion"
 import { Navigate } from "react-router-dom"
+import { toast } from "sonner"
 import { AppLogo } from "@/components/app-logo"
 import {
   LegalDocDialog,
@@ -12,14 +13,46 @@ import { SiteCredit } from "@/components/site-credit"
 import { usePrefersReducedMotion } from "@/hooks/use-prefers-reduced-motion"
 import { defaultHomePathForRole, resolveCurrentRole } from "@/lib/access-control"
 import { getSession, isAuthenticated } from "@/lib/auth"
+import { detectLoginSystemIssue } from "@/lib/login-system-issue"
 import { needsSetup } from "@/lib/setup-store"
 import { useTx } from "@/lib/i18n"
 import { entrance, motionTransition } from "@/lib/page-motion"
+
+const LOGIN_ISSUE_TOAST_ID = "login-system-issue"
 
 export function LoginPage() {
   const tx = useTx()
   const reducedMotion = usePrefersReducedMotion()
   const [legalKind, setLegalKind] = useState<LegalDocKind | null>(null)
+
+  useEffect(() => {
+    if (needsSetup() || isAuthenticated()) return
+    let cancelled = false
+    void (async () => {
+      const issue = await detectLoginSystemIssue()
+      if (cancelled) return
+      if (!issue) {
+        toast.dismiss(LOGIN_ISSUE_TOAST_ID)
+        return
+      }
+      toast.warning(issue.title, {
+        id: LOGIN_ISSUE_TOAST_ID,
+        description: issue.description,
+        duration: Infinity,
+        closeButton: true,
+        action: {
+          label: "Cek & Perbaiki",
+          onClick: () => {
+            window.location.assign("/?cek-sistem=1")
+          },
+        },
+      })
+    })()
+    return () => {
+      cancelled = true
+      toast.dismiss(LOGIN_ISSUE_TOAST_ID)
+    }
+  }, [])
 
   if (needsSetup()) {
     return <Navigate to="/setup" replace />
@@ -82,12 +115,6 @@ export function LoginPage() {
                 {tx("Privacy Policy", "Kebijakan Privasi")}
               </button>
               .
-            </p>
-
-            <p className="text-center text-xs text-primary-foreground/60">
-              <a href="/?cek-sistem=1" className="underline underline-offset-4 hover:opacity-80" data-testid="login-system-check">
-                Aplikasi bermasalah? Cek &amp; Perbaiki Sistem (pemilik)
-              </a>
             </p>
 
             <SiteCredit tone="chrome" className="pt-4" />

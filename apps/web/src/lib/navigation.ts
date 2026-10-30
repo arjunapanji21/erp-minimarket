@@ -87,9 +87,9 @@ function buildNavItems(): NavItem[] {
       moduleId: 'settings',
     },
     {
-      title: 'Get Help',
+      title: 'User guide',
       path: '/help',
-      breadcrumbs: ['Get Help'],
+      breadcrumbs: ['User guide'],
       section: 'secondary',
     },
   ]

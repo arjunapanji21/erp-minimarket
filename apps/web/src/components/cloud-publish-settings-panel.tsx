@@ -68,8 +68,10 @@ export function CloudPublishSettingsPanel() {
             <CloudUploadIcon className="size-4" /> Relay Cloud (GAS / Nest)
           </CardTitle>
           <CardDescription>
-            Master mem-publish katalog + ringkasan omzet ke cloud. GAS = backup Drive +
-            website Vercel. Bukan database operasional (SQLite master tetap sumber kebenaran).
+            Master mem-publish katalog + ringkasan omzet ke cloud. GAS = folder Drive
+            &quot;LUNAKERAS Backups&quot; (satu lokasi dengan Apps Script) + dashboard owner
+            (?action=dashboard) + website Vercel. Bukan database operasional (SQLite master
+            tetap sumber kebenaran). Setup: buat Apps Script dulu → jalankan setupInitial.
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
@@ -109,7 +111,19 @@ export function CloudPublishSettingsPanel() {
                 }
                 value={settings.baseUrl}
                 onChange={(event) => update({ baseUrl: event.target.value })}
+                onBlur={() => {
+                  if (settings.kind === "gas" && settings.baseUrl) {
+                    update({ baseUrl: settings.baseUrl })
+                  }
+                }}
               />
+              {settings.kind === "gas" ? (
+                <p className="text-muted-foreground text-xs">
+                  Tempel URL deployment yang berakhiran <code>/exec</code> (bukan
+                  <code>?action=dashboard</code>). Publish memakai HTTP native di
+                  desktop agar tidak kena CORS Google.
+                </p>
+              ) : null}
             </div>
             <div className="space-y-1.5 sm:col-span-2">
               <Label htmlFor="cloud-secret">PUBLISH_SECRET</Label>
@@ -137,8 +151,10 @@ export function CloudPublishSettingsPanel() {
           </div>
 
           <p className="text-muted-foreground text-xs">
-            Vercel: set <code>PUBLIC_SITE_URL</code> = URL?action=site dan{" "}
-            <code>PUBLIC_OWNER_URL</code> = URL?action=owner-summary (lihat DEPLOYMENT.md).
+            GAS: buat project Apps Script → jalankan <code>setupInitial</code> (otomatis
+            Spreadsheet + folder <code>LUNAKERAS Backups</code> di Drive) → Deploy Web App.
+            Vercel: <code>PUBLIC_SITE_URL</code> = URL?action=site,{" "}
+            <code>PUBLIC_OWNER_URL</code> = URL?action=owner-summary (DEPLOYMENT.md).
           </p>
 
           <Button type="button" disabled={busy || !isMaster} onClick={() => void onPublish()}>

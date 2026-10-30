@@ -2,7 +2,11 @@
  * Daftar outlet / lokasi — localStorage + sync Nest via business-collections.
  *
  * Batas jumlah: tanpa lisensi multi-outlet (trial 30 hari / single-outlet) = 1.
- * Outlet pertama selalu boleh dibuat; update selalu boleh.
+ * Outlet pertama selalu boleh dibuat di PC **master**; update selalu boleh di master.
+ *
+ * PC **slave** hanya menampilkan outlet dari master (hydrate/sync). Tidak boleh
+ * membuat/mengubah/menghapus outlet lokal — itu yang menyebabkan outlet palsu
+ * (nama fallback aplikasi) muncul di master.
  */
 
 import { syncStorageKeyToNest } from "@/lib/business-collections"
@@ -10,6 +14,7 @@ import {
   FALLBACK_COMPANY_NAME,
   loadCompanyProfile,
 } from "@/lib/company-info"
+import { isLanSlaveDevice } from "@/lib/lan-role-store"
 
 export const OUTLETS_STORAGE_KEY = "starter.outlets"
 export const OUTLETS_UPDATED_EVENT = "starter:outlets-updated"
@@ -41,8 +46,17 @@ function readCanAddOutletFlag(): boolean {
   }
 }
 
-/** True jika boleh menambah outlet baru (0→1 selalu; >1 butuh multi-outlet). */
+function assertMasterCanWriteOutlets(): void {
+  if (isLanSlaveDevice()) {
+    throw new Error(
+      "Outlet hanya dikelola di PC master. Perangkat kasir memakai data outlet dari master.",
+    )
+  }
+}
+
+/** True jika boleh menambah outlet baru (0→1 selalu di master; >1 butuh multi-outlet). */
 export function canCreateAnotherOutlet(): boolean {
+  if (isLanSlaveDevice()) return false
   const count = loadOutlets().length
   if (count === 0) return true
   return readCanAddOutletFlag()
@@ -76,6 +90,7 @@ export function loadOutlets(): OutletRecord[] {
 }
 
 export function persistOutlets(outlets: OutletRecord[]): void {
+  assertMasterCanWriteOutlets()
   localStorage.setItem(OUTLETS_STORAGE_KEY, JSON.stringify(outlets))
   syncStorageKeyToNest(OUTLETS_STORAGE_KEY, outlets)
   try {
@@ -106,6 +121,7 @@ export function createOutlet(input: {
   description?: string
   kind?: OutletRecord["kind"]
 }): OutletRecord {
+  assertMasterCanWriteOutlets()
   const name = input.name.trim()
   if (!name) throw new Error("Nama outlet wajib diisi.")
 
@@ -131,6 +147,7 @@ export function updateOutlet(
   id: string,
   patch: Partial<Pick<OutletRecord, "name" | "description" | "kind">>,
 ): OutletRecord {
+  assertMasterCanWriteOutlets()
   const existing = loadOutlets()
   const index = existing.findIndex((row) => row.id === id)
   if (index < 0) throw new Error("Outlet tidak ditemukan.")
@@ -161,12 +178,15 @@ export function updateOutlet(
 }
 
 /**
- * Jika belum ada outlet, buat satu dari profil perusahaan.
+ * Jika belum ada outlet di PC **master**, buat satu dari profil perusahaan.
+ * Di PC **slave**: tidak pernah membuat — tunggu hydrate dari master.
  * Aman dipanggil berulang (idempotent).
  */
-export function ensurePrimaryOutlet(): OutletRecord {
+export function ensurePrimaryOutlet(): OutletRecord | null {
   const existing = loadOutlets()
   if (existing[0]) return existing[0]
+
+  if (isLanSlaveDevice()) return null
 
   const profile = loadCompanyProfile()
   const name =
@@ -179,4 +199,32 @@ export function ensurePrimaryOutlet(): OutletRecord {
     description: "Outlet utama",
     kind: "store",
   })
+}
+
+/**
+ * Bersihkan outlet otomatis palsu (nama = fallback app) yang sempat dibuat
+ * slave. Di master: hapus + sync ke Nest. Di slave: bersihkan cache lokal saja
+ * (tidak push). Mengembalikan jumlah yang dihapus.
+ */
+export function pruneFallbackAutoOutlets(): number {
+  const existing = loadOutlets()
+  if (existing.length < 2) return 0
+  const kept = existing.filter((o) => o.name.trim() !== FALLBACK_COMPANY_NAME)
+  if (kept.length === 0 || kept.length === existing.length) return 0
+  const removed = existing.length - kept.length
+  if (isLanSlaveDevice()) {
+    try {
+      localStorage.setItem(OUTLETS_STORAGE_KEY, JSON.stringify(kept))
+      window.dispatchEvent(new Event(OUTLETS_UPDATED_EVENT))
+    } catch {
+      /* ignore */
+    }
+  } else {
+    persistOutlets(kept)
+  }
+  const active = getActiveOutletId()
+  if (active && !kept.some((o) => o.id === active)) {
+    setActiveOutletId(kept[0]!.id)
+  }
+  return removed
 }

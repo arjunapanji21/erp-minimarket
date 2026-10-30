@@ -1,16 +1,33 @@
 /**
- * @starter/gas — Cloud relay Apps Script (ADR-005/007).
+ * LUNAKERAS ERP — Cloud relay Google Apps Script (ADR-005/007)
+ * + Dashboard Owner HTML (pola UI mirip shell ERP desktop).
  *
- * Peran (hanya tiga): backup snapshot, serving proyeksi publik, kotak surat
- * (lead website + perintah owner). Bukan database operasional.
+ * SETUP (urutan: Apps Script dulu — jangan buat Spreadsheet manual):
+ * 1) Buka https://script.google.com → New project
+ *    (disarankan: di Google Drive buat folder "LUNAKERAS ERP Cloud" dulu,
+ *     lalu New → More → Google Apps Script di dalam folder itu)
+ * 2) Tempel seluruh isi file Code.gs ini; rename project "LUNAKERAS ERP Relay"
+ * 3) Pilih fungsi setupInitial → Run (izinkan OAuth Drive + Spreadsheet sekali)
+ *    Fungsi ini otomatis:
+ *      - membuat Spreadsheet data di folder yang sama dengan project script
+ *      - membuat subfolder "LUNAKERAS Backups" di lokasi yang sama
+ *      - menyiapkan tab public_site / leads / commands / publish_log
+ *      - mengisi PUBLISH_SECRET bila belum ada
+ *    Cek hasil di View → Logs (URL Spreadsheet, folder backup, secret)
+ * 4) (Opsional) Script Properties → OWNER_DASHBOARD_TOKEN
+ * 5) Deploy → New deployment → Web app
+ *      Execute as: Me · Who has access: Anyone
+ * 6) Salin URL Web App + PUBLISH_SECRET ke Settings ERP → Relay Cloud
  *
- * Setup:
- * 1) Buat Spreadsheet baru; Extensions → Apps Script; tempel file ini.
- * 2) Project Settings → Script Properties: PUBLISH_SECRET=<rahasia bersama master>
- * 3) Deploy → Web app: Execute as Me; Access: Anyone (endpoint baca memang publik,
- *    endpoint tulis dilindungi HMAC).
+ * Disaster recovery: file backup dari master ada di Drive folder
+ * "LUNAKERAS Backups" (satu lokasi dengan Apps Script). Bila PC master rusak,
+ * unduh backup dari folder itu.
  *
- * Tab dibuat otomatis: public_site (snapshot JSON), leads, commands, publish_log.
+ * URL:
+ *   GET  ?action=site              → JSON proyeksi publik (katalog)
+ *   GET  ?action=owner-summary     → JSON ringkasan owner
+ *   GET  ?action=dashboard[&token=]→ HTML dashboard owner
+ *   POST ?signature=<hmac>         → publish | backup | lead | command
  */
 
 var SHEET_PUBLIC = "public_site";
@@ -18,19 +35,165 @@ var SHEET_LEADS = "leads";
 var SHEET_COMMANDS = "commands";
 var SHEET_LOG = "publish_log";
 
+var PROP_SPREADSHEET_ID = "SPREADSHEET_ID";
+var PROP_BACKUP_FOLDER_ID = "BACKUP_FOLDER_ID";
+var PROP_PROJECT_FOLDER_ID = "PROJECT_FOLDER_ID";
+var BACKUP_FOLDER_NAME = "LUNAKERAS Backups";
+var SPREADSHEET_NAME = "LUNAKERAS ERP — Cloud Data";
+
+/* ── helpers ── */
+
 function jsonOut(obj) {
   return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(
     ContentService.MimeType.JSON,
   );
 }
 
-function sheet(name) {
-  var ss = SpreadsheetApp.getActiveSpreadsheet();
-  return ss.getSheetByName(name) || ss.insertSheet(name);
+function prop_(key) {
+  return PropertiesService.getScriptProperties().getProperty(key) || "";
+}
+
+function setProp_(key, value) {
+  PropertiesService.getScriptProperties().setProperty(key, String(value || ""));
 }
 
 function secret_() {
-  return PropertiesService.getScriptProperties().getProperty("PUBLISH_SECRET") || "";
+  return prop_("PUBLISH_SECRET");
+}
+
+function ownerToken_() {
+  return prop_("OWNER_DASHBOARD_TOKEN");
+}
+
+/** Folder Drive tempat file project Apps Script disimpan (atau My Drive). */
+function scriptParentFolder_() {
+  var file = DriveApp.getFileById(ScriptApp.getScriptId());
+  var parents = file.getParents();
+  return parents.hasNext() ? parents.next() : DriveApp.getRootFolder();
+}
+
+/**
+ * Spreadsheet SoT cloud (standalone script — tidak bound).
+ * Wajib jalankan setupInitial() sekali sebelum publish/backup.
+ */
+function openSpreadsheet_() {
+  var id = prop_(PROP_SPREADSHEET_ID);
+  if (!id) {
+    throw new Error(
+      "SPREADSHEET_ID belum ada. Jalankan fungsi setupInitial() dulu di editor Apps Script.",
+    );
+  }
+  return SpreadsheetApp.openById(id);
+}
+
+function sheet(name) {
+  var ss = openSpreadsheet_();
+  return ss.getSheetByName(name) || ss.insertSheet(name);
+}
+
+function ensureTabs_(ss) {
+  var names = [SHEET_PUBLIC, SHEET_LEADS, SHEET_COMMANDS, SHEET_LOG];
+  for (var i = 0; i < names.length; i++) {
+    if (!ss.getSheetByName(names[i])) ss.insertSheet(names[i]);
+  }
+  // Hapus Sheet1 default kosong bila masih ada dan kita punya tab lain
+  var def = ss.getSheetByName("Sheet1");
+  if (def && ss.getSheets().length > 1) {
+    try {
+      ss.deleteSheet(def);
+    } catch (err) {
+      /* abaikan bila satu-satunya sheet */
+    }
+  }
+}
+
+function ensureBackupFolder_() {
+  var id = prop_(PROP_BACKUP_FOLDER_ID);
+  if (id) {
+    try {
+      return DriveApp.getFolderById(id);
+    } catch (err) {
+      /* folder terhapus — buat ulang */
+    }
+  }
+  var parent = scriptParentFolder_();
+  var existing = parent.getFoldersByName(BACKUP_FOLDER_NAME);
+  var folder = existing.hasNext()
+    ? existing.next()
+    : parent.createFolder(BACKUP_FOLDER_NAME);
+  setProp_(PROP_BACKUP_FOLDER_ID, folder.getId());
+  setProp_(PROP_PROJECT_FOLDER_ID, parent.getId());
+  return folder;
+}
+
+function ensureSpreadsheet_() {
+  var id = prop_(PROP_SPREADSHEET_ID);
+  if (id) {
+    try {
+      var existing = SpreadsheetApp.openById(id);
+      ensureTabs_(existing);
+      return existing;
+    } catch (err) {
+      /* spreadsheet terhapus — buat ulang */
+    }
+  }
+  var parent = scriptParentFolder_();
+  var ss = SpreadsheetApp.create(SPREADSHEET_NAME);
+  var file = DriveApp.getFileById(ss.getId());
+  parent.addFile(file);
+  try {
+    DriveApp.getRootFolder().removeFile(file);
+  } catch (err) {
+    /* ok jika bukan di root */
+  }
+  ensureTabs_(ss);
+  setProp_(PROP_SPREADSHEET_ID, ss.getId());
+  setProp_(PROP_PROJECT_FOLDER_ID, parent.getId());
+  return ss;
+}
+
+function ensurePublishSecret_() {
+  var current = secret_();
+  if (current) return current;
+  var generated =
+    Utilities.getUuid().replace(/-/g, "") +
+    Utilities.getUuid().replace(/-/g, "");
+  setProp_("PUBLISH_SECRET", generated);
+  return generated;
+}
+
+/**
+ * SETUP AWAL — jalankan sekali dari editor (dropdown fungsi → Run).
+ * Membuat Spreadsheet + folder backup di lokasi Drive yang sama dengan Apps Script.
+ * Idempotent: aman dijalankan ulang.
+ */
+function setupInitial() {
+  var parent = scriptParentFolder_();
+  var ss = ensureSpreadsheet_();
+  var backupFolder = ensureBackupFolder_();
+  var publishSecret = ensurePublishSecret_();
+
+  var result = {
+    ok: true,
+    projectFolder: parent.getName(),
+    projectFolderUrl: parent.getUrl(),
+    spreadsheetId: ss.getId(),
+    spreadsheetUrl: ss.getUrl(),
+    backupFolderId: backupFolder.getId(),
+    backupFolderUrl: backupFolder.getUrl(),
+    backupFolderName: BACKUP_FOLDER_NAME,
+    publishSecret: publishSecret,
+    nextSteps: [
+      "Deploy → New deployment → Web app (Execute as: Me, Anyone)",
+      "Salin URL Web App + PUBLISH_SECRET ke Settings ERP → Relay Cloud",
+      "Opsional: set OWNER_DASHBOARD_TOKEN di Script Properties",
+      "Di master: Publikasi & Backup — file masuk folder LUNAKERAS Backups",
+    ],
+  };
+
+  Logger.log("=== LUNAKERAS setupInitial OK ===");
+  Logger.log(JSON.stringify(result, null, 2));
+  return result;
 }
 
 function verifyHmac(bodyText, signatureHex) {
@@ -70,6 +233,9 @@ function buildOwnerSummary_(site) {
   }
   return {
     publishedAt: (site && site.publishedAt) || null,
+    storeName:
+      (site && site.config && site.config.storeName) ||
+      "LUNAKERAS ERP - POS & Back Office",
     productCount: products.length,
     availableCount: available,
     lowCount: low,
@@ -83,47 +249,77 @@ function buildOwnerSummary_(site) {
   };
 }
 
+function emptySummary_() {
+  return {
+    publishedAt: null,
+    storeName: "LUNAKERAS ERP - POS & Back Office",
+    productCount: 0,
+    availableCount: 0,
+    lowCount: 0,
+    outCount: 0,
+    revenueToday: 0,
+    transactionsToday: 0,
+    voidCountToday: 0,
+    refundCountToday: 0,
+    currency: "IDR",
+    serverTime: new Date().toISOString(),
+  };
+}
+
+function authorizeDashboard_(e) {
+  var expected = ownerToken_();
+  if (!expected) return true;
+  var got =
+    (e && e.parameter && (e.parameter.token || e.parameter.key)) || "";
+  return String(got) === expected;
+}
+
+/* ── HTTP ── */
+
 /**
  * Endpoint baca:
- *   ?action=site            proyeksi publik
- *   ?action=owner-summary   ringkasan owner (stok + omzet dari snapshot terakhir)
- * Catatan: ringkasan owner tidak memuat rahasia; dilindungi obscurity URL +
- * website Vercel memanggil server-side. Untuk pengerasan login lihat Fase E.
+ *   ?action=site
+ *   ?action=owner-summary | owner
+ *   ?action=dashboard[&token=]
  */
 function doGet(e) {
   var action = (e && e.parameter && e.parameter.action) || "site";
-  var site = readSite_();
+
+  if (action === "dashboard" || action === "owner-dashboard") {
+    if (!authorizeDashboard_(e)) {
+      return HtmlService.createHtmlOutput(loginGateHtml_()).setTitle(
+        "Owner — LUNAKERAS ERP",
+      );
+    }
+    var site = readSite_();
+    var summary = site ? buildOwnerSummary_(site) : emptySummary_();
+    var products = (site && site.products) || [];
+    return HtmlService.createHtmlOutput(
+      ownerDashboardHtml_(summary, products),
+    )
+      .setTitle((summary.storeName || "LUNAKERAS") + " — Owner")
+      .addMetaTag("viewport", "width=device-width, initial-scale=1")
+      .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL);
+  }
+
+  var siteJson = readSite_();
   if (action === "site") {
-    if (!site) return jsonOut({ status: "not-published" });
-    return jsonOut(site);
+    if (!siteJson) return jsonOut({ status: "not-published" });
+    return jsonOut(siteJson);
   }
   if (action === "owner-summary" || action === "owner") {
-    if (!site) {
-      return jsonOut({
-        publishedAt: null,
-        productCount: 0,
-        availableCount: 0,
-        lowCount: 0,
-        outCount: 0,
-        revenueToday: 0,
-        transactionsToday: 0,
-        voidCountToday: 0,
-        refundCountToday: 0,
-        currency: "IDR",
-        serverTime: new Date().toISOString(),
-      });
-    }
-    return jsonOut(buildOwnerSummary_(site));
+    if (!siteJson) return jsonOut(emptySummary_());
+    return jsonOut(buildOwnerSummary_(siteJson));
   }
   return jsonOut({ error: "unknown-action" });
 }
 
 /**
  * Endpoint tulis (?signature=<hex HMAC-SHA256 body>):
- * POST {action:"publish", site:{...PublicSiteData}}  → simpan snapshot publik
- * POST {action:"backup", name, contentBase64}        → simpan snapshot ke Drive
- * POST {action:"lead", lead:{...}}                   → antre lead website
- * POST {action:"command", command:{...}}             → antre perintah owner
+ * POST {action:"publish", site:{...}}
+ * POST {action:"backup", name, contentBase64}
+ * POST {action:"lead", lead:{...}}
+ * POST {action:"command", command:{...}}
  */
 function doPost(e) {
   var bodyText = (e && e.postData && e.postData.contents) || "";
@@ -151,16 +347,32 @@ function doPost(e) {
       return jsonOut({ ok: true });
     }
     if (body.action === "backup") {
+      // Snapshot dari PC master (JSON penjualan/metrik). Disimpan di folder Drive
+      // yang sama dengan lokasi Apps Script → disaster recovery bila master rusak.
+      var fileName = body.name || "backup.json";
+      var mime = /\.gz$/i.test(fileName)
+        ? "application/gzip"
+        : "application/json";
       var blob = Utilities.newBlob(
         Utilities.base64Decode(body.contentBase64 || ""),
-        "application/gzip",
-        body.name || "backup.json.gz",
+        mime,
+        fileName,
       );
-      var folder = DriveApp.getFoldersByName("Kit Backups");
-      var target = folder.hasNext() ? folder.next() : DriveApp.createFolder("Kit Backups");
-      target.createFile(blob);
-      sheet(SHEET_LOG).appendRow([new Date().toISOString(), "backup", body.name || ""]);
-      return jsonOut({ ok: true });
+      var target = ensureBackupFolder_();
+      var saved = target.createFile(blob);
+      sheet(SHEET_LOG).appendRow([
+        new Date().toISOString(),
+        "backup",
+        fileName,
+        saved.getUrl(),
+      ]);
+      return jsonOut({
+        ok: true,
+        fileId: saved.getId(),
+        fileUrl: saved.getUrl(),
+        folderId: target.getId(),
+        folderUrl: target.getUrl(),
+      });
     }
     if (body.action === "lead") {
       sheet(SHEET_LEADS).appendRow([new Date().toISOString(), JSON.stringify(body.lead || {})]);
@@ -177,4 +389,272 @@ function doPost(e) {
   } finally {
     lock.releaseLock();
   }
+}
+
+/* ── Dashboard HTML (pola shell ERP: chrome gelap + kartu putih) ── */
+
+function esc_(value) {
+  return String(value == null ? "" : value)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function formatIdr_(n, currency) {
+  var code = currency || "IDR";
+  var num = Number(n) || 0;
+  try {
+    return Utilities.formatString(
+      "%s %s",
+      code,
+      num.toFixed(0).replace(/\B(?=(\d{3})+(?!\d))/g, "."),
+    );
+  } catch (err) {
+    return code + " " + String(Math.round(num));
+  }
+}
+
+function formatWhen_(iso) {
+  if (!iso) return "Belum ada publikasi dari toko";
+  try {
+    var d = new Date(iso);
+    return (
+      "Data per " +
+      Utilities.formatDate(d, "Asia/Jakarta", "d MMM yyyy HH:mm") +
+      " WIB (snapshot terakhir)"
+    );
+  } catch (err) {
+    return String(iso);
+  }
+}
+
+function stockLabel_(status) {
+  if (status === "available") return "Tersedia";
+  if (status === "low") return "Menipis";
+  if (status === "out") return "Habis";
+  return status || "—";
+}
+
+function stockClass_(status) {
+  if (status === "available") return "ok";
+  if (status === "low") return "warn";
+  if (status === "out") return "bad";
+  return "";
+}
+
+function loginGateHtml_() {
+  return (
+    "<!DOCTYPE html><html lang=\"id\"><head><meta charset=\"utf-8\"/>" +
+    "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"/>" +
+    "<title>Owner — LUNAKERAS ERP</title>" +
+    "<style>" +
+    "body{margin:0;min-height:100vh;display:grid;place-items:center;font-family:ui-sans-serif,system-ui,-apple-system,Segoe UI,sans-serif;" +
+    "background:#262629;color:#fafafa}" +
+    ".card{width:min(420px,92vw);background:#fff;color:#0a0a0a;border-radius:12px;padding:28px;box-shadow:0 20px 50px #0006}" +
+    "h1{font-size:1.15rem;margin:0 0 6px}p{margin:0 0 16px;color:#737373;font-size:.875rem}" +
+    "label{display:block;font-size:.8rem;font-weight:600;margin-bottom:6px}" +
+    "input{width:100%;box-sizing:border-box;border:1px solid #e5e5e5;border-radius:8px;padding:10px 12px;font:inherit}" +
+    "button{margin-top:14px;width:100%;border:0;border-radius:8px;padding:11px 14px;background:#9f1239;color:#fff;font-weight:600;cursor:pointer}" +
+    "</style></head><body><form class=\"card\" method=\"get\">" +
+    "<input type=\"hidden\" name=\"action\" value=\"dashboard\"/>" +
+    "<h1>Dashboard Owner</h1>" +
+    "<p>Masukkan token akses (Script Property <code>OWNER_DASHBOARD_TOKEN</code>).</p>" +
+    "<label for=\"token\">Token</label>" +
+    "<input id=\"token\" name=\"token\" type=\"password\" autocomplete=\"current-password\" required/>" +
+    "<button type=\"submit\">Buka dashboard</button>" +
+    "</form></body></html>"
+  );
+}
+
+function ownerDashboardHtml_(summary, products) {
+  var s = summary || emptySummary_();
+  var list = products || [];
+  var attention = Number(s.lowCount || 0) + Number(s.outCount || 0);
+  var rows = "";
+  var maxRows = Math.min(list.length, 40);
+  for (var i = 0; i < maxRows; i++) {
+    var p = list[i] || {};
+    rows +=
+      "<tr>" +
+      "<td><div class=\"item-name\">" +
+      esc_(p.name || "—") +
+      "</div><div class=\"item-meta\">" +
+      esc_(p.category || "") +
+      "</div></td>" +
+      "<td class=\"num\">" +
+      esc_(formatIdr_(p.sellPrice, s.currency)) +
+      "</td>" +
+      "<td><span class=\"badge " +
+      stockClass_(p.stockStatus) +
+      "\">" +
+      esc_(stockLabel_(p.stockStatus)) +
+      "</span></td>" +
+      "</tr>";
+  }
+  if (!rows) {
+    rows =
+      "<tr><td colspan=\"3\" class=\"empty\">Belum ada produk di snapshot. Publikasikan dari PC master (Pengaturan → Relay Cloud).</td></tr>";
+  }
+
+  var dataJson = JSON.stringify({
+    summary: s,
+    productPreview: list.slice(0, 40).map(function (p) {
+      return {
+        name: p.name,
+        category: p.category,
+        sellPrice: p.sellPrice,
+        stockStatus: p.stockStatus,
+      };
+    }),
+  });
+
+  return (
+    "<!DOCTYPE html><html lang=\"id\"><head><meta charset=\"utf-8\"/>" +
+    "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"/>" +
+    "<meta name=\"robots\" content=\"noindex,nofollow\"/>" +
+    "<title>" +
+    esc_(s.storeName) +
+    " — Owner</title>" +
+    "<style>" +
+    ":root{" +
+    "--root-background:#262629;" +
+    "--primary:#9f1239;" +
+    "--primary-foreground:#fafafa;" +
+    "--background:#ffffff;" +
+    "--foreground:#0a0a0a;" +
+    "--muted:#f5f5f5;" +
+    "--muted-foreground:#737373;" +
+    "--border:#e5e5e5;" +
+    "--card:#ffffff;" +
+    "--radius:0.625rem;" +
+    "--ok:#059669;--warn:#d97706;--bad:#e7000b;" +
+    "}" +
+    "*{box-sizing:border-box}" +
+    "body{margin:0;font-family:ui-sans-serif,system-ui,-apple-system,Segoe UI,Roboto,sans-serif;" +
+    "background:var(--root-background);color:var(--primary-foreground);min-height:100vh}" +
+    ".shell{display:grid;grid-template-columns:240px 1fr;min-height:100vh}" +
+    "@media(max-width:900px){.shell{grid-template-columns:1fr}.sidebar{display:none}}" +
+    ".sidebar{padding:20px 16px;border-right:1px solid #ffffff14;display:flex;flex-direction:column;gap:18px}" +
+    ".brand{display:flex;gap:10px;align-items:center}" +
+    ".brand-mark{width:36px;height:36px;border-radius:8px;background:var(--primary);display:grid;place-items:center;font-weight:700;font-size:12px}" +
+    ".brand h1{margin:0;font-size:14px;line-height:1.25}.brand p{margin:2px 0 0;font-size:11px;opacity:.7}" +
+    ".nav{display:grid;gap:4px;margin-top:8px}" +
+    ".nav span{display:block;padding:8px 10px;border-radius:8px;font-size:13px;opacity:.75}" +
+    ".nav span.active{background:#ffffff24;opacity:1;font-weight:600}" +
+    ".side-foot{margin-top:auto;font-size:11px;opacity:.55;line-height:1.4}" +
+    ".main{background:#f4f4f5;color:var(--foreground);min-width:0}" +
+    ".topbar{height:52px;background:#fff;border-bottom:1px solid var(--border);display:flex;align-items:center;" +
+    "justify-content:space-between;padding:0 20px;font-size:13px;color:var(--muted-foreground)}" +
+    ".crumb strong{color:var(--foreground)}" +
+    ".content{padding:20px;display:grid;gap:20px;max-width:1100px}" +
+    ".hero h2{margin:0;font-size:1.125rem;font-weight:600;letter-spacing:-.01em}" +
+    ".hero p{margin:4px 0 0;font-size:.875rem;color:var(--muted-foreground)}" +
+    ".actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}" +
+    ".btn{appearance:none;border:1px solid var(--border);background:#fff;color:var(--foreground);" +
+    "border-radius:8px;padding:8px 12px;font-size:13px;font-weight:600;cursor:pointer;text-decoration:none}" +
+    ".btn-primary{background:var(--primary);border-color:var(--primary);color:#fff}" +
+    ".grid{display:grid;gap:16px;grid-template-columns:repeat(4,minmax(0,1fr))}" +
+    "@media(max-width:1100px){.grid{grid-template-columns:repeat(2,minmax(0,1fr))}}" +
+    "@media(max-width:560px){.grid{grid-template-columns:1fr}}" +
+    ".card{background:var(--card);border:1px solid var(--border);border-radius:var(--radius);padding:16px}" +
+    ".card .label{font-size:12px;color:var(--muted-foreground);margin:0 0 8px}" +
+    ".card .value{font-size:1.5rem;font-weight:600;letter-spacing:-.02em;margin:0;font-variant-numeric:tabular-nums}" +
+    ".card .foot{margin-top:10px;font-size:12px;color:var(--muted-foreground)}" +
+    ".section-title{margin:0;font-size:14px;font-weight:600}" +
+    ".panel{background:#fff;border:1px solid var(--border);border-radius:var(--radius);overflow:hidden}" +
+    ".panel-h{padding:14px 16px;border-bottom:1px solid var(--border);display:flex;justify-content:space-between;gap:12px;align-items:start}" +
+    ".panel-h p{margin:4px 0 0;font-size:12px;color:var(--muted-foreground)}" +
+    "table{width:100%;border-collapse:collapse;font-size:13px}" +
+    "th,td{padding:10px 14px;border-top:1px solid var(--border);text-align:left;vertical-align:top}" +
+    "th{font-size:11px;text-transform:uppercase;letter-spacing:.04em;color:var(--muted-foreground);font-weight:600;border-top:0;background:#fafafa}" +
+    "td.num{font-variant-numeric:tabular-nums;white-space:nowrap}" +
+    ".item-name{font-weight:500}.item-meta{font-size:11px;color:var(--muted-foreground);margin-top:2px}" +
+    ".badge{display:inline-flex;align-items:center;border-radius:999px;padding:2px 8px;font-size:11px;font-weight:600;border:1px solid var(--border)}" +
+    ".badge.ok{background:#ecfdf5;color:var(--ok);border-color:#a7f3d0}" +
+    ".badge.warn{background:#fffbeb;color:var(--warn);border-color:#fde68a}" +
+    ".badge.bad{background:#fef2f2;color:var(--bad);border-color:#fecaca}" +
+    ".empty{color:var(--muted-foreground);text-align:center;padding:28px 14px!important}" +
+    ".note{font-size:12px;color:var(--muted-foreground);padding-bottom:8px}" +
+    "</style></head><body>" +
+    "<div class=\"shell\">" +
+    "<aside class=\"sidebar\">" +
+    "<div class=\"brand\"><div class=\"brand-mark\">LK</div><div>" +
+    "<h1>" +
+    esc_(s.storeName) +
+    "</h1><p>Outlet · Cloud snapshot</p></div></div>" +
+    "<nav class=\"nav\">" +
+    "<span class=\"active\">Dashboard Owner</span>" +
+    "<span>Penjualan hari ini</span>" +
+    "<span>Stok publik</span>" +
+    "<span>Katalog terbit</span>" +
+    "</nav>" +
+    "<div class=\"side-foot\">LUNAKERAS ERP<br/>Relay GAS · bukan DB operasional<br/>© " +
+    new Date().getFullYear() +
+    "</div>" +
+    "</aside>" +
+    "<div class=\"main\">" +
+    "<header class=\"topbar\"><div class=\"crumb\">Beranda / <strong>Dashboard Owner</strong></div>" +
+    "<div id=\"clock\"></div></header>" +
+    "<div class=\"content\">" +
+    "<div class=\"hero\">" +
+    "<h2>Selamat datang kembali</h2>" +
+    "<p>" +
+    esc_(formatWhen_(s.publishedAt)) +
+    ". Pengelolaan operasional tetap di aplikasi desktop toko.</p>" +
+    "<div class=\"actions\">" +
+    "<button class=\"btn btn-primary\" type=\"button\" onclick=\"location.reload()\">Muat ulang</button>" +
+    "<a class=\"btn\" href=\"?action=owner-summary\" target=\"_blank\" rel=\"noopener\">JSON ringkasan</a>" +
+    "</div></div>" +
+    "<section>" +
+    "<p class=\"section-title\" style=\"margin-bottom:12px\">Penjualan hari ini</p>" +
+    "<div class=\"grid\">" +
+    card_("Omzet hari ini", formatIdr_(s.revenueToday, s.currency), "Net penjualan POS (snapshot)") +
+    card_("Transaksi", String(s.transactionsToday || 0), "Nota selesai hari ini") +
+    card_("Void", String(s.voidCountToday || 0), "Transaksi dibatalkan") +
+    card_("Refund", String(s.refundCountToday || 0), "Pengembalian") +
+    "</div></section>" +
+    "<section>" +
+    "<p class=\"section-title\" style=\"margin-bottom:12px\">Stok (proyeksi publik)</p>" +
+    "<div class=\"grid\">" +
+    card_("Produk terpublikasi", String(s.productCount || 0), "SKU di website / snapshot") +
+    card_("Tersedia", String(s.availableCount || 0), "Status available") +
+    card_("Stok menipis", String(s.lowCount || 0), attention ? "Perlu perhatian" : "Aman") +
+    card_("Habis", String(s.outCount || 0), "Out of stock") +
+    "</div></section>" +
+    "<section class=\"panel\">" +
+    "<div class=\"panel-h\"><div><div class=\"section-title\">Katalog terbit</div>" +
+    "<p>Cuplikan hingga 40 produk dari snapshot terakhir (tanpa HPP / qty persis).</p></div>" +
+    "<span class=\"badge\">" +
+    esc_(String(Math.min(list.length, 40))) +
+    " / " +
+    esc_(String(list.length)) +
+    "</span></div>" +
+    "<table><thead><tr><th>Item</th><th>Harga jual</th><th>Status</th></tr></thead><tbody>" +
+    rows +
+    "</tbody></table></section>" +
+    "<p class=\"note\">Halaman ini hanya memantau. Backup Drive &amp; publish dikirim dari PC master lewat Settings → Relay Cloud. " +
+    "SQLite master tetap sumber kebenaran.</p>" +
+    "</div></div></div>" +
+    "<script>window.__OWNER__=" +
+    dataJson.replace(/</g, "\\u003c") +
+    ";" +
+    "function tick(){var el=document.getElementById('clock');if(!el)return;" +
+    "el.textContent=new Date().toLocaleString('id-ID',{dateStyle:'full',timeStyle:'short'});}" +
+    "tick();setInterval(tick,30000);</script>" +
+    "</body></html>"
+  );
+}
+
+function card_(label, value, foot) {
+  return (
+    "<article class=\"card\"><p class=\"label\">" +
+    esc_(label) +
+    "</p><p class=\"value\">" +
+    esc_(value) +
+    "</p><p class=\"foot\">" +
+    esc_(foot) +
+    "</p></article>"
+  );
 }

@@ -8,9 +8,10 @@
  *   node scripts/migration/alfarizqi-etl.mjs --outlet-id=1 --out=scripts/migration/out
  *
  * Writes (SELECT-only against production):
- *   catalog-alfarizqi.csv   — native inventory CSV (sku…hpp + conversion_*)
- *   vendors-alfarizqi.json  — Vendor[] draft for applyVendorImport
- *   etl-summary.json        — counts for QA
+ *   catalog-alfarizqi.csv            — native inventory CSV (sku…hpp + conversion_*)
+ *   vendors-alfarizqi.json           — Vendor[] draft for applyVendorImport
+ *   migration-pack-alfarizqi.json    — 1-click pack (catalog + vendors + batches + PO/GR archive)
+ *   etl-summary.json                — counts for QA
  *
  * Never writes back to the DigitalOcean DB.
  */
@@ -29,12 +30,16 @@ function parseArgs(argv) {
     envFile: process.env.ALFARIZQI_API_ENV || DEFAULT_ENV,
     outDir: path.join(__dirname, "out"),
     outletId: process.env.ALFARIZQI_OUTLET_ID || null,
+    /** 0 = all history; default 730 days for PO/GR archive size. Batches always full remaining. */
+    historyDays: Number(process.env.ALFARIZQI_HISTORY_DAYS || 730),
   }
   for (const arg of argv) {
     if (arg.startsWith("--env=")) out.envFile = arg.slice(6)
     else if (arg.startsWith("--out=")) out.outDir = path.resolve(arg.slice(6))
     else if (arg.startsWith("--outlet-id=")) out.outletId = arg.slice(12)
+    else if (arg.startsWith("--history-days=")) out.historyDays = Number(arg.slice(15))
   }
+  if (!Number.isFinite(out.historyDays) || out.historyDays < 0) out.historyDays = 730
   return out
 }
 
@@ -178,13 +183,119 @@ function csvRecordsToObjects(text) {
 
 function loadSql(name, outletId) {
   let sql = fs.readFileSync(path.join(__dirname, "sql", name), "utf8")
-  if (outletId) {
-    sql = sql.replace(
-      /WITH outlet AS \([\s\S]*?\),/,
-      `WITH outlet AS (\n  SELECT ${Number(outletId)}::bigint AS id\n),`,
-    )
+  if (!outletId) return sql
+  const id = Number(outletId)
+  // Preserve trailing comma when the next CTE continues the WITH list (catalog).
+  return sql.replace(/WITH outlet AS \([\s\S]*?\)(\s*,)?/, (_m, comma) => {
+    return `WITH outlet AS (\n  SELECT ${id}::bigint AS id\n)${comma || ""}`
+  })
+}
+
+function filterByHistoryDays(rows, dateKey, historyDays) {
+  if (!historyDays || historyDays <= 0) return rows
+  const cut = Date.now() - historyDays * 86_400_000
+  return rows.filter((row) => {
+    const raw = String(row[dateKey] || "").slice(0, 10)
+    const t = Date.parse(`${raw}T12:00:00Z`)
+    return Number.isFinite(t) ? t >= cut : true
+  })
+}
+
+function groupPurchaseOrders(rows) {
+  const byId = new Map()
+  for (const row of rows) {
+    const id = String(row.legacy_po_id || "").trim()
+    if (!id) continue
+    let order = byId.get(id)
+    if (!order) {
+      const statusRaw = String(row.status || "").toLowerCase()
+      const status =
+        statusRaw === "completed" || statusRaw === "approved"
+          ? "received"
+          : statusRaw === "submitted"
+            ? "sent"
+            : "closed"
+      order = {
+        legacyPoId: id,
+        number: String(row.po_number || `PO-${id}`).trim(),
+        vendor: String(row.vendor_name || "Pemasok").trim(),
+        vendorCode: String(row.vendor_code || "").trim() || undefined,
+        date: String(row.order_date || "").slice(0, 10),
+        status,
+        notes: String(row.notes || "").trim() || undefined,
+        lines: [],
+      }
+      byId.set(id, order)
+    }
+    const qty = Number(row.quantity)
+    const unitPrice = Number(row.unit_price)
+    order.lines.push({
+      legacyLineId: String(row.legacy_line_id || "").trim() || undefined,
+      sku: String(row.sku || "").trim(),
+      description: String(row.description || "").trim(),
+      unit: String(row.unit || "pcs").trim() || "pcs",
+      quantity: Number.isFinite(qty) ? qty : 0,
+      unitPrice: Number.isFinite(unitPrice) ? unitPrice : 0,
+    })
   }
-  return sql
+  return [...byId.values()]
+}
+
+function groupGoodsReceipts(rows) {
+  const byId = new Map()
+  for (const row of rows) {
+    const id = String(row.legacy_grn_id || "").trim()
+    if (!id) continue
+    let receipt = byId.get(id)
+    if (!receipt) {
+      const statusRaw = String(row.status || "").toLowerCase()
+      receipt = {
+        legacyGrnId: id,
+        number: String(row.grn_number || `GRN-${id}`).trim(),
+        legacyPoId: String(row.legacy_po_id || "").trim() || undefined,
+        poNumber: String(row.po_number || "").trim() || undefined,
+        vendor: String(row.vendor_name || "Pemasok").trim(),
+        date: String(row.receipt_date || "").slice(0, 10),
+        status: statusRaw === "completed" ? "posted" : "draft",
+        notes: String(row.notes || "").trim() || undefined,
+        lines: [],
+      }
+      byId.set(id, receipt)
+    }
+    const ordered = Number(row.ordered_qty)
+    const received = Number(row.received_qty)
+    const unitCost = Number(row.unit_cost)
+    receipt.lines.push({
+      legacyLineId: String(row.legacy_line_id || "").trim() || undefined,
+      sku: String(row.sku || "").trim(),
+      description: String(row.description || "").trim(),
+      unit: String(row.unit || "pcs").trim() || "pcs",
+      orderedQty: Number.isFinite(ordered) ? ordered : 0,
+      receivedQty: Number.isFinite(received) ? received : 0,
+      unitCost: Number.isFinite(unitCost) ? unitCost : 0,
+    })
+  }
+  return [...byId.values()].filter((r) => r.status === "posted")
+}
+
+function mapBatchRows(rows) {
+  return rows
+    .map((row) => {
+      const qty = Number(row.qty)
+      const unitCost = Number(row.unit_cost)
+      return {
+        legacyBatchId: String(row.legacy_batch_id || "").trim(),
+        sku: String(row.sku || "").trim().toUpperCase(),
+        qty: Number.isFinite(qty) ? qty : 0,
+        unitCost: Number.isFinite(unitCost) ? unitCost : 0,
+        batchRef: String(row.batch_ref || "").trim(),
+        date: String(row.received_date || "").slice(0, 10),
+        unit: String(row.unit || "pcs").trim() || "pcs",
+        grnNumber: String(row.grn_number || "").trim() || undefined,
+        supplierName: String(row.supplier_name || "").trim() || undefined,
+      }
+    })
+    .filter((b) => b.sku && b.qty > 0)
 }
 
 function wrapCopyCsv(selectSql) {
@@ -279,6 +390,9 @@ function main() {
 
   const catalogSql = wrapCopyCsv(loadSql("export-catalog.sql", args.outletId))
   const vendorSql = wrapCopyCsv(loadSql("export-vendors.sql", null))
+  const batchSql = wrapCopyCsv(loadSql("export-batches.sql", args.outletId))
+  const poSql = wrapCopyCsv(loadSql("export-purchase-orders.sql", args.outletId))
+  const grSql = wrapCopyCsv(loadSql("export-goods-receipts.sql", args.outletId))
 
   const catalogCsv = psql(db, catalogSql)
   const catalogPath = path.join(args.outDir, "catalog-alfarizqi.csv")
@@ -291,21 +405,61 @@ function main() {
   const vendorsPath = path.join(args.outDir, "vendors-alfarizqi.json")
   fs.writeFileSync(vendorsPath, `${JSON.stringify(vendors, null, 2)}\n`, "utf8")
 
+  const batches = mapBatchRows(csvRecordsToObjects(psql(db, batchSql)))
+  const poRows = filterByHistoryDays(
+    csvRecordsToObjects(psql(db, poSql)),
+    "order_date",
+    args.historyDays,
+  )
+  const grRows = filterByHistoryDays(
+    csvRecordsToObjects(psql(db, grSql)),
+    "receipt_date",
+    args.historyDays,
+  )
+  const purchaseOrders = groupPurchaseOrders(poRows)
+  const goodsReceipts = groupGoodsReceipts(grRows)
+
+  const pack = {
+    format: "lunakeras-migration-pack",
+    version: 1,
+    source: "alfarizqi-erp-master",
+    generatedAt: new Date().toISOString(),
+    outletId: args.outletId || "auto",
+    historyDays: args.historyDays,
+    catalogCsv,
+    vendors,
+    batches,
+    purchaseOrders,
+    goodsReceipts,
+    notes: [
+      "Live cutover: catalog qty + HPP + vendors.",
+      "Batches → opening_balance layers (no stock delta).",
+      "PO/GR → archive documents (posted/received) without stock side-effects.",
+      "Sales/POS history remains on old app / DO backup.",
+    ],
+  }
+  const packPath = path.join(args.outDir, "migration-pack-alfarizqi.json")
+  fs.writeFileSync(packPath, `${JSON.stringify(pack)}\n`, "utf8")
+
   const catalogSummary = summarizeCatalog(catalogRows)
   const summary = {
     generatedAt: new Date().toISOString(),
     source: { host: db.host, database: db.database, outletId: args.outletId || "auto" },
     catalog: catalogSummary,
     vendors: { count: vendors.length },
+    batches: { count: batches.length },
+    purchaseOrders: { count: purchaseOrders.length, historyDays: args.historyDays },
+    goodsReceipts: { count: goodsReceipts.length, historyDays: args.historyDays },
     outputs: {
       catalog: path.relative(ROOT, catalogPath),
       vendors: path.relative(ROOT, vendorsPath),
+      migrationPack: path.relative(ROOT, packPath),
     },
-    historyLane: "archive-only",
+    historyLane: "archive-only-for-po-gr; batches-as-opening-balance",
     notes: [
       "HPP sourced from inventory_stocks.average_cost (base unit).",
-      "Do not replay GRN/sales/retur into live Nest stock or /pos.",
-      "Import catalog via Item Master; HPP wires to valuation-store.costs.",
+      "Import migration-pack-alfarizqi.json via Pengaturan → Backup & pemulihan (1-klik).",
+      "Do not replay sales into live Nest /pos.",
     ],
   }
   const summaryPath = path.join(args.outDir, "etl-summary.json")
@@ -313,6 +467,9 @@ function main() {
 
   console.log(`Wrote ${catalogPath} (${catalogSummary.skuCount} SKUs, ${catalogSummary.rowCount} rows)`)
   console.log(`Wrote ${vendorsPath} (${vendors.length} vendors)`)
+  console.log(
+    `Wrote ${packPath} (batches ${batches.length}, PO ${purchaseOrders.length}, GR ${goodsReceipts.length})`,
+  )
   console.log(`Wrote ${summaryPath}`)
   console.log(
     `HPP rows>0: ${catalogSummary.rowsWithHpp}; barcode collisions: ${catalogSummary.barcodeCollisionCount}`,

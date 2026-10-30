@@ -41,6 +41,7 @@ import { useCanAddOutlet } from "@/components/licensing/license-access-context"
 import { useSessionUser } from "@/hooks/use-session-user"
 import { canManageOutlets } from "@/lib/access-control"
 import { useTx } from "@/lib/i18n"
+import { isLanSlaveDevice } from "@/lib/lan-role-store"
 import {
   ACTIVE_OUTLET_KEY,
   canCreateAnotherOutlet,
@@ -48,6 +49,7 @@ import {
   ensurePrimaryOutlet,
   loadOutlets,
   OUTLETS_UPDATED_EVENT,
+  pruneFallbackAutoOutlets,
   setActiveOutletId,
   updateOutlet,
   type OutletRecord,
@@ -109,7 +111,8 @@ export function OutletSwitcher() {
   const { isMobile, state } = useSidebar()
   const tx = useTx()
   const sessionUser = useSessionUser()
-  const allowOutletManage = canManageOutlets(sessionUser.role)
+  const isSlave = isLanSlaveDevice()
+  const allowOutletManage = canManageOutlets(sessionUser.role) && !isSlave
   const canAddOutlet = useCanAddOutlet() && allowOutletManage
   const [records, setRecords] = React.useState(() => {
     try {
@@ -127,9 +130,10 @@ export function OutletSwitcher() {
 
   React.useEffect(() => {
     try {
+      pruneFallbackAutoOutlets()
       ensurePrimaryOutlet()
     } catch {
-      /* ignore create failures */
+      /* slave: no local create */
     }
     const refresh = () => {
       const next = loadOutlets()
@@ -150,7 +154,9 @@ export function OutletSwitcher() {
       ? {
           id: "none",
           name: tx("No outlet yet", "Belum ada outlet"),
-          description: tx("Create an outlet", "Buat outlet"),
+          description: isSlave
+            ? tx("Syncing from master…", "Menyinkron dari master…")
+            : tx("Create an outlet", "Buat outlet"),
           logo: Building2Icon,
         }
       : null
@@ -191,12 +197,17 @@ export function OutletSwitcher() {
   }, [selectable, allowOutletManage, outletActions])
 
   function openCreate() {
-    if (!allowOutletManage) {
+    if (isSlave || !allowOutletManage) {
       toast.message(
-        tx(
-          "Cashiers cannot manage outlets.",
-          "Kasir tidak dapat mengubah outlet.",
-        ),
+        isSlave
+          ? tx(
+              "Outlets are managed on the master PC only.",
+              "Outlet hanya dikelola di PC master.",
+            )
+          : tx(
+              "Cashiers cannot manage outlets.",
+              "Kasir tidak dapat mengubah outlet.",
+            ),
       )
       return
     }
@@ -214,12 +225,17 @@ export function OutletSwitcher() {
   }
 
   function openEditActive() {
-    if (!allowOutletManage) {
+    if (isSlave || !allowOutletManage) {
       toast.message(
-        tx(
-          "Cashiers cannot edit outlets.",
-          "Kasir tidak dapat mengubah outlet.",
-        ),
+        isSlave
+          ? tx(
+              "Outlets are managed on the master PC only.",
+              "Outlet hanya dikelola di PC master.",
+            )
+          : tx(
+              "Cashiers cannot edit outlets.",
+              "Kasir tidak dapat mengubah outlet.",
+            ),
       )
       return
     }

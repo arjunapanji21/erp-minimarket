@@ -29,6 +29,7 @@ const MASTER_WRITE_ONLY = new Set([
   "roles",
   "pos_security_policy",
   "company_profile",
+  "outlets",
   "pos_server_settings",
   "license_status",
   "erp_modules",

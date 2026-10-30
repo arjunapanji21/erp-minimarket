@@ -1,0 +1,92 @@
+{
+  "format": "lunakeras-migration-pack",
+  "version": 1,
+  "source": "alfarizqi-erp-master",
+  "generatedAt": "2026-10-30T00:00:00.000Z",
+  "catalogCsv": "sku,name,category,quantity,sell_price,unit,low_stock_threshold,show_on_public,status,barcode,brand,description,hpp,conversion_unit,conversion_factor,conversion_sell_price,conversion_barcode\nSKU-TEH-01,Teh Celup Melati,Minuman,120,1500,pcs,10,true,active,8991001000001,Sosro,,850,,,\nSKU-MIE-01,Mie Instan Goreng,Makanan,48,3500,pcs,5,true,active,8991002000002,Indomie,,2200,dus,40,120000,8991002000099\n",
+  "vendors": [
+    {
+      "code": "SUP-001",
+      "name": "CV Sumber Makmur",
+      "category": "General Trading",
+      "contactPerson": "Budi",
+      "email": "order@sumbermakmur.example",
+      "phone": "08123456789",
+      "city": "",
+      "address": "Jl. Raya No. 1",
+      "taxId": "",
+      "paymentTerms": "NET 30",
+      "status": "active",
+      "rating": 0,
+      "tags": ["alfarizqi-import"],
+      "notes": "legacy_supplier_id=1",
+      "legacyId": 1
+    }
+  ],
+  "batches": [
+    {
+      "legacyBatchId": "101",
+      "sku": "SKU-TEH-01",
+      "qty": 80,
+      "unitCost": 800,
+      "batchRef": "GRN-9001",
+      "date": "2026-09-01",
+      "unit": "pcs",
+      "grnNumber": "GRN-9001",
+      "supplierName": "CV Sumber Makmur"
+    },
+    {
+      "legacyBatchId": "102",
+      "sku": "SKU-TEH-01",
+      "qty": 40,
+      "unitCost": 900,
+      "batchRef": "GRN-9002",
+      "date": "2026-10-01",
+      "unit": "pcs",
+      "grnNumber": "GRN-9002",
+      "supplierName": "CV Sumber Makmur"
+    }
+  ],
+  "purchaseOrders": [
+    {
+      "legacyPoId": "55",
+      "number": "PO-5555",
+      "vendor": "CV Sumber Makmur",
+      "date": "2026-08-28",
+      "status": "received",
+      "lines": [
+        {
+          "sku": "SKU-TEH-01",
+          "description": "Teh Celup Melati",
+          "unit": "pcs",
+          "quantity": 100,
+          "unitPrice": 800
+        }
+      ]
+    }
+  ],
+  "goodsReceipts": [
+    {
+      "legacyGrnId": "77",
+      "number": "GRN-9001",
+      "legacyPoId": "55",
+      "poNumber": "PO-5555",
+      "vendor": "CV Sumber Makmur",
+      "date": "2026-09-01",
+      "status": "posted",
+      "lines": [
+        {
+          "sku": "SKU-TEH-01",
+          "description": "Teh Celup Melati",
+          "unit": "pcs",
+          "orderedQty": 100,
+          "receivedQty": 80,
+          "unitCost": 800
+        }
+      ]
+    }
+  ],
+  "notes": [
+    "Fixture sample for self-check / UI dry-run."
+  ]
+}

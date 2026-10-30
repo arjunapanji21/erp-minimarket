@@ -1,5 +1,6 @@
 mod db_backup;
 mod html_print;
+mod http_client;
 mod lan_role;
 mod local_store;
 mod machine_id;
@@ -294,10 +295,13 @@ pub fn run() {
             sidecar::get_sidecar_health,
             restart_sidecar,
             save_download,
+            http_client::http_post_text,
             db_backup::backup_master_db,
             db_backup::restore_master_db,
             db_backup::list_master_backups,
             db_backup::get_backups_dir,
+            db_backup::stage_imported_backup,
+            db_backup::stage_imported_backup_from_path,
             print::list_printers,
             print::print_raw,
             html_print::print_html,

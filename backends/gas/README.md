@@ -2,30 +2,68 @@
 
 Template backend untuk klien tanpa server (ADR-005): GAS berperan hanya sebagai
 **backup (Drive) + serving proyeksi publik (Sheets) + kotak surat antrean**
-(lead website & perintah owner). Bukan database operasional; master tetap
-satu-satunya penulis data operasional.
+(lead website & perintah owner) **+ dashboard owner HTML**. Bukan database
+operasional; master tetap satu-satunya penulis data operasional.
 
-## Deploy
+## Deploy (Apps Script dulu — bukan Spreadsheet dulu)
 
-1. Buat Google Spreadsheet baru → **Extensions → Apps Script**.
-2. Salin `Code.gs` ke editor; salin `appsscript.json` (Project Settings → tampilkan manifest).
-3. **Project Settings → Script Properties**: tambahkan `PUBLISH_SECRET` (rahasia acak panjang;
-   nilai yang sama dipasang di master sebagai rahasia publish).
-4. **Deploy → New deployment → Web app**: *Execute as: Me*, *Who has access: Anyone*.
-   Salin URL Web App — itu alamat relay klien ini.
-5. Website (Next.js) membaca:
-   - `GET <url>?action=site` — proyeksi publik
-   - `GET <url>?action=owner-summary` — ringkasan owner (stok + omzet hari ini dari snapshot)
-6. Master menerbitkan dengan `POST <url>?signature=<hex HMAC-SHA256(body, PUBLISH_SECRET)>`
-   (`action: publish` / `backup`) dari Settings → Cloud Publish.
+1. (Disarankan) Di [Google Drive](https://drive.google.com) buat folder
+   **`LUNAKERAS ERP Cloud`**.
+2. Di dalam folder itu: **New → More → Google Apps Script**  
+   *atau* buka [script.google.com](https://script.google.com) → **New project**
+   (lalu pindahkan project ke folder Drive tersebut).
+3. Tempel seluruh `Code.gs` dari repo ini; rename project **LUNAKERAS ERP Relay**.
+4. Di editor: pilih fungsi **`setupInitial`** → **Run** (izinkan OAuth sekali).  
+   Fungsi ini otomatis:
+   - membuat Spreadsheet **LUNAKERAS ERP — Cloud Data** di folder yang sama
+     dengan project script
+   - membuat subfolder **`LUNAKERAS Backups`** di lokasi yang sama
+   - menyiapkan tab `public_site` / `leads` / `commands` / `publish_log`
+   - mengisi `PUBLISH_SECRET` bila belum ada  
+   Lihat hasil di **View → Logs** (URL Spreadsheet, folder backup, secret).
+5. (Opsional) **Project Settings → Script Properties** →
+   `OWNER_DASHBOARD_TOKEN` untuk mengunci dashboard.
+6. **Deploy → New deployment → Web app**: *Execute as: Me*, *Who has access: Anyone*.  
+   Salin URL Web App.
+7. Di PC master: **Pengaturan → Relay Cloud** → tempel URL + `PUBLISH_SECRET`
+   (dari Logs / Script Properties) → **Publikasi & Backup**.
 
-Catatan platform: Apps Script tidak dapat membaca header HTTP pada Web App, sehingga
-tanda tangan HMAC dikirim sebagai query parameter `signature` (body tetap yang ditandatangani).
-Endpoint baca bersifat publik secara sengaja — isinya memang proyeksi publik hasil whitelist
-(`@starter/contracts` `PublicSiteData`): tanpa COGS/margin/angka stok persis.
+### Disaster recovery
+
+File backup dari aplikasi master masuk ke Drive folder **`LUNAKERAS Backups`**
+(satu lokasi dengan Apps Script). Jika PC master rusak, unduh backup dari folder
+itu (bukan dari hard disk toko).
+
+> Jangan alur lama “buat Spreadsheet → Extensions → Apps Script”. Script ini
+> **standalone**; Spreadsheet dibuat oleh `setupInitial`.
+
+## URL
+
+| Endpoint | Keterangan |
+|----------|------------|
+| `GET <url>?action=site` | Proyeksi publik (katalog) |
+| `GET <url>?action=owner-summary` | JSON ringkasan owner |
+| `GET <url>?action=dashboard` | **Dashboard Owner** (UI mirip shell ERP) |
+| `GET <url>?action=dashboard&token=…` | Dashboard bila `OWNER_DASHBOARD_TOKEN` dipasang |
+| `POST <url>?signature=<hmac>` | `publish` / `backup` / `lead` / `command` |
+
+Master menerbitkan dengan `POST` bertanda tangan HMAC-SHA256 atas body JSON
+(`PUBLISH_SECRET`) dari **Pengaturan → Relay Cloud → Publikasi & Backup**.
+
+Catatan platform: Apps Script tidak membaca header HTTP pada Web App, sehingga
+tanda tangan dikirim sebagai query `signature`. Endpoint baca bersifat publik
+secara sengaja (proyeksi whitelist); dashboard owner boleh dikunci token.
+
+## Dashboard Owner
+
+UI mengikuti pola aplikasi desktop: chrome gelap (sidebar), konten putih, kartu
+KPI penjualan & stok, tabel katalog terbit. Data = snapshot terakhir yang
+dipublish dari PC master — **bukan** live SQLite.
+
+Buka: `https://script.google.com/macros/s/…/exec?action=dashboard`
 
 ## Batasan yang diakui kit
 
-Kuota Apps Script, latensi detik, Sheets bukan basis data transaksional. Relay ini cocok
-untuk katalog & backup skala UMKM; klien yang outgrow cukup mengganti relay ke
-`@starter/api` cloud tanpa mengubah master maupun website (kontraknya sama).
+Kuota Apps Script, latensi detik, Sheets bukan basis data transaksional. Relay ini
+cocok untuk katalog & backup skala UMKM; klien yang outgrow cukup mengganti relay
+ke Nest cloud tanpa mengubah master (kontraknya sama).

@@ -1,168 +1,177 @@
 "use client"
 
-import { useEffect, useMemo, useState, type FormEvent } from "react"
+import { useMemo, useState, useSyncExternalStore } from "react"
 import {
   BookOpenIcon,
   CircleHelpIcon,
-  LifeBuoyIcon,
-  MessageSquareIcon,
+  ExternalLinkIcon,
+  GlobeIcon,
+  MailIcon,
+  MessageCircleIcon,
   SearchIcon,
 } from "lucide-react"
-import { toast } from "sonner"
 import { Badge } from "@starter/ui/badge"
 import { Button } from "@starter/ui/button"
 import {
   Card,
   CardContent,
   CardDescription,
-  CardFooter,
   CardHeader,
   CardTitle,
 } from "@starter/ui/card"
 import { Input } from "@starter/ui/input"
-import { Label } from "@starter/ui/label"
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@starter/ui/select"
 import { Separator } from "@starter/ui/separator"
+import {
+  ERP_MODULES,
+  getErpModulesSnapshot,
+  isModuleAvailableInKit,
+  isModuleEnabled,
+  isModuleItemEnabled,
+  subscribeErpModules,
+  type ErpModuleId,
+} from "@/lib/erp-modules"
+import {
+  HELP_ADMIN_CONTACT,
+  HELP_DOC_SECTIONS,
+  type HelpDocSection,
+} from "@/lib/help-docs"
+import { useTx } from "@/lib/i18n"
 
-const HELP_TICKETS_KEY = "starter.help-tickets"
-
-type TicketTopic = "sync" | "offline" | "ui" | "account" | "other"
-
-type HelpTicket = {
-  id: string
-  topic: TicketTopic
-  subject: string
-  message: string
-  createdAt: string
-}
-
-const FAQ = [
-  {
-    id: "master-slave",
-    title: "Master dan slave kasir — bagaimana caranya?",
-    body: "Satu PC master (IP master dikosongkan) menyimpan data toko. Di PC kasir lain, buka Pengaturan → Peran LAN, isi IP master (tampil di PC master pada menu yang sama), masukkan kode pairing 8 digit, lalu login dengan akun yang dibuat di master.",
-  },
-  {
-    id: "stock",
-    title: "Stok beda antar kasir?",
-    body: "Stok yang berlaku adalah stok di PC master. Setelah transaksi, kasir mengambil ulang data stok dari master. Buka ulang POS atau tunggu antrean sinkron selesai.",
-  },
-  {
-    id: "backup",
-    title: "Di mana backup database toko?",
-    body: "Pengaturan → Backup & Pemulihan (di PC master) menyalin database toko ke folder backups dengan nama backup_{outlet}_{yyyymmdd}_{hhiiss}.db. Publikasi Cloud hanya mengirim ringkasan omzet, bukan pengganti backup.",
-  },
-  {
-    id: "print",
-    title: "Struk tidak keluar / potong kertas?",
-    body: "Pengaturan → Pencetakan: pilih printer (mis. Epson TM-U), lebar 80 mm, potong otomatis nonaktif, lalu Tes Cetak. Pastikan driver printer Windows terpasang.",
-  },
-  {
-    id: "license",
-    title: "Lisensi / mode baca saja?",
-    body: "Di Pengaturan → Lisensi: salin ID perangkat (HWID), minta kunci lisensi ke vendor, lalu tempel di kolom aktivasi. Tanpa kunci, aplikasi berjalan masa uji coba 30 hari; setelah itu modul menjadi baca-saja sampai lisensi aktif.",
-  },
-]
-
-function loadTickets(): HelpTicket[] {
-  try {
-    const raw = localStorage.getItem(HELP_TICKETS_KEY)
-    if (!raw) return []
-    const parsed = JSON.parse(raw) as HelpTicket[]
-    return Array.isArray(parsed) ? parsed : []
-  } catch {
-    return []
+function moduleLabelId(id: ErpModuleId): string {
+  const labels: Record<ErpModuleId, string> = {
+    dashboard: "Dasbor",
+    messaging: "Pesan tim",
+    finance: "Keuangan",
+    procurement: "Pembelian",
+    inventory: "Persediaan",
+    sales: "Penjualan & Kasir",
+    manufacturing: "Produksi",
+    projects: "Proyek",
+    hr: "SDM",
+    settings: "Pengaturan",
   }
+  return labels[id] ?? id
 }
 
-function persistTickets(tickets: HelpTicket[]) {
-  localStorage.setItem(HELP_TICKETS_KEY, JSON.stringify(tickets))
-}
-
-function topicLabel(topic: TicketTopic) {
-  switch (topic) {
-    case "sync":
-      return "LAN / Sync master"
-    case "offline":
-      return "Offline / SQLite"
-    case "ui":
-      return "Tampilan"
-    case "account":
-      return "Akun / PIN"
-    case "other":
-      return "Lainnya"
-  }
+function sectionIsActive(section: HelpDocSection): boolean {
+  if (section.moduleId == null) return true
+  if (!isModuleAvailableInKit(section.moduleId)) return false
+  if (!isModuleEnabled(section.moduleId)) return false
+  if (!section.itemId) return true
+  return isModuleItemEnabled(section.moduleId, section.itemId)
 }
 
 export function HelpPage() {
+  const tx = useTx()
   const [query, setQuery] = useState("")
-  const [tickets, setTickets] = useState<HelpTicket[]>([])
-  const [topic, setTopic] = useState<TicketTopic>("offline")
-  const [subject, setSubject] = useState("")
-  const [message, setMessage] = useState("")
+  const [activeId, setActiveId] = useState<string | null>(null)
 
-  useEffect(() => {
-    setTickets(loadTickets())
-  }, [])
+  const modulesSnapshot = useSyncExternalStore(
+    subscribeErpModules,
+    getErpModulesSnapshot,
+    () => "",
+  )
 
-  const filteredFaq = useMemo(() => {
+  const sections = useMemo(() => {
+    void modulesSnapshot
     const q = query.trim().toLowerCase()
-    if (!q) return FAQ
-    return FAQ.filter(
-      (item) =>
-        item.title.toLowerCase().includes(q) ||
-        item.body.toLowerCase().includes(q),
-    )
-  }, [query])
+    return HELP_DOC_SECTIONS.filter((section) => {
+      if (!sectionIsActive(section)) return false
+      if (!q) return true
+      const hay = [
+        section.title,
+        section.summary,
+        ...section.steps,
+        ...(section.tips ?? []),
+        section.moduleId ? moduleLabelId(section.moduleId) : "umum",
+      ]
+        .join(" ")
+        .toLowerCase()
+      return hay.includes(q)
+    })
+  }, [query, modulesSnapshot])
 
-  function onSubmitTicket(event: FormEvent) {
-    event.preventDefault()
-    if (!subject.trim()) {
-      toast.error("Subjek wajib diisi")
-      return
+  const groups = useMemo(() => {
+    const map = new Map<string, HelpDocSection[]>()
+    for (const section of sections) {
+      const key = section.moduleId ? moduleLabelId(section.moduleId) : "Umum & pengaturan"
+      const list = map.get(key) ?? []
+      list.push(section)
+      map.set(key, list)
     }
-    if (!message.trim()) {
-      toast.error("Pesan wajib diisi")
-      return
-    }
+    return [...map.entries()]
+  }, [sections])
 
-    const ticket: HelpTicket = {
-      id: crypto.randomUUID(),
-      topic,
-      subject: subject.trim(),
-      message: message.trim(),
-      createdAt: new Date().toISOString(),
-    }
+  const activeModules = useMemo(() => {
+    void modulesSnapshot
+    return ERP_MODULES.filter(
+      (m) => m.availableInKit !== false && isModuleEnabled(m.id),
+    ).map((m) => moduleLabelId(m.id))
+  }, [modulesSnapshot])
 
-    const next = [ticket, ...tickets]
-    setTickets(next)
-    persistTickets(next)
-    setSubject("")
-    setMessage("")
-    setTopic("offline")
-    toast.success("Permintaan bantuan disimpan di perangkat ini")
+  function scrollTo(id: string) {
+    setActiveId(id)
+    const el = document.getElementById(`help-${id}`)
+    el?.scrollIntoView({ behavior: "smooth", block: "start" })
   }
 
   return (
     <div className="flex flex-1 flex-col gap-6 p-4 md:gap-8 md:p-6 lg:p-8">
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
-        <div>
-          <h2 className="text-lg font-semibold tracking-tight">Bantuan</h2>
+      <div className="flex flex-col gap-3 lg:flex-row lg:items-end lg:justify-between">
+        <div className="max-w-2xl space-y-1">
+          <h2 className="text-lg font-semibold tracking-tight">
+            {tx("User guide", "Petunjuk pengguna")}
+          </h2>
           <p className="text-sm text-muted-foreground">
-            FAQ operasional toko (LAN, stok, backup, printer) dan kotak bantuan lokal di perangkat ini.
+            {tx(
+              "Plain-language documentation for every active module in your store. This app runs offline — use the admin contacts below if you need a person to help.",
+              "Dokumentasi bahasa sederhana untuk setiap modul yang aktif di toko Anda. Aplikasi ini offline — hubungi administrator di bawah bila butuh bantuan orang.",
+            )}
           </p>
         </div>
-        <Badge variant="secondary" className="w-fit">
+        <Badge variant="secondary" className="w-fit gap-1.5">
           <CircleHelpIcon className="size-3.5" />
-          {tickets.length} permintaan tersimpan
+          {sections.length}{" "}
+          {tx("topics", "topik")}
         </Badge>
       </div>
+
+      <Card>
+        <CardHeader className="pb-3">
+          <CardTitle className="flex items-center gap-2 text-base">
+            <MessageCircleIcon className="size-4" />
+            {tx("Contact system administrator", "Hubungi administrator sistem")}
+          </CardTitle>
+          <CardDescription>
+            {tx(
+              "There is no in-app support ticket (offline). Contact LUNAKERAS admin through one of these channels.",
+              "Tidak ada formulir tiket di aplikasi (mode offline). Hubungi admin LUNAKERAS lewat salah satu saluran berikut.",
+            )}
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="flex flex-col gap-3 sm:flex-row sm:flex-wrap">
+          <Button asChild variant="outline" className="justify-start gap-2">
+            <a href={`mailto:${HELP_ADMIN_CONTACT.email}`}>
+              <MailIcon className="size-4" />
+              {HELP_ADMIN_CONTACT.email}
+            </a>
+          </Button>
+          <Button asChild variant="outline" className="justify-start gap-2">
+            <a href={HELP_ADMIN_CONTACT.website} target="_blank" rel="noreferrer">
+              <GlobeIcon className="size-4" />
+              {HELP_ADMIN_CONTACT.websiteLabel}
+              <ExternalLinkIcon className="size-3.5 opacity-60" />
+            </a>
+          </Button>
+          <Button asChild variant="outline" className="justify-start gap-2">
+            <a href={HELP_ADMIN_CONTACT.whatsappLink} target="_blank" rel="noreferrer">
+              <MessageCircleIcon className="size-4" />
+              WhatsApp {HELP_ADMIN_CONTACT.whatsapp}
+              <ExternalLinkIcon className="size-3.5 opacity-60" />
+            </a>
+          </Button>
+        </CardContent>
+      </Card>
 
       <div className="relative max-w-xl">
         <SearchIcon className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
@@ -170,128 +179,109 @@ export function HelpPage() {
           className="pl-8"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
-          placeholder="Cari FAQ…"
+          placeholder={tx("Search the guide…", "Cari di petunjuk…")}
+          data-testid="help-search"
         />
       </div>
 
-      <div className="grid gap-6 xl:grid-cols-[1.2fr_1fr]">
-        <Card>
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2">
+      {activeModules.length > 0 ? (
+        <p className="text-muted-foreground text-xs">
+          {tx("Modules on in this store:", "Modul aktif di toko ini:")}{" "}
+          <span className="text-foreground">{activeModules.join(" · ")}</span>
+        </p>
+      ) : null}
+
+      <div className="grid gap-6 xl:grid-cols-[240px_minmax(0,1fr)]">
+        <Card className="h-fit xl:sticky xl:top-4">
+          <CardHeader className="pb-2">
+            <CardTitle className="flex items-center gap-2 text-sm">
               <BookOpenIcon className="size-4" />
-              Pertanyaan umum
+              {tx("Contents", "Daftar isi")}
             </CardTitle>
-            <CardDescription>
-              Jawaban singkat seputar sinkron offline, tema, dan aplikasi.
-            </CardDescription>
           </CardHeader>
-          <CardContent className="grid gap-4">
-            {filteredFaq.length === 0 ? (
-              <p className="text-sm text-muted-foreground">
-                No FAQ entries match “{query}”.
+          <CardContent className="grid max-h-[70vh] gap-3 overflow-y-auto text-sm">
+            {groups.length === 0 ? (
+              <p className="text-muted-foreground text-xs">
+                {tx("No topics match your search.", "Tidak ada topik yang cocok.")}
               </p>
             ) : (
-              filteredFaq.map((item, index) => (
-                <div key={item.id} className="grid gap-2">
-                  {index > 0 ? <Separator /> : null}
-                  <h3 className="text-sm font-medium">{item.title}</h3>
-                  <p className="text-sm text-muted-foreground">{item.body}</p>
+              groups.map(([group, items]) => (
+                <div key={group} className="grid gap-1">
+                  <p className="text-muted-foreground text-xs font-medium tracking-wide uppercase">
+                    {group}
+                  </p>
+                  {items.map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => scrollTo(item.id)}
+                      className={`hover:bg-muted rounded-md px-2 py-1.5 text-left text-sm transition-colors ${
+                        activeId === item.id ? "bg-muted font-medium" : ""
+                      }`}
+                    >
+                      {item.title}
+                    </button>
+                  ))}
                 </div>
               ))
             )}
           </CardContent>
         </Card>
 
-        <div className="grid gap-6 self-start">
-          <Card>
-            <CardHeader>
-              <CardTitle className="flex items-center gap-2">
-                <LifeBuoyIcon className="size-4" />
-                Hubungi dukungan
-              </CardTitle>
-              <CardDescription>
-                Menyimpan catatan bantuan di perangkat ini untuk diteruskan ke tim dukungan.
-              </CardDescription>
-            </CardHeader>
-            <form onSubmit={onSubmitTicket}>
-              <CardContent className="grid gap-4">
-                <div className="grid gap-2">
-                  <Label>Topik</Label>
-                  <Select
-                    value={topic}
-                    onValueChange={(value) => setTopic(value as TicketTopic)}
-                  >
-                    <SelectTrigger className="w-full">
-                      <SelectValue placeholder="Topik" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="sync">LAN / Sinkron master</SelectItem>
-                      <SelectItem value="offline">Offline / SQLite</SelectItem>
-                      <SelectItem value="ui">UI / Layout</SelectItem>
-                      <SelectItem value="account">Akun</SelectItem>
-                      <SelectItem value="other">Lainnya</SelectItem>
-                    </SelectContent>
-                  </Select>
-                </div>
-                <div className="grid gap-2">
-                  <Label htmlFor="help-subject">Judul</Label>
-                  <Input
-                    id="help-subject"
-                    value={subject}
-                    onChange={(e) => setSubject(e.target.value)}
-                    placeholder="Ringkasan singkat"
-                  />
-                </div>
-                <div className="grid gap-2">
-                  <Label htmlFor="help-message">Pesan</Label>
-                  <textarea
-                    id="help-message"
-                    value={message}
-                    onChange={(e) => setMessage(e.target.value)}
-                    placeholder="Apa yang terjadi, dan apa yang Anda harapkan?"
-                    rows={5}
-                    className="border-input bg-transparent placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-ring/50 dark:bg-input/30 flex w-full rounded-lg border px-2.5 py-2 text-sm outline-none focus-visible:ring-3"
-                  />
-                </div>
-              </CardContent>
-              <CardFooter>
-                <Button type="submit" className="w-full">
-                  <MessageSquareIcon />
-                  Simpan permintaan bantuan
-                </Button>
-              </CardFooter>
-            </form>
-          </Card>
-
-          {tickets.length > 0 ? (
+        <div className="grid gap-4">
+          {sections.length === 0 ? (
             <Card>
-              <CardHeader>
-                <CardTitle className="text-base">Permintaan terbaru</CardTitle>
-                <CardDescription>
-                  Hanya tersimpan di perangkat ini.
-                </CardDescription>
-              </CardHeader>
-              <CardContent className="grid gap-3">
-                {tickets.slice(0, 5).map((ticket) => (
-                  <div
-                    key={ticket.id}
-                    className="rounded-lg border border-border/80 p-3"
-                  >
-                    <div className="flex flex-wrap items-center gap-2">
-                      <p className="text-sm font-medium">{ticket.subject}</p>
-                      <Badge variant="outline">{topicLabel(ticket.topic)}</Badge>
-                    </div>
-                    <p className="mt-1 line-clamp-2 text-xs text-muted-foreground">
-                      {ticket.message}
-                    </p>
-                    <p className="mt-2 text-xs tabular-nums text-muted-foreground">
-                      {ticket.createdAt.slice(0, 10)}
-                    </p>
-                  </div>
-                ))}
+              <CardContent className="text-muted-foreground py-8 text-sm">
+                {tx(
+                  `No guide entries match “${query}”.`,
+                  `Tidak ada petunjuk yang cocok dengan “${query}”.`,
+                )}
               </CardContent>
             </Card>
-          ) : null}
+          ) : (
+            sections.map((section) => (
+              <Card key={section.id} id={`help-${section.id}`}>
+                <CardHeader className="pb-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <CardTitle className="text-base">{section.title}</CardTitle>
+                    {section.moduleId ? (
+                      <Badge variant="outline">{moduleLabelId(section.moduleId)}</Badge>
+                    ) : (
+                      <Badge variant="secondary">{tx("General", "Umum")}</Badge>
+                    )}
+                  </div>
+                  <CardDescription>{section.summary}</CardDescription>
+                </CardHeader>
+                <CardContent className="grid gap-3">
+                  <div>
+                    <p className="mb-2 text-sm font-medium">
+                      {tx("How to use", "Cara memakai")}
+                    </p>
+                    <ol className="text-muted-foreground list-decimal space-y-1.5 pl-5 text-sm">
+                      {section.steps.map((step) => (
+                        <li key={step}>{step}</li>
+                      ))}
+                    </ol>
+                  </div>
+                  {section.tips && section.tips.length > 0 ? (
+                    <>
+                      <Separator />
+                      <div>
+                        <p className="mb-2 text-sm font-medium">
+                          {tx("Tips", "Tips")}
+                        </p>
+                        <ul className="text-muted-foreground list-disc space-y-1 pl-5 text-sm">
+                          {section.tips.map((tip) => (
+                            <li key={tip}>{tip}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    </>
+                  ) : null}
+                </CardContent>
+              </Card>
+            ))
+          )}
         </div>
       </div>
     </div>

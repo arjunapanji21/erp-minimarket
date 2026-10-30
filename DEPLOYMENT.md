@@ -42,10 +42,15 @@ Env sidecar (master):
 
 ## Cloud relay (GAS)
 
-1. Buat Spreadsheet → Extensions → Apps Script; salin `backends/gas/Code.gs` + `appsscript.json`.
-2. Script Properties: `PUBLISH_SECRET` (rahasia acak panjang).
+1. Buat project **Apps Script** dulu ([script.google.com](https://script.google.com)
+   atau New → More → Google Apps Script di folder Drive `LUNAKERAS ERP Cloud`).
+   Tempel `backends/gas/Code.gs` — **jangan** buat Spreadsheet manual dulu.
+2. Jalankan fungsi **`setupInitial`** di editor (Run). Otomatis membuat Spreadsheet
+   data + folder Drive **`LUNAKERAS Backups`** di lokasi yang sama dengan script,
+   serta mengisi `PUBLISH_SECRET` (lihat View → Logs).
 3. Deploy → Web app (*Execute as: Me*, *Anyone*). Salin URL Web App.
-4. Di master (Settings → Cloud / Publish): tempel URL + secret yang sama.
+4. Di master (Settings → Relay Cloud): tempel URL + `PUBLISH_SECRET` yang sama.
+   **Publikasi & Backup** menyimpan file ke folder Drive tersebut (disaster recovery).
 5. Website Vercel membaca:
    - `PUBLIC_SITE_URL` = `<webapp>?action=site`
    - `PUBLIC_OWNER_URL` = `<webapp>?action=owner-summary`

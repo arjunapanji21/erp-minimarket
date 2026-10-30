@@ -10,8 +10,10 @@ import {
 import { loadPosSales } from "@/lib/pos-sales-store"
 import {
   loadCloudRelaySettings,
+  normalizeCloudRelayBaseUrl,
   type CloudRelaySettings,
 } from "@/lib/cloud-relay-store"
+import { isDesktopRuntime } from "@/lib/save-blob"
 
 /** Nama outlet aktif (atau perusahaan) untuk label backup. */
 function resolveBackupOutletName(): string {
@@ -146,21 +148,84 @@ function bytesToBase64(bytes: Uint8Array): string {
 
 export type PublishResult = { ok: true; publishedAt: string } | { ok: false; message: string }
 
+type GasPostResult = { status: number; bodyText: string }
+
+/**
+ * POST ke Web App GAS.
+ * - Desktop (Tauri): HTTP native — bypass CORS + ikuti redirect dengan POST ulang.
+ * - Browser: text/plain (hindari preflight); application/json sering "Failed to fetch".
+ */
+async function postToGasWebApp(
+  baseUrl: string,
+  publishSecret: string,
+  body: string,
+): Promise<GasPostResult> {
+  const base = normalizeCloudRelayBaseUrl(baseUrl, "gas")
+  if (!base) throw new Error("URL Web App GAS wajib diisi")
+  const signature = await hmacSha256Hex(publishSecret, body)
+  const url = `${base}?signature=${encodeURIComponent(signature)}`
+  const contentType = "text/plain;charset=utf-8"
+
+  if (isDesktopRuntime()) {
+    const { invoke } = await import("@tauri-apps/api/core")
+    const result = await invoke<{ status: number; body: string; finalUrl?: string }>(
+      "http_post_text",
+      { url, body, contentType },
+    )
+    return { status: result.status, bodyText: result.body }
+  }
+
+  const res = await fetch(url, {
+    method: "POST",
+    headers: { "content-type": contentType, accept: "application/json, text/plain, */*" },
+    body,
+    redirect: "follow",
+  })
+  return { status: res.status, bodyText: await res.text() }
+}
+
+function interpretGasJson(bodyText: string, httpStatus: number): { ok: true } | { ok: false; message: string } {
+  let data: { ok?: boolean; error?: string } = {}
+  try {
+    data = JSON.parse(bodyText) as { ok?: boolean; error?: string }
+  } catch {
+    if (!bodyText.trim()) {
+      return {
+        ok: false,
+        message: `GAS HTTP ${httpStatus} (respons kosong — cek deploy Web App: Anyone + Execute as Me)`,
+      }
+    }
+    return {
+      ok: false,
+      message: `GAS HTTP ${httpStatus}: respons bukan JSON (mungkin halaman login Google)`,
+    }
+  }
+  if (data.error) {
+    const map: Record<string, string> = {
+      "bad-signature": "PUBLISH_SECRET tidak cocok (bad-signature)",
+      "bad-json": "Body publish tidak valid (bad-json)",
+      "unknown-action": "Aksi tidak dikenal di Code.gs",
+    }
+    return { ok: false, message: map[data.error] || data.error }
+  }
+  if (httpStatus < 200 || httpStatus >= 300) {
+    return { ok: false, message: `GAS HTTP ${httpStatus}` }
+  }
+  return { ok: true }
+}
+
 async function publishToGas(settings: CloudRelaySettings, site: PublicSiteData): Promise<PublishResult> {
   if (!settings.baseUrl || !settings.publishSecret) {
     return { ok: false, message: "URL Web App GAS dan PUBLISH_SECRET wajib diisi" }
   }
   const body = JSON.stringify({ action: "publish", site })
-  const signature = await hmacSha256Hex(settings.publishSecret, body)
-  const url = `${settings.baseUrl}${settings.baseUrl.includes("?") ? "&" : "?"}signature=${signature}`
-  const res = await fetch(url, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
+  const { status, bodyText } = await postToGasWebApp(
+    settings.baseUrl,
+    settings.publishSecret,
     body,
-  })
-  if (!res.ok) return { ok: false, message: `GAS HTTP ${res.status}` }
-  const data = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string }
-  if (data.error) return { ok: false, message: data.error }
+  )
+  const interpreted = interpretGasJson(bodyText, status)
+  if (!interpreted.ok) return interpreted
   return { ok: true, publishedAt: site.publishedAt }
 }
 
@@ -190,10 +255,12 @@ export async function publishToCloud(
       ? await publishToNest(settings, site)
       : await publishToGas(settings, site)
   } catch (error) {
-    return {
-      ok: false,
-      message: error instanceof Error ? error.message : "Publish gagal",
-    }
+    const raw = error instanceof Error ? error.message : String(error)
+    const message =
+      /failed to fetch|networkerror|load failed/i.test(raw)
+        ? "Gagal menghubungi GAS (jaringan/CORS). Pastikan URL /exec benar; di desktop publish memakai HTTP native."
+        : raw || "Publish gagal"
+    return { ok: false, message }
   }
 }
 
@@ -227,16 +294,18 @@ export async function backupToCloud(
     contentBase64,
   })
   try {
-    const signature = await hmacSha256Hex(settings.publishSecret, body)
-    const url = `${settings.baseUrl}${settings.baseUrl.includes("?") ? "&" : "?"}signature=${signature}`
-    const res = await fetch(url, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
+    const { status, bodyText } = await postToGasWebApp(
+      settings.baseUrl,
+      settings.publishSecret,
       body,
-    })
-    if (!res.ok) return { ok: false, message: `Backup GAS HTTP ${res.status}` }
-    const data = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string }
-    if (data.error) return { ok: false, message: data.error }
+    )
+    const interpreted = interpretGasJson(bodyText, status)
+    if (!interpreted.ok) {
+      return {
+        ok: false,
+        message: interpreted.message.replace(/^GAS /, "Backup GAS "),
+      }
+    }
     return { ok: true, publishedAt: payload.exportedAt }
   } catch (error) {
     return {
