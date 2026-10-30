@@ -114,11 +114,11 @@ export const HELP_DOC_SECTIONS: HelpDocSection[] = [
     id: "sales-pos",
     moduleId: "sales",
     itemId: "pos",
-    title: "Kasir (Point of Sale)",
+    title: "Kasir (POS)",
     summary:
       "Layar penjualan harian: scan barcode, keranjang, bayar, cetak struk, dan kelola shift kasir.",
     steps: [
-      "Buka Point of Sale. Mulai atau lanjutkan shift kasir bila diminta (isi modal kas awal).",
+      "Buka POS. Mulai atau lanjutkan shift kasir bila diminta (isi modal kas awal).",
       "Scan barcode atau ketik nama/SKU di kolom cari, lalu tambahkan ke keranjang.",
       "Untuk barang multi-satuan (pcs/dus), pilih satuan yang benar sebelum masuk keranjang.",
       "Terapkan promo/voucher atau member bila ada, lalu pilih cara bayar (tunai/nontunai).",

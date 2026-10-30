@@ -8,6 +8,7 @@ import {
 import * as React from "react"
 import { AnimatePresence, motion } from "framer-motion"
 import {
+  CircleCheckIcon,
   InfoIcon,
   KeyboardIcon,
   LockIcon,
@@ -1290,6 +1291,15 @@ export function PosPage() {
   const [scannerOpen, setScannerOpen] = React.useState(false)
   const [shortcutsHelpOpen, setShortcutsHelpOpen] = React.useState(false)
   const [checkoutOpen, setCheckoutOpen] = React.useState(false)
+  const [paymentSuccess, setPaymentSuccess] = React.useState<{
+    saleNo: string
+    total: number
+    change: number
+    tendered: number
+    paymentLabel: string
+    isCash: boolean
+    sale: PosSaleRecord
+  } | null>(null)
   const [paymentOptions, setPaymentOptions] = React.useState<PosPaymentOption[]>(
     () => listPosPaymentOptions(),
   )
@@ -1425,13 +1435,18 @@ export function PosPage() {
   }, [])
 
   // E18: setelah bayar / dialog ditutup, fokus kembali ke kolom cari agar scan berikutnya langsung masuk.
-  const anyPosDialogOpen = checkoutOpen || heldOpen || scannerOpen || unitPickProduct !== null
+  const anyPosDialogOpen =
+    checkoutOpen ||
+    paymentSuccess !== null ||
+    heldOpen ||
+    scannerOpen ||
+    unitPickProduct !== null
 
   /** Kembalikan fokusur ke kotak cari (setelah klik kartu / scan / Enter) — defer agar menang dari fokus tombol. */
   const refocusCatalogSearch = React.useCallback(() => {
     const run = () => {
       if (locked) return
-      if (checkoutOpen || heldOpen || scannerOpen) return
+      if (checkoutOpen || paymentSuccess || heldOpen || scannerOpen) return
       const el = searchInputRef.current
       if (!el) return
       el.focus({ preventScroll: true })
@@ -1439,7 +1454,7 @@ export function PosPage() {
     window.requestAnimationFrame(() => {
       window.requestAnimationFrame(run)
     })
-  }, [locked, checkoutOpen, heldOpen, scannerOpen])
+  }, [locked, checkoutOpen, paymentSuccess, heldOpen, scannerOpen])
 
   React.useEffect(() => {
     if (anyPosDialogOpen || locked) return
@@ -3536,9 +3551,6 @@ export function PosPage() {
     } catch (error) {
       toast.error(`Nota ${sale.saleNo} belum tersimpan permanen: ${error instanceof Error ? error.message : String(error)}`)
     }
-    toast.success(
-      `${tx("Sale completed", "Penjualan selesai")} · ${sale.saleNo} · ${formatMoney(total, currencySettings)}${refSuffix}`,
-    )
     setShift({
       ...ownedShift,
       transactionCount: ownedShift.transactionCount + 1,
@@ -3548,7 +3560,7 @@ export function PosPage() {
       action: "create",
       module: "Point of Sale",
       entity: `Penjualan POS ${sale.saleNo}`,
-      details: `Penjualan selesai via ${paymentOption.label} (${paymentMethod}) sebesar ${total}. Stok terpotong untuk ${deducted} baris yang cocok dengan Item Master.${sale.promoName ? ` Promo ${sale.promoName} (-${promoDiscount}).` : ""}${sale.memberName ? ` Member ${sale.memberName}: +${earnedPoints} poin${redeemPoints ? `, tukar ${redeemPoints} poin` : ""}.` : ""}`,
+      details: `Penjualan selesai via ${paymentOption.label} (${paymentMethod}) sebesar ${total}. Stok terpotong untuk ${deducted} baris yang cocok dengan Item Master.${sale.promoName ? ` Promo ${sale.promoName} (-${promoDiscount}).` : ""}${sale.memberName ? ` Member ${sale.memberName}: +${earnedPoints} poin${redeemPoints ? `, tukar ${redeemPoints} poin` : ""}.` : ""}${refSuffix}`,
       metadata: {
         shiftId: ownedShift.id,
         saleNo: sale.saleNo,
@@ -3572,6 +3584,15 @@ export function PosPage() {
     setTendered("")
     setPaymentReference("")
     refreshPaymentOptions()
+    setPaymentSuccess({
+      saleNo: sale.saleNo,
+      total: sale.total,
+      change: sale.change,
+      tendered: sale.tendered,
+      paymentLabel: paymentOption.label,
+      isCash: isCashPayment,
+      sale,
+    })
     if (printReceipt) await printSaleReceipt(sale)
   }
 
@@ -4177,11 +4198,22 @@ export function PosPage() {
             <DialogTitle>{tx("Complete sale", "Selesaikan Penjualan")}</DialogTitle>
             <DialogDescription>
               {tx(
-                `Konfirmasi pembayaran ${itemCount} item senilai ${formatMoney(total, currencySettings)}.`,
-                `Konfirmasi pembayaran ${itemCount} item senilai ${formatMoney(total, currencySettings)}.`,
+                `Confirm payment for ${itemCount} item(s).`,
+                `Konfirmasi pembayaran ${itemCount} item.`,
               )}
             </DialogDescription>
           </DialogHeader>
+          <div
+            className="mx-6 mt-4 rounded-xl border bg-muted/40 px-4 py-4 text-center"
+            data-testid="checkout-total-hero"
+          >
+            <p className="text-muted-foreground text-xs font-medium tracking-wide uppercase">
+              {tx("Cart total", "Total belanja")}
+            </p>
+            <p className="mt-1 text-3xl font-bold tracking-tight tabular-nums sm:text-4xl">
+              {formatMoney(total, currencySettings)}
+            </p>
+          </div>
           {shortStock.size > 0 ? (
             <div
               data-testid="checkout-short-stock"
@@ -4498,30 +4530,30 @@ export function PosPage() {
               </div>
             ) : null}
 
-            <div className="rounded-lg bg-muted/50 px-3 py-2 text-sm">
-              <div className="flex justify-between font-medium">
-                <span>{tx("Amount due", "Total bayar")}</span>
-                <span className="tabular-nums">
-                  {formatMoney(total, currencySettings)}
-                </span>
-              </div>
+            <div className="rounded-lg border bg-muted/50 px-3 py-3">
               {promoDiscount > 0 && activePromo ? (
-                <div className="text-muted-foreground mt-1 flex justify-between text-xs">
+                <div className="text-muted-foreground mb-1 flex justify-between text-xs">
                   <span>Promo {activePromo.promo.name}</span>
                   <span className="tabular-nums">−{formatMoney(promoDiscount, currencySettings)}</span>
                 </div>
               ) : discountAmount > 0 ? (
-                <div className="text-muted-foreground mt-1 flex justify-between text-xs">
+                <div className="text-muted-foreground mb-1 flex justify-between text-xs">
                   <span>Diskon {approvedDiscountPercent}%</span>
                   <span className="tabular-nums">−{formatMoney(discountAmount, currencySettings)}</span>
                 </div>
               ) : null}
               {redeemValue > 0 ? (
-                <div className="text-muted-foreground mt-1 flex justify-between text-xs">
+                <div className="text-muted-foreground mb-1 flex justify-between text-xs">
                   <span>Tukar poin</span>
                   <span className="tabular-nums">−{formatMoney(redeemValue, currencySettings)}</span>
                 </div>
               ) : null}
+              <div className="flex items-end justify-between gap-3">
+                <span className="text-sm font-medium">{tx("Amount due", "Total bayar")}</span>
+                <span className="text-2xl font-bold tabular-nums sm:text-3xl">
+                  {formatMoney(total, currencySettings)}
+                </span>
+              </div>
             </div>
 
             <div className="flex items-center justify-between gap-4">
@@ -4552,6 +4584,71 @@ export function PosPage() {
             </Button>
           </DialogFooter>
         </DialogContent>
+        ) : null}
+      </Dialog>
+
+      <Dialog
+        open={paymentSuccess !== null}
+        onOpenChange={(open) => {
+          if (!open) setPaymentSuccess(null)
+        }}
+      >
+        {paymentSuccess ? (
+          <DialogContent
+            className="sm:max-w-md"
+            data-testid="payment-success-dialog"
+          >
+            <DialogHeader className="items-center text-center sm:text-center">
+              <div className="bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 mb-2 flex size-14 items-center justify-center rounded-full">
+                <CircleCheckIcon className="size-8" aria-hidden />
+              </div>
+              <DialogTitle className="text-xl">
+                {tx("Payment successful", "Pembayaran berhasil")}
+              </DialogTitle>
+              <DialogDescription>
+                {paymentSuccess.saleNo} · {paymentSuccess.paymentLabel}
+              </DialogDescription>
+            </DialogHeader>
+            <div className="rounded-xl border bg-muted/40 px-4 py-5 text-center">
+              <p className="text-muted-foreground text-xs font-medium tracking-wide uppercase">
+                {tx("Cart total", "Total belanja")}
+              </p>
+              <p className="mt-1 text-3xl font-bold tracking-tight tabular-nums sm:text-4xl">
+                {formatMoney(paymentSuccess.total, currencySettings)}
+              </p>
+              {paymentSuccess.isCash ? (
+                <div className="text-muted-foreground mt-3 grid gap-1 text-sm tabular-nums">
+                  <p>
+                    {tx("Tendered", "Diterima")}:{" "}
+                    {formatMoney(paymentSuccess.tendered, currencySettings)}
+                  </p>
+                  <p
+                    className={cn(
+                      "text-base font-semibold",
+                      paymentSuccess.change > 0
+                        ? "text-emerald-600 dark:text-emerald-400"
+                        : "",
+                    )}
+                  >
+                    {tx("Change due", "Kembalian")}:{" "}
+                    {formatMoney(paymentSuccess.change, currencySettings)}
+                  </p>
+                </div>
+              ) : null}
+            </div>
+            <DialogFooter className="sm:justify-center">
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => void printSaleReceipt(paymentSuccess.sale)}
+              >
+                {tx("Print receipt", "Cetak struk")}
+              </Button>
+              <Button type="button" onClick={() => setPaymentSuccess(null)}>
+                {tx("New sale", "Transaksi baru")}
+              </Button>
+            </DialogFooter>
+          </DialogContent>
         ) : null}
       </Dialog>
 
