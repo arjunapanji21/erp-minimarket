@@ -237,24 +237,16 @@ export function ShiftHistoryPage() {
             <CardContent className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
               <div className="grid gap-1.5 sm:col-span-2">
                 <Label>{tx("Period", "Periode")}</Label>
-                <div className="flex flex-wrap items-center gap-2">
-                  <PeriodDateRangePicker
-                    value={period}
-                    onChange={(next) => {
-                      setPeriod(next)
-                      setAllTime(false)
-                    }}
-                    disabled={allTime}
-                  />
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant={allTime ? "default" : "outline"}
-                    onClick={() => setAllTime((v) => !v)}
-                  >
-                    {tx("All time", "Semua waktu")}
-                  </Button>
-                </div>
+                <PeriodDateRangePicker
+                  value={period}
+                  onChange={(next) => {
+                    setPeriod(next)
+                    setAllTime(false)
+                  }}
+                  allowAllTime
+                  isAllTime={allTime}
+                  onClear={() => setAllTime(true)}
+                />
                 <p className="text-xs text-muted-foreground">{periodLabel}</p>
               </div>
               <div className="grid gap-1.5">

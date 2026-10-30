@@ -37,6 +37,8 @@ type PeriodDateRangePickerProps = {
   onClear?: () => void
   /** true bila filter "semua waktu" aktif (tidak ada rentang). */
   isAllTime?: boolean
+  /** Nonaktifkan trigger (mis. filter dikunci dari luar). */
+  disabled?: boolean
   className?: string
   align?: "start" | "center" | "end"
   id?: string
@@ -99,6 +101,7 @@ export function PeriodDateRangePicker({
   allowAllTime = false,
   onClear,
   isAllTime = false,
+  disabled = false,
   className,
   align = "end",
   id,
@@ -162,12 +165,13 @@ export function PeriodDateRangePicker({
   const visiblePresets = PRESETS.filter((p) => (p.clear ? allowAllTime && onClear : true))
 
   return (
-    <Popover open={open} onOpenChange={setOpen}>
+    <Popover open={disabled ? false : open} onOpenChange={(next) => !disabled && setOpen(next)}>
       <PopoverTrigger asChild>
         <Button
           id={id}
           type="button"
           variant="outline"
+          disabled={disabled}
           className={cn(
             "h-9 min-w-[12rem] max-w-[22rem] justify-start gap-2 px-3 font-normal",
             isAllTime && "text-muted-foreground",
