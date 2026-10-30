@@ -47,7 +47,8 @@ import {
   listPosPaymentMethods,
   summarizeSalesReport,
 } from "@/lib/sales-report"
-import { POS_SALES_KEY, POS_SALES_UPDATED_EVENT } from "@/lib/pos-sales-store"
+import { buildAnalyticsSummary } from "@/lib/analytics-metrics"
+import { POS_SALES_KEY, POS_SALES_UPDATED_EVENT, loadPosSales } from "@/lib/pos-sales-store"
 import { SALES_ORDER_STORAGE_KEY } from "@/lib/sales-order-store"
 import { downloadCsv } from "@/lib/valuation-store"
 import { businessDate } from "@/lib/business-day"
@@ -112,6 +113,12 @@ export function SalesReportsPage() {
   const byCashier = useMemo(() => buildSalesByCashier(txns), [txns])
   const byPayment = useMemo(() => buildSalesByPayment(txns), [txns])
   const summary = useMemo(() => summarizeSalesReport(txns), [txns])
+  const profit = useMemo(() => {
+    const range = allTime
+      ? { from: new Date(2000, 0, 1), to: new Date(2100, 0, 1) }
+      : period
+    return buildAnalyticsSummary(range, loadPosSales())
+  }, [allTime, period, tick])
 
   const periodLabel = allTime
     ? tx("All time", "Semua waktu")
@@ -274,7 +281,7 @@ export function SalesReportsPage() {
             </CardContent>
           </Card>
 
-          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6">
             <SummaryStat
               icon={<ShoppingCartIcon className="size-4" />}
               label={tx("Transactions", "Transaksi")}
@@ -283,15 +290,27 @@ export function SalesReportsPage() {
             />
             <SummaryStat
               icon={<FileBarChartIcon className="size-4" />}
-              label={tx("Gross sales", "Penjualan kotor")}
-              value={formatMoney(summary.subtotal)}
+              label={tx("Omzet", "Omzet")}
+              value={formatMoney(summary.total)}
               hint={`${fmtQty(summary.itemCount)} ${tx("items", "item")}`}
             />
             <SummaryStat
               icon={<BanknoteIcon className="size-4" />}
-              label={tx("Net sales", "Penjualan bersih")}
-              value={formatMoney(summary.total)}
-              hint={`${tx("Discount", "Diskon")} ${formatMoney(summary.discount)}`}
+              label={tx("COGS (HPP)", "HPP (COGS)")}
+              value={formatMoney(profit.cogs)}
+              hint={tx("From line unit cost", "Dari HPP per baris")}
+            />
+            <SummaryStat
+              icon={<BanknoteIcon className="size-4" />}
+              label={tx("Gross profit", "Laba kotor")}
+              value={formatMoney(profit.grossProfit)}
+              hint={tx("Omzet − HPP", "Omzet − HPP")}
+            />
+            <SummaryStat
+              icon={<BanknoteIcon className="size-4" />}
+              label={tx("Discount", "Diskon")}
+              value={formatMoney(summary.discount)}
+              hint={tx("Period discounts", "Diskon periode")}
             />
             <SummaryStat
               icon={<UsersIcon className="size-4" />}

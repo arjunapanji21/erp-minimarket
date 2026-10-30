@@ -498,12 +498,40 @@ export function loadShiftHistory(): ShiftHistoryEntry[] {
   }
 }
 
+export const POS_SHIFT_HISTORY_RETENTION = 500
+
 export function appendShiftHistory(entry: ShiftHistoryEntry): void {
   try {
     const raw = JSON.parse(localStorage.getItem(POS_SHIFT_HISTORY_KEY) ?? "[]") as ShiftHistoryEntry[]
-    localStorage.setItem(POS_SHIFT_HISTORY_KEY, JSON.stringify([entry, ...raw].slice(0, 100)))
+    localStorage.setItem(
+      POS_SHIFT_HISTORY_KEY,
+      JSON.stringify([entry, ...raw].slice(0, POS_SHIFT_HISTORY_RETENTION)),
+    )
   } catch {
     // storage unavailable
+  }
+}
+
+/** Merge riwayat shift (migrasi) — idempoten by id. */
+export function upsertShiftHistory(entries: ShiftHistoryEntry[]): number {
+  try {
+    const byId = new Map<string, ShiftHistoryEntry>()
+    for (const entry of loadShiftHistory()) {
+      if (entry?.id) byId.set(entry.id, entry)
+    }
+    let added = 0
+    for (const entry of entries) {
+      if (!entry?.id) continue
+      if (!byId.has(entry.id)) added += 1
+      byId.set(entry.id, entry)
+    }
+    const next = [...byId.values()]
+      .sort((a, b) => String(b.openedAt).localeCompare(String(a.openedAt)))
+      .slice(0, POS_SHIFT_HISTORY_RETENTION)
+    localStorage.setItem(POS_SHIFT_HISTORY_KEY, JSON.stringify(next))
+    return added
+  } catch {
+    return 0
   }
 }
 

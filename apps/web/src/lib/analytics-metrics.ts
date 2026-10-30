@@ -41,6 +41,10 @@ export type AnalyticsSummary = {
   transactions: number
   /** Omzet (total) */
   revenue: number
+  /** HPP / COGS dari unitCost baris (0 bila belum ada HPP di nota). */
+  cogs: number
+  /** Laba kotor = omzet − HPP */
+  grossProfit: number
   /** Rata-rata nilai transaksi */
   avgTicket: number
   /** Qty item terjual */
@@ -54,17 +58,30 @@ export function netSaleTotal(row: { total?: unknown; returnedAmount?: unknown })
   return Math.max(0, (Number(row.total) || 0) - (Number(row.returnedAmount) || 0))
 }
 
+export function saleCogs(sale: PosSaleRecord): number {
+  let cogs = 0
+  for (const line of sale.lines ?? []) {
+    const qty = Number(line.quantity) || 0
+    const unitCost = Number(line.unitCost) || 0
+    if (qty > 0 && unitCost > 0) cogs += qty * unitCost
+  }
+  return cogs
+}
+
 export function buildAnalyticsSummary(
   range: PeriodRange = monthToDateRange(),
   salesSource?: PosSaleRecord[],
 ): AnalyticsSummary {
   const sales = completedSalesInRange(range, salesSource)
   const revenue = sales.reduce((s, row) => s + netSaleTotal(row), 0)
+  const cogs = sales.reduce((s, row) => s + saleCogs(row), 0)
   const itemsSold = sales.reduce((s, row) => s + (Number(row.itemCount) || 0), 0)
   const memberTx = sales.filter((row) => row.memberId).length
   return {
     transactions: sales.length,
     revenue,
+    cogs,
+    grossProfit: revenue - cogs,
     avgTicket: sales.length ? revenue / sales.length : 0,
     itemsSold,
     memberTx,

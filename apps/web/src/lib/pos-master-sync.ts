@@ -727,7 +727,7 @@ export async function fetchPosSalesPage(input: {
 }
 
 /** Ledger lokal menyimpan 500 nota terbaru; riwayat lama dibuka per halaman dari master (B31). */
-export const POS_SALES_HYDRATE_LIMIT = 500
+export const POS_SALES_HYDRATE_LIMIT = 5000
 
 /** Master: posting Kas & Bank + GL untuk nota yang belum punya jurnal (idempotent). */
 async function reconcileHydratedSalesToFinance(sales: PosSaleRecord[]): Promise<void> {

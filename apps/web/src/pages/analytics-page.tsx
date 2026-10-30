@@ -194,13 +194,18 @@ export function AnalyticsPage() {
             </Card>
             <Card>
               <CardHeader className="pb-2">
-                <CardDescription>{tx("Avg. ticket", "Rata-rata nota")}</CardDescription>
+                <CardDescription>{tx("Gross profit", "Laba kotor")}</CardDescription>
                 <CardTitle className="text-2xl tabular-nums">
-                  {formatMoney(summary.avgTicket)}
+                  {formatMoney(summary.grossProfit)}
                 </CardTitle>
               </CardHeader>
               <CardContent>
-                <Badge variant="outline">{tx("Per transaction", "Per transaksi")}</Badge>
+                <Badge variant="outline">
+                  {tx(
+                    `COGS ${formatMoney(summary.cogs)}`,
+                    `HPP ${formatMoney(summary.cogs)}`,
+                  )}
+                </Badge>
               </CardContent>
             </Card>
             <Card>
@@ -212,7 +217,10 @@ export function AnalyticsPage() {
               </CardHeader>
               <CardContent>
                 <Badge variant="secondary">
-                  {tx("Line quantities", "Jumlah baris qty")}
+                  {tx(
+                    `Avg ticket ${formatMoney(summary.avgTicket)}`,
+                    `Rata-rata nota ${formatMoney(summary.avgTicket)}`,
+                  )}
                 </Badge>
               </CardContent>
             </Card>

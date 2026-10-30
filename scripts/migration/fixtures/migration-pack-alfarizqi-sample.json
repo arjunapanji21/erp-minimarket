@@ -86,7 +86,51 @@
       ]
     }
   ],
+  "historicalSales": [
+    {
+      "legacyId": "9001",
+      "saleNo": "261001-AM0101-0001",
+      "completedAt": "2026-10-01T08:15:00.000Z",
+      "cashierName": "Kasir 1",
+      "cashierUsername": "kasir1",
+      "legacyShiftId": "501",
+      "subtotal": 15000,
+      "discount": 0,
+      "tax": 0,
+      "total": 15000,
+      "paymentMethod": "cash",
+      "tendered": 20000,
+      "change": 5000,
+      "stockEffect": "none",
+      "lines": [
+        {
+          "sku": "SKU-TEH-01",
+          "name": "Teh Celup Melati",
+          "quantity": 10,
+          "unit": "pcs",
+          "unitPrice": 1500,
+          "lineTotal": 15000,
+          "unitCost": 850
+        }
+      ]
+    }
+  ],
+  "offlineSales": [],
+  "shifts": [
+    {
+      "legacyShiftId": "501",
+      "cashierName": "Kasir 1",
+      "cashierUsername": "kasir1",
+      "openedAt": "2026-10-01T07:00:00.000Z",
+      "closedAt": "2026-10-01T15:00:00.000Z",
+      "openingCash": 200000,
+      "expectedCash": 215000,
+      "countedCash": 215000,
+      "variance": 0
+    }
+  ],
   "notes": [
-    "Fixture sample for self-check / UI dry-run."
+    "Fixture sample for self-check / UI dry-run.",
+    "historicalSales: arsip omzet/HPP tanpa potong stok; offlineSales: potong stok."
   ]
 }

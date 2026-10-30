@@ -85,7 +85,7 @@ export function SectionCards({ range = monthToDateRange() }: SectionCardsProps) 
 
   const metrics = [
     {
-      title: tx("Total Revenue", "Total Pendapatan"),
+      title: tx("Total Revenue", "Total Omzet"),
       value: formatMoney(summary.revenue),
       change: 0,
       summary: hasSales
@@ -97,6 +97,22 @@ export function SectionCards({ range = monthToDateRange() }: SectionCardsProps) 
             `${formatNumber(summary.transactions)} transaksi · ${periodLabel}`,
           )
         : tx("Complete POS sales to see revenue", "Selesaikan penjualan POS untuk melihat omzet"),
+    },
+    {
+      title: tx("Gross profit", "Laba kotor"),
+      value: formatMoney(summary.grossProfit),
+      change: 0,
+      summary: hasSales
+        ? tx(
+            `Revenue − COGS (${formatMoney(summary.cogs)})`,
+            `Omzet − HPP (${formatMoney(summary.cogs)})`,
+          )
+        : tx("No data yet", "Belum ada data"),
+      detail: hasSales
+        ? summary.cogs > 0
+          ? periodLabel
+          : tx("Import sales with HPP for COGS", "Impor penjualan ber-HPP untuk hitung HPP")
+        : tx("Sales history needed for profit", "Riwayat penjualan diperlukan untuk laba"),
     },
     {
       title: tx("Transactions", "Transaksi"),
@@ -111,17 +127,6 @@ export function SectionCards({ range = monthToDateRange() }: SectionCardsProps) 
             `Rata-rata nota ${formatMoney(summary.avgTicket)}`,
           )
         : tx("Add sales from the POS register", "Tambah penjualan dari kasir POS"),
-    },
-    {
-      title: tx("Items sold", "Item terjual"),
-      value: formatNumber(summary.itemsSold),
-      change: 0,
-      summary: hasSales
-        ? tx("Units across all lines", "Qty di semua baris")
-        : tx("No data yet", "Belum ada data"),
-      detail: hasSales
-        ? periodLabel
-        : tx("Sell products from Master Item", "Jual produk dari Master Item"),
     },
     {
       title: tx("Stock alerts", "Peringatan stok"),

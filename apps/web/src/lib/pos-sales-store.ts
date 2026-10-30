@@ -10,6 +10,8 @@ export const POS_CASH_MOVEMENTS_KEY = "starter.pos.cash-movements"
 export const POS_REGISTER_CODE_KEY = "starter.pos.register-code"
 export const POS_SALE_SEQUENCE_KEY = "starter.pos.sale-sequence"
 export const POS_SALES_UPDATED_EVENT = "starter:pos-sales-updated"
+/** Retensi lokal cukup untuk ~1 bulan toko sibuk (laporan omzet/laba). */
+export const POS_SALES_RETENTION = 10_000
 
 export type PosSaleLine = {
   productId: string
@@ -22,6 +24,8 @@ export type PosSaleLine = {
   baseQuantity?: number
   unitPrice: number
   lineTotal: number
+  /** HPP per satuan jual (untuk laba kotor laporan). */
+  unitCost?: number
   /** Penanda override harga (approval master bila ada) — divalidasi server (B15). */
   priceOverride?: PosApprovalMarker
   /** Qty dasar yang benar-benar dipotong master (stok kurang → bisa < baseQuantity). */
@@ -118,12 +122,37 @@ export function loadPosSales(): PosSaleRecord[] {
 }
 
 export function appendPosSale(sale: PosSaleRecord): PosSaleRecord[] {
-  const next = [sale, ...loadPosSales()].slice(0, 500)
+  const next = [sale, ...loadPosSales()].slice(0, POS_SALES_RETENTION)
   writeList(POS_SALES_KEY, next)
   return next
 }
 
-/** Merge ledger master ke local (by id); master menang untuk status/total. Cap 500. */
+/** Merge/upsert banyak nota (migrasi historis) — satu tulis ke storage. */
+export function upsertPosSales(sales: PosSaleRecord[]): PosSaleRecord[] {
+  const byId = new Map<string, PosSaleRecord>()
+  const byNo = new Map<string, string>()
+  for (const sale of loadPosSales()) {
+    if (!sale?.id) continue
+    byId.set(sale.id, sale)
+    if (sale.saleNo) byNo.set(sale.saleNo.toUpperCase(), sale.id)
+  }
+  for (const sale of sales) {
+    if (!sale?.id || !sale.saleNo) continue
+    const existingId = byNo.get(sale.saleNo.toUpperCase())
+    if (existingId && existingId !== sale.id) {
+      byId.delete(existingId)
+    }
+    byId.set(sale.id, sale)
+    byNo.set(sale.saleNo.toUpperCase(), sale.id)
+  }
+  const next = [...byId.values()]
+    .sort((a, b) => String(b.completedAt).localeCompare(String(a.completedAt)))
+    .slice(0, POS_SALES_RETENTION)
+  writeList(POS_SALES_KEY, next)
+  return next
+}
+
+/** Merge ledger master ke local (by id); master menang untuk status/total. */
 export function mergePosSalesFromMaster(remote: PosSaleRecord[]): PosSaleRecord[] {
   const byId = new Map<string, PosSaleRecord>()
   for (const sale of loadPosSales()) {
@@ -135,7 +164,7 @@ export function mergePosSalesFromMaster(remote: PosSaleRecord[]): PosSaleRecord[
   }
   const next = [...byId.values()]
     .sort((a, b) => String(b.completedAt).localeCompare(String(a.completedAt)))
-    .slice(0, 500)
+    .slice(0, POS_SALES_RETENTION)
   writeList(POS_SALES_KEY, next)
   return next
 }

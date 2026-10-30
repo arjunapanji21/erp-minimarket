@@ -220,11 +220,20 @@ export function DbBackupPanel() {
           `${result.purchaseOrdersImported} PO / ${result.goodsReceiptsImported} GR`,
           `${result.purchaseOrdersImported} PO / ${result.goodsReceiptsImported} GR`,
         ),
+        result.historicalSalesImported > 0
+          ? tx(
+              `${result.historicalSalesImported} sales hist.`,
+              `${result.historicalSalesImported} penjualan historis`,
+            )
+          : null,
         result.offlineSalesImported > 0
           ? tx(
               `${result.offlineSalesImported} offline sales`,
               `${result.offlineSalesImported} penjualan offline`,
             )
+          : null,
+        result.shiftsImported > 0
+          ? tx(`${result.shiftsImported} shifts`, `${result.shiftsImported} shift`)
           : null,
       ].filter(Boolean)
       toast.success(tx("Migration import finished", "Impor migrasi selesai"), {

@@ -20,9 +20,15 @@ import {
 import {
   appendPosSale,
   loadPosSales,
+  upsertPosSales,
+  type PosSaleLine,
   type PosSaleRecord,
 } from "@/lib/pos-sales-store"
 import { pushSaleToMaster } from "@/lib/pos-master-sync"
+import {
+  upsertShiftHistory,
+  type ShiftHistoryEntry,
+} from "@/lib/pos-security-store"
 import {
   loadMovementStore,
   persistMovementStore,
@@ -112,8 +118,7 @@ export type MigrationPackGr = {
   lines: MigrationPackGrLine[]
 }
 
-/** Penjualan offline kasir lama yang belum sync ke DO — dipotong stok saat impor. */
-export type MigrationPackOfflineSaleLine = {
+export type MigrationPackSaleLine = {
   sku: string
   name?: string
   unit?: string
@@ -121,23 +126,51 @@ export type MigrationPackOfflineSaleLine = {
   unitPrice: number
   lineTotal?: number
   discount?: number
+  /** HPP per satuan jual — untuk laba kotor. */
+  unitCost?: number
 }
 
-export type MigrationPackOfflineSale = {
-  /** UUID / id transaksi kasir offline (idempoten). */
+export type MigrationPackSale = {
   legacyId?: string
   saleNo: string
   completedAt: string
   cashierName?: string
   cashierUsername?: string
+  legacyShiftId?: string
   paymentMethod?: string
   tendered?: number
   change?: number
   subtotal?: number
   discount?: number
+  tax?: number
   total: number
-  lines: MigrationPackOfflineSaleLine[]
+  /**
+   * `none` = arsip laporan (qty sudah di DO) — default untuk historicalSales.
+   * `deduct` = offline belum sync — potong stok + antre Nest.
+   */
+  stockEffect?: "none" | "deduct"
+  lines: MigrationPackSaleLine[]
 }
+
+export type MigrationPackShift = {
+  legacyShiftId: string
+  cashierName?: string
+  cashierUsername?: string
+  openedAt: string
+  closedAt?: string
+  openingCash?: number
+  expectedCash?: number
+  countedCash?: number | null
+  variance?: number | null
+  shiftNumber?: number
+  status?: string
+  notes?: string
+}
+
+/** @deprecated gunakan MigrationPackSale */
+export type MigrationPackOfflineSale = MigrationPackSale
+/** @deprecated gunakan MigrationPackSaleLine */
+export type MigrationPackOfflineSaleLine = MigrationPackSaleLine
 
 export type MigrationPack = {
   format: typeof MIGRATION_PACK_FORMAT
@@ -149,8 +182,12 @@ export type MigrationPack = {
   batches?: MigrationPackBatch[]
   purchaseOrders?: MigrationPackPo[]
   goodsReceipts?: MigrationPackGr[]
-  /** Transaksi POS offline belum sync — diterapkan + potong stok. */
-  offlineSales?: MigrationPackOfflineSale[]
+  /** Penjualan periode (omzet/laba) — default tanpa potong stok. */
+  historicalSales?: MigrationPackSale[]
+  /** Nota kasir offline belum sync — potong stok. */
+  offlineSales?: MigrationPackSale[]
+  /** Riwayat shift kasir. */
+  shifts?: MigrationPackShift[]
   notes?: string[]
 }
 
@@ -168,6 +205,8 @@ export type MigrationPackApplyResult = {
   purchaseOrdersImported: number
   goodsReceiptsImported: number
   offlineSalesImported: number
+  historicalSalesImported: number
+  shiftsImported: number
   warnings: string[]
 }
 
@@ -186,6 +225,8 @@ function emptyFail(error: string, warnings: string[] = []): MigrationPackApplyRe
     purchaseOrdersImported: 0,
     goodsReceiptsImported: 0,
     offlineSalesImported: 0,
+    historicalSalesImported: 0,
+    shiftsImported: 0,
     warnings,
   }
 }
@@ -449,56 +490,71 @@ export function applyMigrationPack(
     persistGrStore({ receipts: [...importedGrs, ...grStore.receipts] })
   }
 
-  /** Offline POS belum sync ke DO: tulis nota + potong stok (katalog cutover belum menghitung penjualan ini). */
+  const builtSales: PosSaleRecord[] = []
+  let inventoryAfterSales: InventoryItem[] = invResult.items
+  let offlineSalesImported = 0
+  let historicalSalesImported = 0
+
+  const saleDrafts: Array<MigrationPackSale & { _deduct: boolean }> = [
+    ...(pack.historicalSales ?? []).map((s) => ({
+      ...s,
+      _deduct: s.stockEffect === "deduct",
+    })),
+    ...(pack.offlineSales ?? []).map((s) => ({
+      ...s,
+      _deduct: s.stockEffect !== "none",
+    })),
+  ]
+
   const existingSales = loadPosSales()
   const existingSaleNos = new Set(existingSales.map((s) => s.saleNo.toUpperCase()))
   const existingSaleIds = new Set(existingSales.map((s) => s.id))
-  let inventoryAfterSales: InventoryItem[] = invResult.items
-  let offlineSalesImported = 0
-  for (const draft of pack.offlineSales ?? []) {
+
+  for (const draft of saleDrafts) {
     const saleNo = String(draft.saleNo || "").trim()
     const legacyId = String(draft.legacyId || "").trim()
     const saleId = legacyId
       ? `sale_mig_${legacyId}`
       : `sale_mig_${saleNo.replace(/\W+/g, "_").slice(0, 40)}`
     if (!saleNo) {
-      warnings.push("Offline sale tanpa nomor nota — dilewati.")
+      warnings.push("Nota penjualan tanpa nomor — dilewati.")
       continue
     }
     if (existingSaleNos.has(saleNo.toUpperCase()) || existingSaleIds.has(saleId)) {
       continue
     }
-    const lines = (draft.lines || [])
-      .map((line) => {
-        const sku = String(line.sku || "").trim().toUpperCase()
-        const item = itemsBySku.get(sku)
-        if (!item) {
-          warnings.push(`Offline sale ${saleNo}: SKU tidak ada di katalog (${sku || "kosong"})`)
-          return null
-        }
-        const qty = Math.max(0, Number(line.quantity) || 0)
-        if (qty <= 0) return null
-        const unit = String(line.unit || item.unit || "pcs").trim() || item.unit
-        const unitPrice = Math.max(0, Number(line.unitPrice) || 0)
-        const lineTotal =
-          Number.isFinite(Number(line.lineTotal)) && Number(line.lineTotal) > 0
-            ? Number(line.lineTotal)
-            : unitPrice * qty
-        const baseQuantity = toBaseQuantity(item, qty, unit)
-        return {
-          productId: item.id,
-          name: String(line.name || item.name).trim() || item.name,
-          sku: item.sku,
-          quantity: qty,
-          unit,
-          baseQuantity,
-          unitPrice,
-          lineTotal,
-        }
+    const lines: PosSaleLine[] = []
+    for (const line of draft.lines || []) {
+      const sku = String(line.sku || "").trim().toUpperCase()
+      const item = itemsBySku.get(sku)
+      if (!item) {
+        warnings.push(`Nota ${saleNo}: SKU tidak ada di katalog (${sku || "kosong"})`)
+        continue
+      }
+      const qty = Math.max(0, Number(line.quantity) || 0)
+      if (qty <= 0) continue
+      const unit = String(line.unit || item.unit || "pcs").trim() || item.unit
+      const unitPrice = Math.max(0, Number(line.unitPrice) || 0)
+      const lineTotal =
+        Number.isFinite(Number(line.lineTotal)) && Number(line.lineTotal) > 0
+          ? Number(line.lineTotal)
+          : unitPrice * qty
+      const unitCost = Math.max(0, Number(line.unitCost) || 0)
+      const baseQuantity = toBaseQuantity(item, qty, unit)
+      lines.push({
+        productId: item.id,
+        name: String(line.name || item.name).trim() || item.name,
+        sku: item.sku,
+        quantity: qty,
+        unit,
+        baseQuantity,
+        unitPrice,
+        lineTotal,
+        ...(unitCost > 0 ? { unitCost } : {}),
       })
-      .filter((l): l is NonNullable<typeof l> => l != null)
+    }
     if (lines.length === 0) {
-      warnings.push(`Offline sale ${saleNo}: tidak ada baris valid.`)
+      warnings.push(`Nota ${saleNo}: tidak ada baris valid.`)
       continue
     }
     const cashierName = String(draft.cashierName || "Kasir migrasi").trim() || "Kasir migrasi"
@@ -507,36 +563,36 @@ export function applyMigrationPack(
     )
       .trim()
       .slice(0, 64)
-    const completedAt = String(draft.completedAt || nowIso())
-    const total = Math.max(
-      0,
-      Number(draft.total) || lines.reduce((s, l) => s + l.lineTotal, 0),
-    )
+    const completedRaw = String(draft.completedAt || nowIso())
+    const completedAt = completedRaw.includes("T")
+      ? completedRaw.endsWith("Z") || /[+-]\d{2}:\d{2}$/.test(completedRaw)
+        ? completedRaw
+        : `${completedRaw}Z`
+      : completedRaw
+    const total = Math.max(0, Number(draft.total) || lines.reduce((s, l) => s + l.lineTotal, 0))
     const subtotal = Math.max(
       0,
       Number(draft.subtotal) || lines.reduce((s, l) => s + l.lineTotal, 0),
     )
     const discount = Math.max(0, Number(draft.discount) || 0)
+    const tax = Math.max(0, Number(draft.tax) || 0)
     const tendered = Math.max(0, Number(draft.tendered) || total)
     const change = Math.max(0, Number(draft.change) || Math.max(0, tendered - total))
     const paymentMethod = String(draft.paymentMethod || "cash").toLowerCase() || "cash"
+    const legacyShift = String(draft.legacyShiftId || "").trim()
     const sale: PosSaleRecord = {
       id: saleId,
       saleNo,
       registerCode: "MIG",
-      shiftId: null,
+      shiftId: legacyShift ? `shift_mig_${legacyShift}` : null,
       cashierUsername,
       cashierName,
-      completedAt: completedAt.includes("T")
-        ? completedAt.endsWith("Z") || /[+-]\d{2}:\d{2}$/.test(completedAt)
-          ? completedAt
-          : `${completedAt}Z`
-        : completedAt,
+      completedAt,
       lines,
       itemCount: lines.reduce((s, l) => s + l.quantity, 0),
       subtotal,
       discount,
-      tax: 0,
+      tax,
       total,
       paymentMethod,
       paymentAccountId: null,
@@ -545,24 +601,84 @@ export function applyMigrationPack(
       paymentReference: legacyId || null,
       status: "completed",
     }
-    for (const line of lines) {
-      const item = inventoryAfterSales.find((i) => i.id === line.productId)
-      if (!item) continue
-      const next = adjustInventoryQuantity(item, -(line.baseQuantity ?? line.quantity))
-      inventoryAfterSales = inventoryAfterSales.map((c) =>
-        c.id === item.id ? next : c,
-      )
-      itemsBySku.set(next.sku.toUpperCase(), next)
+    if (draft._deduct) {
+      for (const line of lines) {
+        const item = inventoryAfterSales.find((i) => i.id === line.productId)
+        if (!item) continue
+        const next = adjustInventoryQuantity(item, -(line.baseQuantity ?? line.quantity))
+        inventoryAfterSales = inventoryAfterSales.map((c) =>
+          c.id === item.id ? next : c,
+        )
+        itemsBySku.set(next.sku.toUpperCase(), next)
+      }
+      appendPosSale(sale)
+      pushSaleToMaster(sale)
+      offlineSalesImported += 1
+    } else {
+      builtSales.push(sale)
+      historicalSalesImported += 1
     }
-    appendPosSale(sale)
-    pushSaleToMaster(sale)
     existingSaleNos.add(saleNo.toUpperCase())
     existingSaleIds.add(saleId)
-    offlineSalesImported += 1
+  }
+
+  if (builtSales.length > 0) {
+    upsertPosSales(builtSales)
   }
   if (offlineSalesImported > 0) {
     persistInventory(inventoryAfterSales)
   }
+
+  const shiftEntries: ShiftHistoryEntry[] = []
+  for (const draft of pack.shifts ?? []) {
+    const legacy = String(draft.legacyShiftId || "").trim()
+    if (!legacy) continue
+    const openedAt = String(draft.openedAt || "").trim()
+    if (!openedAt) continue
+    const closedAt = String(draft.closedAt || openedAt).trim() || openedAt
+    const cashierName = String(draft.cashierName || "Kasir").trim() || "Kasir"
+    const cashierUsername = String(
+      draft.cashierUsername || cashierName.toLowerCase().replace(/\s+/g, ".") || "kasir",
+    )
+      .trim()
+      .slice(0, 64)
+    const openingCash = Math.max(0, Number(draft.openingCash) || 0)
+    const expectedCash = Math.max(0, Number(draft.expectedCash) || openingCash)
+    const countedCash =
+      draft.countedCash == null || !Number.isFinite(Number(draft.countedCash))
+        ? null
+        : Number(draft.countedCash)
+    const variance =
+      draft.variance == null || !Number.isFinite(Number(draft.variance))
+        ? countedCash == null
+          ? null
+          : countedCash - expectedCash
+        : Number(draft.variance)
+    shiftEntries.push({
+      id: `shift_mig_${legacy}`,
+      cashierUsername,
+      cashierName,
+      openedAt: openedAt.includes("T")
+        ? openedAt.endsWith("Z") || /[+-]\d{2}:\d{2}$/.test(openedAt)
+          ? openedAt
+          : `${openedAt}Z`
+        : openedAt,
+      openingCash,
+      transactionCount: 0,
+      cashSalesTotal: 0,
+      virtual: false,
+      closedAt: closedAt.includes("T")
+        ? closedAt.endsWith("Z") || /[+-]\d{2}:\d{2}$/.test(closedAt)
+          ? closedAt
+          : `${closedAt}Z`
+        : closedAt,
+      countedCash,
+      expectedCash,
+      variance,
+      closedBy: cashierUsername,
+    })
+  }
+  const shiftsImported = upsertShiftHistory(shiftEntries)
 
   return {
     ok: true,
@@ -577,6 +693,8 @@ export function applyMigrationPack(
     purchaseOrdersImported: importedPos.length,
     goodsReceiptsImported: importedGrs.length,
     offlineSalesImported,
+    historicalSalesImported,
+    shiftsImported,
     warnings,
   }
 }

@@ -32,12 +32,17 @@ function parseArgs(argv) {
     outletId: process.env.ALFARIZQI_OUTLET_ID || null,
     /** 0 = all history; default 730 days for PO/GR archive size. Batches always full remaining. */
     historyDays: Number(process.env.ALFARIZQI_HISTORY_DAYS || 730),
+    /** Penjualan + shift historis untuk omzet/laba (default Oktober 2026). */
+    salesFrom: process.env.ALFARIZQI_SALES_FROM || "2026-10-01",
+    salesTo: process.env.ALFARIZQI_SALES_TO || "2026-11-01",
   }
   for (const arg of argv) {
     if (arg.startsWith("--env=")) out.envFile = arg.slice(6)
     else if (arg.startsWith("--out=")) out.outDir = path.resolve(arg.slice(6))
     else if (arg.startsWith("--outlet-id=")) out.outletId = arg.slice(12)
     else if (arg.startsWith("--history-days=")) out.historyDays = Number(arg.slice(15))
+    else if (arg.startsWith("--sales-from=")) out.salesFrom = arg.slice(13)
+    else if (arg.startsWith("--sales-to=")) out.salesTo = arg.slice(11)
   }
   if (!Number.isFinite(out.historyDays) || out.historyDays < 0) out.historyDays = 730
   return out
@@ -181,8 +186,13 @@ function csvRecordsToObjects(text) {
   return rows
 }
 
-function loadSql(name, outletId) {
+function loadSql(name, outletId, dateBounds = null) {
   let sql = fs.readFileSync(path.join(__dirname, "sql", name), "utf8")
+  if (dateBounds?.from && dateBounds?.to) {
+    sql = sql
+      .replaceAll("__SALES_FROM__", dateBounds.from.replace(/'/g, ""))
+      .replaceAll("__SALES_TO__", dateBounds.to.replace(/'/g, ""))
+  }
   if (!outletId) return sql
   const id = Number(outletId)
   // Preserve trailing comma when the next CTE continues the WITH list (catalog).
@@ -239,6 +249,80 @@ function groupPurchaseOrders(rows) {
     })
   }
   return [...byId.values()]
+}
+
+function groupHistoricalSales(rows) {
+  const byId = new Map()
+  for (const row of rows) {
+    const id = String(row.legacy_sale_id || "").trim()
+    if (!id) continue
+    let sale = byId.get(id)
+    if (!sale) {
+      sale = {
+        legacyId: id,
+        saleNo: String(row.sale_no || `INV-${id}`).trim(),
+        completedAt: String(row.completed_at || "").trim(),
+        cashierName: String(row.cashier_name || "Kasir").trim(),
+        cashierUsername: String(row.cashier_username || "kasir").trim(),
+        legacyShiftId: String(row.legacy_shift_id || "").trim() || undefined,
+        paymentMethod: String(row.payment_method || "cash").trim().toLowerCase() || "cash",
+        subtotal: Number(row.subtotal) || 0,
+        discount: Number(row.discount) || 0,
+        tax: Number(row.tax) || 0,
+        total: Number(row.total) || 0,
+        tendered: Number(row.tendered) || Number(row.total) || 0,
+        change: Number(row.change) || 0,
+        stockEffect: "none",
+        lines: [],
+      }
+      byId.set(id, sale)
+    }
+    const sku = String(row.sku || "").trim()
+    const qty = Number(row.quantity) || 0
+    if (!sku || qty <= 0) continue
+    sale.lines.push({
+      sku,
+      name: String(row.name || sku).trim(),
+      unit: String(row.unit || "pcs").trim() || "pcs",
+      quantity: qty,
+      unitPrice: Number(row.unit_price) || 0,
+      lineTotal: Number(row.line_total) || 0,
+      unitCost: Number(row.unit_cost) || 0,
+    })
+  }
+  return [...byId.values()].filter((s) => s.lines.length > 0)
+}
+
+function mapShiftRows(rows) {
+  return rows
+    .map((row) => {
+      const id = String(row.legacy_shift_id || "").trim()
+      if (!id) return null
+      const openedAt = String(row.opened_at || "").trim()
+      const closedAt = String(row.closed_at || "").trim() || openedAt
+      const openingCash = Number(row.opening_cash) || 0
+      const expectedCash = Number(row.expected_cash) || 0
+      const countedRaw = row.counted_cash
+      const countedCash =
+        countedRaw === "" || countedRaw == null ? null : Number(countedRaw)
+      const variance =
+        countedCash == null ? null : Number(row.variance) || countedCash - expectedCash
+      return {
+        legacyShiftId: id,
+        cashierName: String(row.cashier_name || "Kasir").trim(),
+        cashierUsername: String(row.cashier_username || "kasir").trim(),
+        openedAt,
+        closedAt,
+        openingCash,
+        expectedCash,
+        countedCash: Number.isFinite(countedCash) ? countedCash : null,
+        variance: Number.isFinite(variance) ? variance : null,
+        shiftNumber: Number(row.shift_number) || 0,
+        status: String(row.status || "closed").trim(),
+        notes: String(row.notes || "").trim() || undefined,
+      }
+    })
+    .filter(Boolean)
 }
 
 function groupGoodsReceipts(rows) {
@@ -388,11 +472,18 @@ function main() {
     `Connecting readonly to ${db.host}/${db.database} (user ${db.user})…`,
   )
 
+  const dateBounds = { from: args.salesFrom, to: args.salesTo }
   const catalogSql = wrapCopyCsv(loadSql("export-catalog.sql", args.outletId))
   const vendorSql = wrapCopyCsv(loadSql("export-vendors.sql", null))
   const batchSql = wrapCopyCsv(loadSql("export-batches.sql", args.outletId))
   const poSql = wrapCopyCsv(loadSql("export-purchase-orders.sql", args.outletId))
   const grSql = wrapCopyCsv(loadSql("export-goods-receipts.sql", args.outletId))
+  const salesSql = wrapCopyCsv(
+    loadSql("export-sales-october.sql", args.outletId, dateBounds),
+  )
+  const shiftsSql = wrapCopyCsv(
+    loadSql("export-shifts-october.sql", args.outletId, dateBounds),
+  )
 
   const catalogCsv = psql(db, catalogSql)
   const catalogPath = path.join(args.outDir, "catalog-alfarizqi.csv")
@@ -418,6 +509,33 @@ function main() {
   )
   const purchaseOrders = groupPurchaseOrders(poRows)
   const goodsReceipts = groupGoodsReceipts(grRows)
+  const historicalSales = groupHistoricalSales(csvRecordsToObjects(psql(db, salesSql)))
+  const shifts = mapShiftRows(csvRecordsToObjects(psql(db, shiftsSql)))
+
+  /** Nota offline yang benar-benar belum ada di DO (stok perlu dipotong saat impor). */
+  const offlineSalesPath = path.join(args.outDir, "offline-sales-extra.json")
+  let offlineSales = []
+  if (fs.existsSync(offlineSalesPath)) {
+    try {
+      const raw = JSON.parse(fs.readFileSync(offlineSalesPath, "utf8"))
+      offlineSales = Array.isArray(raw) ? raw : []
+    } catch {
+      offlineSales = []
+    }
+  }
+  const historicalNos = new Set(historicalSales.map((s) => s.saleNo.toUpperCase()))
+  offlineSales = offlineSales.filter((s) => !historicalNos.has(String(s.saleNo || "").toUpperCase()))
+
+  const omzet = historicalSales.reduce((s, x) => s + (Number(x.total) || 0), 0)
+  const cogs = historicalSales.reduce(
+    (s, sale) =>
+      s +
+      sale.lines.reduce(
+        (ls, line) => ls + (Number(line.unitCost) || 0) * (Number(line.quantity) || 0),
+        0,
+      ),
+    0,
+  )
 
   const pack = {
     format: "lunakeras-migration-pack",
@@ -426,16 +544,22 @@ function main() {
     generatedAt: new Date().toISOString(),
     outletId: args.outletId || "auto",
     historyDays: args.historyDays,
+    salesFrom: args.salesFrom,
+    salesTo: args.salesTo,
     catalogCsv,
     vendors,
     batches,
     purchaseOrders,
     goodsReceipts,
+    historicalSales,
+    offlineSales,
+    shifts,
     notes: [
       "Live cutover: catalog qty + HPP + vendors.",
       "Batches → opening_balance layers (no stock delta).",
       "PO/GR → archive documents (posted/received) without stock side-effects.",
-      "Sales/POS history remains on old app / DO backup.",
+      `Historical sales ${args.salesFrom}…${args.salesTo}: omzet/laba kotor — tanpa potong stok.`,
+      "offlineSales: nota kasir belum sync ke DO — potong stok saat impor.",
     ],
   }
   const packPath = path.join(args.outDir, "migration-pack-alfarizqi.json")
@@ -450,16 +574,26 @@ function main() {
     batches: { count: batches.length },
     purchaseOrders: { count: purchaseOrders.length, historyDays: args.historyDays },
     goodsReceipts: { count: goodsReceipts.length, historyDays: args.historyDays },
+    historicalSales: {
+      count: historicalSales.length,
+      from: args.salesFrom,
+      to: args.salesTo,
+      omzet,
+      cogs,
+      grossProfit: omzet - cogs,
+    },
+    offlineSales: { count: offlineSales.length },
+    shifts: { count: shifts.length },
     outputs: {
       catalog: path.relative(ROOT, catalogPath),
       vendors: path.relative(ROOT, vendorsPath),
       migrationPack: path.relative(ROOT, packPath),
     },
-    historyLane: "archive-only-for-po-gr; batches-as-opening-balance",
+    historyLane: "historical-sales-no-stock; offline-sales-deduct; po-gr-archive",
     notes: [
       "HPP sourced from inventory_stocks.average_cost (base unit).",
       "Import migration-pack-alfarizqi.json via Pengaturan → Backup & pemulihan (1-klik).",
-      "Do not replay sales into live Nest /pos.",
+      "Historical sales feed omzet/laba kotor; do not re-deduct stock for synced DO invoices.",
     ],
   }
   const summaryPath = path.join(args.outDir, "etl-summary.json")
@@ -468,7 +602,10 @@ function main() {
   console.log(`Wrote ${catalogPath} (${catalogSummary.skuCount} SKUs, ${catalogSummary.rowCount} rows)`)
   console.log(`Wrote ${vendorsPath} (${vendors.length} vendors)`)
   console.log(
-    `Wrote ${packPath} (batches ${batches.length}, PO ${purchaseOrders.length}, GR ${goodsReceipts.length})`,
+    `Wrote ${packPath} (batches ${batches.length}, PO ${purchaseOrders.length}, GR ${goodsReceipts.length}, sales ${historicalSales.length}, shifts ${shifts.length}, offline ${offlineSales.length})`,
+  )
+  console.log(
+    `Oktober omzet ${omzet.toLocaleString("id-ID")} · COGS ${cogs.toLocaleString("id-ID")} · laba kotor ${(omzet - cogs).toLocaleString("id-ID")}`,
   )
   console.log(`Wrote ${summaryPath}`)
   console.log(
