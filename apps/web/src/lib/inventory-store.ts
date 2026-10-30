@@ -423,12 +423,22 @@ export function createSeedInventory(): InventoryItem[]  {
   if (isSeedBlank()) return []
   type Seed = Omit<
     InventoryItem,
-    "status" | "imageUrl" | "images" | "showOnPublic" | "conversions"
+    | "status"
+    | "imageUrl"
+    | "images"
+    | "showOnPublic"
+    | "conversions"
+    | "barcode"
+    | "brand"
+    | "description"
   > & {
     imageUrl?: string
     images?: string[]
     showOnPublic?: boolean
     conversions?: InventoryUnitConversion[]
+    barcode?: string
+    brand?: string
+    description?: string
   }
   const seeded: Seed[] = [
     {

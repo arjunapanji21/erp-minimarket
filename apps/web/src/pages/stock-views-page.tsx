@@ -264,7 +264,7 @@ export function StockViewsPage() {
   }, [items, batchRows, cardRows.length])
 
   const cardColumns = useMemo(
-    () => [
+    () => cardHelper.columns([
       cardHelper.accessor("date", {
         header: ({ column }) => <ResourceColumnHeader column={column} title={tx("Date", "Tanggal")} />,
         cell: ({ row }) => (
@@ -320,12 +320,12 @@ export function StockViewsPage() {
         header: ({ column }) => <ResourceColumnHeader column={column} title={tx("Ref", "Ref")} />,
         cell: ({ row }) => <span className="tabular-nums">{row.original.refNumber || "—"}</span>,
       }),
-    ],
+    ]),
     [tx],
   )
 
   const batchColumns = useMemo(
-    () => [
+    () => batchHelper.columns([
       batchHelper.accessor("date", {
         header: ({ column }) => <ResourceColumnHeader column={column} title={tx("Date", "Tanggal")} />,
         cell: ({ row }) => (
@@ -374,12 +374,12 @@ export function StockViewsPage() {
           </span>
         ),
       }),
-    ],
+    ]),
     [tx],
   )
 
   const balanceColumns = useMemo(
-    () => [
+    () => balanceHelper.columns([
       balanceHelper.accessor("sku", {
         header: ({ column }) => <ResourceColumnHeader column={column} title="SKU" />,
         cell: ({ row }) => <span className="font-mono text-xs">{row.original.sku}</span>,
@@ -447,7 +447,7 @@ export function StockViewsPage() {
           </span>
         ),
       }),
-    ],
+    ]),
     [tx],
   )
 

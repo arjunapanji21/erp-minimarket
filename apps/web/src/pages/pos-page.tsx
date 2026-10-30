@@ -3,7 +3,6 @@
 import {
   formatAmountInput as formatMoneyInput,
   parseAmountInput as parseMoneyInput,
-  sanitizeAmountInput as sanitizeMoneyInput,
   type MoneyInputFormat,
 } from "@/lib/money-input"
 import * as React from "react"
@@ -346,11 +345,6 @@ function moneyInputFormat(settings: CurrencySettings): MoneyInputFormat {
 /** Format nominal untuk kolom uang diterima (id-ID: 10000 → "10.000"). */
 function formatAmountInput(value: number, settings: CurrencySettings) {
   return formatMoneyInput(value, moneyInputFormat(settings))
-}
-
-/** Rapikan ketikan kasir dengan pemisah ribuan locale (N02). */
-function sanitizeAmountInput(raw: string, settings: CurrencySettings) {
-  return sanitizeMoneyInput(raw, moneyInputFormat(settings))
 }
 
 /** Parse kolom uang diterima sesuai locale — "10.000" (IDR) = 10000 (N02). */
@@ -1840,6 +1834,9 @@ export function PosPage() {
           promo.maxUsesPerMemberPerDay
       ),
   )
+  const paymentOption =
+    resolvePosPaymentOption(paymentAccountId) ?? paymentOptions[0] ?? null
+  const paymentMethod = legacyPaymentMethodFromAccount(paymentOption?.accountId)
   const promoEvalOptions = { hasMember, paymentMethod }
   const appliedCodePromo: PromoEvaluation | null = appliedPromoId
     ? (() => {
@@ -1886,9 +1883,6 @@ export function PosPage() {
   const pointsEarnedPreview = selectedMember
     ? pointsEarnedFor(total, memberTier(selectedMember), loyaltyConfig)
     : 0
-  const paymentOption =
-    resolvePosPaymentOption(paymentAccountId) ?? paymentOptions[0] ?? null
-  const paymentMethod = legacyPaymentMethodFromAccount(paymentOption?.accountId)
   const isCashPayment = paymentOption?.kind === "cash"
   const tenderedValue = parseAmountInput(tendered, currencySettings)
   const tenderedFilled =

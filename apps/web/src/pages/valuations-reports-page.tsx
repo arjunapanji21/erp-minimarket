@@ -405,8 +405,6 @@ export function ValuationsReportsPage() {
   const valTotal = useMemo(() => valFiltered.reduce((s, r) => s + r.totalValue, 0), [valFiltered])
 
   const summaryRows = useMemo(() => buildSummaryRows(rows, summaryDimension, summary.totalValue), [rows, summaryDimension, summary.totalValue])
-  const summaryByCategory = useMemo(() => buildSummaryRows(rows, "category", summary.totalValue), [rows, summary.totalValue])
-  const summaryByStatus = useMemo(() => buildSummaryRows(rows, "status", summary.totalValue), [rows, summary.totalValue])
   const summaryFiltered = useMemo(() => {
     const q = summaryQuery.trim().toLowerCase()
     return q ? summaryRows.filter((r) => r.label.toLowerCase().includes(q)) : summaryRows

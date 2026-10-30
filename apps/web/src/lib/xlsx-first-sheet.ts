@@ -22,8 +22,6 @@ async function inflateRaw(data: Uint8Array): Promise<Uint8Array> {
   return new Uint8Array(buf)
 }
 
-type ZipEntry = { name: string; compression: number; data: Uint8Array }
-
 async function readZip(buffer: ArrayBuffer): Promise<Map<string, Uint8Array>> {
   const view = new DataView(buffer)
   const bytes = new Uint8Array(buffer)
