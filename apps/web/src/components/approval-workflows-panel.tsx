@@ -10,6 +10,11 @@ import { Badge } from "@starter/ui/badge"
 import { Button } from "@starter/ui/button"
 import { Checkbox } from "@starter/ui/checkbox"
 import { Input } from "@starter/ui/input"
+import {
+  AmountInput,
+  formatNominalDisplay,
+  parseNominalInput,
+} from "@/components/amount-input"
 import { Label } from "@starter/ui/label"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@starter/ui/select"
 import { Separator } from "@starter/ui/separator"
@@ -201,7 +206,7 @@ function ApprovalPanel({ mode }: { mode: "config" | "inbox" }) {
     setEditingId(null); setWfName(""); setWfDoc("purchase-order"); setWfCond("always"); setWfThreshold(""); setWfActive(true); setSteps([{ name: "Manager Review", approverType: "role", approverId: roles.find((r) => r.id === "manager")?.id ?? roles[0]?.id ?? "" }]); setWfSheet(true)
   }
   function openEditWorkflow(w: ApprovalWorkflow) {
-    setEditingId(w.id); setWfName(w.name); setWfDoc(w.documentType); setWfCond(w.condition.type); setWfThreshold(w.condition.type === "min-amount" ? String(w.condition.threshold) : ""); setWfActive(w.status === "active")
+    setEditingId(w.id); setWfName(w.name); setWfDoc(w.documentType); setWfCond(w.condition.type); setWfThreshold(w.condition.type === "min-amount" ? formatNominalDisplay(w.condition.threshold) : ""); setWfActive(w.status === "active")
     setSteps(w.steps.map((s) => ({ name: s.name, approverType: s.approverType, approverId: s.approverId }))); setWfSheet(true)
   }
   function approverOptions(type: ApproverType) { return type === "role" ? roles.map((r) => ({ id: r.id, name: r.name })) : users }
@@ -211,7 +216,7 @@ function ApprovalPanel({ mode }: { mode: "config" | "inbox" }) {
     e.preventDefault()
     const input = {
       name: wfName, documentType: wfDoc as ApprovalWorkflow["documentType"],
-      condition: wfCond === "min-amount" ? { type: "min-amount" as const, threshold: Number(wfThreshold) || 0 } : { type: "always" as const },
+      condition: wfCond === "min-amount" ? { type: "min-amount" as const, threshold: parseNominalInput(wfThreshold) || 0 } : { type: "always" as const },
       steps: steps.map((s) => ({ name: s.name, approverType: s.approverType, approverId: s.approverId, approverLabel: labelFor(s.approverType, s.approverId) })),
       status: wfActive ? "active" as const : "inactive" as const,
     }
@@ -269,7 +274,7 @@ function ApprovalPanel({ mode }: { mode: "config" | "inbox" }) {
   /* ---------------- requests ---------------- */
   function submitSimulate(e: FormEvent) {
     e.preventDefault()
-    const amount = simAmount.trim() === "" ? undefined : Number(simAmount)
+    const amount = simAmount.trim() === "" ? undefined : parseNominalInput(simAmount)
     const wf = activeWorkflowFor(store, simDoc as ApprovalRequest["documentType"], amount)
     const requester = simRequester.trim() || people[0]
     if (!requester) {
@@ -677,7 +682,7 @@ function ApprovalPanel({ mode }: { mode: "config" | "inbox" }) {
           <div className="grid gap-2"><Label>Kondisi pemicu</Label>
             <Select value={wfCond} onValueChange={(v) => setWfCond(v as "always" | "min-amount")}><SelectTrigger className="w-full"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="always">Selalu</SelectItem><SelectItem value="min-amount">Nominal ≥ ambang</SelectItem></SelectContent></Select>
           </div>
-          {wfCond === "min-amount" ? <div className="grid gap-2"><Label htmlFor="awf-threshold">Nominal ambang</Label><Input id="awf-threshold" type="number" min={0} step="0.01" value={wfThreshold} onChange={(e) => setWfThreshold(e.target.value)} placeholder="1000" /><p className="text-muted-foreground text-xs">{wfThreshold ? formatMoney(Number(wfThreshold) || 0) : ""} ke atas wajib persetujuan.</p></div> : null}
+          {wfCond === "min-amount" ? <div className="grid gap-2"><Label htmlFor="awf-threshold">Nominal ambang</Label><AmountInput id="awf-threshold" value={wfThreshold} onValueChange={setWfThreshold} placeholder="1.000" /><p className="text-muted-foreground text-xs">{wfThreshold.trim() ? formatMoney(parseNominalInput(wfThreshold) || 0) : ""} ke atas wajib persetujuan.</p></div> : null}
           <div className="flex items-center justify-between rounded-lg border p-3"><div><Label htmlFor="awf-active">Aktif</Label><p className="text-muted-foreground text-xs">Alur aktif meneruskan permintaan persetujuan baru untuk jenis dokumen ini.</p></div><Switch id="awf-active" checked={wfActive} onCheckedChange={setWfActive} /></div>
           <Separator />
           <div className="space-y-3">
@@ -705,9 +710,9 @@ function ApprovalPanel({ mode }: { mode: "config" | "inbox" }) {
         <form id="sim-form" className="space-y-4" onSubmit={submitSimulate}>
           <div className="grid gap-2"><Label htmlFor="sim-title">Judul</Label><Input id="sim-title" value={simTitle} onChange={(e) => setSimTitle(e.target.value)} placeholder="PO-2026-042 · Office laptops" required /></div>
           <div className="grid gap-2"><Label>Jenis dokumen</Label><Select value={simDoc} onValueChange={setSimDoc}><SelectTrigger className="w-full"><SelectValue /></SelectTrigger><SelectContent>{docOptions.map((o) => <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>)}</SelectContent></Select></div>
-          <div className="grid gap-2"><Label htmlFor="sim-amount">Nominal (opsional)</Label><Input id="sim-amount" type="number" min={0} step="0.01" value={simAmount} onChange={(e) => setSimAmount(e.target.value)} placeholder="4800" /></div>
+          <div className="grid gap-2"><Label htmlFor="sim-amount">Nominal (opsional)</Label><AmountInput id="sim-amount" value={simAmount} onValueChange={setSimAmount} placeholder="4.800" /></div>
           <div className="grid gap-2"><Label>Pemohon</Label><Select value={simRequester || undefined} onValueChange={setSimRequester}><SelectTrigger className="w-full"><SelectValue placeholder="Pilih pemohon" /></SelectTrigger><SelectContent>{people.map((p) => <SelectItem key={p} value={p}>{p}</SelectItem>)}</SelectContent></Select></div>
-          {(() => { const wf = activeWorkflowFor(store, simDoc as ApprovalRequest["documentType"], simAmount.trim() === "" ? undefined : Number(simAmount)); return wf ? <p className="rounded-lg border p-3 text-sm">Akan diteruskan lewat <strong>{wf.name}</strong>: {wf.steps.map((s) => approverLabel(s)).join(" → ")}</p> : <p className="text-muted-foreground rounded-lg border p-3 text-sm">Tidak ada alur aktif yang cocok dengan jenis/nominal ini — permintaan akan dibuat sebagai “Tanpa alur”.</p> })()}
+          {(() => { const wf = activeWorkflowFor(store, simDoc as ApprovalRequest["documentType"], simAmount.trim() === "" ? undefined : parseNominalInput(simAmount)); return wf ? <p className="rounded-lg border p-3 text-sm">Akan diteruskan lewat <strong>{wf.name}</strong>: {wf.steps.map((s) => approverLabel(s)).join(" → ")}</p> : <p className="text-muted-foreground rounded-lg border p-3 text-sm">Tidak ada alur aktif yang cocok dengan jenis/nominal ini — permintaan akan dibuat sebagai “Tanpa alur”.</p> })()}
         </form>
       </CreateSheet>
 

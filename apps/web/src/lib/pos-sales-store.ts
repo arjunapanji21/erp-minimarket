@@ -51,6 +51,8 @@ export type PosSaleRecord = {
   tax: number
   total: number
   paymentMethod: string
+  /** Akun Kas & Bank yang menerima pembayaran (bridge keuangan). */
+  paymentAccountId?: string | null
   tendered: number
   change: number
   paymentReference: string | null

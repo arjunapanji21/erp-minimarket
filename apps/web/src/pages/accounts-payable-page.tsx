@@ -58,6 +58,11 @@ import {
   DropdownMenuTrigger,
 } from "@starter/ui/dropdown-menu"
 import { Input } from "@starter/ui/input"
+import {
+  AmountInput,
+  formatNominalDisplay,
+  parseNominalInput,
+} from "@/components/amount-input"
 import { Label } from "@starter/ui/label"
 import {
   Select,
@@ -68,6 +73,7 @@ import {
 } from "@starter/ui/select"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@starter/ui/tabs"
 import { Textarea } from "@starter/ui/textarea"
+import { VendorCombobox } from "@/components/vendor-combobox"
 import {
   agingBucketLabel,
   AP_AGING_BUCKETS,
@@ -101,6 +107,12 @@ import {
   type ApBillStatus,
   type ApStore,
 } from "@/lib/ap-store"
+import {
+  ensureApVendorFromMaster,
+  ensureMasterVendorFromAp,
+  syncVendorsWithAccountsPayable,
+} from "@/lib/party-bridges"
+import { findVendorByIdOrName } from "@/lib/vendor-store"
 import {
   CURRENCY_OPTIONS,
   CURRENCY_SETTINGS_EVENT,
@@ -286,7 +298,8 @@ export function AccountsPayablePage() {
   )
 
   useEffect(() => {
-    const loaded = loadApStore()
+    const synced = syncVendorsWithAccountsPayable()
+    const loaded = synced.ap
     setStore(loaded)
     setCurrencySettings(loadCurrencySettings())
     const first =
@@ -505,7 +518,7 @@ export function AccountsPayablePage() {
       number: bill.number,
       vendorId: bill.vendorId,
       status: bill.status,
-      amount: String(bill.amount),
+      amount: formatNominalDisplay(bill.amount),
       currency: bill.currency,
       issueDate: bill.issueDate,
       dueDate: bill.dueDate,
@@ -526,7 +539,7 @@ export function AccountsPayablePage() {
     const bill = store.bills.find((item) => item.id === targetId)
     setPaymentForm({
       ...emptyApPaymentForm(targetId),
-      amount: bill ? String(billOutstanding(bill)) : "",
+      amount: bill ? formatNominalDisplay(billOutstanding(bill)) : "",
     })
     setPaymentOpen(true)
   }
@@ -545,15 +558,19 @@ export function AccountsPayablePage() {
         return
       }
       commitStore(result)
-      toast.success("Pemasok diperbarui")
+      const apVendor = result.vendors.find((v) => v.id === editingVendorId)
+      if (apVendor) ensureMasterVendorFromAp(apVendor)
+      toast.success("Pemasok diperbarui (tersinkron ke Manajemen Vendor)")
     } else {
       const vendor = createApVendor(vendorForm)
-      commitStore({
+      const next = {
         ...store,
         vendors: [vendor, ...store.vendors],
-      })
+      }
+      commitStore(next)
+      ensureMasterVendorFromAp(vendor)
       setSelectedVendorId(vendor.id)
-      toast.success("Pemasok ditambahkan")
+      toast.success("Pemasok ditambahkan ke Utang Usaha & Manajemen Vendor")
     }
 
     setVendorSheetOpen(false)
@@ -599,7 +616,7 @@ export function AccountsPayablePage() {
       toast.error("Pilih pemasok")
       return
     }
-    const amount = Number(billForm.amount)
+    const amount = parseNominalInput(billForm.amount)
     if (!Number.isFinite(amount) || amount < 0) {
       toast.error("Masukkan nominal yang valid")
       return
@@ -681,7 +698,7 @@ export function AccountsPayablePage() {
 
   function onConfirmPayment(event: FormEvent) {
     event.preventDefault()
-    const amount = Number(paymentForm.amount)
+    const amount = parseNominalInput(paymentForm.amount)
     if (!Number.isFinite(amount) || amount <= 0) {
       toast.error("Masukkan nominal yang valid")
       return
@@ -1281,7 +1298,7 @@ export function AccountsPayablePage() {
         open={vendorSheetOpen}
         onOpenChange={onVendorSheetOpenChange}
         title={editingVendorId ? "Ubah pemasok" : "Pemasok baru"}
-        description="Pemasok pada tagihan utang. Saldo dihitung dari tagihan yang belum lunas."
+        description="Pemasok utang tersinkron ke Manajemen Vendor. Saldo dari tagihan yang belum lunas."
         footer={
           <CreateSheetSubmit form="ap-vendor-form">
             <PlusIcon />
@@ -1421,42 +1438,43 @@ export function AccountsPayablePage() {
           </div>
           <div className="grid gap-2">
             <Label>Pemasok</Label>
-            <Select
-              value={billForm.vendorId}
-              onValueChange={(value) =>
-                setBillForm((prev) => ({ ...prev, vendorId: value }))
-              }
-            >
-              <SelectTrigger className="w-full">
-                <SelectValue placeholder="Pilih pemasok" />
-              </SelectTrigger>
-              <SelectContent>
-                {store.vendors.map((vendor) => (
-                  <SelectItem key={vendor.id} value={vendor.id}>
-                    {vendor.name}
-                    {vendor.company ? ` · ${vendor.company}` : ""}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
+            <VendorCombobox
+              value={{
+                vendorId:
+                  findVendorByIdOrName(
+                    vendorById.get(billForm.vendorId)?.name ?? "",
+                  )?.id ?? "",
+                name: vendorById.get(billForm.vendorId)?.name ?? "",
+              }}
+              onValueChange={(next) => {
+                const master =
+                  findVendorByIdOrName(next.vendorId) ??
+                  findVendorByIdOrName(next.name)
+                if (!master) return
+                const linked = ensureApVendorFromMaster(master, store)
+                setStore(linked.store)
+                setBillForm((prev) => ({ ...prev, vendorId: linked.vendor.id }))
+              }}
+              placeholder="Pilih atau buat pemasok (Manajemen Vendor)"
+              allowCreate
+            />
+            <p className="text-muted-foreground text-xs">
+              Terhubung ke Manajemen Vendor. Pemasok baru juga masuk master pembelian.
+            </p>
           </div>
           <div className="grid grid-cols-2 gap-3">
             <div className="grid gap-2">
               <Label htmlFor="ap-bill-amount">Jumlah</Label>
-              <Input
+              <AmountInput
                 id="ap-bill-amount"
-                type="number"
-                min={0}
-                step="any"
-                inputMode="decimal"
                 value={billForm.amount}
-                onChange={(e) =>
+                onValueChange={(amount) =>
                   setBillForm((prev) => ({
                     ...prev,
-                    amount: e.target.value,
+                    amount,
                   }))
                 }
-                placeholder="0.00"
+                placeholder="0"
               />
             </div>
             <div className="grid gap-2">
@@ -1554,7 +1572,7 @@ export function AccountsPayablePage() {
                     ...prev,
                     billId: value,
                     amount: bill
-                      ? String(billOutstanding(bill))
+                      ? formatNominalDisplay(billOutstanding(bill))
                       : prev.amount,
                   }))
                 }}
@@ -1593,20 +1611,16 @@ export function AccountsPayablePage() {
             <div className="grid grid-cols-2 gap-3">
               <div className="grid gap-2">
                 <Label htmlFor="ap-pay-amount">Jumlah</Label>
-                <Input
+                <AmountInput
                   id="ap-pay-amount"
-                  type="number"
-                  min={0}
-                  step="any"
-                  inputMode="decimal"
                   value={paymentForm.amount}
-                  onChange={(e) =>
+                  onValueChange={(amount) =>
                     setPaymentForm((prev) => ({
                       ...prev,
-                      amount: e.target.value,
+                      amount,
                     }))
                   }
-                  placeholder="0.00"
+                  placeholder="0"
                 />
               </div>
               <div className="grid gap-2">

@@ -7,7 +7,14 @@ import { Button } from "@starter/ui/button"
 import { Label } from "@starter/ui/label"
 import { getSession } from "@/lib/auth"
 import { useTx } from "@/lib/i18n"
-import { listLanDevices, loadLanDeviceId, revokeLanDevice, type LanDeviceInfo } from "@/lib/lan-role-store"
+import {
+  ensureLanDeviceToken,
+  listLanDevices,
+  loadLanDeviceId,
+  repairMasterDeviceToken,
+  revokeLanDevice,
+  type LanDeviceInfo,
+} from "@/lib/lan-role-store"
 import { isManagerRoleName } from "@/lib/lan-user-session"
 
 function formatWib(iso: string): string {
@@ -22,33 +29,48 @@ export function LanDevicesCard() {
   const [devices, setDevices] = useState<LanDeviceInfo[] | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [busyId, setBusyId] = useState<string | null>(null)
+  const [repairing, setRepairing] = useState(false)
   const [showRevoked, setShowRevoked] = useState(false)
   const canManage = isManagerRoleName(getSession()?.role)
   const selfId = loadLanDeviceId()
 
   const refresh = useCallback(async () => {
     try {
+      await ensureLanDeviceToken({ forceValidate: true })
       const next = await listLanDevices()
       setError(null)
       setDevices(next)
     } catch (e) {
+      setDevices(null)
       setError(e instanceof Error ? e.message : String(e))
     }
   }, [])
 
   useEffect(() => {
-    let alive = true
-    listLanDevices()
-      .then((next) => {
-        if (alive) setDevices(next)
-      })
-      .catch((e: unknown) => {
-        if (alive) setError(e instanceof Error ? e.message : String(e))
-      })
-    return () => {
-      alive = false
+    void refresh()
+  }, [refresh])
+
+  async function repairSidecarLink() {
+    setRepairing(true)
+    try {
+      const token = await repairMasterDeviceToken()
+      if (!token) {
+        toast.error(
+          tx(
+            "Could not pair with local sidecar — is the Nest API running on :8787?",
+            "Gagal memasang ke sidecar lokal — pastikan API Nest berjalan di :8787.",
+          ),
+        )
+        return
+      }
+      toast.success(tx("Paired with local sidecar", "Terpasang ke sidecar lokal"))
+      await refresh()
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : String(e))
+    } finally {
+      setRepairing(false)
     }
-  }, [])
+  }
 
   async function revoke(device: LanDeviceInfo) {
     if (!canManage) return
@@ -85,7 +107,28 @@ export function LanDevicesCard() {
           </Button>
         </div>
       </div>
-      {error ? <p className="text-xs text-destructive">{error}</p> : null}
+      {error ? (
+        <div className="grid gap-2 rounded-md border border-destructive/40 bg-destructive/5 p-2">
+          <p className="text-xs text-destructive">{error}</p>
+          <p className="text-muted-foreground text-xs">
+            {tx(
+              "This PC talks to the Nest sidecar with a device token. After restarting desktop/dev the old token can be invalid — re-pair to the local sidecar.",
+              "PC ini berbicara ke sidecar Nest memakai token perangkat. Setelah restart desktop/dev, token lama bisa tidak valid — pasang ulang ke sidecar lokal.",
+            )}
+          </p>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={repairing}
+            onClick={() => void repairSidecarLink()}
+          >
+            {repairing
+              ? tx("Pairing…", "Memasang…")
+              : tx("Re-pair to local sidecar", "Pasang ulang ke sidecar lokal")}
+          </Button>
+        </div>
+      ) : null}
       {devices === null && !error ? <p className="text-xs text-muted-foreground">{tx("Loading…", "Memuat…")}</p> : null}
       {devices ? (
         <p className="text-xs text-muted-foreground">

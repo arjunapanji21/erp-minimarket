@@ -1,0 +1,172 @@
+/**
+ * Bridge operasional → Buku Besar (jurnal otomatis).
+ * Hanya memakai akun sistem (ensure-on-use). Idempoten via memo unik.
+ */
+
+import {
+  ensureSystemGlAccount,
+  type SystemGlKey,
+} from "@/lib/gl-standard-coa"
+import {
+  loadGlStore,
+  nextJournalNumber,
+  persistGlStore,
+  upsertGlJournal,
+  type GlStore,
+} from "@/lib/gl-store"
+import { businessDate } from "@/lib/business-day"
+import { loadCurrencySettings, roundMoney } from "@/lib/currency-settings"
+
+function today(): string {
+  return businessDate(new Date())
+}
+
+function money(amount: number): number {
+  return roundMoney(Math.abs(amount), { code: loadCurrencySettings().code, locale: "" })
+}
+
+function alreadyPosted(store: GlStore, memoTag: string): boolean {
+  const tag = memoTag.trim().toLowerCase()
+  return store.journals.some((j) => (j.memo ?? "").toLowerCase().includes(tag))
+}
+
+function postBalanced(
+  store: GlStore,
+  input: {
+    memo: string
+    debitKey: SystemGlKey
+    creditKey: SystemGlKey
+    amount: number
+    date?: string
+  },
+): { store: GlStore; ok: true } | { store: GlStore; ok: false; error: string } {
+  const amount = money(input.amount)
+  if (amount <= 0) return { store, ok: false, error: "Nilai jurnal 0" }
+
+  let next = store
+  const debit = ensureSystemGlAccount(next, input.debitKey)
+  next = debit.store
+  const credit = ensureSystemGlAccount(next, input.creditKey)
+  next = credit.store
+
+  const result = upsertGlJournal(next, {
+    number: nextJournalNumber(next.journals),
+    date: (input.date || today()).slice(0, 10),
+    memo: input.memo,
+    status: "posted",
+    lines: [
+      { accountId: debit.account.id, debit: amount, credit: 0 },
+      { accountId: credit.account.id, debit: 0, credit: amount },
+    ],
+  })
+  if ("error" in result) return { store: next, ok: false, error: result.error }
+  return { store: result, ok: true }
+}
+
+/** Penjualan POS → Dr Kas/Bank, Cr Penjualan. */
+export function postPosSaleToGl(input: {
+  saleNo: string
+  amount: number
+  paymentKind: "cash" | "bank"
+}): { ok: true } | { ok: false; error: string } | { ok: true; skipped: true } {
+  const tag = `[POS-SALE ${input.saleNo}]`
+  let store = loadGlStore()
+  if (alreadyPosted(store, tag)) return { ok: true, skipped: true }
+
+  const posted = postBalanced(store, {
+    memo: `${tag} Penjualan POS`,
+    debitKey: input.paymentKind === "bank" ? "bank" : "cash",
+    creditKey: "sales",
+    amount: input.amount,
+  })
+  if (!posted.ok) return { ok: false, error: posted.error }
+  persistGlStore(posted.store)
+  return { ok: true }
+}
+
+/** Refund/void POS → balik penjualan. */
+export function postPosRefundToGl(input: {
+  saleNo: string
+  amount: number
+  paymentKind: "cash" | "bank"
+}): { ok: true } | { ok: false; error: string } | { ok: true; skipped: true } {
+  const tag = `[POS-REFUND ${input.saleNo}]`
+  let store = loadGlStore()
+  if (alreadyPosted(store, tag)) return { ok: true, skipped: true }
+
+  const posted = postBalanced(store, {
+    memo: `${tag} Retur/refund POS`,
+    debitKey: "sales",
+    creditKey: input.paymentKind === "bank" ? "bank" : "cash",
+    amount: input.amount,
+  })
+  if (!posted.ok) return { ok: false, error: posted.error }
+  persistGlStore(posted.store)
+  return { ok: true }
+}
+
+/** Kas masuk laci (setoran) → Dr Kas, Cr Modal. */
+export function postPosCashInToGl(input: {
+  movementId: string
+  amount: number
+  reason: string
+}): { ok: true } | { ok: false; error: string } | { ok: true; skipped: true } {
+  const tag = `[POS-CASH-IN ${input.movementId}]`
+  let store = loadGlStore()
+  if (alreadyPosted(store, tag)) return { ok: true, skipped: true }
+
+  const posted = postBalanced(store, {
+    memo: `${tag} Kas masuk · ${input.reason}`,
+    debitKey: "cash",
+    creditKey: "equity",
+    amount: input.amount,
+  })
+  if (!posted.ok) return { ok: false, error: posted.error }
+  persistGlStore(posted.store)
+  return { ok: true }
+}
+
+/** Kas keluar laci → Dr Beban lain / selisih, Cr Kas. */
+export function postPosCashOutToGl(input: {
+  movementId: string
+  amount: number
+  reason: string
+}): { ok: true } | { ok: false; error: string } | { ok: true; skipped: true } {
+  const tag = `[POS-CASH-OUT ${input.movementId}]`
+  let store = loadGlStore()
+  if (alreadyPosted(store, tag)) return { ok: true, skipped: true }
+
+  const reasonLower = input.reason.toLowerCase()
+  const expenseKey: SystemGlKey =
+    /selisih|kurang|over|short|variance/.test(reasonLower) ? "cash_variance" : "other_expense"
+
+  const posted = postBalanced(store, {
+    memo: `${tag} Kas keluar · ${input.reason}`,
+    debitKey: expenseKey,
+    creditKey: "cash",
+    amount: input.amount,
+  })
+  if (!posted.ok) return { ok: false, error: posted.error }
+  persistGlStore(posted.store)
+  return { ok: true }
+}
+
+/** GRN → AP: Dr Persediaan, Cr Utang. */
+export function postGrInventoryApToGl(input: {
+  grNumber: string
+  amount: number
+}): { ok: true } | { ok: false; error: string } | { ok: true; skipped: true } {
+  const tag = `[GRN-AP ${input.grNumber}]`
+  let store = loadGlStore()
+  if (alreadyPosted(store, tag)) return { ok: true, skipped: true }
+
+  const posted = postBalanced(store, {
+    memo: `${tag} Penerimaan barang → utang`,
+    debitKey: "inventory",
+    creditKey: "ap",
+    amount: input.amount,
+  })
+  if (!posted.ok) return { ok: false, error: posted.error }
+  persistGlStore(posted.store)
+  return { ok: true }
+}

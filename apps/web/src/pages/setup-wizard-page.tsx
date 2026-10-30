@@ -57,6 +57,7 @@ export function SetupWizardPage() {
   const [password, setPassword] = useState("")
   const [password2, setPassword2] = useState("")
   const [outletName, setOutletName] = useState("")
+  const [seedStandardCoa, setSeedStandardCoa] = useState(true)
 
   const [masterHost, setMasterHost] = useState(() => loadLanMasterHost())
   const [pairingCode, setPairingCode] = useState("")
@@ -118,6 +119,7 @@ export function SetupWizardPage() {
         ownerEmail,
         password,
         outletName: outletName.trim() || companyName,
+        seedStandardCoa,
       })
       toast.success(tx("Setup complete. Welcome!", "Setup selesai. Selamat datang!"))
       navigate("/dashboard", { replace: true })
@@ -454,16 +456,43 @@ export function SetupWizardPage() {
               )}
 
               {step === 3 && (
-                <div className="grid gap-2">
-                  <Label className="text-primary-foreground">{tx("Outlet name", "Nama outlet")}</Label>
-                  <Input
-                    value={outletName}
-                    onChange={(e) => setOutletName(e.target.value)}
-                    className={chromeField}
-                    required
-                    autoFocus
-                  />
-                </div>
+                <>
+                  <div className="grid gap-2">
+                    <Label className="text-primary-foreground">{tx("Outlet name", "Nama outlet")}</Label>
+                    <Input
+                      value={outletName}
+                      onChange={(e) => setOutletName(e.target.value)}
+                      className={chromeField}
+                      required
+                      autoFocus
+                    />
+                  </div>
+                  <label
+                    className="mt-2 flex cursor-pointer items-start gap-3 rounded-lg border border-white/20 bg-white/10 px-3 py-3"
+                    data-testid="setup-seed-coa"
+                  >
+                    <input
+                      type="checkbox"
+                      className="mt-1 size-4 accent-white"
+                      checked={seedStandardCoa}
+                      onChange={(e) => setSeedStandardCoa(e.target.checked)}
+                    />
+                    <span className="grid gap-0.5 text-sm">
+                      <span className="font-medium text-primary-foreground">
+                        {tx(
+                          "Seed standard chart of accounts",
+                          "Siapkan bagan akun standard",
+                        )}
+                      </span>
+                      <span className="text-xs text-primary-foreground/70">
+                        {tx(
+                          "Recommended. Creates Kas, Bank, Persediaan, Penjualan, HPP, Utang, Modal, etc. so POS sales and purchases can post to the ledger automatically.",
+                          "Disarankan. Membuat Kas, Bank, Persediaan, Penjualan, HPP, Utang, Modal, dll. agar penjualan POS dan pembelian langsung terhubung ke buku besar.",
+                        )}
+                      </span>
+                    </span>
+                  </label>
+                </>
               )}
 
               <div className="mt-4 flex gap-2">

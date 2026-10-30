@@ -4,6 +4,7 @@ import { syncStorageKeyToNest } from "@/lib/business-collections"
 
 
 export const CUSTOMER_STORAGE_KEY = "starter.sales.customers"
+export const CUSTOMER_STORE_EVENT = "starter:customer-store"
 
 export type CustomerStatus = "active" | "inactive" | "blocked"
 export type CustomerType =
@@ -344,6 +345,9 @@ function normalizeCustomer(raw: Partial<Customer> & { id: string }): Customer | 
 export function persistCustomerStore(store: CustomerStore) {
   localStorage.setItem(CUSTOMER_STORAGE_KEY, JSON.stringify(store))
   syncStorageKeyToNest(CUSTOMER_STORAGE_KEY, store)
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new Event(CUSTOMER_STORE_EVENT))
+  }
 }
 
 export function loadCustomerStore(): CustomerStore {
@@ -469,6 +473,42 @@ export function createCustomer(store: CustomerStore, input: CustomerInput): Cust
     ...buildFields(input),
     updatedAt: nowIso(),
   }
+}
+
+/** Buat pelanggan aktif cepat (POS / combobox). Persist ke Manajemen Pelanggan. */
+export function createCustomerQuick(input: {
+  name: string
+  phone?: string
+  email?: string
+  type?: CustomerType
+}): Customer | { error: string } {
+  const store = loadCustomerStore()
+  const trimmed = input.name.trim()
+  if (!trimmed) return { error: "Nama pelanggan wajib diisi" }
+  const phone = (input.phone || "").trim()
+  if (phone) {
+    const byPhone = store.customers.find(
+      (item) => item.phone.replace(/\D/g, "") === phone.replace(/\D/g, ""),
+    )
+    if (byPhone) return byPhone
+  }
+  const byName = store.customers.find(
+    (item) => item.name.trim().toLowerCase() === trimmed.toLowerCase(),
+  )
+  if (byName) return byName
+  const created = createCustomer(store, {
+    name: trimmed,
+    type: input.type ?? "retail",
+    contactPerson: trimmed,
+    phone,
+    email: (input.email || "").trim(),
+    paymentTerms: "COD",
+    status: "active",
+    tags: ["quick-create"],
+  })
+  if ("error" in created) return created
+  persistCustomerStore({ customers: [created, ...store.customers] })
+  return created
 }
 
 export function updateCustomer(store: CustomerStore, id: string, input: CustomerInput): CustomerStore | { error: string } {

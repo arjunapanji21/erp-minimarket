@@ -18,6 +18,11 @@ import { Button } from "@starter/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@starter/ui/card"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@starter/ui/dropdown-menu"
 import { Input } from "@starter/ui/input"
+import {
+  AmountInput,
+  formatNominalDisplay,
+  parseNominalInput,
+} from "@/components/amount-input"
 import { Label } from "@starter/ui/label"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@starter/ui/select"
 import { Textarea } from "@starter/ui/textarea"
@@ -165,7 +170,7 @@ export function SalesOrdersPage() {
 
   const formTotals = useMemo(() => salesOrderTotals({
     currency: form.currency, discountPercent: Number(form.discountPercent) || 0, taxPercent: Number(form.taxPercent) || 0,
-    lines: form.lines.map((l) => ({ id: l.key, itemId: l.itemId, sku: l.sku, description: l.description, quantity: Number(l.quantity) || 0, unit: l.unit, unitPrice: Number(l.unitPrice) || 0, discountPercent: Number(l.discountPercent) || 0, deliveredQty: Number(l.deliveredQty) || 0 })),
+    lines: form.lines.map((l) => ({ id: l.key, itemId: l.itemId, sku: l.sku, description: l.description, quantity: Number(l.quantity) || 0, unit: l.unit, unitPrice: parseNominalInput(l.unitPrice) || 0, discountPercent: Number(l.discountPercent) || 0, deliveredQty: Number(l.deliveredQty) || 0 })),
   }), [form])
 
   const editingOrder = editingId ? store.orders.find((o) => o.id === editingId) ?? null : null
@@ -185,7 +190,7 @@ export function SalesOrdersPage() {
       number: o.number, customerName: o.customerName, company: o.company, quotationId: o.quotationId ?? NONE_QT,
       date: o.date, deliveryDate: o.deliveryDate, owner: o.owner, paymentStatus: o.paymentStatus, currency: o.currency,
       discountPercent: String(o.discountPercent), taxPercent: String(o.taxPercent), shippingAddress: o.shippingAddress ?? "", notes: o.notes ?? "",
-      lines: o.lines.length ? o.lines.map((l) => ({ key: l.id, id: l.id, itemId: l.itemId, sku: l.sku, description: l.description, quantity: String(l.quantity), unit: l.unit, unitPrice: String(l.unitPrice), discountPercent: String(l.discountPercent), deliveredQty: String(l.deliveredQty) })) : [emptyLine()],
+      lines: o.lines.length ? o.lines.map((l) => ({ key: l.id, id: l.id, itemId: l.itemId, sku: l.sku, description: l.description, quantity: String(l.quantity), unit: l.unit, unitPrice: formatNominalDisplay(l.unitPrice), discountPercent: String(l.discountPercent), deliveredQty: String(l.deliveredQty) })) : [emptyLine()],
     })
     setSheetOpen(true)
   }
@@ -194,7 +199,7 @@ export function SalesOrdersPage() {
     setForm((prev) => {
       if (quotationId === NONE_QT) return { ...prev, quotationId }
       const q = quotations.find((x) => x.id === quotationId); if (!q) return { ...prev, quotationId }
-      const lines = orderLinesFromQuotation(q).map((l) => ({ key: l.id, id: l.id, itemId: l.itemId, sku: l.sku, description: l.description, quantity: String(l.quantity), unit: l.unit, unitPrice: String(l.unitPrice), discountPercent: String(l.discountPercent), deliveredQty: "0" }))
+      const lines = orderLinesFromQuotation(q).map((l) => ({ key: l.id, id: l.id, itemId: l.itemId, sku: l.sku, description: l.description, quantity: String(l.quantity), unit: l.unit, unitPrice: formatNominalDisplay(l.unitPrice), discountPercent: String(l.discountPercent), deliveredQty: "0" }))
       return { ...prev, quotationId, customerName: q.customerName || prev.customerName, company: q.company || prev.company, owner: q.owner || prev.owner, currency: q.currency, discountPercent: String(q.discountPercent), taxPercent: String(q.taxPercent), notes: q.notes ?? prev.notes, lines: lines.length ? lines : prev.lines }
     })
   }
@@ -203,7 +208,7 @@ export function SalesOrdersPage() {
     const item = inventoryItems.find((i) => i.id === itemId); if (!item) return
     const price = suggestedSellPrice(item)
     setForm((prev) => {
-      const nl: LineForm = { key: `line_${Math.random().toString(36).slice(2, 9)}`, itemId: item.id, sku: item.sku, description: item.name, quantity: "1", unit: item.unit, unitPrice: price ? String(price) : "", discountPercent: "0", deliveredQty: "0" }
+      const nl: LineForm = { key: `line_${Math.random().toString(36).slice(2, 9)}`, itemId: item.id, sku: item.sku, description: item.name, quantity: "1", unit: item.unit, unitPrice: price ? formatNominalDisplay(price) : "", discountPercent: "0", deliveredQty: "0" }
       const blank = prev.lines.length === 1 && !prev.lines[0].description.trim()
       return { ...prev, lines: blank ? [nl] : [...prev.lines, nl] }
     })
@@ -222,7 +227,7 @@ export function SalesOrdersPage() {
         leadId: selectedQuotation?.leadId ?? editingOrder?.leadId, leadName: selectedQuotation?.leadName ?? editingOrder?.leadName,
         owner: form.owner, paymentStatus: form.paymentStatus, currency: form.currency,
         discountPercent: Number(form.discountPercent) || 0, taxPercent: Number(form.taxPercent) || 0, shippingAddress: form.shippingAddress, notes: form.notes,
-        lines: form.lines.map((l) => ({ id: l.id, itemId: l.itemId, sku: l.sku, description: l.description, quantity: Number(l.quantity) || 0, unit: l.unit || "pcs", unitPrice: Number(l.unitPrice) || 0, discountPercent: Number(l.discountPercent) || 0 })),
+        lines: form.lines.map((l) => ({ id: l.id, itemId: l.itemId, sku: l.sku, description: l.description, quantity: Number(l.quantity) || 0, unit: l.unit || "pcs", unitPrice: parseNominalInput(l.unitPrice) || 0, discountPercent: Number(l.discountPercent) || 0 })),
       })
       if ("error" in created) { toast.error(created.error); return }
       commit({ orders: [created, ...store.orders] })
@@ -234,7 +239,7 @@ export function SalesOrdersPage() {
         leadId: selectedQuotation?.leadId ?? editingOrder?.leadId, leadName: selectedQuotation?.leadName ?? editingOrder?.leadName,
         owner: form.owner, paymentStatus: form.paymentStatus, currency: form.currency,
         discountPercent: Number(form.discountPercent) || 0, taxPercent: Number(form.taxPercent) || 0, shippingAddress: form.shippingAddress, notes: form.notes,
-        lines: form.lines.map((l) => ({ id: l.id, itemId: l.itemId, sku: l.sku, description: l.description, quantity: Number(l.quantity) || 0, unit: l.unit || "pcs", unitPrice: Number(l.unitPrice) || 0, discountPercent: Number(l.discountPercent) || 0 })),
+        lines: form.lines.map((l) => ({ id: l.id, itemId: l.itemId, sku: l.sku, description: l.description, quantity: Number(l.quantity) || 0, unit: l.unit || "pcs", unitPrice: parseNominalInput(l.unitPrice) || 0, discountPercent: Number(l.discountPercent) || 0 })),
       })
       if ("error" in result) { toast.error(result.error); return }
       commit(result); toast.success("Pesanan penjualan diperbarui")
@@ -275,7 +280,23 @@ export function SalesOrdersPage() {
     if (!removed) { toast.error("Tidak ada pesanan penjualan yang bisa dihapus (yang selesai/terkirim disimpan)"); return }
     toast.success(`${removed} pesanan penjualan dihapus`)
   }
-  function onPrint(o: SalesOrder) { if (sheetOpen) onSheetOpenChange(false); setPrinting(o); toast.message("Membuka pratinjau cetak…", { description: `${o.number} — gunakan dialog cetak.` }); window.setTimeout(() => window.print(), 150) }
+  async function onPrint(o: SalesOrder) {
+    if (sheetOpen) onSheetOpenChange(false)
+    const { flushSync } = await import("react-dom")
+    const { printPrintRootAfterPaint } = await import("@/lib/browser-print")
+    flushSync(() => setPrinting(o))
+    toast.message("Membuka dialog cetak…", { description: `${o.number} — konfirmasi pesanan.` })
+    const result = await printPrintRootAfterPaint({
+      title: `Pesanan ${o.number}`,
+      getRoot: () => document.querySelector("[data-print-root]"),
+    })
+    if (!result.ok) {
+      toast.error(result.error)
+      setPrinting(null)
+    } else if (result.mode !== "same-window") {
+      window.setTimeout(() => setPrinting(null), 800)
+    }
+  }
   function onExportCsv() {
     const stamp = businessDate(new Date())
     downloadCsv(`sales-orders-${stamp}.csv`, ["Number", "Date", "Delivery Date", "Customer", "Company", "Quotation", "Status", "Payment", "Owner", "Currency", "Subtotal", "Discount", "Tax", "Total"],
@@ -399,12 +420,12 @@ export function SalesOrdersPage() {
                 <div className="grid grid-cols-4 gap-2 [&>*]:min-w-0">
                   <div className="grid min-w-0 gap-1.5"><Label className="text-xs">Qty</Label><Input type="number" min={0} step="any" inputMode="decimal" value={line.quantity} onChange={(e) => updateLine(line.key, { quantity: e.target.value })} disabled={!isDraftEdit} /></div>
                   <div className="grid gap-1.5"><Label className="text-xs">Satuan</Label><Input value={line.unit} onChange={(e) => updateLine(line.key, { unit: e.target.value })} placeholder="pcs" disabled={!isDraftEdit} /></div>
-                  <div className="grid gap-1.5"><Label className="text-xs">Harga satuan</Label><Input type="number" min={0} step="any" inputMode="decimal" value={line.unitPrice} onChange={(e) => updateLine(line.key, { unitPrice: e.target.value })} placeholder="0" disabled={!isDraftEdit} /></div>
+                  <div className="grid gap-1.5"><Label className="text-xs">Harga satuan</Label><AmountInput value={line.unitPrice} onValueChange={(unitPrice) => updateLine(line.key, { unitPrice })} placeholder="0" disabled={!isDraftEdit} /></div>
                   <div className="grid gap-1.5"><Label className="text-xs">Disk. %</Label><Input type="number" min={0} max={100} step="any" inputMode="decimal" value={line.discountPercent} onChange={(e) => updateLine(line.key, { discountPercent: e.target.value })} disabled={!isDraftEdit} /></div>
                 </div>
                 {canFulfill ? <div className="grid grid-cols-2 gap-2"><div className="grid gap-1.5"><Label className="text-xs">Delivered qty</Label><Input type="number" min={0} max={qtyNum || undefined} step="any" inputMode="decimal" value={line.deliveredQty} onChange={(e) => updateLine(line.key, { deliveredQty: e.target.value })} disabled={Boolean(editingOrder?.fulfillmentApplied)} /></div><p className="self-end truncate text-xs text-muted-foreground">Dipesan {qtyNum} {line.unit}</p></div> : null}
                 <p className={cn("truncate text-xs tabular-nums", overStock ? "text-amber-700 dark:text-amber-400" : "text-muted-foreground")} title={stockItem ? `Stok ${stockItem.quantity} ${stockItem.unit}` : undefined}>
-                  Total baris: {money(salesOrderLineTotal({ id: line.key, itemId: line.itemId, sku: line.sku, description: line.description, quantity: qtyNum, unit: line.unit, unitPrice: Number(line.unitPrice) || 0, discountPercent: Number(line.discountPercent) || 0, deliveredQty: Number(line.deliveredQty) || 0 }), form.currency)}{stockItem ? `· Stok: ${stockItem.quantity}${overStock ? " — exceeds stock" : ""}` : "· Tidak cocok dengan stok"}
+                  Total baris: {money(salesOrderLineTotal({ id: line.key, itemId: line.itemId, sku: line.sku, description: line.description, quantity: qtyNum, unit: line.unit, unitPrice: parseNominalInput(line.unitPrice) || 0, discountPercent: Number(line.discountPercent) || 0, deliveredQty: Number(line.deliveredQty) || 0 }), form.currency)}{stockItem ? `· Stok: ${stockItem.quantity}${overStock ? " — exceeds stock" : ""}` : "· Tidak cocok dengan stok"}
                 </p>
               </div>
             )})}

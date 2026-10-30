@@ -37,7 +37,8 @@ const FULL_AT_KEY = "starter.sync.live-full-at"
 /** Jaring pengaman: hydrate penuh koleksi live paling lambat tiap 12 jam. */
 const FULL_EVERY_MS = 12 * 60 * 60_000
 const INTERVAL_MS = 30_000
-const MAX_PAGES = 10
+/** Cap halaman pull per tick (perf Fase 5) — tertinggal jauh → fullResync. */
+const MAX_PAGES = 6
 const PAGE_LIMIT = 1000
 
 type CursorState = { api: string; cursor: string }

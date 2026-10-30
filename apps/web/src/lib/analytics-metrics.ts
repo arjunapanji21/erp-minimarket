@@ -15,9 +15,12 @@ import { loadPosSales, type PosSaleRecord } from "@/lib/pos-sales-store"
 /** @deprecated Gunakan PeriodRange; tetap diekspor agar import lama tidak putus. */
 export type AnalyticsRange = PeriodRange
 
-function completedSalesInRange(range: PeriodRange): PosSaleRecord[] {
+function completedSalesInRange(
+  range: PeriodRange,
+  sales: PosSaleRecord[] = loadPosSales(),
+): PosSaleRecord[] {
   const normalized = normalizePeriodRange(range)
-  return loadPosSales().filter((sale) => {
+  return sales.filter((sale) => {
     if (sale.status !== "completed") return false
     return isWithinPeriod(sale.completedAt, normalized)
   })
@@ -53,8 +56,9 @@ export function netSaleTotal(row: { total?: unknown; returnedAmount?: unknown })
 
 export function buildAnalyticsSummary(
   range: PeriodRange = monthToDateRange(),
+  salesSource?: PosSaleRecord[],
 ): AnalyticsSummary {
-  const sales = completedSalesInRange(range)
+  const sales = completedSalesInRange(range, salesSource)
   const revenue = sales.reduce((s, row) => s + netSaleTotal(row), 0)
   const itemsSold = sales.reduce((s, row) => s + (Number(row.itemCount) || 0), 0)
   const memberTx = sales.filter((row) => row.memberId).length
@@ -70,8 +74,9 @@ export function buildAnalyticsSummary(
 /** Funnel ritel: transaksi → dengan member → item → omzet (skala untuk chart). */
 export function buildRetailFunnel(
   range: PeriodRange = monthToDateRange(),
+  salesSource?: PosSaleRecord[],
 ): FunnelStep[] {
-  const summary = buildAnalyticsSummary(range)
+  const summary = buildAnalyticsSummary(range, salesSource)
   return [
     { stage: "Transaksi", value: summary.transactions },
     { stage: "Dengan member", value: summary.memberTx },
@@ -86,8 +91,9 @@ export function buildRetailFunnel(
 /** Breakdown metode pembayaran sebagai "channel". */
 export function buildPaymentChannels(
   range: PeriodRange = monthToDateRange(),
+  salesSource?: PosSaleRecord[],
 ): ChannelRow[] {
-  const sales = completedSalesInRange(range)
+  const sales = completedSalesInRange(range, salesSource)
   const byMethod = new Map<string, { count: number; total: number }>()
   for (const sale of sales) {
     const key = (sale.paymentMethod || "other").trim() || "other"
@@ -115,9 +121,10 @@ export function buildPaymentChannels(
 /** Deret harian omzet untuk area chart (desktop=revenue, mobile=tx count). */
 export function buildDailySeries(
   range: PeriodRange = monthToDateRange(),
+  salesSource?: PosSaleRecord[],
 ): Array<{ date: string; desktop: number; mobile: number }> {
   const normalized = normalizePeriodRange(range)
-  const sales = completedSalesInRange(normalized)
+  const sales = completedSalesInRange(normalized, salesSource)
   const byDay = new Map<string, { revenue: number; tx: number }>()
   for (const key of eachDayKeys(normalized)) {
     byDay.set(key, { revenue: 0, tx: 0 })

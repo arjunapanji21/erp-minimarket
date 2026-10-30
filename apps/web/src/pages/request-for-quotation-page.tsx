@@ -57,6 +57,10 @@ import {
   DropdownMenuTrigger,
 } from "@starter/ui/dropdown-menu"
 import { Input } from "@starter/ui/input"
+import {
+  AmountInput,
+  parseNominalInput,
+} from "@/components/amount-input"
 import { Label } from "@starter/ui/label"
 import {
   Select,
@@ -556,7 +560,7 @@ export function RequestForQuotationPage() {
     if (!quoteRfqId) return
     const result = recordVendorQuote(store, quoteRfqId, {
       vendorName: quoteVendor,
-      amount: Number(quoteAmount) || 0,
+      amount: parseNominalInput(quoteAmount) || 0,
       notes: quoteNotes,
     })
     if ("error" in result) {
@@ -1283,14 +1287,10 @@ export function RequestForQuotationPage() {
             </div>
             <div className="grid gap-2">
               <Label htmlFor="rfq-quote-amount">Jumlah</Label>
-              <Input
+              <AmountInput
                 id="rfq-quote-amount"
-                type="number"
-                min={0}
-                step="any"
-                inputMode="decimal"
                 value={quoteAmount}
-                onChange={(e) => setQuoteAmount(e.target.value)}
+                onValueChange={setQuoteAmount}
                 placeholder="0"
               />
             </div>

@@ -21,7 +21,6 @@ import {
   PrinterIcon,
   CloudUploadIcon,
   DatabaseBackupIcon,
-  StethoscopeIcon,
   RulerIcon,
   LayoutGridIcon,
   ShieldCheckIcon,
@@ -107,7 +106,7 @@ import { LanRoleSettingsPanel } from "@/components/lan-role-settings-panel";
 import { ErpModulesSettingsPanel } from "@/components/erp-modules-settings-panel";
 import { CloudPublishSettingsPanel } from "@/components/cloud-publish-settings-panel";
 import { DbBackupPanel } from "@/components/db-backup-panel";
-import { SystemCheckSettings } from "@/components/system-check-settings";
+import { PosPinSettings } from "@/components/pos-pin-settings";
 import { OutletsSettingsPanel } from "@/components/outlets-settings-panel";
 import { useIsErpModuleEnabled } from "@/hooks/use-enabled-erp-modules";
 
@@ -135,7 +134,6 @@ type SettingsTab =
   | "lan"
   | "cloud"
   | "backup"
-  | "system-check"
   | "printing";
 
 /** Same order as NAV_GROUPS below (Personal → Company → System → This Device). */
@@ -159,7 +157,6 @@ const SETTINGS_TABS: SettingsTab[] = [
   "lan",
   "cloud",
   "backup",
-  "system-check",
   "printing",
 ];
 
@@ -171,6 +168,7 @@ const SETTINGS_TAB_ALIASES: Record<string, SettingsTab> = {
   tax: "tax-currency",
   billing: "license",
   currency: "tax-currency",
+  "system-check": "backup",
 };
 
 type AppSettings = {
@@ -282,7 +280,6 @@ function buildSettingsNavGroups(billingEnabled: boolean): {
         { id: "lan", label: "Peran LAN", icon: <NetworkIcon /> },
         { id: "cloud", label: "Publikasi Cloud", icon: <CloudUploadIcon /> },
         { id: "backup", label: "Backup & Pemulihan", icon: <DatabaseBackupIcon /> },
-        { id: "system-check", label: "Cek & Perbaiki Sistem", icon: <StethoscopeIcon /> },
         { id: "printing", label: "Pencetakan", icon: <PrinterIcon /> },
       ],
     },
@@ -1149,6 +1146,9 @@ export function SettingsPage() {
                       </Button>
                     </form>
 
+                    <Separator />
+                    <PosPinSettings mode="self" />
+
                     <div className="space-y-6">
                       <div className="space-y-1">
                         <h4 className="text-base font-medium">
@@ -1443,6 +1443,9 @@ export function SettingsPage() {
                   Akun login dan peran (RBAC). Pengguna yang ditambahkan bisa langsung masuk dengan email dan kata sandi.
                 </p>
               </div>
+              <Separator />
+
+              <PosPinSettings mode="admin" />
               <Separator />
 
               <UserManagementPanel />
@@ -1770,7 +1773,6 @@ export function SettingsPage() {
 
           {tab === "cloud" ? <CloudPublishSettingsPanel /> : null}
           {tab === "backup" ? <DbBackupPanel /> : null}
-          {tab === "system-check" ? <SystemCheckSettings /> : null}
 
           {tab === "printing" ? <PrintSettingsPanel /> : null}
         </div>

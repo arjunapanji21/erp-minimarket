@@ -541,7 +541,7 @@ export function StockMovementsPage() {
         open={sheetOpen}
         onOpenChange={onSheetOpenChange}
         title={editingId ? (formReadOnly ? tx("View transfer", "Lihat transfer") : tx("Edit transfer", "Edit transfer")) : tx("New transfer", "Transfer baru")}
-        description={formReadOnly ? tx("Sent, completed, and cancelled transfers are view-only.", "Transfer terkirim, selesai, dan dibatalkan hanya bisa dilihat.") : tx("Pick source and destination, add inventory items, then save as draft and send when ready.", "Pilih asal dan tujuan, tambahkan item inventaris, lalu simpan sebagai draft dan kirim jika siap.")}
+        description={formReadOnly ? tx("Sent, completed, and cancelled transfers are view-only.", "Transfer terkirim, selesai, dan dibatalkan hanya bisa dilihat.") : tx("Pick source and destination, add inventory items, then save as draft and send when ready.", "Pilih asal dan tujuan, tambahkan item persediaan, lalu simpan sebagai draft dan kirim jika siap.")}
         footer={
           formReadOnly ? (
             <Button type="button" variant="outline" className="w-full" onClick={() => onSheetOpenChange(false)}>{tx("Close", "Tutup")}</Button>
@@ -616,7 +616,7 @@ export function StockMovementsPage() {
                     ) : null}
                   </div>
                   <Select value={line.itemId || undefined} onValueChange={(v) => updateLine(line.key, { itemId: v })} disabled={formReadOnly}>
-                    <SelectTrigger className="w-full"><SelectValue placeholder={tx("Select inventory item", "Pilih item inventaris")} /></SelectTrigger>
+                    <SelectTrigger className="w-full"><SelectValue placeholder={tx("Select inventory item", "Pilih item persediaan")} /></SelectTrigger>
                     <SelectContent>
                       {items.filter((i) => i.status !== "archived").map((i) => (
                         <SelectItem key={i.id} value={i.id}>{i.sku} · {i.name}</SelectItem>

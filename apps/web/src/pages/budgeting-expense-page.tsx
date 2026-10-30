@@ -21,6 +21,11 @@ import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger,
 } from "@starter/ui/dropdown-menu"
 import { Input } from "@starter/ui/input"
+import {
+  AmountInput,
+  formatNominalDisplay,
+  parseNominalInput,
+} from "@/components/amount-input"
 import { Label } from "@starter/ui/label"
 import { Progress } from "@starter/ui/progress"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@starter/ui/select"
@@ -247,14 +252,14 @@ export function BudgetingExpensePage() {
   function openCreateBudget() { setEditingBudgetId(null); setBudgetForm(emptyBudgetForm()); setBudgetSheetOpen(true) }
   function openEditBudget(b: Budget) {
     setEditingBudgetId(b.id)
-    setBudgetForm({ category: b.category, period: b.period, amount: String(b.amount), notes: b.notes ?? "" })
+    setBudgetForm({ category: b.category, period: b.period, amount: formatNominalDisplay(b.amount), notes: b.notes ?? "" })
     setBudgetSheetOpen(true)
   }
   function onBudgetSheetChange(open: boolean) { setBudgetSheetOpen(open); if (!open) { setEditingBudgetId(null); setBudgetForm(emptyBudgetForm()) } }
   function onSaveBudget(e: FormEvent) {
     e.preventDefault()
     if (budgetReadOnly) { toast.error("Closed budgets are locked — reopen to edit"); return }
-    const input = { category: budgetForm.category as ExpenseCategory, period: budgetForm.period, amount: Number(budgetForm.amount) || 0, notes: budgetForm.notes }
+    const input = { category: budgetForm.category as ExpenseCategory, period: budgetForm.period, amount: parseNominalInput(budgetForm.amount) || 0, notes: budgetForm.notes }
     const ok = editingBudgetId
       ? apply(updateBudget(store, editingBudgetId, input), "Budget updated")
       : apply(createBudget(store, input), "Budget created")
@@ -276,7 +281,7 @@ export function BudgetingExpensePage() {
   function openEditExpense(x: Expense) {
     refreshSources(); setEditingExpenseId(x.id)
     setExpenseForm({
-      date: x.date, title: x.title, category: x.category, amount: String(x.amount), paidFrom: x.paidFrom,
+      date: x.date, title: x.title, category: x.category, amount: formatNominalDisplay(x.amount), paidFrom: x.paidFrom,
       vendor: x.vendor, submittedBy: x.submittedBy, receiptNote: x.receiptNote ?? "", notes: x.notes ?? "",
     })
     setExpenseSheetOpen(true)
@@ -287,7 +292,7 @@ export function BudgetingExpensePage() {
     if (expenseReadOnly) { toast.error("This expense can no longer be edited"); return }
     const input = {
       date: expenseForm.date, title: expenseForm.title, category: expenseForm.category as ExpenseCategory,
-      amount: Number(expenseForm.amount) || 0, paidFrom: expenseForm.paidFrom, vendor: expenseForm.vendor,
+      amount: parseNominalInput(expenseForm.amount) || 0, paidFrom: expenseForm.paidFrom, vendor: expenseForm.vendor,
       submittedBy: expenseForm.submittedBy, receiptNote: expenseForm.receiptNote, notes: expenseForm.notes,
     }
     const ok = editingExpenseId
@@ -606,7 +611,7 @@ export function BudgetingExpensePage() {
             </div>
             <div className="grid min-w-0 gap-2">
               <Label htmlFor="budget-amount">Budget Amount</Label>
-              <Input id="budget-amount" type="number" min={0} step="any" inputMode="decimal" className="min-w-0" value={budgetForm.amount} onChange={(e) => setBudgetForm((p) => ({ ...p, amount: e.target.value }))} placeholder="0.00" disabled={budgetReadOnly} />
+              <AmountInput id="budget-amount" className="min-w-0" value={budgetForm.amount} onValueChange={(amount) => setBudgetForm((p) => ({ ...p, amount }))} placeholder="0" disabled={budgetReadOnly} />
             </div>
           </div>
           {editingBudget ? (
@@ -659,7 +664,7 @@ export function BudgetingExpensePage() {
             </div>
             <div className="grid min-w-0 gap-2">
               <Label htmlFor="expense-amount">Amount</Label>
-              <Input id="expense-amount" type="number" min={0} step="any" inputMode="decimal" className="min-w-0" value={expenseForm.amount} onChange={(e) => setExpenseForm((p) => ({ ...p, amount: e.target.value }))} placeholder="0.00" disabled={expenseReadOnly} />
+              <AmountInput id="expense-amount" className="min-w-0" value={expenseForm.amount} onValueChange={(amount) => setExpenseForm((p) => ({ ...p, amount }))} placeholder="0" disabled={expenseReadOnly} />
             </div>
           </div>
           <div className="grid grid-cols-2 gap-3 [&>*]:min-w-0">

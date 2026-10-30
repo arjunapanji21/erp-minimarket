@@ -61,6 +61,7 @@ export const STEP_TITLES: Record<string, string> = {
   db: "Database",
   backup: "Backup",
   disk: "Ruang disk",
+  sync_log: "Riwayat sync",
   clock: "Jam komputer",
   stock: "Stok vs kartu stok",
   shifts: "Shift kasir",

@@ -22,18 +22,13 @@ import {
   pendingActionableCount,
   APPROVALS_UPDATED_EVENT,
 } from "@/lib/approval-store"
-import {
-  INVENTORY_UPDATED_EVENT,
-  loadInventory,
-  statusLabel,
-  type InventoryItem,
-} from "@/lib/inventory-store"
+import { statusLabel, type InventoryItem } from "@/lib/inventory-store"
 import { useTx } from "@/lib/i18n"
 import {
-  loadPosSales,
-  POS_SALES_UPDATED_EVENT,
-  type PosSaleRecord,
-} from "@/lib/pos-sales-store"
+  useInventorySnapshot,
+  usePosSalesSnapshot,
+} from "@/lib/store-snapshots"
+import { type PosSaleRecord } from "@/lib/pos-sales-store"
 
 function formatMoney(value: number) {
   return new Intl.NumberFormat("id-ID", {
@@ -77,44 +72,41 @@ function StockStatusBadge({ item }: { item: InventoryItem }) {
 /** Widgets operasional ritel di bawah chart ringkasan (stok + penjualan/persetujuan). */
 export function DashboardOpsWidgets() {
   const tx = useTx()
-  const [tick, setTick] = useState(0)
+  const inventory = useInventorySnapshot()
+  const sales = usePosSalesSnapshot()
+  const [approvalTick, setApprovalTick] = useState(0)
 
   useEffect(() => {
-    const sync = () => setTick((n) => n + 1)
-    window.addEventListener(INVENTORY_UPDATED_EVENT, sync)
-    window.addEventListener(POS_SALES_UPDATED_EVENT, sync)
+    const sync = () => setApprovalTick((n) => n + 1)
     window.addEventListener(APPROVALS_UPDATED_EVENT, sync)
     window.addEventListener("storage", sync)
     return () => {
-      window.removeEventListener(INVENTORY_UPDATED_EVENT, sync)
-      window.removeEventListener(POS_SALES_UPDATED_EVENT, sync)
       window.removeEventListener(APPROVALS_UPDATED_EVENT, sync)
       window.removeEventListener("storage", sync)
     }
   }, [])
 
-  const lowStock = useMemo(() => {
-    void tick
-    return loadInventory()
-      .filter(
-        (item) =>
-          item.status === "low_stock" || item.status === "out_of_stock",
-      )
-      .sort((a, b) => a.quantity - b.quantity)
-      .slice(0, 6)
-  }, [tick])
+  const lowStock = useMemo(
+    () =>
+      inventory
+        .filter(
+          (item) =>
+            item.status === "low_stock" || item.status === "out_of_stock",
+        )
+        .sort((a, b) => a.quantity - b.quantity)
+        .slice(0, 6),
+    [inventory],
+  )
 
-  const recentSales = useMemo(() => {
-    void tick
-    return loadPosSales()
-      .filter((sale) => sale.status === "completed")
-      .slice(0, 6)
-  }, [tick])
+  const recentSales = useMemo(
+    () => sales.filter((sale) => sale.status === "completed").slice(0, 6),
+    [sales],
+  )
 
   const pendingApprovals = useMemo(() => {
-    void tick
+    void approvalTick
     return pendingActionableCount(loadApprovalStore())
-  }, [tick])
+  }, [approvalTick])
 
   return (
     <div className="grid grid-cols-1 gap-4 @3xl/main:grid-cols-2">
@@ -133,7 +125,7 @@ export function DashboardOpsWidgets() {
             </CardDescription>
           </div>
           <Button asChild variant="outline" size="sm">
-            <Link to="/inventory">{tx("Open inventory", "Buka inventaris")}</Link>
+            <Link to="/inventory">{tx("Open inventory", "Buka persediaan")}</Link>
           </Button>
         </CardHeader>
         <CardContent>

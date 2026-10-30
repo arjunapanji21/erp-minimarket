@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   Body,
   Controller,
   Delete,
@@ -36,6 +37,54 @@ import { EntitiesService } from "./entities.service";
 @UseGuards(DeviceAuthGuard)
 export class EntitiesController {
   constructor(private readonly entities: EntitiesService) {}
+
+  /**
+   * Batch create/update/remove — satu round-trip untuk sync delta (perf).
+   * Path lebih spesifik dari `:name/:id` agar tidak tertangkap sebagai id="batch".
+   */
+  @Post(":name/batch")
+  async batch(
+    @Req() request: AuthedRequest,
+    @Param("name") name: string,
+    @Body()
+    body: {
+      ops?: Array<{ kind?: string; id?: string; body?: Record<string, unknown> }>;
+    },
+  ) {
+    const device = requestDevice(request);
+    const user = requestUser(request);
+    const raw = Array.isArray(body?.ops) ? body.ops : [];
+    if (raw.length === 0) return { results: [] };
+    if (raw.length > 100) {
+      throw new BadRequestException("Maks. 100 op per batch");
+    }
+    // ACL kasar: bila ada remove → butuh delete; bila ada create/update → write.
+    const kinds = new Set(raw.map((op) => String(op.kind ?? "")));
+    if (kinds.has("remove")) assertCollectionDeletable(name, device, user);
+    if (kinds.has("create") || kinds.has("update")) {
+      assertCollectionWritable(name, device, user, kinds.has("create") ? "insert" : "update");
+    }
+    if (isAppendOnlyForSlave(name)) {
+      // Slave tidak boleh batch-mutate log append-only lewat shortcut ini.
+      assertCollectionWritable(name, device, user, "insert");
+    }
+    const ops = raw
+      .map((op) => {
+        const kind = String(op.kind ?? "");
+        if (kind !== "create" && kind !== "update" && kind !== "remove") return null;
+        return { kind, id: op.id, body: op.body } as {
+          kind: "create" | "update" | "remove";
+          id?: string;
+          body?: Record<string, unknown>;
+        };
+      })
+      .filter(Boolean) as Array<{
+      kind: "create" | "update" | "remove";
+      id?: string;
+      body?: Record<string, unknown>;
+    }>;
+    return this.entities.applyBatch(name, ops, device.id);
+  }
 
   @Post(":name")
   async create(

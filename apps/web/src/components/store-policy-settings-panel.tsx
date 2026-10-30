@@ -3,7 +3,11 @@ import { Link } from "react-router-dom"
 import { LockIcon, ShieldIcon } from "lucide-react"
 import { toast } from "sonner"
 import { Button } from "@starter/ui/button"
-import { Input } from "@starter/ui/input"
+import {
+  AmountInput,
+  formatNominalDisplay,
+  parseNominalInput,
+} from "@/components/amount-input"
 import { Label } from "@starter/ui/label"
 import { Separator } from "@starter/ui/separator"
 import { Switch } from "@starter/ui/switch"
@@ -43,9 +47,16 @@ function describe(value: StorePolicy[keyof StorePolicy]): string {
 
 function amountText(p: StorePolicy): Record<AmountKey, string> {
   return {
-    cashVarianceTolerance: p.cashVarianceTolerance === null ? "" : String(p.cashVarianceTolerance),
-    cashOutApprovalThreshold: p.cashOutApprovalThreshold === null ? "" : String(p.cashOutApprovalThreshold),
-    cashMovementMax: p.cashMovementMax === null ? "" : String(p.cashMovementMax),
+    cashVarianceTolerance:
+      p.cashVarianceTolerance === null
+        ? ""
+        : formatNominalDisplay(p.cashVarianceTolerance),
+    cashOutApprovalThreshold:
+      p.cashOutApprovalThreshold === null
+        ? ""
+        : formatNominalDisplay(p.cashOutApprovalThreshold),
+    cashMovementMax:
+      p.cashMovementMax === null ? "" : formatNominalDisplay(p.cashMovementMax),
   }
 }
 
@@ -93,7 +104,7 @@ export function StorePolicySettingsPanel() {
         next[key] = null
         continue
       }
-      const n = Number(raw)
+      const n = parseNominalInput(raw)
       if (!Number.isFinite(n) || n < 0 || (key === "cashMovementMax" && n <= 0)) {
         toast.error(`${LABELS[key]}: isi angka ${key === "cashMovementMax" ? "lebih dari 0" : "0 atau lebih"}, atau kosongkan.`)
         return
@@ -137,14 +148,11 @@ export function StorePolicySettingsPanel() {
   const amountField = (key: AmountKey, help: string, placeholder: string) => (
     <div className="grid gap-1.5">
       <Label htmlFor={`store-policy-${key}`}>{LABELS[key]} (Rp)</Label>
-      <Input
+      <AmountInput
         id={`store-policy-${key}`}
-        type="number"
-        min={0}
-        inputMode="numeric"
         placeholder={placeholder}
         value={amounts[key]}
-        onChange={(e) => setAmounts((a) => ({ ...a, [key]: e.target.value }))}
+        onValueChange={(value) => setAmounts((a) => ({ ...a, [key]: value }))}
       />
       <p className="text-xs text-muted-foreground">{help}</p>
     </div>

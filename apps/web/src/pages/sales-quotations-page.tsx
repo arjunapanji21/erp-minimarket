@@ -46,6 +46,11 @@ import {
   DropdownMenuTrigger,
 } from "@starter/ui/dropdown-menu"
 import { Input } from "@starter/ui/input"
+import {
+  AmountInput,
+  formatNominalDisplay,
+  parseNominalInput,
+} from "@/components/amount-input"
 import { Label } from "@starter/ui/label"
 import {
   Select,
@@ -361,7 +366,7 @@ export function SalesQuotationsPage() {
     lines: form.lines.map((l) => ({
       id: l.key, sku: l.sku, description: l.description,
       quantity: Number(l.quantity) || 0, unit: l.unit,
-      unitPrice: Number(l.unitPrice) || 0, discountPercent: Number(l.discountPercent) || 0,
+      unitPrice: parseNominalInput(l.unitPrice) || 0, discountPercent: Number(l.discountPercent) || 0,
     })),
   }), [form])
 
@@ -410,7 +415,7 @@ export function SalesQuotationsPage() {
       lines: q.lines.length > 0 ? q.lines.map((l) => ({
         key: l.id, id: l.id, sku: l.sku, description: l.description,
         quantity: String(l.quantity), unit: l.unit,
-        unitPrice: String(l.unitPrice), discountPercent: String(l.discountPercent),
+        unitPrice: formatNominalDisplay(l.unitPrice), discountPercent: String(l.discountPercent),
       })) : [emptyLine()],
     })
     setSheetOpen(true)
@@ -439,7 +444,7 @@ export function SalesQuotationsPage() {
       const newLine: LineFormState = {
         key: `line_${Math.random().toString(36).slice(2, 9)}`,
         sku: item.sku, description: item.name, quantity: "1", unit: item.unit,
-        unitPrice: price ? String(price) : "", discountPercent: "0",
+        unitPrice: price ? formatNominalDisplay(price) : "", discountPercent: "0",
       }
       const blankOnly = prev.lines.length === 1 && !prev.lines[0].description.trim()
       return { ...prev, lines: blankOnly ? [newLine] : [...prev.lines, newLine] }
@@ -467,7 +472,7 @@ export function SalesQuotationsPage() {
       lines: form.lines.map((l) => ({
         id: l.id, sku: l.sku, description: l.description,
         quantity: Number(l.quantity) || 0, unit: l.unit || "pcs",
-        unitPrice: Number(l.unitPrice) || 0, discountPercent: Number(l.discountPercent) || 0,
+        unitPrice: parseNominalInput(l.unitPrice) || 0, discountPercent: Number(l.discountPercent) || 0,
       })),
     }
     if (editingId) {
@@ -560,13 +565,23 @@ export function SalesQuotationsPage() {
     toast.success(`${removed} penawaran dihapus`)
   }
 
-  function onPrint(q: SalesQuotation) {
-    // Close the sheet (a portal outside the print-hidden shell) so only the
-    // print document shows in the browser print preview.
+  async function onPrint(q: SalesQuotation) {
+    // Tutup sheet agar root cetak tidak tertutup portal UI.
     if (sheetOpen) onSheetOpenChange(false)
-    setPrintingQuotation(q)
-    toast.message("Membuka pratinjau cetak…", { description: `${q.number} — gunakan dialog cetak untuk menyimpan atau mencetak dokumen pelanggan.` })
-    window.setTimeout(() => { window.print() }, 150)
+    const { flushSync } = await import("react-dom")
+    const { printPrintRootAfterPaint } = await import("@/lib/browser-print")
+    flushSync(() => setPrintingQuotation(q))
+    toast.message("Membuka dialog cetak…", { description: `${q.number} — dokumen penawaran pelanggan.` })
+    const result = await printPrintRootAfterPaint({
+      title: `Penawaran ${q.number}`,
+      getRoot: () => document.querySelector("[data-print-root]"),
+    })
+    if (!result.ok) {
+      toast.error(result.error)
+      setPrintingQuotation(null)
+    } else if (result.mode !== "same-window") {
+      window.setTimeout(() => setPrintingQuotation(null), 800)
+    }
   }
 
   function onExportCsv() {
@@ -860,11 +875,11 @@ export function SalesQuotationsPage() {
                 <div className="grid grid-cols-4 gap-2 [&>*]:min-w-0">
                   <div className="grid min-w-0 gap-1.5"><Label className="text-xs">Qty</Label><Input type="number" min={0} step="any" inputMode="decimal" value={line.quantity} onChange={(e) => updateLine(line.key, { quantity: e.target.value })} disabled={formReadOnly} /></div>
                   <div className="grid gap-1.5"><Label className="text-xs">Satuan</Label><Input value={line.unit} onChange={(e) => updateLine(line.key, { unit: e.target.value })} placeholder="pcs" disabled={formReadOnly} /></div>
-                  <div className="grid gap-1.5"><Label className="text-xs">Harga satuan</Label><Input type="number" min={0} step="any" inputMode="decimal" value={line.unitPrice} onChange={(e) => updateLine(line.key, { unitPrice: e.target.value })} placeholder="0" disabled={formReadOnly} /></div>
+                  <div className="grid gap-1.5"><Label className="text-xs">Harga satuan</Label><AmountInput value={line.unitPrice} onValueChange={(unitPrice) => updateLine(line.key, { unitPrice })} placeholder="0" disabled={formReadOnly} /></div>
                   <div className="grid gap-1.5"><Label className="text-xs">Disk. %</Label><Input type="number" min={0} max={100} step="any" inputMode="decimal" value={line.discountPercent} onChange={(e) => updateLine(line.key, { discountPercent: e.target.value })} disabled={formReadOnly} /></div>
                 </div>
                 <p className="text-xs text-muted-foreground tabular-nums">
-                  Total baris: {money(quotationLineTotal({ id: line.key, sku: line.sku, description: line.description, quantity: Number(line.quantity) || 0, unit: line.unit, unitPrice: Number(line.unitPrice) || 0, discountPercent: Number(line.discountPercent) || 0 }), form.currency)}
+                  Total baris: {money(quotationLineTotal({ id: line.key, sku: line.sku, description: line.description, quantity: Number(line.quantity) || 0, unit: line.unit, unitPrice: parseNominalInput(line.unitPrice) || 0, discountPercent: Number(line.discountPercent) || 0 }), form.currency)}
                 </p>
               </div>
             ))}

@@ -22,7 +22,9 @@
     "package:node": "bash scripts/fetch-portable-node.sh",
     "prepare:desktop": "bash scripts/prepare-desktop-dev.sh",
     "db:up": "docker compose up -d",
-    "db:down": "docker compose down"
+    "db:down": "docker compose down",
+    "migrate:alfarizqi:etl": "node scripts/migration/alfarizqi-etl.mjs",
+    "migrate:alfarizqi:qa": "node scripts/migration/alfarizqi-qa.mjs"
   },
   "engines": {
     "node": ">=20"

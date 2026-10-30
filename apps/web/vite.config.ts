@@ -74,6 +74,23 @@ export default defineConfig({
     target: process.env.TAURI_ENV_PLATFORM === 'windows' ? 'chrome105' : 'safari13',
     minify: !process.env.TAURI_ENV_DEBUG,
     sourcemap: !!process.env.TAURI_ENV_DEBUG,
+    // Perf Fase 7: pecah vendor berat agar chunk POS/dashboard lebih kecil.
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (id.includes('node_modules/recharts') || id.includes('node_modules/victory-vendor')) {
+            return 'charts'
+          }
+          if (id.includes('node_modules/xlsx') || id.includes('node_modules/exceljs')) {
+            return 'xlsx'
+          }
+          if (id.includes('node_modules/framer-motion') || id.includes('node_modules/gsap')) {
+            return 'motion'
+          }
+          return undefined
+        },
+      },
+    },
   },
   optimizeDeps: {
     // Prebundle CJS/UMD sql.js so Vite can provide a usable default export.

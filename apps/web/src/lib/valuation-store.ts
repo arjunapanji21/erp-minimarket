@@ -164,6 +164,20 @@ export function setItemUnitCost(store: ValuationStore, item: Pick<InventoryItem,
   }
 }
 
+/** Bulk set HPP dari impor Master Item (id → cost). */
+export function mergeItemUnitCosts(
+  store: ValuationStore,
+  costsByItemId: Record<string, number>,
+): ValuationStore {
+  const costs = { ...store.costs }
+  for (const [id, raw] of Object.entries(costsByItemId)) {
+    const n = Number(raw)
+    if (!id || !Number.isFinite(n) || n < 0) continue
+    costs[id] = n
+  }
+  return { ...store, costs, updatedAt: nowIso() }
+}
+
 /** Unit cost for an item: by item id first, then by SKU (seed / legacy keys). */
 export function unitCostFor(store: ValuationStore, item: Pick<InventoryItem, "id" | "sku">): number {
   const byId = store.costs[item.id]
@@ -243,7 +257,7 @@ export function downloadCsv(
   headers: string[],
   rows: Array<Array<string | number>>,
   options?: { title?: string },
-): void {
+): Promise<string> {
   const escape = (v: string | number) => {
     const s = String(v ?? "")
     return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s
@@ -256,12 +270,7 @@ export function downloadCsv(
     ...rows.map((r) => r.map(escape).join(",")),
   ].join("\n")
   const blob = new Blob([`\uFEFF${csv}`], { type: "text/csv;charset=utf-8" })
-  const url = URL.createObjectURL(blob)
-  const a = document.createElement("a")
-  a.href = url
-  a.download = filename
-  document.body.appendChild(a)
-  a.click()
-  a.remove()
-  URL.revokeObjectURL(url)
+  // Desktop Tauri: jangan andalkan <a download> blob (NSURLError -999).
+  // Browser: <a download>. Error harus di-surface ke pemanggil (jangan ditelan).
+  return import("@/lib/save-blob").then(({ saveBlob }) => saveBlob(blob, filename))
 }

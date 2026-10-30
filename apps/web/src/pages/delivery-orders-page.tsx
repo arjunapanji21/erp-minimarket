@@ -426,11 +426,22 @@ export function DeliveryOrdersPage() {
     toast.success(`${removed} surat jalan dihapus`)
   }
 
-  function onPrint(order: DeliveryOrder) {
+  async function onPrint(order: DeliveryOrder) {
     if (sheetOpen) onSheetOpenChange(false)
-    setPrintingOrder(order)
-    toast.message("Membuka pratinjau cetak…", { description: `${order.number} — Surat Jalan / delivery note.` })
-    window.setTimeout(() => { window.print() }, 150)
+    const { flushSync } = await import("react-dom")
+    const { printPrintRootAfterPaint } = await import("@/lib/browser-print")
+    flushSync(() => setPrintingOrder(order))
+    toast.message("Membuka dialog cetak…", { description: `${order.number} — Surat Jalan.` })
+    const result = await printPrintRootAfterPaint({
+      title: `Surat Jalan ${order.number}`,
+      getRoot: () => document.querySelector("[data-print-root]"),
+    })
+    if (!result.ok) {
+      toast.error(result.error)
+      setPrintingOrder(null)
+    } else if (result.mode !== "same-window") {
+      window.setTimeout(() => setPrintingOrder(null), 800)
+    }
   }
 
   function onExportCsv() {

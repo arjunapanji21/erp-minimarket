@@ -25,17 +25,22 @@ const FilesPage = lazy(() => import('@/pages/files-page').then((m) => ({ default
 const HelpPage = lazy(() => import('@/pages/help-page').then((m) => ({ default: m.HelpPage })))
 const InventoryPage = lazy(() => import('@/pages/inventory-page').then((m) => ({ default: m.InventoryPage })))
 const GoodsReceiptPage = lazy(() => import('@/pages/goods-receipt-page').then((m) => ({ default: m.GoodsReceiptPage })))
+const GoodsReceiptFormPage = lazy(() => import('@/pages/goods-receipt-form-page').then((m) => ({ default: m.GoodsReceiptFormPage })))
+const PurchaseReportsPage = lazy(() => import('@/pages/purchase-reports-page').then((m) => ({ default: m.PurchaseReportsPage })))
 const PurchaseOrdersPage = lazy(() => import('@/pages/purchase-orders-page').then((m) => ({ default: m.PurchaseOrdersPage })))
 const PurchaseRequisitionsPage = lazy(() => import('@/pages/purchase-requisitions-page').then((m) => ({ default: m.PurchaseRequisitionsPage })))
 const RequestForQuotationPage = lazy(() => import('@/pages/request-for-quotation-page').then((m) => ({ default: m.RequestForQuotationPage })))
 const VendorManagementPage = lazy(() => import('@/pages/vendor-management-page').then((m) => ({ default: m.VendorManagementPage })))
 const StockMovementsPage = lazy(() => import('@/pages/stock-movements-page').then((m) => ({ default: m.StockMovementsPage })))
+const StockViewsPage = lazy(() => import('@/pages/stock-views-page').then((m) => ({ default: m.StockViewsPage })))
 const StockTakingPage = lazy(() => import('@/pages/stock-taking-page').then((m) => ({ default: m.StockTakingPage })))
+const PriceLabelsPage = lazy(() => import('@/pages/price-labels-page').then((m) => ({ default: m.PriceLabelsPage })))
 const ValuationsReportsPage = lazy(() => import('@/pages/valuations-reports-page').then((m) => ({ default: m.ValuationsReportsPage })))
 const PosPage = lazy(() => import('@/pages/pos-page').then((m) => ({ default: m.PosPage })))
 const LeadsPipelinePage = lazy(() => import('@/pages/leads-pipeline-page').then((m) => ({ default: m.LeadsPipelinePage })))
 const SalesQuotationsPage = lazy(() => import('@/pages/sales-quotations-page').then((m) => ({ default: m.SalesQuotationsPage })))
 const SalesOrdersPage = lazy(() => import('@/pages/sales-orders-page').then((m) => ({ default: m.SalesOrdersPage })))
+const SalesReportsPage = lazy(() => import('@/pages/sales-reports-page').then((m) => ({ default: m.SalesReportsPage })))
 const DeliveryOrdersPage = lazy(() => import('@/pages/delivery-orders-page').then((m) => ({ default: m.DeliveryOrdersPage })))
 const CustomerManagementPage = lazy(() => import('@/pages/customer-management-page').then((m) => ({ default: m.CustomerManagementPage })))
 const PromotionsPage = lazy(() => import('@/pages/promotions-page').then((m) => ({ default: m.PromotionsPage })))
@@ -129,6 +134,7 @@ export default function App() {
           <Route path="/sales/orders" element={<SalesOrdersPage />} />
           <Route path="/sales/delivery-orders" element={<DeliveryOrdersPage />} />
           <Route path="/sales/customers" element={<CustomerManagementPage />} />
+          <Route path="/sales/reports" element={<SalesReportsPage />} />
           <Route path="/manufacturing/bom" element={<BillOfMaterialsPage />} />
           <Route
             path="/manufacturing/output-qc"
@@ -143,6 +149,8 @@ export default function App() {
             element={<ProductionsPage />}
           />
           <Route path="/inventory" element={<InventoryPage />} />
+          <Route path="/inventory/price-labels" element={<PriceLabelsPage />} />
+          <Route path="/inventory/stock" element={<StockViewsPage />} />
           <Route
             path="/inventory/stock-movements"
             element={<StockMovementsPage />}
@@ -168,12 +176,24 @@ export default function App() {
             element={<PurchaseOrdersPage />}
           />
           <Route
+            path="/procurement/goods-receipt/new"
+            element={<GoodsReceiptFormPage />}
+          />
+          <Route
+            path="/procurement/goods-receipt/:id"
+            element={<GoodsReceiptFormPage />}
+          />
+          <Route
             path="/procurement/goods-receipt"
             element={<GoodsReceiptPage />}
           />
           <Route
             path="/procurement/vendors"
             element={<VendorManagementPage />}
+          />
+          <Route
+            path="/procurement/reports"
+            element={<PurchaseReportsPage />}
           />
           <Route path="/finance/cash-bank" element={<CashBankPage />} />
           <Route path="/finance/ar" element={<AccountsReceivablePage />} />

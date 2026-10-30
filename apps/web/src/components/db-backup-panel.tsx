@@ -5,21 +5,22 @@ import { HardDriveIcon, Loader2Icon } from "lucide-react"
 import { toast } from "sonner"
 import { Button } from "@starter/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@starter/ui/card"
+import { Separator } from "@starter/ui/separator"
+import { SystemCheckSettings } from "@/components/system-check-settings"
 import { buildSqliteBackupFileName } from "@/lib/cloud-publish"
 import { resolveLanDeviceRole } from "@/lib/lan-role-store"
 import { useTx } from "@/lib/i18n"
-import { useNavigate } from "react-router-dom"
 
 function isTauri(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window
 }
 
+/** Tab Backup & Pemulihan: salinan SQLite + Cek & Perbaiki Sistem. */
 export function DbBackupPanel() {
   const tx = useTx()
   const isMaster = resolveLanDeviceRole() === "master"
   const [busy, setBusy] = useState(false)
   const [files, setFiles] = useState<string[]>([])
-  const navigate = useNavigate()
 
   const refresh = useCallback(async () => {
     if (!isTauri() || !isMaster) return
@@ -61,39 +62,62 @@ export function DbBackupPanel() {
     }
   }
 
-  if (!isMaster) return null
-
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle className="flex items-center gap-2">
-          <HardDriveIcon className="size-4" />
-          {tx("SQLite master backup", "Backup SQLite master")}
-        </CardTitle>
-        <CardDescription>
+    <div className="space-y-8">
+      <div className="space-y-1">
+        <h3 className="text-lg font-medium">
+          {tx("Backup & recovery", "Backup & pemulihan")}
+        </h3>
+        <p className="text-muted-foreground text-sm">
           {tx(
-            "Copies kit-master.db to backups/backup_outlet_yyyymmdd_hhiiss.db. Cloud Publish is a sales snapshot — this is the operational restore path.",
-            "Menyalin kit-master.db ke backups/backup_outlet_yyyymmdd_hhiiss.db. Cloud Publish = snapshot omzet; ini jalur restore operasional.",
+            "SQLite copies, restore, and system check/repair for this master PC.",
+            "Salinan SQLite, pemulihan, serta cek & perbaiki sistem untuk PC master ini.",
           )}
-        </CardDescription>
-      </CardHeader>
-      <CardContent className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-end">
-        <Button type="button" disabled={busy || !isTauri()} onClick={() => void onBackup()}>
-          {busy ? <Loader2Icon className="size-4 animate-spin" /> : null}
-          {tx("Backup now", "Backup sekarang")}
-        </Button>
-        <div className="grid min-w-[220px] flex-1 gap-1 text-sm">
-          <p className="text-muted-foreground">
-            {files.length} backup tersimpan (harian ×7, mingguan ×4, sebelum perbaikan/upgrade — dibuat & diverifikasi otomatis).
-          </p>
-          <p className="text-muted-foreground text-xs">
-            Pemulihan database (wajib PIN pemilik, kondisi sekarang dicadangkan dulu) ada di Pengaturan → Cek &amp; Perbaiki Sistem.
-          </p>
-        </div>
-        <Button type="button" variant="outline" onClick={() => navigate("/settings?tab=system-check")}>
-          Buka Cek &amp; Perbaiki Sistem
-        </Button>
-      </CardContent>
-    </Card>
+        </p>
+      </div>
+
+      {isMaster ? (
+        <Card>
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2">
+              <HardDriveIcon className="size-4" />
+              {tx("SQLite master backup", "Backup SQLite master")}
+            </CardTitle>
+            <CardDescription>
+              {tx(
+                "Copies kit-master.db to backups/. Cloud Publish is a sales snapshot — this is the operational restore path.",
+                "Menyalin kit-master.db ke backups/. Cloud Publish = snapshot omzet; ini jalur restore operasional.",
+              )}
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-end">
+            <Button type="button" disabled={busy || !isTauri()} onClick={() => void onBackup()}>
+              {busy ? <Loader2Icon className="size-4 animate-spin" /> : null}
+              {tx("Backup now", "Backup sekarang")}
+            </Button>
+            <div className="grid min-w-[220px] flex-1 gap-1 text-sm">
+              <p className="text-muted-foreground">
+                {files.length}{" "}
+                {tx(
+                  "backup files stored (daily ×7, weekly ×4, pre-repair — created & verified automatically).",
+                  "file backup tersimpan (harian ×7, mingguan ×4, sebelum perbaikan — dibuat & diverifikasi otomatis).",
+                )}
+              </p>
+            </div>
+          </CardContent>
+        </Card>
+      ) : (
+        <p className="text-muted-foreground text-sm">
+          {tx(
+            "SQLite backup runs on the master PC only. This device is a LAN slave.",
+            "Backup SQLite hanya di PC master. Perangkat ini adalah slave LAN.",
+          )}
+        </p>
+      )}
+
+      <Separator />
+
+      <SystemCheckSettings />
+    </div>
   )
 }

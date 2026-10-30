@@ -188,4 +188,68 @@ export class EntitiesService {
     await saveWithChange(this.db, collection, next, "delete");
     return next;
   }
+
+  /**
+   * Batch mutasi satu koleksi dalam satu request HTTP (perf).
+   * Tiap op memakai create/update/remove yang sama (termasuk efek samping stok).
+   */
+  async applyBatch(
+    collection: string,
+    ops: Array<{
+      kind: "create" | "update" | "remove";
+      id?: string;
+      body?: Record<string, unknown>;
+    }>,
+    deviceId: string,
+  ): Promise<{
+    results: Array<
+      | { ok: true; kind: string; id: string; entity: Entity }
+      | { ok: false; kind: string; id?: string; error: string }
+    >;
+  }> {
+    const results: Array<
+      | { ok: true; kind: string; id: string; entity: Entity }
+      | { ok: false; kind: string; id?: string; error: string }
+    > = [];
+    for (const op of ops) {
+      try {
+        if (op.kind === "create") {
+          const entity = await this.create(collection, op.body ?? {}, deviceId);
+          results.push({ ok: true, kind: "create", id: entity.id, entity });
+        } else if (op.kind === "update") {
+          const id = String(op.id ?? "").trim();
+          if (!id) {
+            results.push({ ok: false, kind: "update", error: "id wajib" });
+            continue;
+          }
+          let entity = await this.update(collection, id, op.body ?? {}, deviceId);
+          if (!entity) {
+            // Sama seperti bridge: baris hilang → create ulang.
+            entity = await this.create(collection, { ...(op.body ?? {}), id }, deviceId);
+          }
+          results.push({ ok: true, kind: "update", id: entity.id, entity });
+        } else {
+          const id = String(op.id ?? "").trim();
+          if (!id) {
+            results.push({ ok: false, kind: "remove", error: "id wajib" });
+            continue;
+          }
+          const entity = await this.remove(collection, id, deviceId);
+          if (!entity) {
+            results.push({ ok: true, kind: "remove", id, entity: { id } as Entity });
+            continue;
+          }
+          results.push({ ok: true, kind: "remove", id: entity.id, entity });
+        }
+      } catch (error) {
+        results.push({
+          ok: false,
+          kind: op.kind,
+          id: op.id,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+    return { results };
+  }
 }

@@ -58,6 +58,11 @@ import {
   DropdownMenuTrigger,
 } from "@starter/ui/dropdown-menu"
 import { Input } from "@starter/ui/input"
+import {
+  AmountInput,
+  formatNominalDisplay,
+  parseNominalInput,
+} from "@/components/amount-input"
 import { Label } from "@starter/ui/label"
 import {
   Select,
@@ -68,6 +73,7 @@ import {
 } from "@starter/ui/select"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@starter/ui/tabs"
 import { Textarea } from "@starter/ui/textarea"
+import { CustomerCombobox } from "@/components/customer-combobox"
 import {
   agingBucketLabel,
   AR_AGING_BUCKETS,
@@ -101,6 +107,13 @@ import {
   type ArInvoiceStatus,
   type ArStore,
 } from "@/lib/ar-store"
+import {
+  ensureArCustomerFromMaster,
+  ensureMasterCustomerFromAr,
+  syncCustomersFromMembers,
+  syncCustomersWithAccountsReceivable,
+} from "@/lib/party-bridges"
+import { loadCustomerStore } from "@/lib/customer-store"
 import {
   CURRENCY_OPTIONS,
   CURRENCY_SETTINGS_EVENT,
@@ -286,7 +299,9 @@ export function AccountsReceivablePage() {
   )
 
   useEffect(() => {
-    const loaded = loadArStore()
+    syncCustomersFromMembers()
+    const synced = syncCustomersWithAccountsReceivable()
+    const loaded = synced.ar
     setStore(loaded)
     setCurrencySettings(loadCurrencySettings())
     const first =
@@ -505,7 +520,7 @@ export function AccountsReceivablePage() {
       number: invoice.number,
       customerId: invoice.customerId,
       status: invoice.status,
-      amount: String(invoice.amount),
+      amount: formatNominalDisplay(invoice.amount),
       currency: invoice.currency,
       issueDate: invoice.issueDate,
       dueDate: invoice.dueDate,
@@ -526,7 +541,7 @@ export function AccountsReceivablePage() {
     const invoice = store.invoices.find((item) => item.id === targetId)
     setPaymentForm({
       ...emptyPaymentForm(targetId),
-      amount: invoice ? String(invoiceOutstanding(invoice)) : "",
+      amount: invoice ? formatNominalDisplay(invoiceOutstanding(invoice)) : "",
     })
     setPaymentOpen(true)
   }
@@ -545,15 +560,18 @@ export function AccountsReceivablePage() {
         return
       }
       commitStore(result)
-      toast.success("Pelanggan diperbarui")
+      const arCustomer = result.customers.find((c) => c.id === editingCustomerId)
+      if (arCustomer) ensureMasterCustomerFromAr(arCustomer)
+      toast.success("Pelanggan diperbarui (tersinkron ke Manajemen Pelanggan)")
     } else {
       const customer = createArCustomer(customerForm)
       commitStore({
         ...store,
         customers: [customer, ...store.customers],
       })
+      ensureMasterCustomerFromAr(customer)
       setSelectedCustomerId(customer.id)
-      toast.success("Pelanggan ditambahkan")
+      toast.success("Pelanggan ditambahkan ke Piutang & Manajemen Pelanggan")
     }
 
     setCustomerSheetOpen(false)
@@ -599,7 +617,7 @@ export function AccountsReceivablePage() {
       toast.error("Pilih pelanggan")
       return
     }
-    const amount = Number(invoiceForm.amount)
+    const amount = parseNominalInput(invoiceForm.amount)
     if (!Number.isFinite(amount) || amount < 0) {
       toast.error("Masukkan nominal yang valid")
       return
@@ -681,7 +699,7 @@ export function AccountsReceivablePage() {
 
   function onConfirmPayment(event: FormEvent) {
     event.preventDefault()
-    const amount = Number(paymentForm.amount)
+    const amount = parseNominalInput(paymentForm.amount)
     if (!Number.isFinite(amount) || amount <= 0) {
       toast.error("Masukkan nominal yang valid")
       return
@@ -1281,7 +1299,7 @@ export function AccountsReceivablePage() {
         open={customerSheetOpen}
         onOpenChange={onCustomerSheetOpenChange}
         title={editingCustomerId ? "Ubah pelanggan" : "Pelanggan baru"}
-        description="Pelanggan pada faktur piutang. Saldo dihitung dari faktur yang belum lunas."
+        description="Pelanggan piutang tersinkron ke Manajemen Pelanggan (termasuk Member POS). Saldo dari faktur belum lunas."
         footer={
           <CreateSheetSubmit form="ar-customer-form">
             <PlusIcon />
@@ -1421,42 +1439,52 @@ export function AccountsReceivablePage() {
           </div>
           <div className="grid gap-2">
             <Label>Pelanggan</Label>
-            <Select
-              value={invoiceForm.customerId}
-              onValueChange={(value) =>
-                setInvoiceForm((prev) => ({ ...prev, customerId: value }))
-              }
-            >
-              <SelectTrigger className="w-full">
-                <SelectValue placeholder="Pilih pelanggan" />
-              </SelectTrigger>
-              <SelectContent>
-                {store.customers.map((customer) => (
-                  <SelectItem key={customer.id} value={customer.id}>
-                    {customer.name}
-                    {customer.company ? ` · ${customer.company}` : ""}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
+            <CustomerCombobox
+              value={{
+                customerId:
+                  loadCustomerStore().customers.find(
+                    (c) =>
+                      c.name.trim().toLowerCase() ===
+                      (customerById.get(invoiceForm.customerId)?.name ?? "")
+                        .trim()
+                        .toLowerCase(),
+                  )?.id ?? "",
+                name: customerById.get(invoiceForm.customerId)?.name ?? "",
+              }}
+              onValueChange={(next) => {
+                const master = loadCustomerStore().customers.find(
+                  (c) =>
+                    c.id === next.customerId ||
+                    c.name.trim().toLowerCase() === next.name.trim().toLowerCase(),
+                )
+                if (!master) return
+                const linked = ensureArCustomerFromMaster(master, store)
+                setStore(linked.store)
+                setInvoiceForm((prev) => ({
+                  ...prev,
+                  customerId: linked.customer.id,
+                }))
+              }}
+              placeholder="Pilih atau buat pelanggan (Manajemen Pelanggan)"
+              allowCreate
+            />
+            <p className="text-muted-foreground text-xs">
+              Terhubung ke Manajemen Pelanggan. Member POS juga tersinkron ke master pelanggan.
+            </p>
           </div>
           <div className="grid grid-cols-2 gap-3">
             <div className="grid gap-2">
               <Label htmlFor="ar-inv-amount">Jumlah</Label>
-              <Input
+              <AmountInput
                 id="ar-inv-amount"
-                type="number"
-                min={0}
-                step="any"
-                inputMode="decimal"
                 value={invoiceForm.amount}
-                onChange={(e) =>
+                onValueChange={(amount) =>
                   setInvoiceForm((prev) => ({
                     ...prev,
-                    amount: e.target.value,
+                    amount,
                   }))
                 }
-                placeholder="0.00"
+                placeholder="0"
               />
             </div>
             <div className="grid gap-2">
@@ -1554,7 +1582,7 @@ export function AccountsReceivablePage() {
                     ...prev,
                     invoiceId: value,
                     amount: invoice
-                      ? String(invoiceOutstanding(invoice))
+                      ? formatNominalDisplay(invoiceOutstanding(invoice))
                       : prev.amount,
                   }))
                 }}
@@ -1593,20 +1621,16 @@ export function AccountsReceivablePage() {
             <div className="grid grid-cols-2 gap-3">
               <div className="grid gap-2">
                 <Label htmlFor="ar-pay-amount">Jumlah</Label>
-                <Input
+                <AmountInput
                   id="ar-pay-amount"
-                  type="number"
-                  min={0}
-                  step="any"
-                  inputMode="decimal"
                   value={paymentForm.amount}
-                  onChange={(e) =>
+                  onValueChange={(amount) =>
                     setPaymentForm((prev) => ({
                       ...prev,
-                      amount: e.target.value,
+                      amount,
                     }))
                   }
-                  placeholder="0.00"
+                  placeholder="0"
                 />
               </div>
               <div className="grid gap-2">

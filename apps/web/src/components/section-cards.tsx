@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useMemo, useState } from "react"
+import { useMemo } from "react"
 import { Badge } from "@starter/ui/badge"
 import {
   Card,
@@ -16,8 +16,10 @@ import {
   monthToDateRange,
   type PeriodRange,
 } from "@/lib/period-range"
-import { loadInventory, INVENTORY_UPDATED_EVENT } from "@/lib/inventory-store"
-import { POS_SALES_UPDATED_EVENT } from "@/lib/pos-sales-store"
+import {
+  useInventorySnapshot,
+  usePosSalesSnapshot,
+} from "@/lib/store-snapshots"
 import { useLanguage, useTx } from "@/lib/i18n"
 import { cn } from "@/lib/utils"
 import { MinusIcon, TrendingDownIcon, TrendingUpIcon } from "lucide-react"
@@ -62,32 +64,21 @@ type SectionCardsProps = {
 export function SectionCards({ range = monthToDateRange() }: SectionCardsProps) {
   const tx = useTx()
   const { lang } = useLanguage()
-  const [tick, setTick] = useState(0)
   const locale = lang === "id" ? "id-ID" : "en-US"
   const periodLabel = formatPeriodRangeLabel(range, locale)
+  const sales = usePosSalesSnapshot()
+  const inventory = useInventorySnapshot()
 
-  useEffect(() => {
-    const sync = () => setTick((n) => n + 1)
-    window.addEventListener(POS_SALES_UPDATED_EVENT, sync)
-    window.addEventListener(INVENTORY_UPDATED_EVENT, sync)
-    window.addEventListener("storage", sync)
-    return () => {
-      window.removeEventListener(POS_SALES_UPDATED_EVENT, sync)
-      window.removeEventListener(INVENTORY_UPDATED_EVENT, sync)
-      window.removeEventListener("storage", sync)
-    }
-  }, [])
-
-  const summary = useMemo(() => buildAnalyticsSummary(range), [range, tick])
+  const summary = useMemo(() => buildAnalyticsSummary(range, sales), [range, sales])
 
   const stockAttention = useMemo(() => {
-    const items = loadInventory().filter((item) => item.status !== "archived")
+    const items = inventory.filter((item) => item.status !== "archived")
     return {
       low: items.filter((item) => item.status === "low_stock").length,
       out: items.filter((item) => item.status === "out_of_stock").length,
       total: items.length,
     }
-  }, [tick])
+  }, [inventory])
 
   const hasSales = summary.transactions > 0
   const attention = stockAttention.low + stockAttention.out
@@ -147,7 +138,7 @@ export function SectionCards({ range = monthToDateRange() }: SectionCardsProps) 
             : tx("Stock levels healthy", "Stok aman"),
       detail:
         stockAttention.total === 0
-          ? tx("Import or add items in Inventory", "Impor atau tambah item di Inventaris")
+          ? tx("Import or add items in Inventory", "Impor atau tambah item di Persediaan")
           : tx(
               `${formatNumber(stockAttention.total)} active SKUs`,
               `${formatNumber(stockAttention.total)} SKU aktif`,

@@ -177,17 +177,39 @@ type SaleLine = Record<string, unknown> & {
 export class PosService {
   private readonly attempts = new Map<string, { count: number; lockedUntil: number }>();
   /** Serialisasi mutasi stok/penjualan agar dua slave tidak saling menimpa qty. */
-  private queue: Promise<unknown> = Promise.resolve();
+  /**
+   * Antrian terpisah (perf Fase lanjutan):
+   * - stockQueue: penjualan / retur / void / mutasi stok (SoT qty)
+   * - registerQueue: buka shift / kas masuk-keluar
+   * Tutup shift memakai keduanya agar tidak menutup sebelum penjualan in-flight selesai.
+   */
+  private stockQueue: Promise<unknown> = Promise.resolve();
+  private registerQueue: Promise<unknown> = Promise.resolve();
 
   constructor(
     @Inject(DATA_STORE) private readonly db: DataStore,
     private readonly devices: DevicesService,
   ) {}
 
-  private exclusive<T>(fn: () => Promise<T>): Promise<T> {
-    const run = this.queue.then(fn, fn);
-    this.queue = run.catch(() => undefined);
+  private enqueue<T>(queue: "stock" | "register", fn: () => Promise<T>): Promise<T> {
+    const prev = queue === "stock" ? this.stockQueue : this.registerQueue;
+    const run = prev.then(fn, fn);
+    if (queue === "stock") this.stockQueue = run.catch(() => undefined);
+    else this.registerQueue = run.catch(() => undefined);
     return run;
+  }
+
+  private exclusiveStock<T>(fn: () => Promise<T>): Promise<T> {
+    return this.enqueue("stock", fn);
+  }
+
+  private exclusiveRegister<T>(fn: () => Promise<T>): Promise<T> {
+    return this.enqueue("register", fn);
+  }
+
+  /** Serialisasi penuh (stok lalu register) — tutup shift / jalur warisan. */
+  private exclusive<T>(fn: () => Promise<T>): Promise<T> {
+    return this.exclusiveStock(() => this.exclusiveRegister(fn));
   }
 
   /** put + sync_log agar perubahan pos_* ikut tersebar (B20). */
@@ -486,7 +508,7 @@ export class PosService {
     if (!Number.isFinite(openingCash) || openingCash < 0) {
       throw new BadRequestException("Modal awal tidak valid");
     }
-    return this.exclusive(async () => {
+    return this.exclusiveRegister(async () => {
       if (input.id) {
         const same = await this.db.get(SHIFTS, input.id);
         // Idempoten untuk retry outbox.
@@ -596,7 +618,7 @@ export class PosService {
       approvalId?: string;
     },
   ): Promise<EntityRow> {
-    return this.exclusive(async () => {
+    return this.exclusiveRegister(async () => {
       const id = String(input?.id ?? "").trim();
       if (!id) throw new BadRequestException("id pergerakan kas wajib");
       const existing = await this.db.get(CASH_MOVEMENTS, id);
@@ -871,20 +893,25 @@ export class PosService {
       const [byBarcode] = await this.db.find(INVENTORY, { barcode: candidate }, { limit: 1 });
       if (byBarcode) return byBarcode;
     }
-    const items = await this.db.all(INVENTORY);
-    const live = items.filter((row) => !row.deletedAt);
+    // Fallback terbatas (perf): jangan `db.all` seluruh katalog — cari via LIKE JSON
+    // (terindeks kasar) lalu cocokkan sku/nama di hasil kecil.
+    const searchHint = (sku || (typeof line.name === "string" ? line.name.trim() : "")).slice(0, 64);
+    if (!searchHint) return null;
+    const candidates = await this.db.find(INVENTORY, {}, { search: searchHint, limit: 80 });
     if (sku) {
       const upper = sku.toUpperCase();
-      const bySku = live.find((row) => String(row.sku ?? "").trim().toUpperCase() === upper);
+      const bySku = candidates.find((row) => String(row.sku ?? "").trim().toUpperCase() === upper);
       if (bySku) return bySku;
       if (productId) {
-        const byIdAsSku = live.find((row) => String(row.sku ?? "").trim().toUpperCase() === productId.toUpperCase());
+        const byIdAsSku = candidates.find(
+          (row) => String(row.sku ?? "").trim().toUpperCase() === productId.toUpperCase(),
+        );
         if (byIdAsSku) return byIdAsSku;
       }
     }
     const name = typeof line.name === "string" ? line.name.trim().toLowerCase() : "";
     if (name) {
-      return live.find((row) => String(row.name ?? "").trim().toLowerCase() === name) ?? null;
+      return candidates.find((row) => String(row.name ?? "").trim().toLowerCase() === name) ?? null;
     }
     return null;
   }
@@ -1012,7 +1039,7 @@ export class PosService {
   }
 
   async submitSale(device: AuthedDevice, sale: EntityRow & { approvalId?: string }): Promise<EntityRow> {
-    return this.exclusive(() => this.submitSaleLocked(device, sale));
+    return this.exclusiveStock(() => this.submitSaleLocked(device, sale));
   }
 
   private async submitSaleLocked(device: AuthedDevice, sale: EntityRow): Promise<EntityRow> {
@@ -1353,7 +1380,7 @@ export class PosService {
     if (!effect) return { applied: false, reason: "no-stock-effect" };
     const movementId = String(row.id ?? "");
     if (!movementId) return { applied: false, reason: "no-id" };
-    return this.exclusive(async () => {
+    return this.exclusiveStock(async () => {
       if (await this.db.get(STOCK_LEDGER, movementId)) return { applied: false, reason: "already-applied" };
       const now = new Date().toISOString();
       const item = await this.db.get(INVENTORY, effect.itemId);
@@ -1452,7 +1479,7 @@ export class PosService {
     const quantity = Number(item?.quantity ?? 0);
     if (!itemId || !Number.isFinite(quantity) || quantity === 0 || item.deletedAt) return false;
     const id = `opening-${itemId}`;
-    return this.exclusive(async () => {
+    return this.exclusiveStock(async () => {
       if (await this.db.get(STOCK_MOVEMENTS, id)) return false;
       const now = new Date().toISOString();
       const row: EntityRow = {
@@ -1520,7 +1547,7 @@ export class PosService {
     refundShiftId?: string,
     offlineApproval?: { approverUsername?: unknown; reason?: unknown; approvedAt?: unknown } | null,
   ): Promise<EntityRow> {
-    return this.exclusive(async () => {
+    return this.exclusiveStock(async () => {
       if (status !== "refunded" && status !== "voided") {
         throw new BadRequestException("Status hanya bisa diubah menjadi voided atau refunded");
       }
@@ -1636,7 +1663,7 @@ export class PosService {
       refundMethod?: string;
     },
   ): Promise<{ sale: EntityRow; return: EntityRow }> {
-    return this.exclusive(async () => {
+    return this.exclusiveStock(async () => {
       const returnId = typeof input?.id === "string" && input.id.trim() ? input.id.trim() : randomUUID();
       const existing = await this.db.get(RETURNS, returnId);
       if (existing) {

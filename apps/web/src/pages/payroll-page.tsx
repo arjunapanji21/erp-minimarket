@@ -22,6 +22,11 @@ import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger,
 } from "@starter/ui/dropdown-menu"
 import { Input } from "@starter/ui/input"
+import {
+  AmountInput,
+  formatNominalDisplay,
+  parseNominalInput,
+} from "@/components/amount-input"
 import { Label } from "@starter/ui/label"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@starter/ui/tabs"
 import {
@@ -77,6 +82,10 @@ function initials(name: string): string {
   return name.split(/\s+/).filter(Boolean).map((p) => p[0]).join("").slice(0, 2).toUpperCase() || "?"
 }
 function num(v: string): number { const n = Number(v); return Number.isFinite(n) ? n : 0 }
+function moneyNum(v: string): number {
+  const n = parseNominalInput(v)
+  return Number.isFinite(n) ? n : 0
+}
 
 function EmployeeCell({ name, department, title }: { name: string; department: string; title?: string }) {
   return (
@@ -329,11 +338,22 @@ export function PayrollPage() {
     setSheetMode("run"); setRunForm({ period, payDate: `${period}-25` }); setSheetOpen(true)
   }
   function viewRun(run: PayrollRun) { setSelectedRunId(run.id); setActiveTab("detail") }
-  function onPrintPayslip(run: PayrollRun, line: PayrollLine) {
+  async function onPrintPayslip(run: PayrollRun, line: PayrollLine) {
     if (sheetOpen) onSheetOpenChange(false)
-    setPrinting({ run, line })
+    const { flushSync } = await import("react-dom")
+    const { printPrintRootAfterPaint } = await import("@/lib/browser-print")
+    flushSync(() => setPrinting({ run, line }))
     toast.message("Opening print preview…", { description: `${line.employeeName} — ${run.number} payslip.` })
-    window.setTimeout(() => { window.print() }, 150)
+    const result = await printPrintRootAfterPaint({
+      title: `Payslip ${run.number}`,
+      getRoot: () => document.querySelector("[data-print-root]"),
+    })
+    if (!result.ok) {
+      toast.error(result.error)
+      setPrinting(null)
+    } else if (result.mode !== "same-window") {
+      window.setTimeout(() => setPrinting(null), 800)
+    }
   }
 
   const editingLine = editingLineId && selectedRun ? selectedRun.lines.find((l) => l.id === editingLineId) ?? null : null
@@ -344,20 +364,20 @@ export function PayrollPage() {
     return computePayrollLine({
       employeeId: editingLine.employeeId, employeeName: editingLine.employeeName,
       department: editingLine.department, title: editingLine.title, absentDays: editingLine.absentDays,
-      baseSalary: num(moneyForm.baseSalary), transportAllowance: num(moneyForm.transportAllowance),
-      mealAllowance: num(moneyForm.mealAllowance), otherAllowance: num(moneyForm.otherAllowance),
-      overtimeHours: num(moneyForm.overtimeHours), bonus: num(moneyForm.bonus),
-      unpaidLeaveDays: num(moneyForm.unpaidLeaveDays), otherDeduction: num(moneyForm.otherDeduction),
+      baseSalary: moneyNum(moneyForm.baseSalary), transportAllowance: moneyNum(moneyForm.transportAllowance),
+      mealAllowance: moneyNum(moneyForm.mealAllowance), otherAllowance: moneyNum(moneyForm.otherAllowance),
+      overtimeHours: num(moneyForm.overtimeHours), bonus: moneyNum(moneyForm.bonus),
+      unpaidLeaveDays: num(moneyForm.unpaidLeaveDays), otherDeduction: moneyNum(moneyForm.otherDeduction),
     })
   }, [sheetMode, editingLine, moneyForm])
 
   function openEditLine(line: PayrollLine) {
     setSheetMode("line"); setEditingLineId(line.id)
     setMoneyForm({
-      baseSalary: String(line.baseSalary), transportAllowance: String(line.transportAllowance),
-      mealAllowance: String(line.mealAllowance), otherAllowance: String(line.otherAllowance),
-      overtimeHours: String(line.overtimeHours), bonus: String(line.bonus),
-      unpaidLeaveDays: String(line.unpaidLeaveDays), otherDeduction: String(line.otherDeduction),
+      baseSalary: formatNominalDisplay(line.baseSalary), transportAllowance: formatNominalDisplay(line.transportAllowance),
+      mealAllowance: formatNominalDisplay(line.mealAllowance), otherAllowance: formatNominalDisplay(line.otherAllowance),
+      overtimeHours: String(line.overtimeHours), bonus: formatNominalDisplay(line.bonus),
+      unpaidLeaveDays: String(line.unpaidLeaveDays), otherDeduction: formatNominalDisplay(line.otherDeduction),
     })
     setSheetOpen(true)
   }
@@ -365,8 +385,8 @@ export function PayrollPage() {
     setSheetMode("config"); setEditingConfigEmployeeId(row.employeeId)
     setMoneyForm({
       ...emptyMoneyForm(),
-      baseSalary: String(row.baseSalary), transportAllowance: String(row.transportAllowance),
-      mealAllowance: String(row.mealAllowance), otherAllowance: String(row.otherAllowance),
+      baseSalary: formatNominalDisplay(row.baseSalary), transportAllowance: formatNominalDisplay(row.transportAllowance),
+      mealAllowance: formatNominalDisplay(row.mealAllowance), otherAllowance: formatNominalDisplay(row.otherAllowance),
     })
     setSheetOpen(true)
   }
@@ -394,10 +414,10 @@ export function PayrollPage() {
     if (sheetMode === "line") {
       if (!selectedRun || !editingLineId) return
       const ok = apply(updatePayrollLine(store, selectedRun.id, editingLineId, {
-        baseSalary: num(moneyForm.baseSalary), transportAllowance: num(moneyForm.transportAllowance),
-        mealAllowance: num(moneyForm.mealAllowance), otherAllowance: num(moneyForm.otherAllowance),
-        overtimeHours: num(moneyForm.overtimeHours), bonus: num(moneyForm.bonus),
-        unpaidLeaveDays: num(moneyForm.unpaidLeaveDays), otherDeduction: num(moneyForm.otherDeduction),
+        baseSalary: moneyNum(moneyForm.baseSalary), transportAllowance: moneyNum(moneyForm.transportAllowance),
+        mealAllowance: moneyNum(moneyForm.mealAllowance), otherAllowance: moneyNum(moneyForm.otherAllowance),
+        overtimeHours: num(moneyForm.overtimeHours), bonus: moneyNum(moneyForm.bonus),
+        unpaidLeaveDays: num(moneyForm.unpaidLeaveDays), otherDeduction: moneyNum(moneyForm.otherDeduction),
       }), "Payslip line recalculated")
       if (ok) onSheetOpenChange(false)
       return
@@ -405,8 +425,8 @@ export function PayrollPage() {
     if (!editingConfigEmployeeId) return
     commit(upsertSalaryConfig(store, {
       employeeId: editingConfigEmployeeId,
-      baseSalary: num(moneyForm.baseSalary), transportAllowance: num(moneyForm.transportAllowance),
-      mealAllowance: num(moneyForm.mealAllowance), otherAllowance: num(moneyForm.otherAllowance),
+      baseSalary: moneyNum(moneyForm.baseSalary), transportAllowance: moneyNum(moneyForm.transportAllowance),
+      mealAllowance: moneyNum(moneyForm.mealAllowance), otherAllowance: moneyNum(moneyForm.otherAllowance),
     }), "Salary config saved — applies to the next generated run")
     onSheetOpenChange(false)
   }
@@ -622,6 +642,14 @@ export function PayrollPage() {
   const moneyField = (id: string, label: string, key: keyof MoneyForm, hint?: string) => (
     <div className="grid min-w-0 gap-2">
       <Label htmlFor={id}>{label}</Label>
+      <AmountInput id={id} className="min-w-0"
+        value={moneyForm[key]} onValueChange={(value) => setMoneyForm((p) => ({ ...p, [key]: value }))} />
+      {hint ? <p className="text-xs text-muted-foreground">{hint}</p> : null}
+    </div>
+  )
+  const qtyField = (id: string, label: string, key: keyof MoneyForm, hint?: string) => (
+    <div className="grid min-w-0 gap-2">
+      <Label htmlFor={id}>{label}</Label>
       <Input id={id} type="number" min={0} step="any" inputMode="decimal" className="min-w-0"
         value={moneyForm[key]} onChange={(e) => setMoneyForm((p) => ({ ...p, [key]: e.target.value }))} />
       {hint ? <p className="text-xs text-muted-foreground">{hint}</p> : null}
@@ -793,12 +821,12 @@ export function PayrollPage() {
             ) : null}
             <div className="grid grid-cols-2 gap-3 [&>*]:min-w-0">
               {moneyField("pay-line-base", "Base salary", "baseSalary")}
-              {moneyField("pay-line-ot", "Overtime hours", "overtimeHours", `Rate auto: base ÷ ${OT_DIVISOR} × ${OT_MULTIPLIER}`)}
+              {qtyField("pay-line-ot", "Overtime hours", "overtimeHours", `Rate auto: base ÷ ${OT_DIVISOR} × ${OT_MULTIPLIER}`)}
               {moneyField("pay-line-transport", "Transport allowance", "transportAllowance")}
               {moneyField("pay-line-meal", "Meal allowance", "mealAllowance")}
               {moneyField("pay-line-other-allow", "Other allowance", "otherAllowance")}
               {moneyField("pay-line-bonus", "Bonus", "bonus")}
-              {moneyField("pay-line-unpaid", "Unpaid leave days", "unpaidLeaveDays", `Deducts base ÷ ${WORKING_DAYS_PER_MONTH} per day`)}
+              {qtyField("pay-line-unpaid", "Unpaid leave days", "unpaidLeaveDays", `Deducts base ÷ ${WORKING_DAYS_PER_MONTH} per day`)}
               {moneyField("pay-line-other-ded", "Other deduction", "otherDeduction")}
             </div>
             {linePreview ? (

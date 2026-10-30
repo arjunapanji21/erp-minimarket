@@ -1,11 +1,17 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Izin minimum: core saja. Plugin SQL dihapus; penyimpanan lokal lewat perintah bertipe local_store_* (tanpa SQL mentah dari UI).",
+  "description": "Izin minimum: core saja. Plugin SQL dihapus; penyimpanan lokal lewat perintah bertipe local_store_* (tanpa SQL mentah dari UI). Jendela html-print-* untuk dialog cetak native dokumen A4.",
   "windows": [
-    "main"
+    "main",
+    "html-print-*"
   ],
   "permissions": [
-    "core:default"
+    "core:default",
+    "core:webview:allow-print",
+    "core:webview:allow-create-webview-window",
+    "core:window:allow-close",
+    "core:window:allow-show",
+    "core:window:allow-set-focus"
   ]
 }

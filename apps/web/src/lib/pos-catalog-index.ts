@@ -24,13 +24,24 @@ export function buildCatalogIndex<P extends IndexableProduct>(products: P[]): Ca
   const byCode = new Map<string, P>()
   const hay: string[] = new Array(products.length)
   for (let i = 0; i < products.length; i++) {
-    const p = products[i]
+    const p = products[i] as P & {
+      conversions?: Array<{ barcode?: string }>
+    }
     byId.set(p.id, p)
     const sku = p.sku?.trim().toUpperCase()
     if (sku && !byCode.has(sku)) byCode.set(sku, p)
     const barcode = p.barcode?.trim().toUpperCase()
     if (barcode && !byCode.has(barcode)) byCode.set(barcode, p)
-    hay[i] = `${p.name}\u0001${p.sku}\u0001${p.barcode ?? ""}`.toLowerCase()
+    const convCodes: string[] = []
+    for (const conv of p.conversions ?? []) {
+      const cb = conv.barcode?.trim().toUpperCase()
+      if (cb && !byCode.has(cb)) {
+        byCode.set(cb, p)
+        convCodes.push(cb)
+      }
+    }
+    hay[i] =
+      `${p.name}\u0001${p.sku}\u0001${p.barcode ?? ""}\u0001${convCodes.join("\u0001")}`.toLowerCase()
   }
   return { products, byId, byCode, hay }
 }
@@ -41,9 +52,26 @@ export function findByCode<P extends IndexableProduct>(index: CatalogIndex<P>, c
   return key ? index.byCode.get(key) : undefined
 }
 
+function matchesCatalogRow(
+  hay: string,
+  filterCategory: string,
+  productCategory: string,
+  terms: string[],
+): boolean {
+  if (filterCategory !== "all" && productCategory !== filterCategory) return false
+  if (!terms.length) return true
+  for (const t of terms) {
+    if (!hay.includes(t)) return false
+  }
+  return true
+}
+
 /**
  * Cari (nama/SKU/barcode mengandung semua kata) + filter kategori.
  * `limit` menghentikan pemindaian lebih awal; `total` tetap dihitung bila `countAll`.
+ *
+ * Perf: di UI ketikan pakai `countAll: false` (stop setelah `limit`), lalu hitung
+ * total pasti di idle lewat `countCatalogMatches` agar tidak scan 10k+ tiap keystroke.
  */
 export function searchCatalog<P extends IndexableProduct>(
   index: CatalogIndex<P>,
@@ -57,22 +85,26 @@ export function searchCatalog<P extends IndexableProduct>(
   let total = 0
   const { products, hay } = index
   for (let i = 0; i < products.length; i++) {
-    const p = products[i]
-    if (category !== "all" && p.category !== category) continue
-    if (terms.length) {
-      const h = hay[i]
-      let ok = true
-      for (const t of terms) {
-        if (!h.includes(t)) {
-          ok = false
-          break
-        }
-      }
-      if (!ok) continue
-    }
+    const p = products[i]!
+    if (!matchesCatalogRow(hay[i]!, category, p.category, terms)) continue
     total++
     if (items.length < limit) items.push(p)
     else if (!opts.countAll) break
   }
   return { items, total }
+}
+
+/** Hitung jumlah cocok tanpa membangun array item (untuk total UI di idle). */
+export function countCatalogMatches<P extends IndexableProduct>(
+  index: CatalogIndex<P>,
+  query: string,
+  category: string,
+): number {
+  const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean)
+  const { products, hay } = index
+  let total = 0
+  for (let i = 0; i < products.length; i++) {
+    if (matchesCatalogRow(hay[i]!, category, products[i]!.category, terms)) total++
+  }
+  return total
 }

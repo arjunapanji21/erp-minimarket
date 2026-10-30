@@ -537,6 +537,8 @@ export function recordWithdrawal(
     amount: number
     memo: string
     date?: string
+    /** POS laci: izinkan buku negatif bila fisik lebih besar dari saldo. */
+    allowOverdraft?: boolean
   },
 ): CashBankStore | { error: string } {
   const account = store.accounts.find((item) => item.id === input.accountId)
@@ -549,7 +551,7 @@ export function recordWithdrawal(
     code: account.currency,
     locale: "",
   })
-  if (rounded > account.balance) {
+  if (!input.allowOverdraft && rounded > account.balance) {
     return { error: "Saldo tidak cukup" }
   }
 

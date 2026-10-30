@@ -1,0 +1,242 @@
+/**
+ * Bridge GRN → AP + Buku Besar.
+ * - Vendor GR ditautkan ke Manajemen Vendor, lalu disinkron ke pemasok Utang Usaha.
+ * - Tagihan dibuat bila status invoice unpaid/partial (atau paid).
+ * - Nilai dari invoiceAmount GR, atau qty × harga PO bila ada.
+ */
+
+import {
+  createApBill,
+  createApVendor,
+  loadApStore,
+  persistApStore,
+  type ApBill,
+  type ApStore,
+} from "@/lib/ap-store"
+import { loadCurrencySettings, roundMoney } from "@/lib/currency-settings"
+import type { GoodsReceipt, GrInvoiceStatus } from "@/lib/gr-store"
+import { loadPoStore } from "@/lib/po-store"
+import { businessDate } from "@/lib/business-day"
+import { postGrInventoryApToGl } from "@/lib/ops-gl-bridge"
+import { findVendorByIdOrName, type Vendor } from "@/lib/vendor-store"
+
+function today(): string {
+  return businessDate(new Date())
+}
+
+function money(amount: number): number {
+  return roundMoney(Math.max(0, amount), {
+    code: loadCurrencySettings().code,
+    locale: "",
+  })
+}
+
+function addDays(isoDate: string, days: number): string {
+  const d = new Date(`${isoDate.slice(0, 10)}T12:00:00`)
+  d.setDate(d.getDate() + days)
+  return businessDate(d)
+}
+
+function dueDateFromPaymentTerms(issueDate: string, terms: string): string {
+  const match = /NET\s*(\d+)/i.exec(terms)
+  const days = match ? Number(match[1]) : 0
+  if (!Number.isFinite(days) || days <= 0) return issueDate.slice(0, 10)
+  return addDays(issueDate, days)
+}
+
+function resolveProcurementVendor(receipt: GoodsReceipt): Vendor | undefined {
+  if (receipt.vendorId) {
+    const byId = findVendorByIdOrName(receipt.vendorId)
+    if (byId) return byId
+  }
+  return findVendorByIdOrName(receipt.vendor)
+}
+
+function findOrCreateApVendorFromMaster(
+  store: ApStore,
+  receipt: GoodsReceipt,
+): { store: ApStore; vendorId: string; master?: Vendor } {
+  const master = resolveProcurementVendor(receipt)
+  const name = (master?.name || receipt.vendor).trim()
+  const existing = store.vendors.find(
+    (v) => v.name.trim().toLowerCase() === name.toLowerCase(),
+  )
+  if (existing) {
+    // Sinkron email/perusahaan dari master bila masih kosong.
+    if (master && (!existing.email || !existing.company)) {
+      const vendors = store.vendors.map((v) =>
+        v.id === existing.id
+          ? {
+              ...v,
+              email: v.email || master.email || undefined,
+              company: v.company || master.name,
+            }
+          : v,
+      )
+      return { store: { ...store, vendors }, vendorId: existing.id, master }
+    }
+    return { store, vendorId: existing.id, master }
+  }
+
+  const vendor = createApVendor({
+    name,
+    email: master?.email,
+    company: master?.name || name,
+    status: "active",
+  })
+  return {
+    store: { ...store, vendors: [vendor, ...store.vendors] },
+    vendorId: vendor.id,
+    master,
+  }
+}
+
+function nextBillNumber(store: ApStore, grNumber: string): string {
+  const base = `BILL-${grNumber.replace(/^GRN-?/i, "").slice(0, 16) || Date.now().toString(36).toUpperCase()}`
+  if (!store.bills.some((b) => b.number === base)) return base
+  return `${base}-${Math.random().toString(36).slice(2, 5).toUpperCase()}`
+}
+
+/**
+ * Hitung nilai tagihan dari baris GR × harga satuan PO.
+ * Tanpa PO / tanpa harga → 0.
+ */
+export function estimateGrBillAmount(receipt: GoodsReceipt): number {
+  if (!receipt.poId) return 0
+  const po = loadPoStore().orders.find((o) => o.id === receipt.poId)
+  if (!po) return 0
+  let total = 0
+  for (const line of receipt.lines) {
+    if (line.receivedQty <= 0) continue
+    const poLine = po.lines.find((l) => l.id === line.poLineId)
+    const unitPrice = Math.max(0, Number(poLine?.unitPrice) || 0)
+    total += line.receivedQty * unitPrice
+  }
+  return money(total)
+}
+
+export function resolveGrInvoiceAmount(receipt: GoodsReceipt): number {
+  const explicit = money(Number(receipt.invoiceAmount) || 0)
+  if (explicit > 0) return explicit
+  return estimateGrBillAmount(receipt)
+}
+
+function effectiveInvoiceStatus(receipt: GoodsReceipt): GrInvoiceStatus {
+  if (receipt.invoiceStatus) return receipt.invoiceStatus
+  // Legacy: GR dari PO tanpa status → anggap unpaid (buat tagihan terbuka).
+  return receipt.poId ? "unpaid" : "none"
+}
+
+/** Tagihan terbuka (belum lunas / sebagian) untuk pemasok Utang Usaha. */
+export function listOpenApBillsForVendorName(vendorName: string): ApBill[] {
+  const name = vendorName.trim().toLowerCase()
+  if (!name) return []
+  const store = loadApStore()
+  const vendor = store.vendors.find((v) => v.name.trim().toLowerCase() === name)
+  if (!vendor) return []
+  return store.bills.filter((bill) => {
+    if (bill.vendorId !== vendor.id) return false
+    if (bill.status === "paid") return false
+    const outstanding = Math.max(0, bill.amount - bill.amountPaid)
+    return outstanding > 0 || bill.status === "partial" || bill.status === "received" || bill.status === "draft"
+  })
+}
+
+export function postGrToAccountsPayable(
+  receipt: GoodsReceipt,
+):
+  | { ok: true; billNumber: string; amount: number; status: string }
+  | { ok: false; skipped: true; reason: string }
+  | { ok: false; error: string } {
+  const invoiceStatus = effectiveInvoiceStatus(receipt)
+  if (invoiceStatus === "none") {
+    return {
+      ok: false,
+      skipped: true,
+      reason: "Status invoice: tanpa tagihan utang — AP tidak dibuat.",
+    }
+  }
+
+  const amount = resolveGrInvoiceAmount(receipt)
+  if (amount <= 0) {
+    return {
+      ok: false,
+      skipped: true,
+      reason: receipt.poId
+        ? "Nilai tagihan 0 (isi nilai invoice atau harga PO) — AP tidak dibuat."
+        : "Nilai invoice wajib diisi untuk penerimaan langsung agar utang tercatat.",
+    }
+  }
+
+  try {
+    let store = loadApStore()
+    const linked = findOrCreateApVendorFromMaster(store, receipt)
+    store = linked.store
+    const currency = loadCurrencySettings().code
+    const issueDate = receipt.date || today()
+    const dueDate = dueDateFromPaymentTerms(
+      issueDate,
+      linked.master?.paymentTerms || "NET 30",
+    )
+
+    let amountPaid = money(Number(receipt.invoiceAmountPaid) || 0)
+    if (invoiceStatus === "paid") amountPaid = amount
+    if (invoiceStatus === "unpaid") amountPaid = 0
+    if (amountPaid > amount) amountPaid = amount
+
+    const billStatus =
+      amountPaid >= amount
+        ? ("paid" as const)
+        : amountPaid > 0
+          ? ("partial" as const)
+          : ("received" as const)
+
+    const base = createApBill({
+      number: nextBillNumber(store, receipt.number),
+      vendorId: linked.vendorId,
+      status: billStatus,
+      amount,
+      currency,
+      issueDate,
+      dueDate,
+      memo: `Dari GRN ${receipt.number}${receipt.poNumber && receipt.poNumber !== "—" ? ` · PO ${receipt.poNumber}` : ""} · invoice ${invoiceStatus}`,
+    })
+    const bill: ApBill = { ...base, amountPaid, status: billStatus }
+
+    persistApStore({
+      ...store,
+      bills: [bill, ...store.bills],
+    })
+
+    // Jurnal persediaan/utang hanya untuk yang masih terbuka (unpaid/partial).
+    if (billStatus === "received" || billStatus === "partial") {
+      const glAmount = money(amount - (billStatus === "partial" ? amountPaid : 0))
+      // Untuk partial: jurnal nilai penuh persediaan vs utang (pembayaran terpisah di AP).
+      const gl = postGrInventoryApToGl({ grNumber: receipt.number, amount })
+      if (!gl.ok) {
+        return {
+          ok: false,
+          error: `Tagihan AP ${bill.number} dibuat, tetapi jurnal GL gagal: ${gl.error}`,
+        }
+      }
+      void glAmount
+    } else if (billStatus === "paid") {
+      // Barang masuk tetap perlu Dr Persediaan; offset bisa dianggap sudah dibayar tunai → Cr Kas.
+      // Tetap pakai AP/GL inventory path nilai penuh agar stok valuasi konsisten; pembayaran tercatat di AP.
+      const gl = postGrInventoryApToGl({ grNumber: receipt.number, amount })
+      if (!gl.ok) {
+        return {
+          ok: false,
+          error: `Tagihan AP ${bill.number} (lunas) dibuat, tetapi jurnal GL gagal: ${gl.error}`,
+        }
+      }
+    }
+
+    return { ok: true, billNumber: bill.number, amount, status: billStatus }
+  } catch (error) {
+    return {
+      ok: false,
+      error: error instanceof Error ? error.message : "Gagal membuat tagihan AP",
+    }
+  }
+}

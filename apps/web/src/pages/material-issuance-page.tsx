@@ -372,11 +372,22 @@ export function MaterialIssuancePage() {
     if (removed === 0) { toast.error("Only draft issuances can be deleted"); return }
     commit(next, `Removed ${removed} issuance${removed > 1 ? "s" : ""}`)
   }
-  function onPrint(doc: MaterialIssuance) {
+  async function onPrint(doc: MaterialIssuance) {
     if (sheetOpen) onSheetOpenChange(false)
-    setPrinting(doc)
-    toast.message("Opening print preview…", { description: `${doc.number} — use the browser print dialog.` })
-    window.setTimeout(() => { window.print() }, 150)
+    const { flushSync } = await import("react-dom")
+    const { printPrintRootAfterPaint } = await import("@/lib/browser-print")
+    flushSync(() => setPrinting(doc))
+    toast.message("Membuka dialog cetak…", { description: `${doc.number} — slip pengeluaran barang.` })
+    const result = await printPrintRootAfterPaint({
+      title: `Material Issuance ${doc.number}`,
+      getRoot: () => document.querySelector("[data-print-root]"),
+    })
+    if (!result.ok) {
+      toast.error(result.error)
+      setPrinting(null)
+    } else if (result.mode !== "same-window") {
+      window.setTimeout(() => setPrinting(null), 800)
+    }
   }
   function onExportCsv() {
     const stamp = businessDate(new Date())

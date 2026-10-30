@@ -24,8 +24,12 @@ log = "0.4"
 tauri = { version = "2.12.4", features = [] }
 tauri-plugin-log = "2"
 rusqlite = { version = "0.32.1", features = ["bundled"] }
+url = "2"
 
 # Silent raw printing via Win32 spooler (Windows only). macOS/Linux memakai
 # CUPS (`lp -o raw`) lewat std::process — tanpa dependency tambahan.
+# HTML A4: dialog print native via WebView2 ShowPrintUI(SYSTEM) di Windows.
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Graphics_Printing"] }
+webview2-com = "0.39"
+windows = { version = "0.62", features = [] }

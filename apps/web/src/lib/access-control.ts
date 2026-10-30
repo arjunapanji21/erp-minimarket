@@ -101,6 +101,18 @@ export function isLicenseOwnerRole(roleId: string | null | undefined): boolean {
   return Boolean(r && LICENSE_OWNER_ROLES.has(r))
 }
 
+/**
+ * Stok Opname: saldo sistem + angka selisih hanya untuk owner/superadmin
+ * (pola erp-master `view stock opname system quantity` / canViewStock).
+ */
+export function canViewStockOpnameSystemQty(
+  roleId?: string | null,
+): boolean {
+  return isLicenseOwnerRole(
+    roleId === undefined ? resolveCurrentRole() : roleId,
+  )
+}
+
 /** Kasir tidak boleh mengubah atau berpindah outlet. */
 export function canManageOutlets(
   roleId: string | null | undefined = resolveCurrentRole(),

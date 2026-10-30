@@ -213,7 +213,7 @@ export function createSeedGlStore(): GlStore  {
     {
       id: "gla_1000",
       code: "1000",
-      name: "Cash",
+      name: "Kas",
       type: "asset",
       status: "active",
       createdAt: "2026-01-01T00:00:00.000Z",
@@ -221,7 +221,7 @@ export function createSeedGlStore(): GlStore  {
     {
       id: "gla_1100",
       code: "1100",
-      name: "Accounts Receivable",
+      name: "Piutang Usaha",
       type: "asset",
       status: "active",
       createdAt: "2026-01-01T00:00:00.000Z",
@@ -229,7 +229,7 @@ export function createSeedGlStore(): GlStore  {
     {
       id: "gla_1200",
       code: "1200",
-      name: "Inventory",
+      name: "Persediaan Barang Dagang",
       type: "asset",
       status: "active",
       createdAt: "2026-01-01T00:00:00.000Z",
@@ -237,7 +237,7 @@ export function createSeedGlStore(): GlStore  {
     {
       id: "gla_1500",
       code: "1500",
-      name: "Equipment",
+      name: "Peralatan Toko",
       type: "asset",
       status: "active",
       createdAt: "2026-01-01T00:00:00.000Z",
@@ -245,7 +245,7 @@ export function createSeedGlStore(): GlStore  {
     {
       id: "gla_2000",
       code: "2000",
-      name: "Accounts Payable",
+      name: "Utang Usaha",
       type: "liability",
       status: "active",
       createdAt: "2026-01-01T00:00:00.000Z",
@@ -253,7 +253,7 @@ export function createSeedGlStore(): GlStore  {
     {
       id: "gla_2100",
       code: "2100",
-      name: "Accrued Expenses",
+      name: "Beban Masih Harus Dibayar",
       type: "liability",
       status: "active",
       createdAt: "2026-01-01T00:00:00.000Z",
@@ -261,7 +261,7 @@ export function createSeedGlStore(): GlStore  {
     {
       id: "gla_3000",
       code: "3000",
-      name: "Owner's Equity",
+      name: "Modal Pemilik",
       type: "equity",
       status: "active",
       createdAt: "2026-01-01T00:00:00.000Z",
@@ -269,7 +269,7 @@ export function createSeedGlStore(): GlStore  {
     {
       id: "gla_3100",
       code: "3100",
-      name: "Retained Earnings",
+      name: "Laba Ditahan",
       type: "equity",
       status: "active",
       createdAt: "2026-01-01T00:00:00.000Z",
@@ -277,7 +277,7 @@ export function createSeedGlStore(): GlStore  {
     {
       id: "gla_4000",
       code: "4000",
-      name: "Sales Revenue",
+      name: "Penjualan",
       type: "revenue",
       status: "active",
       createdAt: "2026-01-01T00:00:00.000Z",
@@ -285,7 +285,7 @@ export function createSeedGlStore(): GlStore  {
     {
       id: "gla_5000",
       code: "5000",
-      name: "Cost of Goods Sold",
+      name: "Harga Pokok Penjualan",
       type: "expense",
       status: "active",
       createdAt: "2026-01-01T00:00:00.000Z",
@@ -293,7 +293,7 @@ export function createSeedGlStore(): GlStore  {
     {
       id: "gla_5100",
       code: "5100",
-      name: "Rent Expense",
+      name: "Beban Sewa",
       type: "expense",
       status: "active",
       createdAt: "2026-01-01T00:00:00.000Z",
@@ -301,7 +301,7 @@ export function createSeedGlStore(): GlStore  {
     {
       id: "gla_5200",
       code: "5200",
-      name: "Salaries Expense",
+      name: "Beban Gaji",
       type: "expense",
       status: "active",
       createdAt: "2026-01-01T00:00:00.000Z",
@@ -309,7 +309,7 @@ export function createSeedGlStore(): GlStore  {
     {
       id: "gla_5300",
       code: "5300",
-      name: "Utilities Expense",
+      name: "Beban Utilitas",
       type: "expense",
       status: "inactive",
       createdAt: "2026-01-01T00:00:00.000Z",
@@ -361,7 +361,7 @@ export function createSeedGlStore(): GlStore  {
       id: "glj_seed_04",
       number: "JE-1004",
       date: "2026-10-12",
-      memo: "Inventory purchase on credit",
+      memo: "Pembelian persediaan secara kredit",
       status: "posted",
       updatedAt: "2026-10-12",
       lines: [
@@ -483,13 +483,49 @@ export function loadGlStore(): GlStore {
       return seed
     }
 
-    return { accounts, journals }
+    const migrated = renameLegacyEnglishGlLabels({ accounts, journals })
+    if (migrated.renamed > 0) persistGlStore(migrated.store)
+    return migrated.store
   } catch {
     if (isSeedBlank()) return { accounts: [], journals: [] }
     const seed = createSeedGlStore()
     persistGlStore(seed)
     return seed
   }
+}
+
+/** Seed EN lama → label ID (exact match; jangan timpa nama kustom user). */
+const LEGACY_EN_GL_LABELS: Record<string, string> = {
+  cash: "Kas",
+  "accounts receivable": "Piutang Usaha",
+  inventory: "Persediaan Barang Dagang",
+  equipment: "Peralatan Toko",
+  "accounts payable": "Utang Usaha",
+  "accrued expenses": "Beban Masih Harus Dibayar",
+  "owner's equity": "Modal Pemilik",
+  "owners equity": "Modal Pemilik",
+  "retained earnings": "Laba Ditahan",
+  "sales revenue": "Penjualan",
+  "cost of goods sold": "Harga Pokok Penjualan",
+  cogs: "Harga Pokok Penjualan",
+  "rent expense": "Beban Sewa",
+  "salaries expense": "Beban Gaji",
+  "utilities expense": "Beban Utilitas",
+  "sales discount": "Potongan Penjualan",
+  "other income": "Pendapatan Lain-lain",
+  "other expense": "Beban Lain-lain",
+  "cash variance": "Beban Selisih Kas",
+}
+
+function renameLegacyEnglishGlLabels(store: GlStore): { store: GlStore; renamed: number } {
+  let renamed = 0
+  const accounts = store.accounts.map((account) => {
+    const mapped = LEGACY_EN_GL_LABELS[account.name.trim().toLowerCase()]
+    if (!mapped || mapped === account.name) return account
+    renamed += 1
+    return { ...account, name: mapped }
+  })
+  return { store: { ...store, accounts }, renamed }
 }
 
 export function nextJournalNumber(journals: GlJournalEntry[]): string {

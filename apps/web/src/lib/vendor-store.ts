@@ -1,6 +1,7 @@
 import { isSeedBlank } from "@/lib/seed-profile"
 import { syncStorageKeyToNest } from "@/lib/business-collections"
 export const VENDOR_STORAGE_KEY = "starter.procurement.vendors"
+export const VENDOR_STORE_EVENT = "starter:vendor-store"
 
 export type VendorStatus = "active" | "on-hold" | "blacklisted"
 
@@ -359,6 +360,9 @@ function normalizeVendor(raw: Partial<Vendor> & { id: string }): Vendor | null {
 export function persistVendorStore(store: VendorStore) {
   localStorage.setItem(VENDOR_STORAGE_KEY, JSON.stringify(store))
   syncStorageKeyToNest(VENDOR_STORAGE_KEY, store)
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new Event(VENDOR_STORE_EVENT))
+  }
 }
 
 export function loadVendorStore(): VendorStore {
@@ -478,6 +482,40 @@ export function createVendor(store: VendorStore, input: VendorInput): Vendor | {
   }
 }
 
+/** Buat pemasok aktif cepat dari combobox (nama saja). Persist ke Manajemen Vendor. */
+export function createVendorQuick(name: string): Vendor | { error: string } {
+  const store = loadVendorStore()
+  const trimmed = name.trim()
+  if (!trimmed) return { error: "Nama pemasok wajib diisi" }
+  const existing = store.vendors.find(
+    (item) => item.name.trim().toLowerCase() === trimmed.toLowerCase(),
+  )
+  if (existing) return existing
+  const created = createVendor(store, {
+    name: trimmed,
+    category: "General Trading",
+    paymentTerms: "NET 30",
+    status: "active",
+  })
+  if ("error" in created) return created
+  persistVendorStore({ vendors: [created, ...store.vendors] })
+  return created
+}
+
+export function findVendorByIdOrName(
+  idOrName: string,
+): Vendor | undefined {
+  const needle = idOrName.trim()
+  if (!needle) return undefined
+  const store = loadVendorStore()
+  return (
+    store.vendors.find((item) => item.id === needle) ??
+    store.vendors.find(
+      (item) => item.name.trim().toLowerCase() === needle.toLowerCase(),
+    )
+  )
+}
+
 export function updateVendor(store: VendorStore, id: string, input: VendorInput): VendorStore | { error: string } {
   const existing = store.vendors.find((item) => item.id === id)
   if (!existing) return { error: "Pemasok tidak ditemukan" }
@@ -524,4 +562,126 @@ export function setVendorStatus(store: VendorStore, id: string, status: VendorSt
   return {
     vendors: store.vendors.map((item) => (item.id === id ? { ...item, status, updatedAt: nowIso() } : item)),
   }
+}
+
+export type VendorImportMode = "skip" | "update"
+
+export type VendorImportDraft = VendorInput & { legacyId?: number; line?: number }
+
+export type VendorImportApplyResult = {
+  store: VendorStore
+  created: number
+  updated: number
+  skipped: number
+  errors: Array<{ line?: number; message: string }>
+}
+
+/** Parse Alfarizqi ETL JSON (`vendors-alfarizqi.json`) or `{ vendors: [...] }`. */
+export function parseVendorsImportJson(text: string): {
+  drafts: VendorImportDraft[]
+  errors: Array<{ line?: number; message: string }>
+} {
+  const errors: Array<{ line?: number; message: string }> = []
+  let raw: unknown
+  try {
+    raw = JSON.parse(text)
+  } catch {
+    return { drafts: [], errors: [{ message: "JSON tidak valid." }] }
+  }
+  const list = Array.isArray(raw)
+    ? raw
+    : raw && typeof raw === "object" && Array.isArray((raw as { vendors?: unknown }).vendors)
+      ? ((raw as { vendors: unknown[] }).vendors)
+      : null
+  if (!list) {
+    return {
+      drafts: [],
+      errors: [{ message: "Harus berupa array vendor atau { vendors: [...] }." }],
+    }
+  }
+  const drafts: VendorImportDraft[] = []
+  list.forEach((row, i) => {
+    if (!row || typeof row !== "object") {
+      errors.push({ line: i + 1, message: "Baris bukan objek." })
+      return
+    }
+    const r = row as Record<string, unknown>
+    const name = String(r.name ?? "").trim()
+    if (!name) {
+      errors.push({ line: i + 1, message: "Nama pemasok kosong." })
+      return
+    }
+    const statusRaw = String(r.status ?? "active").trim()
+    const status: VendorStatus = isVendorStatus(statusRaw) ? statusRaw : "active"
+    drafts.push({
+      code: String(r.code ?? "").trim() || undefined,
+      name,
+      category: String(r.category ?? "General Trading").trim() || "General Trading",
+      contactPerson: String(r.contactPerson ?? r.contact_person ?? "").trim(),
+      email: String(r.email ?? "").trim(),
+      phone: String(r.phone ?? "").trim(),
+      city: String(r.city ?? "").trim(),
+      address: String(r.address ?? "").trim(),
+      taxId: String(r.taxId ?? r.tax_id ?? "").trim(),
+      paymentTerms: String(r.paymentTerms ?? r.payment_terms ?? "NET 30").trim() || "NET 30",
+      bankName: String(r.bankName ?? r.bank_name ?? "").trim() || undefined,
+      bankAccount: String(r.bankAccount ?? r.bank_account ?? "").trim() || undefined,
+      status,
+      rating: clampRating(r.rating),
+      tags: normalizeTags(r.tags ?? ["alfarizqi-import"]),
+      notes: String(r.notes ?? "").trim() || undefined,
+      legacyId: Number(r.legacyId ?? r.legacy_id) || undefined,
+      line: i + 1,
+    })
+  })
+  return { drafts, errors }
+}
+
+/** Merge Alfarizqi suppliers → vendors (match by code, then name). */
+export function applyVendorImport(
+  store: VendorStore,
+  drafts: VendorImportDraft[],
+  mode: VendorImportMode = "skip",
+): VendorImportApplyResult {
+  let next: VendorStore = { vendors: [...store.vendors] }
+  let created = 0
+  let updated = 0
+  let skipped = 0
+  const errors: Array<{ line?: number; message: string }> = []
+
+  for (const draft of drafts) {
+    const codeKey = (draft.code || "").trim().toLowerCase()
+    const nameKey = draft.name.trim().toLowerCase()
+    const existing =
+      next.vendors.find((v) => codeKey && v.code.trim().toLowerCase() === codeKey) ||
+      next.vendors.find((v) => v.name.trim().toLowerCase() === nameKey)
+
+    if (existing) {
+      if (mode === "skip") {
+        skipped += 1
+        continue
+      }
+      const result = updateVendor(next, existing.id, {
+        ...draft,
+        code: draft.code || existing.code,
+      })
+      if ("error" in result) {
+        errors.push({ line: draft.line, message: result.error })
+        continue
+      }
+      next = result
+      updated += 1
+      continue
+    }
+
+    const createdVendor = createVendor(next, draft)
+    if ("error" in createdVendor) {
+      errors.push({ line: draft.line, message: createdVendor.error })
+      continue
+    }
+    next = { vendors: [...next.vendors, createdVendor] }
+    created += 1
+  }
+
+  return { store: next, created, updated, skipped, errors }
 }

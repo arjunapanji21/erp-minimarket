@@ -1,12 +1,21 @@
 import { isSeedBlank } from "@/lib/seed-profile"
 import {
   adjustInventoryQuantity,
+  factorToBase,
   findInventoryItemBySku,
   loadInventory,
   persistInventory,
+  priceForUnit,
   toBaseQuantity,
   type InventoryItem,
 } from "@/lib/inventory-store"
+import { marginFromCostAndSell } from "@/lib/gr-pricing"
+import {
+  loadValuationStore,
+  persistValuationStore,
+  setItemUnitCost,
+  unitCostFor,
+} from "@/lib/valuation-store"
 import {
   loadMovementStore,
   persistMovementStore,
@@ -28,6 +37,9 @@ export const GR_STORAGE_KEY = "starter.procurement.gr"
 
 export type GrStatus = "draft" | "posted" | "cancelled"
 
+/** Status invoice pembelian terkait GR — menggerakkan posting ke Utang Usaha. */
+export type GrInvoiceStatus = "none" | "unpaid" | "partial" | "paid"
+
 export type GrLine = {
   id: string
   poLineId: string
@@ -38,6 +50,18 @@ export type GrLine = {
   /** Link ke Item Master — wajib untuk baris dengan qty diterima > 0 saat post. */
   itemId?: string
   sku?: string
+  /**
+   * Harga modal per satuan baris (unit di atas). Saat posting → COGS satuan dasar
+   * di valuation store (dibagi faktor konversi bila satuan ≠ dasar).
+   */
+  unitCost?: number
+  /** Margin % atas harga modal (informasi + hitung harga jual). */
+  marginPercent?: number
+  /**
+   * Harga jual per satuan baris. Saat posting → update Item Master / konversi
+   * (POS membaca sellPrice dari master).
+   */
+  sellPrice?: number
 }
 
 export type GoodsReceipt = {
@@ -46,8 +70,16 @@ export type GoodsReceipt = {
   poId: string
   poNumber: string
   vendor: string
+  /** Link ke Manajemen Vendor (`vnd_…`). */
+  vendorId?: string
   date: string
   status: GrStatus
+  /** none = jangan buat tagihan AP; unpaid/partial/paid = hubungkan ke Utang Usaha. */
+  invoiceStatus?: GrInvoiceStatus
+  /** Nilai tagihan (wajib untuk langsung tanpa harga PO, atau override). */
+  invoiceAmount?: number
+  /** Sudah dibayar (untuk status partial/paid). */
+  invoiceAmountPaid?: number
   lines: GrLine[]
   notes?: string
   updatedAt: string
@@ -94,6 +126,29 @@ function createLineId(): string {
 
 function isGrStatus(value: unknown): value is GrStatus {
   return value === "draft" || value === "posted" || value === "cancelled"
+}
+
+function isGrInvoiceStatus(value: unknown): value is GrInvoiceStatus {
+  return (
+    value === "none" ||
+    value === "unpaid" ||
+    value === "partial" ||
+    value === "paid"
+  )
+}
+
+export const GR_INVOICE_STATUSES: {
+  label: string
+  value: GrInvoiceStatus
+}[] = [
+  { label: "Tanpa tagihan utang", value: "none" },
+  { label: "Belum lunas (utang)", value: "unpaid" },
+  { label: "Sebagian dibayar", value: "partial" },
+  { label: "Lunas", value: "paid" },
+]
+
+export function grInvoiceStatusLabel(status: GrInvoiceStatus): string {
+  return GR_INVOICE_STATUSES.find((item) => item.value === status)?.label ?? status
 }
 
 function isSameMonth(dateStr: string, reference = new Date()): boolean {
@@ -301,6 +356,12 @@ export function createSeedGrStore(): GrStore  {
   return { receipts }
 }
 
+function optionalPositiveMoney(raw: unknown): number | undefined {
+  const n = Number(raw)
+  if (!Number.isFinite(n) || n < 0) return undefined
+  return n
+}
+
 function normalizeLine(
   raw: Partial<GrLine> & { id?: string },
 ): GrLine | null {
@@ -308,6 +369,9 @@ function normalizeLine(
   if (!description) return null
   const itemId = raw.itemId ? String(raw.itemId).trim() : ""
   const sku = raw.sku ? String(raw.sku).trim() : ""
+  const unitCost = optionalPositiveMoney(raw.unitCost)
+  const marginPercent = optionalPositiveMoney(raw.marginPercent)
+  const sellPrice = optionalPositiveMoney(raw.sellPrice)
   return {
     id: raw.id ? String(raw.id) : createLineId(),
     poLineId: String(raw.poLineId || "").trim() || createLineId(),
@@ -317,6 +381,9 @@ function normalizeLine(
     receivedQty: Math.max(0, Number(raw.receivedQty) || 0),
     ...(itemId ? { itemId } : {}),
     ...(sku ? { sku } : {}),
+    ...(unitCost !== undefined ? { unitCost } : {}),
+    ...(marginPercent !== undefined ? { marginPercent } : {}),
+    ...(sellPrice !== undefined ? { sellPrice } : {}),
   }
 }
 
@@ -351,14 +418,24 @@ function normalizeReceipt(
         .filter((line): line is GrLine => Boolean(line))
     : []
 
+  const invoiceAmount = Number(raw.invoiceAmount)
+  const invoiceAmountPaid = Number(raw.invoiceAmountPaid)
   return {
     id: raw.id,
     number: String(raw.number).trim(),
     poId: String(raw.poId || "").trim(),
     poNumber: String(raw.poNumber || "").trim() || "—",
     vendor: String(raw.vendor || "").trim() || "Unknown",
+    vendorId: raw.vendorId ? String(raw.vendorId).trim() : undefined,
     date: String(raw.date || today()).slice(0, 10),
     status: isGrStatus(raw.status) ? raw.status : "draft",
+    invoiceStatus: isGrInvoiceStatus(raw.invoiceStatus) ? raw.invoiceStatus : undefined,
+    invoiceAmount:
+      Number.isFinite(invoiceAmount) && invoiceAmount > 0 ? invoiceAmount : undefined,
+    invoiceAmountPaid:
+      Number.isFinite(invoiceAmountPaid) && invoiceAmountPaid > 0
+        ? invoiceAmountPaid
+        : undefined,
     lines,
     notes: raw.notes ? String(raw.notes).trim() : undefined,
     updatedAt: String(raw.updatedAt || nowIso()),
@@ -435,6 +512,7 @@ export function linesFromPo(
   alreadyPosted: Map<string, number>,
   inventory: InventoryItem[] = loadInventory(),
 ): GrLine[] {
+  const valuation = loadValuationStore()
   return po.lines.map((line) => {
     const posted = alreadyPosted.get(line.id) ?? 0
     const remaining = remainingQtyForPoLine(line.quantity, posted)
@@ -446,11 +524,21 @@ export function linesFromPo(
       },
       inventory,
     )
+    const unit = normalizeUnitCode(line.unit || matched?.unit, "pcs")
+    const unitCost =
+      Number(line.unitPrice) > 0
+        ? Math.max(0, Number(line.unitPrice))
+        : matched
+          ? unitCostFor(valuation, matched) * factorToBase(matched, unit)
+          : 0
+    const sellPrice = matched ? priceForUnit(matched, unit) : 0
+    const marginPercent =
+      unitCost > 0 && sellPrice > 0 ? marginFromCostAndSell(unitCost, sellPrice) : 0
     return {
       id: createLineId(),
       poLineId: line.id,
       description: matched?.name ?? line.description,
-      unit: normalizeUnitCode(line.unit || matched?.unit, "pcs"),
+      unit,
       orderedQty: line.quantity,
       receivedQty: remaining,
       ...(matched
@@ -459,6 +547,9 @@ export function linesFromPo(
             ...(line.itemId ? { itemId: line.itemId } : {}),
             ...(line.sku ? { sku: line.sku } : {}),
           }),
+      ...(unitCost > 0 ? { unitCost } : {}),
+      ...(marginPercent > 0 ? { marginPercent } : {}),
+      ...(sellPrice > 0 ? { sellPrice } : {}),
     }
   })
 }
@@ -468,8 +559,12 @@ export function createGoodsReceipt(input: {
   poId: string
   poNumber: string
   vendor: string
+  vendorId?: string
   date: string
   status?: GrStatus
+  invoiceStatus?: GrInvoiceStatus
+  invoiceAmount?: number
+  invoiceAmountPaid?: number
   lines: Array<{
     poLineId: string
     description: string
@@ -478,6 +573,9 @@ export function createGoodsReceipt(input: {
     receivedQty: number
     itemId?: string
     sku?: string
+    unitCost?: number
+    marginPercent?: number
+    sellPrice?: number
   }>
   notes?: string
 }): GoodsReceipt | { error: string } {
@@ -506,14 +604,20 @@ export function createGoodsReceipt(input: {
     return { error: "Isi qty diterima pada minimal satu baris" }
   }
 
+  const invoiceAmount = Math.max(0, Number(input.invoiceAmount) || 0)
+  const invoiceAmountPaid = Math.max(0, Number(input.invoiceAmountPaid) || 0)
   return {
     id: createGrId(),
     number,
     poId,
     poNumber: poId ? input.poNumber.trim() || "—" : "—",
     vendor,
+    vendorId: input.vendorId?.trim() || undefined,
     date: (input.date || today()).slice(0, 10),
     status: input.status ?? "draft",
+    invoiceStatus: isGrInvoiceStatus(input.invoiceStatus) ? input.invoiceStatus : "none",
+    invoiceAmount: invoiceAmount > 0 ? invoiceAmount : undefined,
+    invoiceAmountPaid: invoiceAmountPaid > 0 ? invoiceAmountPaid : undefined,
     lines,
     notes: input.notes?.trim() || undefined,
     updatedAt: nowIso(),
@@ -528,7 +632,11 @@ export function updateGoodsReceipt(
     poId: string
     poNumber: string
     vendor: string
+    vendorId?: string
     date: string
+    invoiceStatus?: GrInvoiceStatus
+    invoiceAmount?: number
+    invoiceAmountPaid?: number
     lines: Array<{
       id?: string
       poLineId: string
@@ -538,6 +646,9 @@ export function updateGoodsReceipt(
       receivedQty: number
       itemId?: string
       sku?: string
+      unitCost?: number
+      marginPercent?: number
+      sellPrice?: number
     }>
     notes?: string
   },
@@ -579,6 +690,8 @@ export function updateGoodsReceipt(
     return { error: "Isi qty diterima pada minimal satu baris" }
   }
 
+  const invoiceAmount = Math.max(0, Number(input.invoiceAmount) || 0)
+  const invoiceAmountPaid = Math.max(0, Number(input.invoiceAmountPaid) || 0)
   return {
     receipts: store.receipts.map((item) =>
       item.id === id
@@ -588,7 +701,13 @@ export function updateGoodsReceipt(
             poId,
             poNumber: poId ? input.poNumber.trim() || "—" : "—",
             vendor,
+            vendorId: input.vendorId?.trim() || undefined,
             date: (input.date || today()).slice(0, 10),
+            invoiceStatus: isGrInvoiceStatus(input.invoiceStatus)
+              ? input.invoiceStatus
+              : item.invoiceStatus ?? "none",
+            invoiceAmount: invoiceAmount > 0 ? invoiceAmount : undefined,
+            invoiceAmountPaid: invoiceAmountPaid > 0 ? invoiceAmountPaid : undefined,
             lines,
             notes: input.notes?.trim() || undefined,
             updatedAt: nowIso(),
@@ -691,7 +810,7 @@ function applyStockFromReceipt(
 
   if (stockLines > 0 && !persistInventory(next)) {
     return {
-      error: "Gagal menyimpan inventaris setelah pembaruan stok penerimaan barang.",
+      error: "Gagal menyimpan persediaan setelah pembaruan stok penerimaan barang.",
       stockLines: 0,
       baseUnits: 0,
     }
@@ -796,6 +915,9 @@ export function postGoodsReceipt(
   const stock = applyStockFromReceipt(stamped, 1)
   if (stock.error) return { error: stock.error }
 
+  // COGS + harga jual master/POS (setelah stok berhasil).
+  applyPricingFromReceipt(stamped)
+
   const nextGr: GrStore = {
     receipts: store.receipts.map((item) =>
       item.id === id
@@ -876,8 +998,14 @@ export function createManualGrLine(partial?: {
   receivedQty?: number
   itemId?: string
   sku?: string
+  unitCost?: number
+  marginPercent?: number
+  sellPrice?: number
 }): GrLine {
   const receivedQty = Math.max(0, partial?.receivedQty ?? 0)
+  const unitCost = optionalPositiveMoney(partial?.unitCost)
+  const marginPercent = optionalPositiveMoney(partial?.marginPercent)
+  const sellPrice = optionalPositiveMoney(partial?.sellPrice)
   return {
     id: createLineId(),
     poLineId: createLineId(),
@@ -887,7 +1015,76 @@ export function createManualGrLine(partial?: {
     receivedQty,
     ...(partial?.itemId ? { itemId: partial.itemId } : {}),
     ...(partial?.sku ? { sku: partial.sku } : {}),
+    ...(unitCost !== undefined ? { unitCost } : {}),
+    ...(marginPercent !== undefined ? { marginPercent } : {}),
+    ...(sellPrice !== undefined ? { sellPrice } : {}),
   }
+}
+
+/**
+ * Saat posting: tulis COGS (valuation) + update harga jual Item Master/POS.
+ * Harga pada baris = per satuan baris; dikonversi ke satuan dasar bila perlu.
+ */
+function applyPricingFromReceipt(receipt: GoodsReceipt): { costsUpdated: number; pricesUpdated: number } {
+  let costsUpdated = 0
+  let pricesUpdated = 0
+  let valuation = loadValuationStore()
+  let inventory = loadInventory()
+  let inventoryDirty = false
+
+  for (const line of receipt.lines) {
+    if (line.receivedQty <= 0 || !line.itemId) continue
+    const item = inventory.find((row) => row.id === line.itemId)
+    if (!item) continue
+    const factor = factorToBase(item, line.unit)
+
+    if (line.unitCost != null && line.unitCost >= 0 && factor > 0) {
+      const costPerBase = line.unitCost / factor
+      valuation = setItemUnitCost(valuation, item, costPerBase)
+      costsUpdated += 1
+    }
+
+    if (line.sellPrice != null && line.sellPrice >= 0) {
+      const needle = line.unit.trim().toLowerCase()
+      const baseUnit = item.unit.trim().toLowerCase()
+      if (!needle || needle === baseUnit) {
+        if (item.sellPrice !== line.sellPrice) {
+          inventory = inventory.map((row) =>
+            row.id === item.id ? { ...row, sellPrice: line.sellPrice!, updatedAt: today() } : row,
+          )
+          inventoryDirty = true
+          pricesUpdated += 1
+        }
+      } else {
+        const hasConv = item.conversions.some((c) => c.unit.trim().toLowerCase() === needle)
+        const nextConversions = hasConv
+          ? item.conversions.map((c) =>
+              c.unit.trim().toLowerCase() === needle
+                ? { ...c, sellPrice: line.sellPrice! > 0 ? line.sellPrice! : undefined }
+                : c,
+            )
+          : [
+              ...item.conversions,
+              {
+                unit: line.unit,
+                factorToBase: factor > 0 ? factor : 1,
+                ...(line.sellPrice! > 0 ? { sellPrice: line.sellPrice! } : {}),
+              },
+            ]
+        inventory = inventory.map((row) =>
+          row.id === item.id
+            ? { ...row, conversions: nextConversions, updatedAt: today() }
+            : row,
+        )
+        inventoryDirty = true
+        pricesUpdated += 1
+      }
+    }
+  }
+
+  if (costsUpdated > 0) persistValuationStore(valuation)
+  if (inventoryDirty) persistInventory(inventory)
+  return { costsUpdated, pricesUpdated }
 }
 
 export function canEditGr(status: GrStatus): boolean {

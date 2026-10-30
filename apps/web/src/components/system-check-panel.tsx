@@ -6,9 +6,13 @@ import {
   CheckCircle2Icon,
   CircleDashedIcon,
   DownloadIcon,
+  KeyRoundIcon,
   Loader2Icon,
   RotateCcwIcon,
+  ShieldCheckIcon,
   StethoscopeIcon,
+  Trash2Icon,
+  WrenchIcon,
   XCircleIcon,
 } from "lucide-react"
 import { toast } from "sonner"
@@ -38,9 +42,26 @@ import {
   type BackupFile,
 } from "@/lib/system-check"
 import { formatTanggal } from "@/lib/format-date"
+import { cn } from "@/lib/utils"
 
 /** Perkiraan jumlah langkah untuk progress bar. */
-const EXPECTED_STEPS = 11
+const EXPECTED_STEPS = 12
+
+const PREVIEW_CHECKS_MASTER = [
+  "Layanan PC master",
+  "Backup sebelum perbaikan",
+  "Database & ruang disk",
+  "Stok, shift, jam, lisensi",
+  "Antrean kirim penjualan",
+] as const
+
+const PREVIEW_CHECKS_KASIR = [
+  "Jaringan ke PC master",
+  "Backup sebelum perbaikan",
+  "Database & ruang disk",
+  "Stok, shift, jam, lisensi",
+  "Antrean kirim penjualan",
+] as const
 
 function StepIcon({ status }: { status: CheckStep["status"] }) {
   if (status === "running") return <Loader2Icon className="size-4 animate-spin text-sky-600" />
@@ -55,6 +76,17 @@ const SUMMARY_STYLE = {
   warn: "border-amber-500/40 bg-amber-500/10 text-amber-950 dark:text-amber-100",
   error: "border-red-500/40 bg-red-500/10 text-red-900 dark:text-red-100",
 } as const
+
+function isSafeFix(fix: StepFix): boolean {
+  return !fix.needsPin && fix.action !== "restore"
+}
+
+function formatDbSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`
+}
 
 /**
  * R10 "Cek & Perbaiki Sistem" — satu tombol, langkah berurutan, laporan hijau/kuning/merah
@@ -74,49 +106,158 @@ export function SystemCheckPanel({
   const [pin, setPin] = useState("")
   const [authed, setAuthed] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const [phase, setPhase] = useState<"idle" | "checking" | "repairing" | "done">("idle")
   const [steps, setSteps] = useState<CheckStep[]>([])
   const [done, setDone] = useState(false)
+  const [autoFixedCount, setAutoFixedCount] = useState(0)
   const [confirmPin, setConfirmPin] = useState("")
   const [pendingFix, setPendingFix] = useState<{ step: CheckStep; fix: StepFix } | null>(null)
   const [backups, setBackups] = useState<BackupFile[]>([])
   const [restoreName, setRestoreName] = useState("")
   const [extraDir, setExtraDir] = useState("")
+  const [syncCursor, setSyncCursor] = useState<number | null>(null)
+  const [dbBytes, setDbBytes] = useState<number | null>(null)
+  const [pruneKeepRows, setPruneKeepRows] = useState(100_000)
+  const [pruneConfirm, setPruneConfirm] = useState(false)
 
-  const run = useCallback(async () => {
+  const refreshDiagnostics = useCallback(async () => {
+    if (!api || !api.token) return
+    try {
+      const d = await api.diagnostics(new Date().toISOString())
+      const cursor = d.counts?.syncCursor ?? d.counts?.syncLogApprox ?? null
+      setSyncCursor(typeof cursor === "number" ? cursor : null)
+      setDbBytes(typeof d.db?.bytes === "number" ? d.db.bytes : null)
+    } catch {
+      /* best-effort */
+    }
+  }, [api])
+
+  const applyFixAction = useCallback(
+    async (fix: StepFix, ownerPin?: string, opts?: { silent?: boolean }) => {
+      if (!api) return
+      const notify = (msg: string) => {
+        if (!opts?.silent) toast.success(msg)
+      }
+      if (fix.action === "restore") {
+        if (!restoreName) throw new Error("Pilih file backup dulu")
+        const out = await api.restore(restoreName, ownerPin ?? "")
+        notify(`Database dipulihkan dari ${out.restoredFrom}. Kondisi sebelumnya disimpan sebagai ${out.preRestore}.`)
+      } else if (fix.action === "reconcile") {
+        const out = await api.reconcile(true, ownerPin)
+        notify(`Kartu stok ${Number(out.applied ?? 0)} barang dilengkapi`)
+      } else if (fix.action === "clock-ack") {
+        await api.clockAck()
+        notify("Jam ditandai sudah benar")
+      } else if (fix.action === "backup") {
+        const b = await api.backup()
+        const pruned = Number(b.syncLogPruned ?? 0)
+        notify(
+          pruned > 0
+            ? `Backup dibuat: ${b.name} (sync_log dipangkas ${pruned.toLocaleString("id-ID")} baris)`
+            : `Backup dibuat: ${b.name}`,
+        )
+        void refreshDiagnostics()
+      } else if (fix.action === "requeue") {
+        const n = requeuePosDeadLetters()
+        notify(`${n} transaksi dimasukkan lagi ke antrean kirim`)
+      } else if (fix.action === "restart-service" && isDesktopRuntime()) {
+        const { invoke } = await import("@tauri-apps/api/core")
+        await invoke("restart_sidecar")
+        notify("Layanan dijalankan ulang")
+      }
+    },
+    [api, restoreName, refreshDiagnostics],
+  )
+
+  async function runPruneSyncLog() {
     if (!api) return
     setBusy(true)
-    setDone(false)
-    setSteps([])
     try {
-      const final = await runSystemCheck(buildDeps(api, licence), setSteps)
-      setSteps(final)
-      try {
-        await api.report(final)
-      } catch {
-        /* laporan best-effort */
-      }
+      const out = await api.pruneSyncLog(pruneKeepRows)
+      setPruneConfirm(false)
+      toast.success(
+        out.deleted > 0
+          ? `sync_log dipangkas ${out.deleted.toLocaleString("id-ID")} baris (menyimpan ~${out.keepRows.toLocaleString("id-ID")} terbaru)`
+          : "Tidak ada baris sync_log yang perlu dipangkas",
+      )
+      await refreshDiagnostics()
     } catch (error) {
       toast.error(error instanceof Error ? error.message : String(error))
     } finally {
       setBusy(false)
-      setDone(true)
     }
-  }, [api, licence])
+  }
+
+  const run = useCallback(
+    async (opts?: { applySafe?: boolean }) => {
+      if (!api) return
+      const applySafe = opts?.applySafe !== false
+      setBusy(true)
+      setDone(false)
+      setPhase("checking")
+      setSteps([])
+      setAutoFixedCount(0)
+      try {
+        let final = await runSystemCheck(buildDeps(api, licence), setSteps)
+        setSteps(final)
+
+        const safeFixes = final.filter((s) => s.fix && isSafeFix(s.fix))
+        if (applySafe && safeFixes.length > 0) {
+          setPhase("repairing")
+          let applied = 0
+          for (const step of safeFixes) {
+            const fix = step.fix
+            if (!fix) continue
+            try {
+              await applyFixAction(fix, undefined, { silent: true })
+              applied += 1
+            } catch (error) {
+              toast.error(`${fix.label}: ${error instanceof Error ? error.message : String(error)}`)
+            }
+          }
+          if (applied > 0) {
+            setAutoFixedCount(applied)
+            toast.success(`${applied} perbaikan aman diterapkan otomatis`)
+            final = await runSystemCheck(buildDeps(api, licence), setSteps)
+            setSteps(final)
+          }
+        }
+
+        try {
+          await api.report(final)
+        } catch {
+          /* laporan best-effort */
+        }
+        setPhase("done")
+      } catch (error) {
+        toast.error(error instanceof Error ? error.message : String(error))
+        setPhase("idle")
+      } finally {
+        setBusy(false)
+        setDone(true)
+      }
+    },
+    [api, licence, applyFixAction],
+  )
 
   async function start() {
     if (!api) return
     setBusy(true)
+    setPhase("checking")
     try {
       const who = await api.auth(username.trim(), pin)
       setAuthed(who.username)
       setPin("")
       if (role === "master") {
         api.settings().then((s) => setExtraDir(s.extraBackupDir ?? "")).catch(() => undefined)
+        void refreshDiagnostics()
       }
       setBusy(false)
-      await run()
+      await run({ applySafe: true })
+      if (role === "master") void refreshDiagnostics()
     } catch (error) {
       setBusy(false)
+      setPhase("idle")
       toast.error(error instanceof SystemApiError || error instanceof Error ? error.message : String(error))
     }
   }
@@ -144,33 +285,15 @@ export function SystemCheckPanel({
   async function applyFix(fix: StepFix, ownerPin?: string) {
     if (!api) return
     setBusy(true)
+    setPhase("repairing")
     try {
-      if (fix.action === "restore") {
-        if (!restoreName) throw new Error("Pilih file backup dulu")
-        const out = await api.restore(restoreName, ownerPin ?? "")
-        toast.success(`Database dipulihkan dari ${out.restoredFrom}. Kondisi sebelumnya disimpan sebagai ${out.preRestore}.`)
-      } else if (fix.action === "reconcile") {
-        const out = await api.reconcile(true, ownerPin)
-        toast.success(`Kartu stok ${Number(out.applied ?? 0)} barang dilengkapi`)
-      } else if (fix.action === "clock-ack") {
-        await api.clockAck()
-        toast.success("Jam ditandai sudah benar")
-      } else if (fix.action === "backup") {
-        const b = await api.backup()
-        toast.success(`Backup dibuat: ${b.name}`)
-      } else if (fix.action === "requeue") {
-        const n = requeuePosDeadLetters()
-        toast.success(`${n} transaksi dimasukkan lagi ke antrean kirim`)
-      } else if (fix.action === "restart-service" && isDesktopRuntime()) {
-        const { invoke } = await import("@tauri-apps/api/core")
-        await invoke("restart_sidecar")
-        toast.success("Layanan dijalankan ulang")
-      }
+      await applyFixAction(fix, ownerPin)
       setPendingFix(null)
       setBusy(false)
-      await run()
+      await run({ applySafe: true })
     } catch (error) {
       setBusy(false)
+      setPhase("done")
       toast.error(error instanceof Error ? error.message : String(error))
     }
   }
@@ -203,109 +326,290 @@ export function SystemCheckPanel({
   }
 
   if (!api) {
-    return <p className="text-muted-foreground text-sm">Alamat PC master belum diatur di perangkat ini.</p>
+    return (
+      <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-sm text-amber-950 dark:text-amber-100">
+        Alamat PC master belum diatur di perangkat ini. Buka aplikasi di PC master, atau atur IP master di Pengaturan →
+        Peran LAN.
+      </div>
+    )
   }
 
   const worst = worstStatus(steps)
   const progress = done ? 100 : Math.min(95, Math.round((steps.length / EXPECTED_STEPS) * 100))
+  const previewChecks = role === "master" ? PREVIEW_CHECKS_MASTER : PREVIEW_CHECKS_KASIR
+  const duringRunAutoFixed = steps.filter((s) => s.autoFixed).length
+  const needsOwnerAction = done ? steps.filter((s) => s.fix && (s.fix.needsPin || s.fix.action === "restore")) : []
+  const remainingSafe = done ? steps.filter((s) => s.fix && isSafeFix(s.fix)) : []
+
+  const phaseLabel =
+    phase === "checking"
+      ? "Sedang memeriksa sistem…"
+      : phase === "repairing"
+        ? "Memperbaiki yang aman secara otomatis…"
+        : phase === "done"
+          ? "Pemeriksaan selesai"
+          : null
 
   return (
-    <div className="space-y-5" data-testid="system-check-panel">
-      <div className="space-y-1">
-        <h3 className="flex items-center gap-2 text-lg font-medium">
-          <StethoscopeIcon className="size-5" />
-          Cek &amp; Perbaiki Sistem
-        </h3>
-        <p className="text-muted-foreground text-sm">
-          Satu tombol untuk memeriksa layanan, jaringan, database, backup, stok, shift, jam, dan lisensi. Backup selalu
-          dibuat dulu. Perbaikan otomatis hanya yang aman; perbaikan berisiko meminta PIN pemilik. Semua perbaikan
-          tercatat di Log Audit.
-        </p>
-        <p className="text-muted-foreground text-xs">
-          Perangkat ini: <span className="font-medium">{role === "master" ? "PC master" : "PC kasir"}</span>
-          {emergency ? " · mode darurat" : ""}
-        </p>
-      </div>
-      <Separator />
+    <div className={cn("space-y-5", emergency && "space-y-6")} data-testid="system-check-panel">
+      {!emergency ? (
+        <>
+          <div className="space-y-1">
+            <h3 className="flex items-center gap-2 text-lg font-medium">
+              <StethoscopeIcon className="size-5" />
+              Cek &amp; Perbaiki Sistem
+            </h3>
+            <p className="text-muted-foreground text-sm">
+              Satu tombol untuk memeriksa layanan, jaringan, database, backup, stok, shift, jam, dan lisensi. Backup selalu
+              dibuat dulu. Perbaikan otomatis hanya yang aman; perbaikan berisiko meminta PIN pemilik. Semua perbaikan
+              tercatat di Log Audit.
+            </p>
+            <p className="text-muted-foreground text-xs">
+              Perangkat ini: <span className="font-medium">{role === "master" ? "PC master" : "PC kasir"}</span>
+            </p>
+          </div>
+          <Separator />
+        </>
+      ) : null}
 
       {!authed ? (
-        <form
-          className="grid max-w-sm gap-3"
-          onSubmit={(e) => {
-            e.preventDefault()
-            void start()
-          }}
+        <div
+          className={cn(
+            "overflow-hidden rounded-2xl border bg-card shadow-sm",
+            emergency && "border-border/80 ring-1 ring-black/5 dark:ring-white/10",
+          )}
         >
-          <div className="grid gap-1.5">
-            <Label htmlFor="sys-owner">Nama pengguna pemilik/admin</Label>
-            <Input id="sys-owner" data-testid="system-check-username" autoComplete="off" value={username} onChange={(e) => setUsername(e.target.value)} />
-          </div>
-          <div className="grid gap-1.5">
-            <Label htmlFor="sys-pin">PIN</Label>
-            <Input
-              id="sys-pin"
-              data-testid="system-check-pin"
-              type="password"
-              inputMode="numeric"
-              autoComplete="off"
-              value={pin}
-              onChange={(e) => setPin(e.target.value.replace(/\D/g, "").slice(0, 6))}
-            />
-          </div>
-          <Button type="submit" data-testid="system-check-start" disabled={busy || !username.trim() || pin.length < 4}>
-            {busy ? <Loader2Icon className="size-4 animate-spin" /> : <StethoscopeIcon className="size-4" />}
-            Mulai Cek &amp; Perbaiki
-          </Button>
-        </form>
-      ) : (
-        <div className="space-y-4">
-          <div className="flex flex-wrap items-center gap-2">
-            <Badge variant="outline">Pemilik: {authed}</Badge>
-            <Button type="button" size="sm" variant="outline" data-testid="system-check-rerun" disabled={busy} onClick={() => void run()}>
-              <RotateCcwIcon className="size-3.5" />
-              Cek ulang
-            </Button>
-            <Button type="button" size="sm" variant="outline" data-testid="system-check-support" disabled={busy} onClick={() => void exportSupport()}>
-              <DownloadIcon className="size-3.5" />
-              Ekspor paket support
-            </Button>
-          </div>
-          <Progress value={progress} />
-          {done && steps.length > 0 ? (
-            <div role="status" data-testid="system-check-summary" data-status={worst} className={`rounded-md border px-3 py-2 text-sm font-medium ${SUMMARY_STYLE[worst]}`}>
-              {summaryText(steps)}
+          {emergency ? (
+            <div className="border-b bg-muted/40 px-5 py-4 sm:px-6">
+              <div className="flex flex-wrap items-center gap-2">
+                <Badge variant="outline" className="border-destructive/30 bg-destructive/10 text-destructive">
+                  Mode Darurat
+                </Badge>
+                <Badge variant="outline">{role === "master" ? "PC master" : "PC kasir"}</Badge>
+              </div>
+              <p className="mt-2 text-sm leading-relaxed text-foreground/80">
+                Masukkan akun pemilik atau admin, lalu tekan tombol di bawah. Sistem akan{" "}
+                <strong className="font-semibold text-foreground">backup dulu</strong>, memeriksa semua poin penting, dan{" "}
+                <strong className="font-semibold text-foreground">memperbaiki yang aman sendiri</strong>. Perbaikan berisiko
+                (mis. pulihkan database) tetap minta konfirmasi PIN Anda.
+              </p>
             </div>
           ) : null}
-          <ul className="divide-y rounded-md border" data-testid="system-check-steps">
+
+          <form
+            className="grid gap-4 p-5 sm:p-6"
+            onSubmit={(e) => {
+              e.preventDefault()
+              void start()
+            }}
+          >
+            {emergency ? (
+              <div className="grid gap-2">
+                <p className="text-sm font-medium">Yang akan diperiksa</p>
+                <ul className="grid gap-1.5 sm:grid-cols-2">
+                  {previewChecks.map((label) => (
+                    <li key={label} className="text-muted-foreground flex items-center gap-2 text-sm">
+                      <ShieldCheckIcon className="size-3.5 shrink-0 text-emerald-600" aria-hidden />
+                      {label}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ) : null}
+
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div className="grid gap-1.5">
+                <Label htmlFor="sys-owner">Nama pengguna pemilik / admin</Label>
+                <Input
+                  id="sys-owner"
+                  data-testid="system-check-username"
+                  autoComplete="username"
+                  autoFocus={emergency}
+                  placeholder="contoh: pemilik"
+                  value={username}
+                  onChange={(e) => setUsername(e.target.value)}
+                  className="h-11"
+                />
+              </div>
+              <div className="grid gap-1.5">
+                <Label htmlFor="sys-pin">PIN pemilik</Label>
+                <Input
+                  id="sys-pin"
+                  data-testid="system-check-pin"
+                  type="password"
+                  inputMode="numeric"
+                  autoComplete="current-password"
+                  placeholder="••••"
+                  value={pin}
+                  onChange={(e) => setPin(e.target.value.replace(/\D/g, "").slice(0, 6))}
+                  className="h-11 tracking-[0.35em]"
+                />
+              </div>
+            </div>
+
+            <Button
+              type="submit"
+              size="lg"
+              className={cn("h-12 w-full text-base", emergency && "bg-destructive text-destructive-foreground hover:bg-destructive/90")}
+              data-testid="system-check-start"
+              disabled={busy || !username.trim() || pin.length < 4}
+            >
+              {busy ? <Loader2Icon className="size-4 animate-spin" /> : <StethoscopeIcon className="size-4" />}
+              Mulai Cek &amp; Perbaiki Otomatis
+            </Button>
+
+            {emergency ? (
+              <p className="text-muted-foreground text-center text-xs leading-relaxed">
+                Semua perbaikan tercatat di Log Audit. Tidak mengubah harga atau menghapus penjualan.
+              </p>
+            ) : null}
+          </form>
+        </div>
+      ) : (
+        <div className={cn("space-y-4", emergency && "rounded-2xl border bg-card p-5 shadow-sm sm:p-6")}>
+          <div className="flex flex-wrap items-center gap-2">
+            <Badge variant="outline" className="gap-1">
+              <KeyRoundIcon className="size-3" />
+              {authed}
+            </Badge>
+            {emergency ? (
+              <Badge variant="outline" className="border-destructive/30 bg-destructive/10 text-destructive">
+                Mode Darurat
+              </Badge>
+            ) : null}
+            <Badge variant="outline">{role === "master" ? "PC master" : "PC kasir"}</Badge>
+            <div className="ml-auto flex flex-wrap gap-2">
+              <Button type="button" size="sm" variant="outline" data-testid="system-check-rerun" disabled={busy} onClick={() => void run({ applySafe: true })}>
+                <RotateCcwIcon className="size-3.5" />
+                Cek ulang
+              </Button>
+              <Button type="button" size="sm" variant="outline" data-testid="system-check-support" disabled={busy} onClick={() => void exportSupport()}>
+                <DownloadIcon className="size-3.5" />
+                Paket support
+              </Button>
+            </div>
+          </div>
+
+          {(busy || phaseLabel) && (
+            <div className="space-y-2">
+              <div className="flex items-center justify-between gap-2 text-sm">
+                <span className="flex items-center gap-2 font-medium">
+                  {busy ? <Loader2Icon className="size-3.5 animate-spin text-sky-600" /> : <CheckCircle2Icon className="size-3.5 text-emerald-600" />}
+                  {phaseLabel}
+                </span>
+                <span className="text-muted-foreground tabular-nums">{progress}%</span>
+              </div>
+              <Progress value={progress} className="h-2" />
+            </div>
+          )}
+
+          {done && steps.length > 0 ? (
+            <div
+              role="status"
+              data-testid="system-check-summary"
+              data-status={worst}
+              className={`rounded-xl border px-4 py-3 text-sm font-medium ${SUMMARY_STYLE[worst]}`}
+            >
+              <p>{summaryText(steps)}</p>
+              {(duringRunAutoFixed > 0 || autoFixedCount > 0) && (
+                <p className="mt-1 flex items-center gap-1.5 text-xs font-normal opacity-90">
+                  <WrenchIcon className="size-3.5" />
+                  {duringRunAutoFixed + autoFixedCount} perbaikan aman sudah diterapkan otomatis.
+                </p>
+              )}
+            </div>
+          ) : null}
+
+          {needsOwnerAction.length > 0 ? (
+            <div className="space-y-3 rounded-xl border border-amber-500/40 bg-amber-500/5 p-4" data-testid="system-owner-actions">
+              <div>
+                <p className="text-sm font-semibold">Perlu tindakan Anda ({needsOwnerAction.length})</p>
+                <p className="text-muted-foreground text-xs">Perbaikan berisiko — konfirmasi dengan PIN pemilik.</p>
+              </div>
+              <ul className="space-y-2">
+                {needsOwnerAction.map((step) => (
+                  <li key={step.id} className="flex flex-col gap-2 rounded-lg border bg-background/80 px-3 py-2.5 sm:flex-row sm:items-center sm:justify-between">
+                    <div className="min-w-0">
+                      <p className="text-sm font-medium">{step.title}</p>
+                      <p className="text-muted-foreground text-xs break-words">{step.message}</p>
+                    </div>
+                    {step.fix ? (
+                      <Button
+                        type="button"
+                        size="sm"
+                        className="shrink-0"
+                        data-testid={`system-fix-${step.fix.action}`}
+                        disabled={busy}
+                        onClick={() => void openFix(step, step.fix as StepFix)}
+                      >
+                        {step.fix.label}
+                      </Button>
+                    ) : null}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
+
+          {remainingSafe.length > 0 ? (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-sky-500/30 bg-sky-500/5 px-4 py-3">
+              <p className="text-sm">
+                Masih ada <strong>{remainingSafe.length}</strong> perbaikan aman yang belum diterapkan.
+              </p>
+              <Button type="button" size="sm" disabled={busy} onClick={() => void run({ applySafe: true })} data-testid="system-apply-safe">
+                <WrenchIcon className="size-3.5" />
+                Perbaiki sekarang
+              </Button>
+            </div>
+          ) : null}
+
+          <ul className="divide-y overflow-hidden rounded-xl border" data-testid="system-check-steps">
             {steps.map((step) => (
-              <li key={step.id} className="flex gap-3 px-3 py-2" data-testid={`system-step-${step.id}`} data-status={step.status}>
+              <li
+                key={step.id}
+                className={cn(
+                  "flex gap-3 px-3 py-2.5 sm:px-4",
+                  step.status === "error" && "bg-red-500/[0.04]",
+                  step.status === "warn" && "bg-amber-500/[0.04]",
+                  step.status === "ok" && step.autoFixed && "bg-emerald-500/[0.04]",
+                )}
+                data-testid={`system-step-${step.id}`}
+                data-status={step.status}
+              >
                 <div className="pt-0.5">
                   <StepIcon status={step.status} />
                 </div>
                 <div className="min-w-0 flex-1 space-y-1">
                   <p className="text-sm font-medium">{step.title}</p>
                   <p className="text-muted-foreground text-sm break-words">{step.message}</p>
-                  {step.autoFixed ? <p className="text-xs text-emerald-700 dark:text-emerald-400">✓ Diperbaiki otomatis: {step.autoFixed}</p> : null}
-                  {step.fix && done ? (
+                  {step.autoFixed ? (
+                    <p className="text-xs font-medium text-emerald-700 dark:text-emerald-400">✓ Diperbaiki otomatis: {step.autoFixed}</p>
+                  ) : null}
+                  {step.fix && done && !step.fix.needsPin && step.fix.action !== "restore" ? (
                     <Button
                       type="button"
                       size="sm"
-                      variant={step.status === "error" ? "default" : "outline"}
+                      variant="outline"
                       data-testid={`system-fix-${step.fix.action}`}
                       disabled={busy}
                       onClick={() => void openFix(step, step.fix as StepFix)}
                     >
                       {step.fix.label}
-                      {step.fix.needsPin ? " (PIN pemilik)" : ""}
                     </Button>
                   ) : null}
                 </div>
               </li>
             ))}
+            {busy && steps.length === 0 ? (
+              <li className="text-muted-foreground flex items-center gap-2 px-4 py-6 text-sm">
+                <Loader2Icon className="size-4 animate-spin" />
+                Menyiapkan pemeriksaan…
+              </li>
+            ) : null}
           </ul>
 
           {pendingFix ? (
-            <div className="space-y-3 rounded-md border border-amber-500/50 p-3" data-testid="system-fix-confirm">
+            <div className="space-y-3 rounded-xl border border-amber-500/50 bg-amber-500/5 p-4" data-testid="system-fix-confirm">
               <p className="text-sm font-medium">Konfirmasi: {pendingFix.fix.label}</p>
               {pendingFix.fix.action === "restore" ? (
                 <div className="grid gap-1.5">
@@ -313,7 +617,7 @@ export function SystemCheckPanel({
                   <select
                     id="sys-restore"
                     data-testid="system-restore-select"
-                    className="border-input bg-background h-9 rounded-md border px-2 text-sm"
+                    className="border-input bg-background h-10 rounded-md border px-2 text-sm"
                     value={restoreName}
                     onChange={(e) => setRestoreName(e.target.value)}
                   >
@@ -338,6 +642,7 @@ export function SystemCheckPanel({
                   inputMode="numeric"
                   value={confirmPin}
                   onChange={(e) => setConfirmPin(e.target.value.replace(/\D/g, "").slice(0, 6))}
+                  className="h-11 tracking-[0.35em]"
                 />
               </div>
               <div className="flex gap-2">
@@ -349,7 +654,7 @@ export function SystemCheckPanel({
                   onClick={() => void applyFix(pendingFix.fix, confirmPin)}
                 >
                   {busy ? <Loader2Icon className="size-4 animate-spin" /> : null}
-                  Lanjutkan
+                  Lanjutkan perbaikan
                 </Button>
                 <Button type="button" size="sm" variant="outline" onClick={() => setPendingFix(null)}>
                   Batal
@@ -358,7 +663,81 @@ export function SystemCheckPanel({
             </div>
           ) : null}
 
-          {role === "master" ? (
+          {role === "master" && authed ? (
+            <div
+              className={cn(
+                "grid max-w-xl gap-3 rounded-md border p-3",
+                syncCursor != null && syncCursor > 100_000 && "border-amber-500/40 bg-amber-500/5",
+              )}
+              data-testid="system-prune-sync-log"
+            >
+              <div className="flex items-start gap-2">
+                <Trash2Icon className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
+                <div className="min-w-0 space-y-1">
+                  <p className="text-sm font-medium">Pangkas riwayat sync (sync_log)</p>
+                  <p className="text-muted-foreground text-xs">
+                    {syncCursor != null
+                      ? `Perkiraan baris sync_log: ${syncCursor.toLocaleString("id-ID")}`
+                      : "Ukuran sync_log belum terbaca"}
+                    {dbBytes != null ? ` · database ${formatDbSize(dbBytes)}` : ""}
+                    . Backup otomatis sudah memangkas; tombol ini untuk bersihkan manual jika PC terasa lambat.
+                  </p>
+                </div>
+              </div>
+              {!pruneConfirm ? (
+                <div className="flex flex-wrap items-end gap-2">
+                  <div className="grid gap-1">
+                    <Label htmlFor="sys-prune-keep">Simpan baris terbaru</Label>
+                    <Input
+                      id="sys-prune-keep"
+                      data-testid="system-prune-keep"
+                      type="number"
+                      min={10_000}
+                      step={10_000}
+                      className="h-9 w-36"
+                      value={pruneKeepRows}
+                      onChange={(e) => setPruneKeepRows(Math.max(10_000, Number(e.target.value) || 100_000))}
+                    />
+                  </div>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    data-testid="system-prune-open"
+                    disabled={busy}
+                    onClick={() => setPruneConfirm(true)}
+                  >
+                    <Trash2Icon className="size-3.5" />
+                    Pangkas sekarang
+                  </Button>
+                </div>
+              ) : (
+                <div className="space-y-2 rounded-md border border-amber-500/40 bg-background/80 p-3">
+                  <p className="text-sm">
+                    Hapus baris sync_log lama, simpan ~{pruneKeepRows.toLocaleString("id-ID")} terbaru? Kasir yang
+                    tertinggal jauh akan sync ulang penuh — aman tapi sedikit lebih lama.
+                  </p>
+                  <div className="flex gap-2">
+                    <Button
+                      type="button"
+                      size="sm"
+                      data-testid="system-prune-confirm"
+                      disabled={busy}
+                      onClick={() => void runPruneSyncLog()}
+                    >
+                      {busy ? <Loader2Icon className="size-4 animate-spin" /> : <Trash2Icon className="size-3.5" />}
+                      Ya, pangkas
+                    </Button>
+                    <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => setPruneConfirm(false)}>
+                      Batal
+                    </Button>
+                  </div>
+                </div>
+              )}
+            </div>
+          ) : null}
+
+          {role === "master" && !emergency ? (
             <div className="grid max-w-xl gap-1.5 rounded-md border p-3">
               <Label htmlFor="sys-extra">Folder backup tambahan (flashdisk / drive lain)</Label>
               <div className="flex gap-2">
@@ -370,6 +749,31 @@ export function SystemCheckPanel({
               <p className="text-muted-foreground text-xs">
                 Backup harian otomatis juga disalin ke sini. Kosongkan lalu Simpan untuk mematikan.
               </p>
+            </div>
+          ) : null}
+
+          {role === "master" && emergency && done ? (
+            <details className="rounded-xl border px-4 py-3">
+              <summary className="cursor-pointer text-sm font-medium">Pengaturan backup tambahan</summary>
+              <div className="mt-3 grid gap-1.5">
+                <Label htmlFor="sys-extra">Folder backup tambahan (flashdisk / drive lain)</Label>
+                <div className="flex gap-2">
+                  <Input id="sys-extra" data-testid="system-extra-dir" placeholder={"mis. E:\\ atau D:\\Backup"} value={extraDir} onChange={(e) => setExtraDir(e.target.value)} />
+                  <Button type="button" variant="outline" onClick={() => void saveExtraDir()}>
+                    Simpan
+                  </Button>
+                </div>
+                <p className="text-muted-foreground text-xs">Backup harian otomatis juga disalin ke sini.</p>
+              </div>
+            </details>
+          ) : null}
+
+          {emergency && done && worst === "ok" ? (
+            <div className="flex flex-col items-stretch gap-2 sm:flex-row sm:items-center sm:justify-between">
+              <p className="text-muted-foreground text-sm">Sistem siap. Anda bisa kembali masuk dan memakai toko.</p>
+              <Button asChild className="sm:w-auto">
+                <a href="/login">Kembali ke halaman masuk</a>
+              </Button>
             </div>
           ) : null}
         </div>

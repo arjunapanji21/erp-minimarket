@@ -25,6 +25,11 @@ export type ZReportInput = {
   approver?: string | null
   formatMoney: (value: number) => string
   formatDateTime?: (iso: string) => string
+  /**
+   * Kasir: sembunyikan penjualan tunai / ekspektasi / selisih agar tidak bisa
+   * menyesuaikan hitungan laci dengan angka sistem (blind count).
+   */
+  blindDrawer?: boolean
 }
 
 export type ZReportJob = {
@@ -40,7 +45,8 @@ export type ZReportJob = {
 
 const METHOD_LABEL: Record<string, string> = {
   cash: "Tunai",
-  card: "Kartu",
+  card: "Kartu / bank",
+  bank: "Bank / e-wallet",
   qr: "QRIS",
   qris: "QRIS",
   transfer: "Transfer",
@@ -81,6 +87,7 @@ export function buildZReport(input: ZReportInput): ZReportJob {
     (a, b) => (order.indexOf(a[0]) + 1 || 99) - (order.indexOf(b[0]) + 1 || 99),
   )
 
+  const blind = Boolean(input.blindDrawer)
   const meta: { label: string; value: string }[] = [
     { label: "Shift", value: input.shift.id },
     ...(input.shift.registerCode ? [{ label: "Register", value: input.shift.registerCode }] : []),
@@ -92,21 +99,42 @@ export function buildZReport(input: ZReportInput): ZReportJob {
     { label: "Transaksi selesai", value: String(completed.length) },
     ...methods.map(([method, row]) => ({
       label: `${paymentMethodLabel(method)} (${row.count})`,
-      value: fmt(row.total),
+      // Blind: jangan bocorkan omzet tunai (sama dengan penjualan tunai).
+      value:
+        blind && (method === "cash" || method === "Tunai") ? "—" : fmt(row.total),
     })),
-    { label: "Penjualan kotor", value: fmt(gross) },
-    { label: `Void (${voided.length})`, value: fmt(sum(voided)) },
-    { label: `Refund (${refunded.length})`, value: fmt(sum(refunded)) },
-    { label: "Retur sebagian", value: fmt(partialReturns) },
+    ...(blind
+      ? []
+      : [
+          { label: "Penjualan kotor", value: fmt(gross) },
+          { label: `Void (${voided.length})`, value: fmt(sum(voided)) },
+          { label: `Refund (${refunded.length})`, value: fmt(sum(refunded)) },
+          { label: "Retur sebagian", value: fmt(partialReturns) },
+        ]),
     { label: "== KAS LACI ==", value: "" },
     { label: "Modal awal", value: fmt(input.shift.openingCash) },
-    { label: "Penjualan tunai", value: fmt(byMethod.get("cash")?.total ?? 0) },
-    { label: "Retur/refund tunai", value: minus(input.cashRefunds) },
-    { label: "Kas masuk", value: fmt(input.cashIn) },
-    { label: "Kas keluar", value: minus(input.cashOut) },
-    { label: "Ekspektasi kas", value: fmt(input.expectedCash) },
-    { label: "Hitungan fisik", value: input.countedCash === null ? "-" : fmt(input.countedCash) },
-    { label: "Selisih", value: input.variance === null ? "-" : fmt(input.variance) },
+    ...(blind
+      ? [
+          { label: "Kas masuk", value: fmt(input.cashIn) },
+          { label: "Kas keluar", value: minus(input.cashOut) },
+          {
+            label: "Hitungan fisik",
+            value: input.countedCash === null ? "-" : fmt(input.countedCash),
+          },
+          { label: "Catatan", value: "Blind count — ekspektasi/tunai disembunyikan" },
+        ]
+      : [
+          { label: "Penjualan tunai", value: fmt(byMethod.get("cash")?.total ?? 0) },
+          { label: "Retur/refund tunai", value: minus(input.cashRefunds) },
+          { label: "Kas masuk", value: fmt(input.cashIn) },
+          { label: "Kas keluar", value: minus(input.cashOut) },
+          { label: "Ekspektasi kas", value: fmt(input.expectedCash) },
+          {
+            label: "Hitungan fisik",
+            value: input.countedCash === null ? "-" : fmt(input.countedCash),
+          },
+          { label: "Selisih", value: input.variance === null ? "-" : fmt(input.variance) },
+        ]),
     ...(input.approver ? [{ label: "Penyetuju selisih", value: input.approver }] : []),
   ]
 

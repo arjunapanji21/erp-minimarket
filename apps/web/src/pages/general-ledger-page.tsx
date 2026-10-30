@@ -12,6 +12,7 @@ import {
   PlusIcon,
   ScaleIcon,
   SendIcon,
+  SparklesIcon,
   Trash2Icon,
   WalletIcon,
 } from "lucide-react"
@@ -90,6 +91,10 @@ import {
   type GlStore,
   type GlTrialBalanceRow,
 } from "@/lib/gl-store"
+import {
+  ensureStandardCoaIfEmpty,
+  seedAndPersistStandardChartOfAccounts,
+} from "@/lib/gl-standard-coa"
 import {
   CURRENCY_SETTINGS_EVENT,
   CURRENCY_SETTINGS_KEY,
@@ -230,9 +235,34 @@ export function GeneralLedgerPage() {
   )
 
   useEffect(() => {
-    setStore(loadGlStore())
+    // Instalasi lama / blank: siapkan COA standard sekali agar POS & pembelian bisa jurnal.
+    const seeded = ensureStandardCoaIfEmpty()
+    setStore(seeded.added > 0 ? seeded.store : loadGlStore())
     setCurrencySettings(loadCurrencySettings())
+    if (seeded.added > 0) {
+      toast.success(
+        `Bagan akun standard disiapkan (${seeded.added} akun). Siap terhubung ke penjualan & pembelian.`,
+      )
+    }
   }, [])
+
+  function seedStandardCoa(mode: "if-empty" | "merge-missing") {
+    const result = seedAndPersistStandardChartOfAccounts(mode)
+    setStore(result.store)
+    if (result.added === 0) {
+      toast.message(
+        mode === "if-empty"
+          ? "Bagan akun sudah terisi — tidak ada yang ditambahkan."
+          : "Semua akun standard sudah ada.",
+      )
+      return
+    }
+    toast.success(
+      mode === "if-empty"
+        ? `Bagan akun standard dibuat (${result.added} akun).`
+        : `${result.added} akun standard ditambahkan (yang sudah ada tidak diubah).`,
+    )
+  }
 
   useEffect(() => {
     const refresh = () => setCurrencySettings(loadCurrencySettings())
@@ -885,6 +915,28 @@ export function GeneralLedgerPage() {
               </p>
             </div>
             <div className="flex flex-wrap gap-2">
+              {store.accounts.length === 0 ? (
+                <Button
+                  variant="default"
+                  size="sm"
+                  data-testid="gl-seed-standard-coa"
+                  onClick={() => seedStandardCoa("if-empty")}
+                >
+                  <SparklesIcon />
+                  Seed bagan akun standard
+                </Button>
+              ) : (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  data-testid="gl-seed-missing-coa"
+                  onClick={() => seedStandardCoa("merge-missing")}
+                  title="Tambah akun standard yang belum ada (akun lama tidak diubah)"
+                >
+                  <SparklesIcon />
+                  Lengkapi akun standard
+                </Button>
+              )}
               <Button
                 variant="outline"
                 size="sm"
@@ -899,6 +951,29 @@ export function GeneralLedgerPage() {
               </Button>
             </div>
           </div>
+
+          {store.accounts.length === 0 ? (
+            <div
+              className="rounded-xl border border-dashed border-amber-500/40 bg-amber-500/5 px-4 py-4 sm:px-5"
+              data-testid="gl-empty-coa-banner"
+            >
+              <p className="text-sm font-medium">Bagan akun masih kosong</p>
+              <p className="text-muted-foreground mt-1 text-sm leading-relaxed">
+                Tanpa bagan akun, penjualan POS dan pembelian tidak bisa menjurnal ke buku besar.
+                Pakai bagan akun standard minimarket (Kas, Bank, Persediaan, Penjualan, HPP, Utang, Modal, …)
+                — akun sistem dibuat otomatis juga saat transaksi operasional bila belum ada.
+              </p>
+              <Button
+                className="mt-3"
+                size="sm"
+                data-testid="gl-seed-standard-coa-banner"
+                onClick={() => seedStandardCoa("if-empty")}
+              >
+                <SparklesIcon />
+                Seed bagan akun standard sekarang
+              </Button>
+            </div>
+          ) : null}
 
           <div className="grid grid-cols-1 gap-4 @xl/main:grid-cols-4">
             <Card>

@@ -83,7 +83,7 @@ const PRIVACY = [
     title: { en: "2. On-device data", id: "2. Data di perangkat" },
     body: {
       en: "Login accounts (email/username, password hashes), POS data, inventory, customers, settings, HWID for licensing, and local audit logs. Passwords are not stored in plain text.",
-      id: "Akun login (email/username, hash kata sandi), data POS, inventaris, pelanggan, pengaturan, HWID untuk lisensi, serta log audit lokal. Kata sandi tidak disimpan dalam teks polos.",
+      id: "Akun login (email/username, hash kata sandi), data POS, persediaan, pelanggan, pengaturan, HWID untuk lisensi, serta log audit lokal. Kata sandi tidak disimpan dalam teks polos.",
     },
   },
   {

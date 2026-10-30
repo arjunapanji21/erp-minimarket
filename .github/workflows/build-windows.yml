@@ -1,18 +1,27 @@
 name: Build Windows (.exe)
 
-# Rilis: push tag v* (mis. v1.0.0-rc.1) → verify → installer NSIS → GitHub Release
-# (installer + SHA256SUMS.txt + panduan operator). Tag berisi "-" = prerelease.
-# Versi di tauri.conf.json / Cargo.toml / package.json WAJIB sama dengan tag
-# (scripts/check-release-version.mjs). Installer belum ditandatangani (code signing)
-# → Windows SmartScreen akan memperingatkan saat instal.
+# Rilis: tag v* (manual atau dari release-on-main) → verify → installer NSIS → GitHub Release.
+# Tag berisi "-" = prerelease. Versi di tauri.conf.json / Cargo.toml / package.json
+# WAJIB sama dengan tag (scripts/check-release-version.mjs).
+# Installer belum ditandatangani → Windows SmartScreen akan memperingatkan saat instal.
+#
+# Pemanggilan:
+#   - push tag v*
+#   - workflow_dispatch
+#   - workflow_call dari release-on-main (release_tag=v…)
+#   - PR yang menyentuh desktop/sidecar (verify + build artifact, tanpa GitHub Release)
 
 on:
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      release_tag:
+        description: "Tag rilis (mis. v1.0.0-rc.2) — checkout + release memakai tag ini"
+        type: string
+        required: true
   push:
     tags:
       - "v*"
-  # E01: PR yang menyentuh paket desktop/sidecar wajib lolos verifikasi
-  # installer Windows (API + Node bawaan) sebelum merge.
   pull_request:
     paths:
       - "apps/web/src-tauri/**"
@@ -21,7 +30,7 @@ on:
       - ".github/workflows/build-windows.yml"
 
 concurrency:
-  group: build-windows-${{ github.ref }}
+  group: build-windows-${{ inputs.release_tag || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -29,14 +38,21 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.release_tag || github.ref }}
+
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 24
           cache: pnpm
+
       - name: Versi aplikasi = tag rilis
-        if: startsWith(github.ref, 'refs/tags/v')
-        run: node scripts/check-release-version.mjs "${{ github.ref_name }}"
+        if: inputs.release_tag != '' || startsWith(github.ref, 'refs/tags/v')
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
+        run: node scripts/check-release-version.mjs "$RELEASE_TAG"
+
       - run: pnpm install --frozen-lockfile
       - name: Go-live assert
         run: node scripts/assert-go-live.mjs
@@ -55,8 +71,9 @@ jobs:
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.release_tag || github.ref }}
 
-      # Versi pnpm diambil dari field packageManager di package.json.
       - uses: pnpm/action-setup@v4
 
       - uses: actions/setup-node@v4
@@ -119,7 +136,6 @@ jobs:
         working-directory: apps/web
         run: pnpm tauri:build
 
-      # E01: installer wajib membawa API + Node sendiri (PC toko tidak punya Node).
       - name: Verify bundled API + Node (E01)
         shell: bash
         run: |
@@ -133,7 +149,6 @@ jobs:
           grep -qiE 'api[\\/]main\.js' nsis-list.txt
           grep -qiE 'node[\\/]node\.exe' nsis-list.txt
           echo "Installer berisi api/main.js + node/node.exe"
-          # Smoke test: jalankan API dengan Node BAWAAN (bukan Node runner) di folder rilis.
           export PORT=18787 DATABASE_KIND=sqlite DATABASE_FILE="$RUNNER_TEMP/smoke.db" REQUIRE_DEVICE_TOKEN=true PAIRING_CODE=12345678
           "$REL/node/node.exe" "$REL/api/main.js" > "$RUNNER_TEMP/sidecar.log" 2>&1 &
           PID=$!
@@ -143,8 +158,6 @@ jobs:
           kill $PID || true
           echo "Bundled Node menjalankan API OK"
 
-      # MSI (WiX) tidak dibangun: WiX gagal mem-parse '&' pada productName
-      # ("POS & Back Office") -> CNDL0104. Installer resmi = NSIS.
       - name: Upload NSIS artifact
         uses: actions/upload-artifact@v4
         with:
@@ -155,15 +168,19 @@ jobs:
 
   release:
     needs: build-windows
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: inputs.release_tag != '' || startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.release_tag || github.ref }}
 
       - name: Versi aplikasi = tag rilis
-        run: node scripts/check-release-version.mjs "${{ github.ref_name }}"
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
+        run: node scripts/check-release-version.mjs "$RELEASE_TAG"
 
       - uses: actions/download-artifact@v4
         with:
@@ -173,9 +190,11 @@ jobs:
       - name: Siapkan aset rilis (nama file tanpa spasi + SHA256)
         id: assets
         shell: bash
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
         run: |
           set -euo pipefail
-          VERSION="${GITHUB_REF_NAME#v}"
+          VERSION="${RELEASE_TAG#v}"
           mkdir -p dist
           SRC=$(ls dist-in/*.exe | head -1)
           test -n "$SRC"
@@ -201,15 +220,17 @@ jobs:
           EOF_NOTES
           sed -i 's/^          //' notes.md
           echo "exe=$EXE" >> "$GITHUB_OUTPUT"
+          echo "tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
       - name: Buat GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ github.ref_name }}
-          name: LUNAKERAS ERP ${{ github.ref_name }}
+          tag_name: ${{ steps.assets.outputs.tag }}
+          name: LUNAKERAS ERP ${{ steps.assets.outputs.tag }}
           body_path: notes.md
           generate_release_notes: true
-          prerelease: ${{ contains(github.ref_name, '-') }}
+          prerelease: ${{ contains(steps.assets.outputs.tag, '-') }}
           fail_on_unmatched_files: true
           files: |
             dist/${{ steps.assets.outputs.exe }}

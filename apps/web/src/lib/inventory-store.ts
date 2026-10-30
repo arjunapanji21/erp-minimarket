@@ -8,12 +8,8 @@ export const INVENTORY_STORAGE_KEY = "starter.inventory"
 /** Dispatched (same-tab) whenever inventory is persisted, so POS / public views can refresh. */
 export const INVENTORY_UPDATED_EVENT = "starter:inventory-updated"
 
-export type InventoryCategory =
-  | "beverages"
-  | "food"
-  | "merch"
-  | "supplies"
-  | "equipment"
+/** Kategori bebas (teks); preset UI tetap ditawarkan. */
+export type InventoryCategory = string
 
 export type InventoryStatus = "in_stock" | "low_stock" | "out_of_stock" | "archived"
 
@@ -30,6 +26,8 @@ export type InventoryUnitConversion = {
    * `sellPrice (dasar) × factorToBase`.
    */
   sellPrice?: number
+  /** Barcode khusus satuan ini (scan dus/pack). */
+  barcode?: string
 }
 
 export type InventoryItem = {
@@ -58,11 +56,16 @@ export type InventoryItem = {
   images: string[]
   /** Opt-in flag for a future public / landing product showcase. */
   showOnPublic: boolean
+  /** Barcode satuan dasar (EAN/UPC/kode toko). */
+  barcode: string
+  brand: string
+  description: string
 }
 
+/** Preset kategori UI — nilai lain (teks bebas) tetap valid. */
 export const INVENTORY_CATEGORIES: {
   label: string
-  value: InventoryCategory
+  value: string
 }[] = [
   { label: "Minuman", value: "beverages" },
   { label: "Makanan", value: "food" },
@@ -81,11 +84,40 @@ export const INVENTORY_STATUSES: {
   { label: "Diarsipkan", value: "archived" },
 ]
 
+const CATEGORY_ALIASES: Record<string, string> = {
+  beverages: "beverages",
+  beverage: "beverages",
+  minuman: "beverages",
+  food: "food",
+  makanan: "food",
+  merch: "merch",
+  merchandise: "merch",
+  supplies: "supplies",
+  perlengkapan: "supplies",
+  equipment: "equipment",
+  peralatan: "equipment",
+}
+
 export function categoryLabel(category: InventoryCategory): string {
+  const key = String(category ?? "").trim()
+  if (!key || key === "-") return "—"
   return (
-    INVENTORY_CATEGORIES.find((item) => item.value === category)?.label ??
-    category
+    INVENTORY_CATEGORIES.find((item) => item.value === key)?.label ?? key
   )
+}
+
+export function normalizeCategory(raw: unknown, fallback = "supplies"): string {
+  const key = String(raw ?? "").trim()
+  if (!key || key === "-") return fallback
+  const byValue = INVENTORY_CATEGORIES.find((c) => c.value === key)
+  if (byValue) return byValue.value
+  const byLabel = INVENTORY_CATEGORIES.find(
+    (c) => c.label.toLowerCase() === key.toLowerCase(),
+  )
+  if (byLabel) return byLabel.value
+  const aliased = CATEGORY_ALIASES[key.toLowerCase()]
+  if (aliased) return aliased
+  return key
 }
 
 export function statusLabel(status: InventoryStatus): string {
@@ -129,11 +161,13 @@ export function normalizeConversions(
     const sellPriceRaw = Number((row as InventoryUnitConversion).sellPrice)
     const sellPrice =
       Number.isFinite(sellPriceRaw) && sellPriceRaw > 0 ? sellPriceRaw : undefined
+    const barcodeRaw = String((row as InventoryUnitConversion).barcode ?? "").trim()
     seen.add(key)
     out.push({
       unit,
       factorToBase,
       ...(sellPrice !== undefined ? { sellPrice } : {}),
+      ...(barcodeRaw ? { barcode: barcodeRaw } : {}),
     })
   }
   return out
@@ -544,6 +578,9 @@ export function createSeedInventory(): InventoryItem[]  {
       imageUrl: images[0] ?? "",
       showOnPublic: item.showOnPublic ?? false,
       status: deriveInventoryStatus(item.quantity, item.lowStockThreshold),
+      barcode: item.barcode ?? "",
+      brand: item.brand ?? "",
+      description: item.description ?? "",
     }
   })
 }
@@ -554,7 +591,6 @@ function normalizeItem(
   if (!raw.id || !raw.name || !raw.sku) return null
   const quantity = Number(raw.quantity) || 0
   const lowStockThreshold = Number(raw.lowStockThreshold) || 0
-  const category = (raw.category ?? "supplies") as InventoryCategory
   const status = deriveInventoryStatus(
     quantity,
     lowStockThreshold,
@@ -568,9 +604,7 @@ function normalizeItem(
     id: raw.id,
     name: String(raw.name),
     sku: String(raw.sku),
-    category: INVENTORY_CATEGORIES.some((c) => c.value === category)
-      ? category
-      : "supplies",
+    category: normalizeCategory(raw.category),
     quantity,
     sellPrice: Math.max(0, Number(raw.sellPrice) || 0),
     unit,
@@ -581,6 +615,9 @@ function normalizeItem(
     images,
     imageUrl: images[0] ?? "",
     showOnPublic: Boolean(raw.showOnPublic ?? raw.isPublished ?? false),
+    barcode: String(raw.barcode ?? "").trim(),
+    brand: String(raw.brand ?? "").trim(),
+    description: String(raw.description ?? "").trim(),
   }
 }
 
@@ -678,8 +715,11 @@ export function createInventoryItem(input: {
   imageUrl?: string
   images?: string[]
   showOnPublic?: boolean
+  barcode?: string
+  brand?: string
+  description?: string
 }): InventoryItem {
-  const quantity = Math.max(0, Math.floor(input.quantity))
+  const quantity = Math.max(0, Number(input.quantity) || 0)
   const lowStockThreshold = Math.max(0, Math.floor(input.lowStockThreshold))
   const images = normalizeImages({
     images: input.images,
@@ -690,7 +730,7 @@ export function createInventoryItem(input: {
     id: createId(),
     name: input.name.trim(),
     sku: input.sku.trim().toUpperCase(),
-    category: input.category,
+    category: normalizeCategory(input.category),
     quantity,
     sellPrice: Math.max(0, input.sellPrice ?? 0),
     unit,
@@ -705,7 +745,34 @@ export function createInventoryItem(input: {
     images,
     imageUrl: images[0] ?? "",
     showOnPublic: input.showOnPublic ?? false,
+    barcode: String(input.barcode ?? "").trim(),
+    brand: String(input.brand ?? "").trim(),
+    description: String(input.description ?? "").trim(),
   }
+}
+
+/** Cari item + satuan jual dari SKU atau barcode (dasar / konversi). */
+export function findInventoryByScanCode(
+  items: InventoryItem[],
+  rawCode: string,
+): { item: InventoryItem; unit: string } | null {
+  const code = rawCode.trim()
+  if (!code) return null
+  const upper = code.toUpperCase()
+  for (const item of items) {
+    if (item.sku.trim().toUpperCase() === upper) {
+      return { item, unit: item.unit }
+    }
+    if (item.barcode && item.barcode.trim().toUpperCase() === upper) {
+      return { item, unit: item.unit }
+    }
+    for (const conv of item.conversions) {
+      if (conv.barcode && conv.barcode.trim().toUpperCase() === upper) {
+        return { item, unit: conv.unit }
+      }
+    }
+  }
+  return null
 }
 
 export function adjustInventoryQuantity(
@@ -738,6 +805,14 @@ export const INVENTORY_CSV_HEADERS = [
   "low_stock_threshold",
   "show_on_public",
   "status",
+  "barcode",
+  "brand",
+  "description",
+  "hpp",
+  "conversion_unit",
+  "conversion_factor",
+  "conversion_sell_price",
+  "conversion_barcode",
 ] as const
 
 export type InventoryImportMode = "skip" | "update"
@@ -746,18 +821,31 @@ export type InventoryImportDraft = {
   sku: string
   name: string
   category: InventoryCategory
-  quantity: number
-  sellPrice: number
+  /** null = kolom kosong → buat: 0; update: pertahankan qty lama (jangan timpa 0). */
+  quantity: number | null
+  /** null = kolom kosong → buat: 0; update: pertahankan harga lama. */
+  sellPrice: number | null
   unit: string
-  lowStockThreshold: number
-  showOnPublic: boolean
+  /** null = kolom kosong → buat: 5; update: pertahankan. */
+  lowStockThreshold: number | null
+  /** null = kolom tidak ada di CSV → update: pertahankan flag lama. */
+  showOnPublic: boolean | null
+  /** Hanya `archived` yang dipaksa; status stok lain diturunkan dari qty. */
   status?: InventoryStatus
+  barcode: string | null
+  brand: string | null
+  description: string | null
+  /** HPP/unit cost → ditulis ke valuation store saat apply (bukan field item). */
+  hpp: number | null
+  conversions: InventoryUnitConversion[]
   line: number
 }
 
 export type InventoryImportParseResult = {
   drafts: InventoryImportDraft[]
   errors: Array<{ line: number; message: string }>
+  /** true bila header cocok format export app lama. */
+  legacyFormat?: boolean
 }
 
 export type InventoryImportApplyResult = {
@@ -766,20 +854,8 @@ export type InventoryImportApplyResult = {
   updated: number
   skipped: number
   errors: Array<{ line: number; message: string }>
-}
-
-const CATEGORY_ALIASES: Record<string, InventoryCategory> = {
-  beverages: "beverages",
-  beverage: "beverages",
-  minuman: "beverages",
-  food: "food",
-  makanan: "food",
-  merch: "merch",
-  merchandise: "merch",
-  supplies: "supplies",
-  perlengkapan: "supplies",
-  equipment: "equipment",
-  peralatan: "equipment",
+  /** itemId → HPP untuk sync valuasi. */
+  costsByItemId: Record<string, number>
 }
 
 function parseCsvRecords(text: string): string[][] {
@@ -834,14 +910,8 @@ function headerKey(raw: string): string {
     .replace(/-/g, "_")
 }
 
-function resolveCategory(raw: string): InventoryCategory | null {
-  const key = raw.trim().toLowerCase()
-  if (!key) return "supplies"
-  if (CATEGORY_ALIASES[key]) return CATEGORY_ALIASES[key]!
-  const byLabel = INVENTORY_CATEGORIES.find(
-    (c) => c.label.toLowerCase() === key || c.value === key,
-  )
-  return byLabel?.value ?? null
+function resolveCategory(raw: string): InventoryCategory {
+  return normalizeCategory(raw, "supplies")
 }
 
 function parseBool(raw: string): boolean {
@@ -849,16 +919,288 @@ function parseBool(raw: string): boolean {
   return v === "1" || v === "true" || v === "yes" || v === "y" || v === "ya"
 }
 
+/**
+ * Angka CSV: dukung 5000, 5.000 (ribu ID), 5,000 (ribu US), 12,5 / 12.5 (desimal).
+ * String kosong → null (bukan 0) agar update tidak mengosongkan stok/harga.
+ */
+export function parseInventoryCsvNumber(raw: string | undefined): number | null {
+  if (raw === undefined) return null
+  let s = raw.trim().replace(/\s/g, "")
+  if (!s) return null
+  const hasDot = s.includes(".")
+  const hasComma = s.includes(",")
+  if (hasDot && hasComma) {
+    // 1.234,56 (ID/EU) vs 1,234.56 (US) — pemisah desimal = yang terakhir.
+    if (s.lastIndexOf(",") > s.lastIndexOf(".")) {
+      s = s.replace(/\./g, "").replace(",", ".")
+    } else {
+      s = s.replace(/,/g, "")
+    }
+  } else if (hasComma && !hasDot) {
+    // 5,000 (ribu) atau 12,5 (desimal)
+    if (/^\d{1,3}(,\d{3})+$/.test(s)) s = s.replace(/,/g, "")
+    else s = s.replace(",", ".")
+  } else if (hasDot && !hasComma) {
+    // 5.000 (ribu ID) atau 12.5 (desimal)
+    if (/^\d{1,3}(\.\d{3})+$/.test(s)) s = s.replace(/\./g, "")
+  }
+  const n = Number(s)
+  return Number.isFinite(n) ? n : null
+}
+
+function parseInventoryStatus(raw: string): InventoryStatus | undefined {
+  const s = raw.trim().toLowerCase()
+  if (!s) return undefined
+  if (s === "archived" || s === "arsip") return "archived"
+  if (s === "in_stock" || s === "tersedia" || s === "available") return "in_stock"
+  if (s === "low_stock" || s === "menipis" || s === "low") return "low_stock"
+  if (
+    s === "out_of_stock" ||
+    s === "habis" ||
+    s === "out" ||
+    s === "oos"
+  ) {
+    return "out_of_stock"
+  }
+  return undefined
+}
+
 function findInventoryHeaderIndex(records: string[][]): number {
   for (let i = 0; i < Math.min(records.length, 40); i++) {
     const keys = records[i]!.map(headerKey)
     const hasSku = keys.some((k) => k === "sku" || k === "kode" || k === "kode_sku")
     const hasName = keys.some(
-      (k) => k === "name" || k === "nama" || k === "product" || k === "produk",
+      (k) =>
+        k === "name" ||
+        k === "nama" ||
+        k === "product" ||
+        k === "produk" ||
+        k === "product_name",
     )
     if (hasSku && hasName) return i
   }
   return -1
+}
+
+function isLegacyErpHeader(keys: string[]): boolean {
+  const set = new Set(keys)
+  return (
+    (set.has("product_name") || set.has("selling_price_(rp)") || set.has("hpp_per_unit_(rp)")) &&
+    (set.has("uom_code") || set.has("uom_name"))
+  )
+}
+
+/** ETL/DB dump from Alfarizqi with average_cost (or native catalog-alfarizqi.csv). */
+export function isAlfarizqiCatalogHeader(keys: string[]): boolean {
+  const set = new Set(keys.map((k) => headerKey(k)))
+  const hasSku = set.has("sku") || set.has("kode") || set.has("kode_sku")
+  const hasName =
+    set.has("name") ||
+    set.has("nama") ||
+    set.has("product_name") ||
+    set.has("produk")
+  const hasHpp =
+    set.has("hpp") ||
+    set.has("average_cost") ||
+    set.has("avg_cost") ||
+    set.has("hpp_per_unit") ||
+    set.has("hpp_per_unit_(rp)")
+  return Boolean(hasSku && hasName && hasHpp)
+}
+
+function cellAt(cells: string[], i: number): string {
+  return i >= 0 ? (cells[i] ?? "") : ""
+}
+
+/** Format export app lama (1 baris = 1 UOM) → draft ter-group per SKU. */
+export function parseLegacyErpProductRows(
+  records: string[][],
+  headerIndex: number,
+): InventoryImportParseResult {
+  const headerRow = records[headerIndex]!.map(headerKey)
+  const idx = (names: string[]) => {
+    for (const name of names) {
+      const i = headerRow.indexOf(name)
+      if (i >= 0) return i
+    }
+    return -1
+  }
+  const col = {
+    sku: idx(["sku", "kode", "kode_sku"]),
+    name: idx(["product_name", "name", "nama", "produk"]),
+    brand: idx(["brand", "merek"]),
+    category: idx(["category", "kategori"]),
+    description: idx(["description", "deskripsi"]),
+    uom: idx(["uom_code", "uom", "unit", "satuan"]),
+    uomName: idx(["uom_name"]),
+    conversion: idx(["conversion_rate", "conversion", "faktor", "factor_to_base"]),
+    barcode: idx(["barcode", "ean", "kode_barcode"]),
+    hpp: idx([
+      "hpp_per_unit_(rp)",
+      "hpp_per_unit",
+      "hpp",
+      "average_cost",
+      "avg_cost",
+      "cost",
+      "unit_cost",
+    ]),
+    sell: idx([
+      "selling_price_(rp)",
+      "selling_price",
+      "sell_price",
+      "harga_jual",
+      "price",
+    ]),
+    stock: idx([
+      "stock_(qty_remaining)",
+      "base_quantity",
+      "quantity",
+      "stock",
+      "qty",
+      "stok",
+    ]),
+    status: idx(["uom_status", "status"]),
+  }
+  if (col.sku < 0 || col.name < 0) {
+    return {
+      drafts: [],
+      errors: [{ line: headerIndex + 1, message: "Header legacy wajib: SKU + Product Name." }],
+      legacyFormat: true,
+    }
+  }
+
+  type Acc = {
+    draft: InventoryImportDraft
+    uomRows: Array<{
+      unit: string
+      factor: number
+      sell: number
+      barcode: string
+      line: number
+    }>
+  }
+  const bySku = new Map<string, Acc>()
+  const errors: Array<{ line: number; message: string }> = []
+
+  for (let r = headerIndex + 1; r < records.length; r++) {
+    const line = r + 1
+    const cells = records[r]!
+    const sku = cellAt(cells, col.sku).trim().toUpperCase()
+    const name = cellAt(cells, col.name).trim()
+    if (!sku && !name) continue
+    if (!sku) {
+      errors.push({ line, message: "SKU kosong." })
+      continue
+    }
+    if (!name) {
+      errors.push({ line, message: `SKU ${sku}: nama kosong.` })
+      continue
+    }
+    const unit = normalizeUnitLabel(
+      cellAt(cells, col.uom) || cellAt(cells, col.uomName) || "pcs",
+      "pcs",
+    )
+    const factorRaw = parseInventoryCsvNumber(cellAt(cells, col.conversion))
+    const factor = factorRaw && factorRaw > 0 ? factorRaw : 1
+    const sell = Math.max(0, parseInventoryCsvNumber(cellAt(cells, col.sell)) ?? 0)
+    const barcode = cellAt(cells, col.barcode).trim()
+    const stock = parseInventoryCsvNumber(cellAt(cells, col.stock))
+    const hpp = parseInventoryCsvNumber(cellAt(cells, col.hpp))
+    const statusRaw = cellAt(cells, col.status).trim().toLowerCase()
+    const archived =
+      statusRaw === "inactive" ||
+      statusRaw === "archived" ||
+      statusRaw === "arsip" ||
+      statusRaw === "nonaktif"
+
+    let acc = bySku.get(sku)
+    if (!acc) {
+      acc = {
+        draft: {
+          sku,
+          name,
+          category: resolveCategory(cellAt(cells, col.category)),
+          quantity: stock,
+          sellPrice: null,
+          unit: "pcs",
+          lowStockThreshold: null,
+          showOnPublic: null,
+          status: archived ? "archived" : undefined,
+          barcode: null,
+          brand: cellAt(cells, col.brand).trim() || null,
+          description: cellAt(cells, col.description).trim() || null,
+          hpp: hpp,
+          conversions: [],
+          line,
+        },
+        uomRows: [],
+      }
+      bySku.set(sku, acc)
+    } else {
+      if (stock != null && (acc.draft.quantity == null || stock > (acc.draft.quantity ?? 0))) {
+        acc.draft.quantity = stock
+      }
+      if (hpp != null && (acc.draft.hpp == null || hpp > 0)) acc.draft.hpp = hpp
+      if (archived) acc.draft.status = "archived"
+      if (!acc.draft.brand && cellAt(cells, col.brand).trim()) {
+        acc.draft.brand = cellAt(cells, col.brand).trim()
+      }
+      if (!acc.draft.description && cellAt(cells, col.description).trim()) {
+        acc.draft.description = cellAt(cells, col.description).trim()
+      }
+    }
+    acc.uomRows.push({ unit, factor, sell, barcode, line })
+  }
+
+  const drafts: InventoryImportDraft[] = []
+  for (const acc of bySku.values()) {
+    // Pilih satuan dasar: factor === 1 preferensi PCS, else factor terkecil.
+    const rows = acc.uomRows
+    const baseCandidates = rows.filter((r) => r.factor === 1)
+    const base =
+      baseCandidates.find((r) => r.unit.toLowerCase() === "pcs") ??
+      baseCandidates[0] ??
+      [...rows].sort((a, b) => a.factor - b.factor)[0]!
+    acc.draft.unit = base.unit
+    acc.draft.sellPrice = base.sell > 0 ? base.sell : null
+    acc.draft.barcode = base.barcode || null
+    const conversions: InventoryUnitConversion[] = []
+    const seen = new Set<string>([base.unit.toLowerCase()])
+    for (const row of rows) {
+      const key = row.unit.toLowerCase()
+      if (seen.has(key)) continue
+      seen.add(key)
+      // Factor relatif ke satuan dasar (export lama: conversion vs PCS).
+      const factorToBase =
+        base.factor > 0 ? row.factor / base.factor : row.factor
+      if (!(factorToBase > 0) || factorToBase === 1) continue
+      conversions.push({
+        unit: row.unit,
+        factorToBase,
+        ...(row.sell > 0 ? { sellPrice: row.sell } : {}),
+        ...(row.barcode ? { barcode: row.barcode } : {}),
+      })
+    }
+    // Jika dua UOM factor 1 (data kotor): simpan sebagai konversi factor 1 dengan harga beda → factor min 1.0001 skip; merge barcode ke dasar saja.
+    for (const row of rows) {
+      if (row.unit.toLowerCase() === base.unit.toLowerCase()) continue
+      if (row.factor === base.factor && row.sell > 0 && row.sell !== (acc.draft.sellPrice ?? 0)) {
+        const key = row.unit.toLowerCase()
+        if (!conversions.some((c) => c.unit.toLowerCase() === key)) {
+          // Data legacy kadang PACK factor=1 dengan harga beda — perlakukan sebagai pack 1:1 hanya bila nama unit beda; factor tetap 1 ditolak normalizeConversions.
+          // Gunakan factor 1 tidak valid — skip; user dapat perbaiki manual.
+          errors.push({
+            line: row.line,
+            message: `SKU ${acc.draft.sku}: UOM ${row.unit} factor sama dengan dasar tetapi harga beda — periksa konversi di Master Item.`,
+          })
+        }
+      }
+    }
+    acc.draft.conversions = normalizeConversions(conversions, acc.draft.unit)
+    drafts.push(acc.draft)
+  }
+
+  return { drafts, errors, legacyFormat: true }
 }
 
 /** Parse CSV teks → draft baris siap impor (tanpa mutasi store). */
@@ -881,6 +1223,10 @@ export function parseInventoryCsv(text: string): InventoryImportParseResult {
     }
   }
   const headerRow = records[headerIndex]!.map(headerKey)
+  if (isLegacyErpHeader(headerRow)) {
+    return parseLegacyErpProductRows(records, headerIndex)
+  }
+
   const idx = (names: string[]) => {
     for (const name of names) {
       const i = headerRow.indexOf(name)
@@ -890,14 +1236,38 @@ export function parseInventoryCsv(text: string): InventoryImportParseResult {
   }
   const col = {
     sku: idx(["sku", "kode", "kode_sku"]),
-    name: idx(["name", "nama", "product", "produk"]),
+    name: idx(["name", "nama", "product", "produk", "product_name"]),
     category: idx(["category", "kategori"]),
-    quantity: idx(["quantity", "qty", "stok", "stock"]),
-    sellPrice: idx(["sell_price", "sellprice", "harga", "price", "harga_jual"]),
+    quantity: idx(["quantity", "qty", "stok", "stock", "base_quantity"]),
+    sellPrice: idx([
+      "sell_price",
+      "sellprice",
+      "harga",
+      "price",
+      "harga_jual",
+      "selling_price",
+      "selling_price_(rp)",
+    ]),
     unit: idx(["unit", "satuan"]),
     low: idx(["low_stock_threshold", "low_stock", "batas_stok", "threshold"]),
     pub: idx(["show_on_public", "public", "publik", "tampil_publik"]),
     status: idx(["status"]),
+    barcode: idx(["barcode", "ean", "kode_barcode"]),
+    brand: idx(["brand", "merek"]),
+    description: idx(["description", "deskripsi"]),
+    hpp: idx([
+      "hpp",
+      "average_cost",
+      "avg_cost",
+      "cost",
+      "unit_cost",
+      "hpp_per_unit",
+      "hpp_per_unit_(rp)",
+    ]),
+    convUnit: idx(["conversion_unit", "alt_unit"]),
+    convFactor: idx(["conversion_factor", "factor_to_base"]),
+    convSell: idx(["conversion_sell_price", "alt_sell_price"]),
+    convBarcode: idx(["conversion_barcode", "alt_barcode"]),
   }
   if (col.sku < 0 || col.name < 0) {
     return {
@@ -914,7 +1284,8 @@ export function parseInventoryCsv(text: string): InventoryImportParseResult {
 
   const drafts: InventoryImportDraft[] = []
   const errors: Array<{ line: number; message: string }> = []
-  const seenSku = new Set<string>()
+  /** Satu SKU boleh banyak baris (1 konversi/baris, sama seperti ekspor). */
+  const draftBySku = new Map<string, InventoryImportDraft>()
 
   for (let r = headerIndex + 1; r < records.length; r++) {
     const line = r + 1
@@ -930,46 +1301,77 @@ export function parseInventoryCsv(text: string): InventoryImportParseResult {
       errors.push({ line, message: `SKU ${sku}: nama kosong.` })
       continue
     }
-    if (seenSku.has(sku)) {
-      errors.push({ line, message: `SKU ${sku} duplikat di file.` })
+
+    const category = resolveCategory(
+      col.category >= 0 ? (cells[col.category] ?? "") : "supplies",
+    )
+
+    const qtyRaw = col.quantity >= 0 ? parseInventoryCsvNumber(cells[col.quantity]) : null
+    const priceRaw = col.sellPrice >= 0 ? parseInventoryCsvNumber(cells[col.sellPrice]) : null
+    const lowRaw = col.low >= 0 ? parseInventoryCsvNumber(cells[col.low]) : null
+    const hppRaw = col.hpp >= 0 ? parseInventoryCsvNumber(cells[col.hpp]) : null
+    if (col.quantity >= 0 && (cells[col.quantity] ?? "").trim() && qtyRaw === null) {
+      errors.push({ line, message: `SKU ${sku}: quantity tidak valid.` })
       continue
     }
-    seenSku.add(sku)
-
-    const categoryRaw = col.category >= 0 ? (cells[col.category] ?? "") : "supplies"
-    const category = resolveCategory(categoryRaw)
-    if (!category) {
-      errors.push({
-        line,
-        message: `SKU ${sku}: kategori tidak dikenal “${categoryRaw}”.`,
-      })
+    if (col.sellPrice >= 0 && (cells[col.sellPrice] ?? "").trim() && priceRaw === null) {
+      errors.push({ line, message: `SKU ${sku}: sell_price tidak valid.` })
       continue
     }
-
-    const quantity = Math.max(
-      0,
-      Math.floor(Number(col.quantity >= 0 ? cells[col.quantity] : 0) || 0),
-    )
-    const sellPrice = Math.max(
-      0,
-      Number(col.sellPrice >= 0 ? cells[col.sellPrice] : 0) || 0,
-    )
+    if (col.low >= 0 && (cells[col.low] ?? "").trim() && lowRaw === null) {
+      errors.push({ line, message: `SKU ${sku}: low_stock_threshold tidak valid.` })
+      continue
+    }
+    const quantity = qtyRaw === null ? null : Math.max(0, qtyRaw)
+    const sellPrice = priceRaw === null ? null : Math.max(0, priceRaw)
     const unit = normalizeUnitLabel(
       col.unit >= 0 ? cells[col.unit] : "pcs",
       "pcs",
     )
-    const lowStockThreshold = Math.max(
-      0,
-      Math.floor(Number(col.low >= 0 ? cells[col.low] : 5) || 0),
-    )
-    const showOnPublic = col.pub >= 0 ? parseBool(cells[col.pub] ?? "") : false
-    let status: InventoryStatus | undefined
-    if (col.status >= 0) {
-      const s = (cells[col.status] ?? "").trim().toLowerCase()
-      if (s === "archived" || s === "arsip") status = "archived"
+    const lowStockThreshold = lowRaw === null ? null : Math.max(0, Math.floor(lowRaw))
+    const showOnPublic = col.pub >= 0 ? parseBool(cells[col.pub] ?? "") : null
+    const status =
+      col.status >= 0 ? parseInventoryStatus(cells[col.status] ?? "") : undefined
+    const barcode = col.barcode >= 0 ? (cells[col.barcode] ?? "").trim() || null : null
+    const brand = col.brand >= 0 ? (cells[col.brand] ?? "").trim() || null : null
+    const description =
+      col.description >= 0 ? (cells[col.description] ?? "").trim() || null : null
+    const hpp = hppRaw === null ? null : Math.max(0, hppRaw)
+
+    const rowConversions: InventoryUnitConversion[] = []
+    if (col.convUnit >= 0) {
+      const cu = normalizeUnitLabel(cells[col.convUnit] ?? "", "")
+      const cf = parseInventoryCsvNumber(cells[col.convFactor] ?? "")
+      if (cu && cf && cf > 0) {
+        const cs = parseInventoryCsvNumber(cells[col.convSell] ?? "")
+        const cb = col.convBarcode >= 0 ? (cells[col.convBarcode] ?? "").trim() : ""
+        rowConversions.push({
+          unit: cu,
+          factorToBase: cf,
+          ...(cs && cs > 0 ? { sellPrice: cs } : {}),
+          ...(cb ? { barcode: cb } : {}),
+        })
+      }
     }
 
-    drafts.push({
+    const prev = draftBySku.get(sku)
+    if (prev) {
+      prev.conversions = normalizeConversions(
+        [...prev.conversions, ...rowConversions],
+        prev.unit,
+      )
+      if (!prev.barcode && barcode) prev.barcode = barcode
+      if (!prev.brand && brand) prev.brand = brand
+      if (!prev.description && description) prev.description = description
+      if ((prev.hpp == null || prev.hpp <= 0) && hpp != null && hpp > 0) {
+        prev.hpp = hpp
+      }
+      if (prev.quantity == null && quantity != null) prev.quantity = quantity
+      if (prev.sellPrice == null && sellPrice != null) prev.sellPrice = sellPrice
+      continue
+    }
+
+    draftBySku.set(sku, {
       sku,
       name,
       category,
@@ -979,14 +1381,56 @@ export function parseInventoryCsv(text: string): InventoryImportParseResult {
       lowStockThreshold,
       showOnPublic,
       status,
+      barcode,
+      brand,
+      description,
+      hpp,
+      conversions: normalizeConversions(rowConversions, unit),
       line,
     })
   }
 
-  return { drafts, errors }
+  drafts.push(...draftBySku.values())
+  return { drafts, errors, legacyFormat: false }
 }
 
-/** Terapkan draft ke daftar inventaris (skip atau update SKU yang sudah ada). */
+/**
+ * Alfarizqi DB ETL (`catalog-alfarizqi.csv`) entry point.
+ * HPP from average_cost / hpp columns wires through applyInventoryImport → valuation costs.
+ */
+export function parseAlfarizqiCatalogCsv(text: string): InventoryImportParseResult {
+  const parsed = parseInventoryCsv(text)
+  const records = parseCsvRecords(text)
+  const headerIndex = findInventoryHeaderIndex(records)
+  if (headerIndex < 0) return parsed
+  const keys = records[headerIndex]!.map(headerKey)
+  if (isAlfarizqiCatalogHeader(keys)) return parsed
+  const hasHppCol = keys.some((k) =>
+    [
+      "hpp",
+      "average_cost",
+      "avg_cost",
+      "cost",
+      "unit_cost",
+      "hpp_per_unit",
+      "hpp_per_unit_(rp)",
+    ].includes(k),
+  )
+  if (hasHppCol) return parsed
+  return {
+    ...parsed,
+    errors: [
+      ...parsed.errors,
+      {
+        line: headerIndex + 1,
+        message:
+          "Kolom HPP/average_cost tidak ada — valuation akan kosong. Jalankan pnpm migrate:alfarizqi:etl.",
+      },
+    ],
+  }
+}
+
+/** Terapkan draft ke daftar persediaan (skip atau update SKU yang sudah ada). */
 export function applyInventoryImport(
   existing: InventoryItem[],
   drafts: InventoryImportDraft[],
@@ -999,6 +1443,7 @@ export function applyInventoryImport(
   let updated = 0
   let skipped = 0
   const errors: Array<{ line: number; message: string }> = []
+  const costsByItemId: Record<string, number> = {}
 
   for (const draft of drafts) {
     const prev = bySku.get(draft.sku)
@@ -1007,23 +1452,38 @@ export function applyInventoryImport(
         skipped += 1
         continue
       }
+      const quantity = draft.quantity ?? prev.quantity
+      const sellPrice = draft.sellPrice ?? prev.sellPrice
+      const lowStockThreshold = draft.lowStockThreshold ?? prev.lowStockThreshold
+      const unit = draft.unit || prev.unit
       const next: InventoryItem = {
         ...prev,
         name: draft.name,
         category: draft.category,
-        quantity: draft.quantity,
-        sellPrice: draft.sellPrice,
-        unit: draft.unit,
-        lowStockThreshold: draft.lowStockThreshold,
-        showOnPublic: draft.showOnPublic,
+        quantity,
+        sellPrice,
+        unit,
+        conversions:
+          draft.conversions.length > 0
+            ? normalizeConversions(
+                [...prev.conversions, ...draft.conversions],
+                unit,
+              )
+            : prev.conversions,
+        lowStockThreshold,
+        showOnPublic: draft.showOnPublic ?? prev.showOnPublic,
+        barcode: draft.barcode ?? prev.barcode,
+        brand: draft.brand ?? prev.brand,
+        description: draft.description ?? prev.description,
         status: deriveInventoryStatus(
-          draft.quantity,
-          draft.lowStockThreshold,
+          quantity,
+          lowStockThreshold,
           draft.status === "archived" ? "archived" : undefined,
         ),
         updatedAt: today(),
       }
       bySku.set(draft.sku, next)
+      if (draft.hpp != null && draft.hpp > 0) costsByItemId[next.id] = draft.hpp
       updated += 1
       continue
     }
@@ -1031,14 +1491,19 @@ export function applyInventoryImport(
       name: draft.name,
       sku: draft.sku,
       category: draft.category,
-      quantity: draft.quantity,
-      sellPrice: draft.sellPrice,
+      quantity: draft.quantity ?? 0,
+      sellPrice: draft.sellPrice ?? 0,
       unit: draft.unit,
-      lowStockThreshold: draft.lowStockThreshold,
-      showOnPublic: draft.showOnPublic,
+      conversions: draft.conversions,
+      lowStockThreshold: draft.lowStockThreshold ?? 5,
+      showOnPublic: draft.showOnPublic ?? false,
       status: draft.status,
+      barcode: draft.barcode ?? "",
+      brand: draft.brand ?? "",
+      description: draft.description ?? "",
     })
     bySku.set(draft.sku, item)
+    if (draft.hpp != null && draft.hpp > 0) costsByItemId[item.id] = draft.hpp
     created += 1
   }
 
@@ -1048,6 +1513,7 @@ export function applyInventoryImport(
     updated,
     skipped,
     errors,
+    costsByItemId,
   }
 }
 
@@ -1063,22 +1529,149 @@ export function inventoryCsvTemplateText(): string {
     "24",
     "true",
     "in_stock",
+    "8991002101234",
+    "Teh Botol",
+    "Teh manis 350ml",
+    "3500",
+    "dus",
+    "24",
+    "110000",
+    "8991002109999",
   ].join(",")
   return `${header}\n${sample}\n`
 }
 
 export function inventoryToCsvRows(
   items: InventoryItem[],
+  costsById?: Record<string, number>,
 ): Array<Array<string | number>> {
-  return items.map((item) => [
-    item.sku,
-    item.name,
-    item.category,
-    item.quantity,
-    item.sellPrice,
-    item.unit,
-    item.lowStockThreshold,
-    item.showOnPublic ? "true" : "false",
-    item.status,
+  const rows: Array<Array<string | number>> = []
+  for (const item of items) {
+    const hpp = costsById?.[item.id] ?? ""
+    if (item.conversions.length === 0) {
+      rows.push([
+        item.sku,
+        item.name,
+        item.category,
+        item.quantity,
+        item.sellPrice,
+        item.unit,
+        item.lowStockThreshold,
+        item.showOnPublic ? "true" : "false",
+        item.status,
+        item.barcode,
+        item.brand,
+        item.description,
+        hpp,
+        "",
+        "",
+        "",
+        "",
+      ])
+      continue
+    }
+    for (const conv of item.conversions) {
+      rows.push([
+        item.sku,
+        item.name,
+        item.category,
+        item.quantity,
+        item.sellPrice,
+        item.unit,
+        item.lowStockThreshold,
+        item.showOnPublic ? "true" : "false",
+        item.status,
+        item.barcode,
+        item.brand,
+        item.description,
+        hpp,
+        conv.unit,
+        conv.factorToBase,
+        conv.sellPrice ?? "",
+        conv.barcode ?? "",
+      ])
+    }
+  }
+  return rows
+}
+
+/* ── Laporan Persediaan (harga jual) — terpisah dari CSV impor ───────── */
+
+/** Header manusiawi untuk laporan/cetak (bukan template impor). */
+export const PERSEDIAAN_REPORT_HEADERS = [
+  "Kode",
+  "Nama",
+  "Kategori",
+  "Stok",
+  "Satuan",
+  "Harga Jual",
+  "Nilai Stok",
+  "Status",
+] as const
+
+export type PersediaanReportRow = {
+  sku: string
+  name: string
+  category: string
+  quantity: number
+  unit: string
+  sellPrice: number
+  stockValue: number
+  status: string
+}
+
+/** Satu baris per SKU (satuan dasar), nilai stok = qty × harga jual POS. */
+export function buildPersediaanReportRows(
+  items: InventoryItem[],
+  options?: { includeArchived?: boolean },
+): PersediaanReportRow[] {
+  const includeArchived = options?.includeArchived === true
+  return items
+    .filter((item) => includeArchived || item.status !== "archived")
+    .slice()
+    .sort((a, b) => a.sku.localeCompare(b.sku) || a.name.localeCompare(b.name))
+    .map((item) => {
+      const qty = Number(item.quantity) || 0
+      const price = Math.max(0, Number(item.sellPrice) || 0)
+      return {
+        sku: item.sku,
+        name: item.name,
+        category: categoryLabel(item.category),
+        quantity: qty,
+        unit: item.unit,
+        sellPrice: price,
+        stockValue: qty * price,
+        status: statusLabel(item.status),
+      }
+    })
+}
+
+export function summarizePersediaanReport(rows: PersediaanReportRow[]): {
+  skuCount: number
+  totalUnits: number
+  totalSellValue: number
+} {
+  let totalUnits = 0
+  let totalSellValue = 0
+  for (const row of rows) {
+    totalUnits += row.quantity
+    totalSellValue += row.stockValue
+  }
+  return { skuCount: rows.length, totalUnits, totalSellValue }
+}
+
+/** Baris CSV laporan (angka mentah; Excel/LibreOffice format lokal). */
+export function persediaanReportToCsvRows(
+  rows: PersediaanReportRow[],
+): Array<Array<string | number>> {
+  return rows.map((r) => [
+    r.sku,
+    r.name,
+    r.category,
+    r.quantity,
+    r.unit,
+    Number(r.sellPrice.toFixed(2)),
+    Number(r.stockValue.toFixed(2)),
+    r.status,
   ])
 }

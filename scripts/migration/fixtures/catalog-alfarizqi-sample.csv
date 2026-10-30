@@ -1,0 +1,4 @@
+sku,name,category,quantity,sell_price,unit,low_stock_threshold,show_on_public,status,barcode,brand,description,hpp,conversion_unit,conversion_factor,conversion_sell_price,conversion_barcode
+SKU-TEH-01,Teh Celup Melati,Minuman,120,1500,pcs,10,true,active,8991001000001,Sosro,,850,,,
+SKU-MIE-01,Mie Instan Goreng,Makanan,48,3500,pcs,5,true,active,8991002000002,Indomie,,2200,dus,40,120000,8991002000099
+SKU-SAB-01,Sabun Cair 400ml,Kebersihan,0,12000,btl,5,true,active,8991003000003,Lifebuoy,,0,,,

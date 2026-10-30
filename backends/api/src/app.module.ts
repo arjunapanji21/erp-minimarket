@@ -57,6 +57,8 @@ class SystemController {
       fullTextSearch: false,
       fileStorage: false,
       maxSyncBatchSize: 100,
+      /** POST /collections/:name/batch tersedia (perf sync delta). */
+      collectionBatch: true,
     };
   }
 }

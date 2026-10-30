@@ -33,6 +33,11 @@ import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger,
 } from "@starter/ui/dropdown-menu"
 import { Input } from "@starter/ui/input"
+import {
+  AmountInput,
+  formatNominalDisplay,
+  parseNominalInput,
+} from "@/components/amount-input"
 import { Label } from "@starter/ui/label"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@starter/ui/select"
 import { Textarea } from "@starter/ui/textarea"
@@ -124,7 +129,7 @@ export function BillOfMaterialsPage() {
     outputQty: Number(form.outputQty) || 0,
     components: form.components.filter((l) => l.itemId).map((l) => ({
       itemId: l.itemId, sku: l.sku, name: l.name, unit: l.unit,
-      qty: Number(l.qty) || 0, scrapPct: Number(l.scrapPct) || 0, unitCost: Number(l.unitCost) || 0,
+      qty: Number(l.qty) || 0, scrapPct: Number(l.scrapPct) || 0, unitCost: parseNominalInput(l.unitCost) || 0,
     })),
   }), [form])
   const formBuildable = useMemo(() => bomBuildable(formBom, items), [formBom, items])
@@ -144,7 +149,7 @@ export function BillOfMaterialsPage() {
     setForm({
       code: bom.code, productItemId: bom.productItemId, outputQty: String(bom.outputQty),
       version: bom.version, notes: bom.notes ?? "",
-      components: bom.components.map((c) => ({ key: newKey(), itemId: c.itemId, sku: c.sku, name: c.name, unit: c.unit, qty: String(c.qty), scrapPct: String(c.scrapPct), unitCost: String(c.unitCost) })),
+      components: bom.components.map((c) => ({ key: newKey(), itemId: c.itemId, sku: c.sku, name: c.name, unit: c.unit, qty: String(c.qty), scrapPct: String(c.scrapPct), unitCost: formatNominalDisplay(c.unitCost) })),
     })
     setSheetOpen(true)
   }
@@ -164,7 +169,7 @@ export function BillOfMaterialsPage() {
     if (item.id === form.productItemId) { toast.error("The finished product cannot be its own component"); return }
     if (chosenIds.has(item.id)) { toast.error(`${item.name} is already a component — increase its quantity instead`); return }
     const cost = valuation ? unitCostFor(valuation, item) : 0
-    setForm((prev) => ({ ...prev, components: [...prev.components, { key: newKey(), itemId: item.id, sku: item.sku, name: item.name, unit: item.unit, qty: "1", scrapPct: "0", unitCost: cost ? String(cost) : "" }] }))
+    setForm((prev) => ({ ...prev, components: [...prev.components, { key: newKey(), itemId: item.id, sku: item.sku, name: item.name, unit: item.unit, qty: "1", scrapPct: "0", unitCost: cost ? formatNominalDisplay(cost) : "" }] }))
     setPicker("")
     if (!cost) toast.message(`${item.name} has no valuation cost — enter a unit cost for this line`)
   }
@@ -181,7 +186,7 @@ export function BillOfMaterialsPage() {
       outputQty: Number(form.outputQty) || 0,
       unit: product?.unit ?? editingBom?.unit ?? "pcs",
       version: form.version, notes: form.notes,
-      components: form.components.map((l) => ({ itemId: l.itemId, sku: l.sku, name: l.name, unit: l.unit, qty: Number(l.qty) || 0, scrapPct: Number(l.scrapPct) || 0, unitCost: Number(l.unitCost) || 0 })),
+      components: form.components.map((l) => ({ itemId: l.itemId, sku: l.sku, name: l.name, unit: l.unit, qty: Number(l.qty) || 0, scrapPct: Number(l.scrapPct) || 0, unitCost: parseNominalInput(l.unitCost) || 0 })),
     }
   }
   function onSave(e: FormEvent) {
@@ -448,7 +453,7 @@ export function BillOfMaterialsPage() {
               const stock = item ? Math.max(0, item.quantity) : 0
               const batches = need > 0 ? Math.floor(stock / need) : 0
               const shortage = stock < need
-              const lineCost = need * Math.max(0, Number(line.unitCost) || 0)
+              const lineCost = need * Math.max(0, parseNominalInput(line.unitCost) || 0)
               return (
                 <div key={line.key} className="grid min-w-0 gap-2 rounded-lg border p-3">
                   <div className="flex min-w-0 items-center gap-2.5">
@@ -465,7 +470,7 @@ export function BillOfMaterialsPage() {
                   <div className="grid grid-cols-3 gap-2 [&>*]:min-w-0">
                     <div className="grid min-w-0 gap-1.5"><Label className="text-xs">Qty / batch</Label><Input type="number" min={0} step="any" inputMode="decimal" value={line.qty} onChange={(e) => updateLine(line.key, { qty: e.target.value })} disabled={formReadOnly} /></div>
                     <div className="grid min-w-0 gap-1.5"><Label className="text-xs">Scrap %</Label><Input type="number" min={0} max={100} step="any" inputMode="decimal" value={line.scrapPct} onChange={(e) => updateLine(line.key, { scrapPct: e.target.value })} disabled={formReadOnly} /></div>
-                    <div className="grid min-w-0 gap-1.5"><Label className="text-xs">Unit cost</Label><Input type="number" min={0} step="any" inputMode="decimal" placeholder="0" value={line.unitCost} onChange={(e) => updateLine(line.key, { unitCost: e.target.value })} disabled={formReadOnly} /></div>
+                    <div className="grid min-w-0 gap-1.5"><Label className="text-xs">Unit cost</Label><AmountInput placeholder="0" value={line.unitCost} onValueChange={(unitCost) => updateLine(line.key, { unitCost })} disabled={formReadOnly} /></div>
                   </div>
                   <p className={cn("flex flex-wrap gap-x-2 text-xs tabular-nums text-muted-foreground", shortage && "text-destructive")}>
                     <span>Need {fmtQty(need)} {line.unit}/batch (incl. scrap)</span>

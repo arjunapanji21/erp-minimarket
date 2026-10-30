@@ -26,6 +26,22 @@ import { toast } from "sonner"
 import { buildZReport } from "@/lib/pos-z-report"
 import { createWedgeBuffer, isTypingTarget } from "@/lib/pos-scanner-wedge"
 import { cartWatchKey, diffCartAgainstCatalog, type CartWatchSnapshot } from "@/lib/pos-cart-watch"
+import {
+  AmountInput,
+  formatNominalDisplay,
+  parseNominalInput,
+} from "@/components/amount-input"
+import {
+  ensurePosDrawerAccount,
+  legacyPaymentMethodFromAccount,
+  listPosPaymentOptions,
+  postPosCashInToLedger,
+  postPosCashOutToLedger,
+  postPosRefundToLedger,
+  postPosSaleToLedger,
+  resolvePosPaymentOption,
+  type PosPaymentOption,
+} from "@/lib/pos-finance-bridge"
 import { BarcodeScannerDialog } from "@/components/barcode-scanner-dialog"
 import { ShellMainContent } from "@/components/shell-main-content"
 import {
@@ -98,12 +114,12 @@ import {
 } from "@starter/ui/tooltip"
 import {
   adjustInventoryQuantity,
+  categoryLabel,
+  findInventoryByScanCode,
   findInventoryItemBySku,
   INVENTORY_CATEGORIES,
   type InventoryCategory,
   type InventoryUnitConversion,
-  INVENTORY_STORAGE_KEY,
-  INVENTORY_UPDATED_EVENT,
   loadInventory,
   maxQtyInUnit,
   persistInventoryLocal,
@@ -112,6 +128,7 @@ import {
   toBaseQuantity,
   type InventoryItem,
 } from "@/lib/inventory-store"
+import { useInventorySnapshot } from "@/lib/store-snapshots"
 import { unitLabel } from "@/lib/unit-master-store"
 import { cn } from "@/lib/utils"
 import { useTx } from "@/lib/i18n"
@@ -181,7 +198,12 @@ import {
 } from "@/lib/pos-master-sync"
 import { drawerBreakdown, evaluateCashMovement, refundIsCash, saleActionBlockedReason, varianceNeedsApproval, type RefundMethod } from "@/lib/pos-cash-rules"
 import { isFullyReturned, memberReturnEffect, planSaleReturn, remainingReturnable } from "@/lib/pos-returns"
-import { buildCatalogIndex, findByCode, searchCatalog } from "@/lib/pos-catalog-index"
+import {
+  buildCatalogIndex,
+  countCatalogMatches,
+  findByCode,
+  searchCatalog,
+} from "@/lib/pos-catalog-index"
 import { flushCriticalStorage } from "@/lib/big-storage"
 
 /** Kartu produk per langkah (2f): 20k kartu sekaligus membuat POS beku ±10 dtk. */
@@ -296,19 +318,14 @@ function normalizeCartLines(raw: unknown): CartLine[] {
   return out
 }
 
-const CATEGORIES: { value: ProductCategory; label: string }[] = [
+const PRESET_CATEGORIES: { value: ProductCategory; label: string }[] = [
   { value: "all", label: "Semua" },
-  ...INVENTORY_CATEGORIES.map((c) => ({ value: c.value as ProductCategory, label: c.label })),
+  ...INVENTORY_CATEGORIES.map((c) => ({
+    value: c.value as ProductCategory,
+    label: c.label,
+  })),
 ]
 
-
-const PAYMENT_METHODS = [
-  { value: "cash", label: "Tunai" },
-  { value: "card", label: "Kartu" },
-  { value: "qr", label: "QR / Dompet digital" },
-] as const
-
-type PaymentMethod = (typeof PAYMENT_METHODS)[number]["value"]
 
 function formatMoney(value: number, settings: CurrencySettings) {
   return formatCurrency(value, settings)
@@ -378,6 +395,9 @@ function saveCart(lines: CartLine[]) {
   localStorage.setItem(CART_KEY, JSON.stringify(lines))
 }
 
+/** Debounce tulis keranjang agar scan cepat tidak memukul localStorage tiap item. */
+const CART_SAVE_DEBOUNCE_MS = 160
+
 type ApprovalSource = "master" | "offline-local" | "local" | "self" | "allow"
 
 type PendingPosAction = {
@@ -397,13 +417,71 @@ type PendingPosAction = {
   }) => void
 }
 
-const REASON_OPTIONS = [
-  "Salah scan",
-  "Pelanggan berubah pikiran",
-  "Item rusak",
-  "Salah kuantitas",
+/** Alasan cepat per jenis aksi — jangan campur (mis. "Salah scan" untuk diskon). */
+const REASON_OPTIONS_BY_KIND: Record<PosActionKind | "cashOut", readonly string[]> = {
+  voidLine: [
+    "Salah scan",
+    "Pelanggan berubah pikiran",
+    "Item rusak",
+    "Salah kuantitas",
+    "Lainnya",
+  ],
+  clearCart: [
+    "Pelanggan batal belanja",
+    "Salah keranjang / reset",
+    "Ganti ke transaksi baru",
+    "Tes kasir",
+    "Lainnya",
+  ],
+  discardHeldBill: [
+    "Nota tidak dilanjutkan",
+    "Duplikat / salah simpan",
+    "Pelanggan batal transaksi",
+    "Ganti ke nota baru",
+    "Lainnya",
+  ],
+  resumeOtherHeldBill: [
+    "Ambil alih kasir lain",
+    "Bantuan supervisor",
+    "Kasir sebelumnya keluar",
+    "Lainnya",
+  ],
+  manualDiscount: [
+    "Promo toko / member",
+    "Harga kompetitor",
+    "Kompensasi pelanggan",
+    "Kesalahan harga di label",
+    "Lainnya",
+  ],
+  refundSale: [
+    "Barang dikembalikan",
+    "Salah transaksi",
+    "Komplain pelanggan",
+    "Kesalahan kasir",
+    "Lainnya",
+  ],
+  cashOut: [
+    "Setoran bank / drop",
+    "Bayar operasional",
+    "Tarik kas manajemen",
+    "Lainnya",
+  ],
+}
+
+const CLOSE_VARIANCE_REASONS = [
+  "Selisih hitung uang",
+  "Uang robek / ditolak",
+  "Kas keluar belum dicatat",
+  "Kesalahan kembalian",
   "Lainnya",
 ] as const
+
+function reasonOptionsFor(
+  kind: PosActionKind | "cashOut" | null | undefined,
+): readonly string[] {
+  if (!kind) return REASON_OPTIONS_BY_KIND.voidLine
+  return REASON_OPTIONS_BY_KIND[kind] ?? REASON_OPTIONS_BY_KIND.voidLine
+}
 
 function formatShiftOpenedAt(iso: string) {
   const date = new Date(iso)
@@ -476,6 +554,473 @@ function ProductMedia({ product }: { product: Pick<Product, "name" | "image"> })
     </div>
   )
 }
+
+/** Scroll container dengan fade atas/bawah saat konten overflow. */
+function FadeScrollArea({
+  className,
+  children,
+  contentClassName,
+}: {
+  className?: string
+  children: React.ReactNode
+  contentClassName?: string
+}) {
+  const ref = React.useRef<HTMLDivElement>(null)
+  const fadeTopRef = React.useRef(false)
+  const fadeBottomRef = React.useRef(false)
+  const [fadeTop, setFadeTop] = React.useState(false)
+  const [fadeBottom, setFadeBottom] = React.useState(false)
+
+  React.useEffect(() => {
+    const el = ref.current
+    if (!el) return
+    let raf = 0
+    const syncFades = () => {
+      cancelAnimationFrame(raf)
+      raf = requestAnimationFrame(() => {
+        const { scrollTop, scrollHeight, clientHeight } = el
+        const max = scrollHeight - clientHeight
+        const nextTop = scrollTop > 4
+        const nextBottom = max > 4 && scrollTop < max - 4
+        if (nextTop !== fadeTopRef.current) {
+          fadeTopRef.current = nextTop
+          setFadeTop(nextTop)
+        }
+        if (nextBottom !== fadeBottomRef.current) {
+          fadeBottomRef.current = nextBottom
+          setFadeBottom(nextBottom)
+        }
+      })
+    }
+    syncFades()
+    el.addEventListener("scroll", syncFades, { passive: true })
+    const ro = new ResizeObserver(syncFades)
+    ro.observe(el)
+    return () => {
+      cancelAnimationFrame(raf)
+      el.removeEventListener("scroll", syncFades)
+      ro.disconnect()
+    }
+  }, [])
+
+  return (
+    <div className={cn("relative min-h-0 flex-1", className)}>
+      <div
+        ref={ref}
+        className={cn(
+          "h-full overflow-x-hidden overflow-y-auto overscroll-contain",
+          contentClassName,
+        )}
+      >
+        {children}
+      </div>
+      <div
+        aria-hidden
+        className={cn(
+          "pointer-events-none absolute inset-x-0 top-0 z-10 h-7 bg-gradient-to-b from-background to-transparent transition-opacity duration-150",
+          fadeTop ? "opacity-100" : "opacity-0",
+        )}
+      />
+      <div
+        aria-hidden
+        className={cn(
+          "pointer-events-none absolute inset-x-0 bottom-0 z-10 h-10 bg-gradient-to-t from-background to-transparent transition-opacity duration-150",
+          fadeBottom ? "opacity-100" : "opacity-0",
+        )}
+      />
+    </div>
+  )
+}
+
+/** Input modal awal — state lokal agar ketikan tidak me-render ulang seluruh POS. */
+function OpeningCashInput({
+  id,
+  valueRef,
+  defaultValue,
+  currencySettings,
+}: {
+  id: string
+  valueRef: React.MutableRefObject<string>
+  defaultValue: string
+  currencySettings: CurrencySettings
+}) {
+  const [value, setValue] = React.useState(() => {
+    const n = Number(defaultValue)
+    return Number.isFinite(n) && defaultValue.trim() !== ""
+      ? formatNominalDisplay(n, currencySettings)
+      : ""
+  })
+  valueRef.current = value
+  return (
+    <AmountInput
+      id={id}
+      currencySettings={currencySettings}
+      value={value}
+      onValueChange={setValue}
+      placeholder="0"
+    />
+  )
+}
+
+type CatalogNavKey =
+  | "ArrowUp"
+  | "ArrowDown"
+  | "ArrowLeft"
+  | "ArrowRight"
+  | "Escape"
+
+/** Kotak cari katalog — state lokal + commit deferred ke parent (ketikan tetap mulus). */
+function PosCatalogSearch({
+  inputRef,
+  placeholder,
+  onQueryChange,
+  onEnter,
+  onNavigate,
+  gridNavActive = false,
+}: {
+  inputRef: React.RefObject<HTMLInputElement | null>
+  placeholder: string
+  onQueryChange: (query: string) => void
+  onEnter: (query: string) => void
+  onNavigate?: (key: CatalogNavKey) => void
+  /** true bila ada item ter-highlight — ArrowLeft/Right pindah kartu, bukan caret. */
+  gridNavActive?: boolean
+}) {
+  const [local, setLocal] = React.useState("")
+  const deferred = React.useDeferredValue(local)
+  React.useEffect(() => {
+    onQueryChange(deferred)
+  }, [deferred, onQueryChange])
+  return (
+    <div className="relative min-w-0 flex-1 basis-40">
+      <SearchIcon className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
+      <Input
+        ref={inputRef}
+        value={local}
+        onChange={(event) => setLocal(event.target.value)}
+        onKeyDown={(event) => {
+          const key = event.key
+          if (!onNavigate) {
+            if (key === "Enter") {
+              event.preventDefault()
+              onEnter(local)
+            }
+            return
+          }
+          if (key === "ArrowUp" || key === "ArrowDown" || key === "Escape") {
+            event.preventDefault()
+            onNavigate(key)
+            return
+          }
+          if (
+            (key === "ArrowLeft" || key === "ArrowRight") &&
+            gridNavActive
+          ) {
+            event.preventDefault()
+            onNavigate(key)
+            return
+          }
+          if (key !== "Enter") return
+          event.preventDefault()
+          onEnter(local)
+        }}
+        placeholder={placeholder}
+        className="ps-8"
+        aria-controls="pos-product-grid"
+        aria-autocomplete="list"
+      />
+    </div>
+  )
+}
+
+/** Dialog pilih satuan — panah ↑/↓ + Enter, Esc batal. */
+function PosUnitPickDialog({
+  product,
+  currencySettings,
+  reservedBase,
+  onPick,
+  onClose,
+}: {
+  product: Product | null
+  currencySettings: CurrencySettings
+  reservedBase: number
+  onPick: (productId: string, unit: string) => void
+  onClose: () => void
+}) {
+  const tx = useTx()
+  const units = React.useMemo(
+    () => (product ? sellableUnits(product) : []),
+    [product],
+  )
+  const enabledIndexes = React.useMemo(() => {
+    if (!product) return [] as number[]
+    return units
+      .map((unit, i) => (priceForUnit(product, unit) > 0 ? i : -1))
+      .filter((i) => i >= 0)
+  }, [product, units])
+  const [active, setActive] = React.useState(0)
+  const listRef = React.useRef<HTMLDivElement>(null)
+
+  React.useEffect(() => {
+    if (!product) return
+    setActive(enabledIndexes[0] ?? 0)
+    const timer = window.setTimeout(() => listRef.current?.focus(), 0)
+    return () => window.clearTimeout(timer)
+  }, [product, enabledIndexes])
+
+  function move(delta: number) {
+    if (enabledIndexes.length === 0) return
+    const pos = enabledIndexes.indexOf(active)
+    const from = pos >= 0 ? pos : 0
+    const next =
+      enabledIndexes[(from + delta + enabledIndexes.length) % enabledIndexes.length]!
+    setActive(next)
+  }
+
+  function confirmActive() {
+    if (!product) return
+    const unit = units[active]
+    if (!unit) return
+    if (priceForUnit(product, unit) <= 0) return
+    onPick(product.id, unit)
+  }
+
+  return (
+    <Dialog
+      open={product !== null}
+      onOpenChange={(open) => {
+        if (!open) onClose()
+      }}
+    >
+      <DialogContent className="sm:max-w-sm">
+        <DialogHeader>
+          <DialogTitle>{tx("Choose unit", "Pilih satuan")}</DialogTitle>
+          <DialogDescription>
+            {product
+              ? tx(
+                  `${product.name} · stock ${product.stock} ${product.unit}`,
+                  `${product.name} · stok ${product.stock} ${product.unit}`,
+                )
+              : null}
+          </DialogDescription>
+        </DialogHeader>
+        <div
+          ref={listRef}
+          role="listbox"
+          tabIndex={0}
+          aria-label={tx("Units", "Satuan")}
+          aria-activedescendant={
+            product && units[active] ? `pos-unit-${units[active]}` : undefined
+          }
+          className="grid gap-2 outline-none"
+          onKeyDown={(event) => {
+            if (event.key === "ArrowDown") {
+              event.preventDefault()
+              event.stopPropagation()
+              move(1)
+              return
+            }
+            if (event.key === "ArrowUp") {
+              event.preventDefault()
+              event.stopPropagation()
+              move(-1)
+              return
+            }
+            if (event.key === "Enter") {
+              event.preventDefault()
+              event.stopPropagation()
+              confirmActive()
+            }
+          }}
+        >
+          {product
+            ? units.map((unit, index) => {
+                const price = priceForUnit(product, unit)
+                const onHand = maxQtyInUnit(product, unit, reservedBase)
+                const disabled = price <= 0
+                const selected = index === active && !disabled
+                return (
+                  <Button
+                    key={unit}
+                    id={`pos-unit-${unit}`}
+                    type="button"
+                    role="option"
+                    tabIndex={-1}
+                    aria-selected={selected}
+                    variant="outline"
+                    className={
+                      selected
+                        ? "h-auto justify-between border-primary px-3 py-2 ring-2 ring-primary/40"
+                        : "h-auto justify-between px-3 py-2"
+                    }
+                    disabled={disabled}
+                    onMouseEnter={() => {
+                      if (!disabled) setActive(index)
+                    }}
+                    onClick={() => {
+                      if (disabled) return
+                      onPick(product.id, unit)
+                    }}
+                  >
+                    <span className="font-medium">{unitLabel(unit)}</span>
+                    <span className="text-muted-foreground text-xs tabular-nums">
+                      {formatMoney(price, currencySettings)} · stok {onHand}
+                    </span>
+                  </Button>
+                )
+              })
+            : null}
+        </div>
+        <DialogFooter>
+          <Button type="button" variant="outline" onClick={onClose}>
+            {tx("Cancel", "Batal")}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+type PosProductGridProps = {
+  products: Product[]
+  currencySettings: CurrencySettings
+  onAdd: (productId: string) => void
+  shownCount: number
+  totalCount: number
+  onShowMore: () => void
+  activeIndex: number
+  onColumnsChange?: (cols: number) => void
+}
+
+const PosProductGrid = React.memo(function PosProductGrid({
+  products,
+  currencySettings,
+  onAdd,
+  shownCount,
+  totalCount,
+  onShowMore,
+  activeIndex,
+  onColumnsChange,
+}: PosProductGridProps) {
+  const gridRef = React.useRef<HTMLDivElement>(null)
+
+  React.useEffect(() => {
+    const el = gridRef.current
+    if (!el || !onColumnsChange) return
+    const measure = () => {
+      const kids = [...el.children] as HTMLElement[]
+      if (kids.length === 0) {
+        onColumnsChange(1)
+        return
+      }
+      const top = kids[0]!.offsetTop
+      let n = 0
+      for (const child of kids) {
+        if (child.offsetTop !== top) break
+        n += 1
+      }
+      onColumnsChange(Math.max(1, n))
+    }
+    measure()
+    const ro = new ResizeObserver(measure)
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [onColumnsChange, products.length])
+
+  React.useEffect(() => {
+    if (activeIndex < 0) return
+    const node = gridRef.current?.querySelector(
+      `[data-pos-card-index="${activeIndex}"]`,
+    )
+    node?.scrollIntoView({ block: "nearest", inline: "nearest" })
+  }, [activeIndex])
+
+  if (products.length === 0) {
+    return (
+      <Card>
+        <CardHeader>
+          <CardTitle>Produk tidak ditemukan</CardTitle>
+          <CardDescription>
+            Coba kata kunci atau filter kategori lain.
+          </CardDescription>
+        </CardHeader>
+      </Card>
+    )
+  }
+  return (
+    <>
+      <div
+        ref={gridRef}
+        id="pos-product-grid"
+        role="listbox"
+        aria-label="Hasil pencarian produk"
+        className="grid gap-3"
+        style={{
+          gridTemplateColumns: "repeat(auto-fill, minmax(10rem, 1fr))",
+        }}
+      >
+        {products.map((product, index) => {
+          const active = index === activeIndex
+          return (
+          <Card
+            key={product.id}
+            role="option"
+            aria-selected={active}
+            data-testid="pos-product-card"
+            data-pos-card-index={index}
+            size="sm"
+            className={cn(
+              "cursor-pointer gap-0 overflow-hidden bg-card pt-0 transition-colors hover:bg-muted/40",
+              active &&
+                "ring-2 ring-primary ring-offset-2 ring-offset-background",
+            )}
+            onClick={() => onAdd(product.id)}
+          >
+            <ProductMedia product={product} />
+            <CardHeader className="gap-1.5 pt-3">
+              <CardTitle className="line-clamp-2 text-sm leading-snug">
+                {product.name}
+              </CardTitle>
+              <CardDescription className="font-mono text-xs">
+                {product.sku}
+                {product.conversions.length > 0
+                  ? ` · ${unitLabel(product.unit)}+`
+                  : ` · ${unitLabel(product.unit)}`}
+              </CardDescription>
+            </CardHeader>
+            <CardFooter className="flex items-center justify-between border-t-0 bg-transparent py-2.5">
+              <span className="text-sm font-semibold tabular-nums">
+                {formatMoney(product.price, currencySettings)}
+                <span className="text-muted-foreground text-[10px] font-normal">
+                  /{unitLabel(product.unit)}
+                </span>
+              </span>
+              <span className="text-[11px] text-muted-foreground">
+                {product.stock} {unitLabel(product.unit)}
+              </span>
+            </CardFooter>
+          </Card>
+          )
+        })}
+      </div>
+      {totalCount > shownCount ? (
+        <div
+          className="flex items-center justify-center gap-3 py-3 text-xs text-muted-foreground"
+          data-testid="pos-grid-more"
+        >
+          <span>
+            Menampilkan {shownCount.toLocaleString("id-ID")} dari{" "}
+            {totalCount.toLocaleString("id-ID")} produk — ketik nama/SKU atau
+            scan barcode untuk mempersempit
+          </span>
+          <Button type="button" size="sm" variant="outline" onClick={onShowMore}>
+            Tampilkan lebih banyak
+          </Button>
+        </div>
+      ) : null}
+    </>
+  )
+})
 
 /** Defensive read of a future/legacy `barcode` field (no such field exists yet). */
 function optionalBarcode(value: unknown): string | undefined {
@@ -612,8 +1157,13 @@ export function PosPage() {
   const operators = React.useMemo(() => loadPosOperators(), [])
   const [policy, setPolicy] = React.useState<PosSecurityPolicy>(() => loadPosPolicy())
   const [query, setQuery] = React.useState("")
+  const [searchEpoch, setSearchEpoch] = React.useState(0)
+  const [highlightIndex, setHighlightIndex] = React.useState(-1)
+  const gridColsRef = React.useRef(1)
   const [category, setCategory] = React.useState<ProductCategory>("all")
   const [cart, setCart] = React.useState<CartLine[]>(() => loadCart())
+  const cartRef = React.useRef(cart)
+  cartRef.current = cart
   const [shift, setShift] = React.useState<PosShiftRecord | null>(() =>
     resolveShiftAccess(getCurrentActor().username).owned,
   )
@@ -626,9 +1176,7 @@ export function PosPage() {
     const self = loadPosOperators().find((o) => o.username === getCurrentActor().username)
     return self?.username ?? loadPosOperators()[0]?.username ?? ""
   })
-  const [openingCashInput, setOpeningCashInput] = React.useState(() =>
-    String(loadPosPolicy().defaultOpeningCash || ""),
-  )
+  const openingCashRef = React.useRef(String(loadPosPolicy().defaultOpeningCash || ""))
   const [takeoverPin, setTakeoverPin] = React.useState("")
   const [heldBills, setHeldBills] = React.useState<PosHeldBill[]>(() => loadHeldBills())
   const [heldOpen, setHeldOpen] = React.useState(false)
@@ -654,7 +1202,9 @@ export function PosPage() {
       window.clearInterval(timer)
     }
   }, [])
-  const [actionReason, setActionReason] = React.useState<string>(REASON_OPTIONS[0])
+  const [actionReason, setActionReason] = React.useState<string>(
+    reasonOptionsFor("voidLine")[0] ?? "Lainnya",
+  )
   const [approverUsername, setApproverUsername] = React.useState("")
   const [approverPin, setApproverPin] = React.useState("")
   const [pinAttempts, setPinAttempts] = React.useState(0)
@@ -662,7 +1212,9 @@ export function PosPage() {
   const [countedCashInput, setCountedCashInput] = React.useState("")
   const [closeApprover, setCloseApprover] = React.useState("")
   const [closePin, setClosePin] = React.useState("")
-  const [closeReason, setCloseReason] = React.useState<string>(REASON_OPTIONS[0])
+  const [closeReason, setCloseReason] = React.useState<string>(
+    CLOSE_VARIANCE_REASONS[0],
+  )
   const [sales, setSales] = React.useState<PosSaleRecord[]>(() => loadPosSales())
   const [movements, setMovements] = React.useState<PosCashMovement[]>(() => loadCashMovements())
   const [historyOpen, setHistoryOpen] = React.useState(false)
@@ -744,8 +1296,12 @@ export function PosPage() {
   const [scannerOpen, setScannerOpen] = React.useState(false)
   const [shortcutsHelpOpen, setShortcutsHelpOpen] = React.useState(false)
   const [checkoutOpen, setCheckoutOpen] = React.useState(false)
-  const [paymentMethod, setPaymentMethod] =
-    React.useState<PaymentMethod>("cash")
+  const [paymentOptions, setPaymentOptions] = React.useState<PosPaymentOption[]>(
+    () => listPosPaymentOptions(),
+  )
+  const [paymentAccountId, setPaymentAccountId] = React.useState(
+    () => listPosPaymentOptions()[0]?.accountId ?? "",
+  )
   const [tendered, setTendered] = React.useState("")
   const [paymentReference, setPaymentReference] = React.useState("")
   const [cartButtonInView, setCartButtonInView] = React.useState(true)
@@ -768,22 +1324,24 @@ export function PosPage() {
     observer.observe(node)
     cartButtonObserverRef.current = observer
   }, [])
-  // Item Masters is the source of truth for product pictures.
-  const [inventoryItems, setInventoryItems] = React.useState<InventoryItem[]>(
-    () => {
-      try {
-        return loadInventory()
-      } catch {
-        return []
-      }
-    },
-  )
+  // Item Master = SoT gambar/harga/stok; snapshot di-coalesce (perf Fase 2).
+  const inventoryItems = useInventorySnapshot()
   const searchInputRef = React.useRef<HTMLInputElement>(null)
   const reducedMotion = usePrefersReducedMotion()
 
+  // Debounce persist keranjang; flush saat unmount / sebelum unload.
   React.useEffect(() => {
-    saveCart(cart)
+    const timer = window.setTimeout(() => saveCart(cart), CART_SAVE_DEBOUNCE_MS)
+    return () => window.clearTimeout(timer)
   }, [cart])
+  React.useEffect(() => {
+    const flush = () => saveCart(cartRef.current)
+    window.addEventListener("pagehide", flush)
+    return () => {
+      window.removeEventListener("pagehide", flush)
+      flush()
+    }
+  }, [])
 
   const refreshShiftAccess = React.useEffectEvent(() => {
     const { owned, foreign } = resolveShiftAccess(actor.username)
@@ -874,6 +1432,21 @@ export function PosPage() {
 
   // E18: setelah bayar / dialog ditutup, fokus kembali ke kolom cari agar scan berikutnya langsung masuk.
   const anyPosDialogOpen = checkoutOpen || heldOpen || scannerOpen || unitPickProduct !== null
+
+  /** Kembalikan fokusur ke kotak cari (setelah klik kartu / scan / Enter) — defer agar menang dari fokus tombol. */
+  const refocusCatalogSearch = React.useCallback(() => {
+    const run = () => {
+      if (locked) return
+      if (checkoutOpen || heldOpen || scannerOpen) return
+      const el = searchInputRef.current
+      if (!el) return
+      el.focus({ preventScroll: true })
+    }
+    window.requestAnimationFrame(() => {
+      window.requestAnimationFrame(run)
+    })
+  }, [locked, checkoutOpen, heldOpen, scannerOpen])
+
   React.useEffect(() => {
     if (anyPosDialogOpen || locked) return
     const timer = window.setTimeout(() => {
@@ -881,6 +1454,15 @@ export function PosPage() {
     }, 150)
     return () => window.clearTimeout(timer)
   }, [anyPosDialogOpen, locked])
+
+  // Setelah kotak cari di-remount (searchEpoch), fokusur harus ikut pindah ke input baru.
+  React.useEffect(() => {
+    if (searchEpoch === 0 || locked || anyPosDialogOpen) return
+    const timer = window.setTimeout(() => {
+      searchInputRef.current?.focus({ preventScroll: true })
+    }, 0)
+    return () => window.clearTimeout(timer)
+  }, [searchEpoch, locked, anyPosDialogOpen])
 
   // E18: scanner keyboard-wedge ditangkap global (fokus di luar kolom cari).
   const handleScanRef = React.useRef<(code: string) => boolean>(() => false)
@@ -997,27 +1579,6 @@ export function PosPage() {
     }
   }, [])
 
-  React.useEffect(() => {
-    const refreshInventory = () => {
-      try {
-        setInventoryItems(loadInventory())
-      } catch {
-        // Keep last known pictures if storage is temporarily unavailable.
-      }
-    }
-    const onStorageInventory = (event: StorageEvent) => {
-      if (event.key === INVENTORY_STORAGE_KEY || event.key === null) {
-        refreshInventory()
-      }
-    }
-    window.addEventListener(INVENTORY_UPDATED_EVENT, refreshInventory)
-    window.addEventListener("storage", onStorageInventory)
-    return () => {
-      window.removeEventListener(INVENTORY_UPDATED_EVENT, refreshInventory)
-      window.removeEventListener("storage", onStorageInventory)
-    }
-  }, [])
-
   // Katalog POS = Item Master: harga jual (sellPrice) dan stok (quantity)
   // berasal dari Inventory sebagai satu-satunya sumber kebenaran. Item
   // terarsip atau tanpa harga jual tidak dijual di POS.
@@ -1084,14 +1645,88 @@ export function PosPage() {
 
   // Indeks sekali per perubahan katalog; ketikan memakai nilai tertunda (2f).
   const catalogIndex = React.useMemo(() => buildCatalogIndex(catalog), [catalog])
-  const deferredQuery = React.useDeferredValue(query)
+  const categoryOptions = React.useMemo(() => {
+    const seen = new Set(
+      PRESET_CATEGORIES.map((c) => c.value).filter((v) => v !== "all"),
+    )
+    const extras: { value: ProductCategory; label: string }[] = []
+    for (const p of catalog) {
+      if (!p.category || seen.has(p.category)) continue
+      seen.add(p.category)
+      extras.push({ value: p.category, label: categoryLabel(p.category) })
+    }
+    extras.sort((a, b) => a.label.localeCompare(b.label, "id"))
+    return [...PRESET_CATEGORIES, ...extras]
+  }, [catalog])
+  // `query` sudah di-defer dari PosCatalogSearch — jangan defer lagi (hindari lag ganda).
   const [gridLimit, setGridLimit] = React.useState(POS_GRID_STEP)
-  React.useEffect(() => setGridLimit(POS_GRID_STEP), [deferredQuery, category])
+  React.useEffect(() => setGridLimit(POS_GRID_STEP), [query, category])
+  // Fast path: stop setelah gridLimit (jangan countAll di keystroke).
   const searchResult = React.useMemo(
-    () => searchCatalog(catalogIndex, deferredQuery, category, { limit: gridLimit, countAll: true }),
-    [catalogIndex, deferredQuery, category, gridLimit],
+    () => searchCatalog(catalogIndex, query, category, { limit: gridLimit, countAll: false }),
+    [catalogIndex, query, category, gridLimit],
   )
   const products = searchResult.items
+  // Total pasti dihitung di idle agar "Menampilkan X dari Y" akurat tanpa memblok ketikan.
+  const [exactMatchTotal, setExactMatchTotal] = React.useState<number | null>(null)
+  React.useEffect(() => {
+    let cancelled = false
+    setExactMatchTotal(null)
+    const run = () => {
+      if (cancelled) return
+      setExactMatchTotal(countCatalogMatches(catalogIndex, query, category))
+    }
+    const useIdle = typeof window.requestIdleCallback === "function"
+    const idleId = useIdle
+      ? window.requestIdleCallback(run, { timeout: 400 })
+      : window.setTimeout(run, 0)
+    return () => {
+      cancelled = true
+      if (useIdle) window.cancelIdleCallback(idleId)
+      else window.clearTimeout(idleId)
+    }
+  }, [catalogIndex, query, category])
+  const catalogTotalCount = exactMatchTotal ?? searchResult.total
+  React.useEffect(() => {
+    setHighlightIndex(-1)
+  }, [query, category])
+  React.useEffect(() => {
+    setHighlightIndex((i) => {
+      if (i < 0) return i
+      if (products.length === 0) return -1
+      return Math.min(i, products.length - 1)
+    })
+  }, [products.length])
+
+  const onGridColumnsChange = React.useCallback((cols: number) => {
+    gridColsRef.current = Math.max(1, cols)
+  }, [])
+
+  const navigateCatalogHighlight = React.useCallback(
+    (key: CatalogNavKey) => {
+      if (products.length === 0) {
+        setHighlightIndex(-1)
+        return
+      }
+      if (key === "Escape") {
+        setHighlightIndex(-1)
+        return
+      }
+      const cols = gridColsRef.current
+      const last = products.length - 1
+      setHighlightIndex((prev) => {
+        if (prev < 0) {
+          return key === "ArrowUp" ? last : 0
+        }
+        if (key === "ArrowRight") return Math.min(last, prev + 1)
+        if (key === "ArrowLeft") return Math.max(0, prev - 1)
+        if (key === "ArrowDown") return Math.min(last, prev + cols)
+        if (key === "ArrowUp") return Math.max(0, prev - cols)
+        return prev
+      })
+    },
+    [products.length],
+  )
 
   // E17: item dihapus / harga berubah di master saat ada di keranjang → beri tahu kasir.
   const cartWatchRef = React.useRef<CartWatchSnapshot>({})
@@ -1251,12 +1886,15 @@ export function PosPage() {
   const pointsEarnedPreview = selectedMember
     ? pointsEarnedFor(total, memberTier(selectedMember), loyaltyConfig)
     : 0
+  const paymentOption =
+    resolvePosPaymentOption(paymentAccountId) ?? paymentOptions[0] ?? null
+  const paymentMethod = legacyPaymentMethodFromAccount(paymentOption?.accountId)
+  const isCashPayment = paymentOption?.kind === "cash"
   const tenderedValue = parseAmountInput(tendered, currencySettings)
   const tenderedFilled =
     tendered.trim() !== "" && Number.isFinite(tenderedValue)
   const change = tenderedFilled ? tenderedValue - total : 0
-  const requiresReference =
-    paymentMethod === "card" || paymentMethod === "qr"
+  const requiresReference = !isCashPayment
   const referenceFilled = paymentReference.trim() !== ""
   const discountPending =
     promoDiscount === 0 &&
@@ -1265,9 +1903,7 @@ export function PosPage() {
     cartDetails.length > 0 &&
     !discountPending &&
     tenderedFilled &&
-    (paymentMethod === "cash"
-      ? tenderedValue >= total
-      : referenceFilled)
+    (isCashPayment ? tenderedValue >= total : referenceFilled)
   const quickTenders = nearestTenderAmounts(total, currencySettings)
   const activeHeldBills = heldBills.filter((b) => b.status === "held")
   const cashierName = shift?.cashierName ?? (sessionUser.name.trim() || "—")
@@ -1405,7 +2041,11 @@ export function PosPage() {
         name: actor.name || sessionUser.name || actor.username,
         role: actor.role ?? "cashier",
       }
-    const openingCash = openingCashInput.trim() === "" ? Number.NaN : Number(openingCashInput)
+    const openingCashRaw = openingCashRef.current
+    const openingCash =
+      openingCashRaw.trim() === ""
+        ? Number.NaN
+        : parseNominalInput(openingCashRaw, currencySettings)
     if (policy.requireOpeningCash && !Number.isFinite(openingCash)) {
       toast.error("Modal awal wajib diisi sesuai kebijakan POS.")
       return
@@ -1559,7 +2199,7 @@ export function PosPage() {
     )
     setApproverUsername(approvers[0]?.username ?? "")
     setApproverPin("")
-    setActionReason(REASON_OPTIONS[0])
+    setActionReason(reasonOptionsFor(input.kind)[0] ?? "Lainnya")
     setPendingAction({ ...input, requirement })
   }
 
@@ -1773,6 +2413,9 @@ export function PosPage() {
     const next = [result, ...members]
     setMembers(next)
     persistMembers(next)
+    void import("@/lib/party-bridges").then(({ ensureCustomerFromMember }) => {
+      ensureCustomerFromMember(result)
+    })
     setSelectedMemberId(result.id)
     setQuickMemberOpen(false)
     setQuickMemberName("")
@@ -1781,7 +2424,7 @@ export function PosPage() {
       action: "create",
       module: "Sales & CRM",
       entity: `Member ${result.code}`,
-      details: `Member ${result.name} didaftarkan cepat dari POS.`,
+      details: `Member ${result.name} didaftarkan cepat dari POS (tersinkron ke Manajemen Pelanggan).`,
     })
     toast.success(`Member ${result.code} terdaftar dan dipilih`)
   }
@@ -1792,7 +2435,7 @@ export function PosPage() {
       (l) =>
         l.productId === overrideLine.productId && l.unit === overrideLine.unit,
     )
-    const nextPrice = Number(overrideLine.value)
+    const nextPrice = parseNominalInput(overrideLine.value, currencySettings)
     if (!line || !Number.isFinite(nextPrice) || nextPrice < 0) {
       toast.error("Harga baru tidak valid.")
       return
@@ -1879,8 +2522,8 @@ export function PosPage() {
     }
     if (matched > 0) {
       // Lokal saja — Nest submitSale/updateSaleStatus yang menulis SoT qty.
+      // Event INVENTORY_UPDATED memicu useInventorySnapshot (coalesced).
       persistInventoryLocal(next)
-      setInventoryItems(next)
     }
     return matched
   }
@@ -1941,6 +2584,21 @@ export function PosPage() {
           setShift((prev) =>
             prev ? { ...prev, cashRefundTotal: (prev.cashRefundTotal ?? 0) + sale.total } : prev,
           )
+        }
+        if (status === "refunded" || status === "voided") {
+          const acct =
+            sale.paymentAccountId ||
+            (sale.paymentMethod === "cash" ? ensurePosDrawerAccount().id : null)
+          if (acct && sale.total > 0) {
+            const rev = postPosRefundToLedger({
+              accountId: acct,
+              amount: sale.total,
+              saleNo: sale.saleNo,
+            })
+            if (!rev.ok) {
+              toast.message(`Status diubah; Kas & Bank: ${rev.error}`)
+            }
+          }
         }
         pushSaleStatusToMaster(
           sale.id,
@@ -2044,6 +2702,21 @@ export function PosPage() {
         const refundMethod: RefundMethod = refundIsCash(sale.paymentMethod, returnRefundMethod) ? "cash" : "original"
         if (refundMethod === "cash" && shift) {
           setShift((prev) => (prev ? { ...prev, cashRefundTotal: (prev.cashRefundTotal ?? 0) + plan.amount } : prev))
+        }
+        const refundAccountId =
+          sale.paymentAccountId ||
+          (refundMethod === "cash" ? ensurePosDrawerAccount().id : null)
+        if (refundAccountId && plan.amount > 0) {
+          const refundLedger = postPosRefundToLedger({
+            accountId: refundAccountId,
+            amount: plan.amount,
+            saleNo: sale.saleNo,
+          })
+          if (!refundLedger.ok) {
+            toast.message(
+              `Retur tercatat; Kas & Bank: ${refundLedger.error}`,
+            )
+          }
         }
         pushSaleReturnToMaster(sale.id, {
           id: returnId,
@@ -2189,9 +2862,14 @@ export function PosPage() {
     })
   }
 
-  const countedCash = countedCashInput.trim() === "" ? null : Number(countedCashInput)
+  const countedCash =
+    countedCashInput.trim() === ""
+      ? null
+      : parseNominalInput(countedCashInput, currencySettings)
   const expectedCash = shift ? expectedShiftCash(shift, movements) : 0
   const closeVariance = countedCash !== null && Number.isFinite(countedCash) ? countedCash - expectedCash : null
+  /** Supervisor/owner boleh lihat ekspektasi & penjualan tunai; kasir blind count. */
+  const canSeeCashExpectation = isPrivilegedRole(actor.role)
   const closeNeedsApproval =
     // r8: hanya bila owner mengatur toleransi selisih; default (kosong) = dicatat saja.
     varianceNeedsApproval(closeVariance, cashLimits) &&
@@ -2259,7 +2937,7 @@ export function PosPage() {
   function submitCashMovement() {
     const owned = requireOwnedShift()
     if (!owned || !cashMoveKind) return
-    const amount = Number(cashMoveAmount)
+    const amount = parseNominalInput(cashMoveAmount, currencySettings)
     if (!cashMoveReason.trim()) {
       toast.error("Alasan pergerakan kas wajib diisi.")
       return
@@ -2291,7 +2969,7 @@ export function PosPage() {
         approvers.find((o) => o.username === actor.username)?.username ?? approvers[0]?.username ?? "",
       )
       setApproverPin("")
-      setActionReason(REASON_OPTIONS[0])
+      setActionReason(reasonOptionsFor("cashOut")[0] ?? "Lainnya")
       setCashMoveKind(null)
       setPendingAction({
         kind: "cashOut",
@@ -2310,17 +2988,40 @@ export function PosPage() {
     const { kind, amount } = movement
     setMovements(appendCashMovement(movement))
     if (posMasterEnabled()) pushCashMovementToMaster(movement)
+    const ledger =
+      kind === "cash-in"
+        ? postPosCashInToLedger({
+            amount,
+            reason: movement.reason,
+            movementId: movement.id,
+            shiftId,
+          })
+        : postPosCashOutToLedger({
+            amount,
+            reason: movement.reason,
+            movementId: movement.id,
+            shiftId,
+          })
+    if (!ledger.ok) {
+      toast.message(
+        `Pergerakan kas tercatat di POS, tetapi Kas & Bank gagal: ${ledger.error}`,
+      )
+    }
     recordAudit({
       action: "create",
       module: "Point of Sale",
       entity: `Pergerakan kas ${movement.id}`,
-      details: `${kind === "cash-in" ? "Kas masuk" : "Kas keluar"} ${amount} pada shift ${shiftId}. Alasan: ${movement.reason}.${approver ? ` Disetujui ${approver}.` : ""}`,
-      metadata: { movementId: movement.id, kind, amount, approverUsername: approver },
+      details: `${kind === "cash-in" ? "Kas masuk" : "Kas keluar"} ${amount} pada shift ${shiftId}. Alasan: ${movement.reason}.${approver ? ` Disetujui ${approver}.` : ""}${ledger.ok ? " · Posting Kas & Bank OK." : ` · Kas & Bank: ${ledger.error}`}`,
+      metadata: { movementId: movement.id, kind, amount, approverUsername: approver, ledgerOk: ledger.ok },
     })
     setCashMoveKind(null)
     setCashMoveAmount("")
     setCashMoveReason("")
-    toast.success("Pergerakan kas tercatat")
+    toast.success(
+      ledger.ok
+        ? "Pergerakan kas tercatat di POS dan Kas & Bank"
+        : "Pergerakan kas tercatat di POS",
+    )
   }
 
   async function closeShift() {
@@ -2414,6 +3115,7 @@ export function PosPage() {
         closedBy: actor.name || actor.username,
         approver: closeNeedsApproval ? closeApprover : null,
         formatMoney: (value) => formatMoney(value, currencySettings),
+        blindDrawer: !canSeeCashExpectation,
       })
       try {
         await printJob(
@@ -2483,8 +3185,18 @@ export function PosPage() {
         `${product.name} (${sellUnit}) ditambahkan ke keranjang.`,
       ),
     )
+    refocusCatalogSearch()
     return true
   }
+
+  const addToCartRef = React.useRef(addToCart)
+  addToCartRef.current = addToCart
+  const addToCartStable = React.useCallback((productId: string) => {
+    addToCartRef.current(productId)
+  }, [])
+  const showMoreProducts = React.useCallback(() => {
+    setGridLimit((n) => n + POS_GRID_STEP * 2)
+  }, [])
 
   /**
    * Barcode scanner callback. Returns `true` on success so the scanner
@@ -2492,7 +3204,11 @@ export function PosPage() {
    * open with the code prefilled for a retry.
    */
   function handleScan(code: string): boolean {
-    const product = findByCode(catalogIndex, code) ?? findProductByScannedCode(code, catalog, inventoryItems)
+    const hit = findInventoryByScanCode(inventoryItems, code)
+    const product =
+      (hit ? catalogIndex.byId.get(hit.item.id) : undefined) ??
+      findByCode(catalogIndex, code) ??
+      findProductByScannedCode(code, catalog, inventoryItems)
     if (!product) {
       toast.error(`Produk dengan kode "${code.trim()}" tidak ditemukan.`)
       return false
@@ -2505,50 +3221,49 @@ export function PosPage() {
         ),
       )
     }
-    // Scanner selalu menambah satuan dasar (SKU biasanya untuk unit dasar).
-    const added = addToCart(product.id, product.unit)
+    // Barcode konversi → satuan jual yang cocok; SKU/barcode dasar → satuan dasar.
+    const sellUnit = hit?.unit || product.unit
+    const added = addToCart(product.id, sellUnit)
     if (added) playScanBeep()
     return added
   }
 
-  function handleSearchKeyDown(event: React.KeyboardEvent<HTMLInputElement>) {
-    if (event.key !== "Enter") return
-    event.preventDefault()
+  /** Enter / wedge dari kotak cari — `raw` = teks terkini (bukan deferred). */
+  function submitCatalogSearch(raw: string): boolean {
+    const code = raw.trim()
+    if (!code) return false
 
-    // Scanner keyboard-wedge: barcode/SKU persis langsung masuk keranjang (satuan dasar).
-    const exact = findByCode(catalogIndex, query)
+    // Scanner keyboard-wedge: barcode/SKU persis → keranjang (satuan dari barcode konversi bila ada).
+    const scanHit = findInventoryByScanCode(inventoryItems, code)
+    if (scanHit) {
+      const product = catalogIndex.byId.get(scanHit.item.id)
+      if (product) {
+        const added = addToCart(product.id, scanHit.unit)
+        if (added) playScanBeep()
+        return added
+      }
+    }
+    const exact = findByCode(catalogIndex, code)
     if (exact) {
       const added = addToCart(exact.id, exact.unit)
-      if (added) {
-        playScanBeep()
-        setQuery("")
-      }
-      return
+      if (added) playScanBeep()
+      return added
     }
-    // Pakai query terbaru (bukan nilai tertunda) agar Enter cepat tetap akurat.
-    const fresh = searchCatalog(catalogIndex, query, category, { limit: 2 }).items
+    const fresh = searchCatalog(catalogIndex, code, category, { limit: 2 }).items
     if (fresh.length === 1) {
-      const added = addToCart(fresh[0].id)
-      if (added) setQuery("")
-      return
+      return addToCart(fresh[0].id)
     }
     if (fresh.length > 1) {
       toast.message("Pilih produk yang akan ditambahkan ke keranjang.")
-      return
+      return false
     }
-    if (products.length === 1) {
-      const added = addToCart(products[0].id)
-      if (added) setQuery("")
-      return
-    }
-
-    if (products.length > 1) {
-      toast.message("Pilih produk yang akan ditambahkan ke keranjang.")
-      return
-    }
-
     toast.error("Produk tidak ditemukan.")
+    return false
   }
+
+  const onCatalogQueryChange = React.useCallback((next: string) => {
+    setQuery(next)
+  }, [])
 
   function updateQuantity(productId: string, unit: string, nextQuantity: number) {
     const product = catalogIndex.byId.get(productId)
@@ -2669,17 +3384,27 @@ export function PosPage() {
 
   function openCheckout() {
     setCartOpen(false)
-    setPaymentMethod("cash")
+    refreshPaymentOptions()
     setTendered("")
     setPaymentReference("")
     setCheckoutOpen(true)
   }
 
-  function selectPaymentMethod(method: PaymentMethod) {
-    setPaymentMethod(method)
+  function selectPaymentAccount(accountId: string) {
+    setPaymentAccountId(accountId)
     setTendered("")
-    if (method === "cash") {
+    const opt = resolvePosPaymentOption(accountId)
+    if (opt?.kind === "cash") {
       setPaymentReference("")
+    }
+  }
+
+  function refreshPaymentOptions() {
+    ensurePosDrawerAccount()
+    const next = listPosPaymentOptions()
+    setPaymentOptions(next)
+    if (!next.some((o) => o.accountId === paymentAccountId)) {
+      setPaymentAccountId(next[0]?.accountId ?? "")
     }
   }
 
@@ -2688,11 +3413,20 @@ export function PosPage() {
       toast.error(tx("Add at least one item before charging.", "Tambahkan minimal satu item sebelum membayar."))
       return
     }
+    if (!paymentOption) {
+      toast.error(
+        tx(
+          "Create a Cash & Bank account before taking payments.",
+          "Buat akun Kas & Bank sebelum menerima pembayaran.",
+        ),
+      )
+      return
+    }
     if (!tenderedFilled) {
       toast.error(tx("Enter the amount tendered before completing the sale.", "Isi nominal uang diterima sebelum menyelesaikan penjualan."))
       return
     }
-    if (paymentMethod === "cash" && tenderedValue < total) {
+    if (isCashPayment && tenderedValue < total) {
       toast.error(tx("Cash tendered must cover the total.", "Uang tunai harus mencukupi total."))
       return
     }
@@ -2737,8 +3471,9 @@ export function PosPage() {
       tax,
       total,
       paymentMethod,
+      paymentAccountId: paymentOption.accountId,
       tendered: tenderedValue,
-      change: paymentMethod === "cash" ? Math.max(0, change) : 0,
+      change: isCashPayment ? Math.max(0, change) : 0,
       paymentReference: referenceFilled ? paymentReference.trim() : null,
       status: "completed",
       promoId: activePromo?.eligible ? activePromo.promo.id : null,
@@ -2787,6 +3522,20 @@ export function PosPage() {
     setSales(appendPosSale(sale))
     pushSaleToMaster(sale)
     const deducted = adjustStockForLines(sale.lines, -1)
+    const ledger = postPosSaleToLedger({
+      accountId: paymentOption.accountId,
+      amount: total,
+      saleNo: sale.saleNo,
+      paymentLabel: paymentOption.label,
+    })
+    if (!ledger.ok) {
+      toast.message(
+        tx(
+          `Sale saved, but Cash & Bank post failed: ${ledger.error}`,
+          `Penjualan tersimpan, tetapi posting Kas & Bank gagal: ${ledger.error}`,
+        ),
+      )
+    }
     // Nota + outbox wajib sudah di disk (SQLite lokal, fsync) sebelum dinyatakan selesai.
     try {
       await flushCriticalStorage()
@@ -2799,14 +3548,26 @@ export function PosPage() {
     setShift({
       ...ownedShift,
       transactionCount: ownedShift.transactionCount + 1,
-      cashSalesTotal: ownedShift.cashSalesTotal + (paymentMethod === "cash" ? total : 0),
+      cashSalesTotal: ownedShift.cashSalesTotal + (isCashPayment ? total : 0),
     })
     recordAudit({
       action: "create",
       module: "Point of Sale",
       entity: `Penjualan POS ${sale.saleNo}`,
-      details: `Penjualan selesai via ${paymentMethod} sebesar ${total}. Stok terpotong untuk ${deducted} baris yang cocok dengan Item Master.${sale.promoName ? ` Promo ${sale.promoName} (-${promoDiscount}).` : ""}${sale.memberName ? ` Member ${sale.memberName}: +${earnedPoints} poin${redeemPoints ? `, tukar ${redeemPoints} poin` : ""}.` : ""}`,
-      metadata: { shiftId: ownedShift.id, saleNo: sale.saleNo, total, paymentMethod, stockDeductedLines: deducted, promoId: sale.promoId, promoCode: sale.promoCode, memberId: sale.memberId, pointsEarned: earnedPoints, pointsRedeemed: redeemPoints },
+      details: `Penjualan selesai via ${paymentOption.label} (${paymentMethod}) sebesar ${total}. Stok terpotong untuk ${deducted} baris yang cocok dengan Item Master.${sale.promoName ? ` Promo ${sale.promoName} (-${promoDiscount}).` : ""}${sale.memberName ? ` Member ${sale.memberName}: +${earnedPoints} poin${redeemPoints ? `, tukar ${redeemPoints} poin` : ""}.` : ""}`,
+      metadata: {
+        shiftId: ownedShift.id,
+        saleNo: sale.saleNo,
+        total,
+        paymentMethod,
+        paymentAccountId: paymentOption.accountId,
+        stockDeductedLines: deducted,
+        promoId: sale.promoId,
+        promoCode: sale.promoCode,
+        memberId: sale.memberId,
+        pointsEarned: earnedPoints,
+        pointsRedeemed: redeemPoints,
+      },
     })
     setCart([])
     setDiscountInput("")
@@ -2816,7 +3577,7 @@ export function PosPage() {
     setCheckoutOpen(false)
     setTendered("")
     setPaymentReference("")
-    setPaymentMethod("cash")
+    refreshPaymentOptions()
     if (printReceipt) await printSaleReceipt(sale)
   }
 
@@ -2898,7 +3659,7 @@ export function PosPage() {
                       productId: line.productId,
                       unit: line.unit,
                       name: `${line.product.name} (${unitLabel(line.unit)})`,
-                      value: String(line.unitPrice),
+                      value: formatNominalDisplay(line.unitPrice, currencySettings),
                     })
                   }
                 >
@@ -3061,11 +3822,11 @@ export function PosPage() {
   }
 
   return (
-    <ShellMainContent className="flex max-w-[1600px] min-h-0 flex-1 flex-col py-4 md:py-6">
-      {/* Desktop: 2 kolom — kiri header+produk, kanan cart stretch di atas footer (tidak overlap) */}
+    <ShellMainContent className="flex max-w-[1600px] min-h-0 flex-1 flex-col overflow-hidden py-4 md:py-6">
+      {/* Desktop: 2 kolom — kiri header+produk (scroll produk), kanan cart stretch */}
       <div className="flex min-h-0 flex-1 flex-col gap-4 lg:flex-row lg:items-stretch lg:gap-6">
-        <div className="flex min-w-0 flex-1 flex-col gap-4 md:gap-6">
-          <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-4">
+          <div className="flex shrink-0 flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
             <div className="min-w-0 flex-1">
               <div className="flex flex-wrap items-center gap-2">
                 <h2 className="text-lg font-semibold tracking-tight">
@@ -3092,7 +3853,9 @@ export function PosPage() {
                 {foreignShift
                   ? `Perangkat ini masih punya shift terbuka milik ${foreignShift.cashierName} (${foreignShift.id}). Akun Anda tidak dapat bertransaksi sampai shift itu ditutup.`
                   : shift
-                  ? `Shift ${shift.id}${shift.virtual ? " (virtual)" : ""} dibuka ${formatShiftOpenedAt(shift.openedAt)} · ${shift.transactionCount} transaksi · Modal ${formatMoney(shift.openingCash, currencySettings)} · Ekspektasi kas ${formatMoney(expectedCash, currencySettings)}`
+                  ? canSeeCashExpectation
+                    ? `Shift ${shift.id}${shift.virtual ? " (virtual)" : ""} dibuka ${formatShiftOpenedAt(shift.openedAt)} · ${shift.transactionCount} transaksi · Modal ${formatMoney(shift.openingCash, currencySettings)} · Ekspektasi kas ${formatMoney(expectedCash, currencySettings)}`
+                    : `Shift ${shift.id}${shift.virtual ? " (virtual)" : ""} dibuka ${formatShiftOpenedAt(shift.openedAt)} · ${shift.transactionCount} transaksi · Modal ${formatMoney(shift.openingCash, currencySettings)}`
                   : policy.shiftMode === "manual"
                     ? "Belum ada shift aktif di perangkat ini — buka shift untuk mulai bertransaksi"
                     : "Shift akan dibuka otomatis pada transaksi pertama"}
@@ -3163,7 +3926,7 @@ export function PosPage() {
           </div>
 
           {foreignShift ? (
-            <Card className="border-amber-500/50 bg-amber-500/5">
+            <Card className="shrink-0 border-amber-500/50 bg-amber-500/5">
               <CardHeader className="gap-3">
                 <div className="flex flex-wrap items-start gap-2">
                   <InfoIcon className="mt-0.5 size-5 shrink-0 text-amber-700 dark:text-amber-400" />
@@ -3199,8 +3962,10 @@ export function PosPage() {
                     <dt className="text-muted-foreground">Ringkasan</dt>
                     <dd>
                       {foreignShift.transactionCount} transaksi · Modal{" "}
-                      {formatMoney(foreignShift.openingCash, currencySettings)} · Ekspektasi{" "}
-                      {formatMoney(expectedShiftCash(foreignShift, movements), currencySettings)}
+                      {formatMoney(foreignShift.openingCash, currencySettings)}
+                      {canSeeCashExpectation
+                        ? ` · Ekspektasi ${formatMoney(expectedShiftCash(foreignShift, movements), currencySettings)}`
+                        : ""}
                     </dd>
                   </div>
                 </dl>
@@ -3235,25 +4000,39 @@ export function PosPage() {
           ) : null}
 
           {!shift && !foreignShift && policy.shiftMode === "manual" ? (
-            <Card>
+            <Card className="shrink-0 overflow-visible">
               <CardHeader>
                 <CardTitle>Buka Shift Kasir</CardTitle>
                 <CardDescription>
                   Shift hanya atas nama akun yang sedang login. Kebijakan: preset {policy.preset}.
                 </CardDescription>
               </CardHeader>
-              <CardContent className="grid gap-3 sm:grid-cols-[1fr_12rem_auto] sm:items-end">
-                <div className="grid gap-2">
+              <CardContent className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_12rem_auto] sm:items-end">
+                <div className="grid min-w-0 gap-2">
                   <Label htmlFor="pos-open-cashier">Kasir</Label>
-                  <Select value={openCashier || actor.username} onValueChange={setOpenCashier} disabled>
-                    <SelectTrigger id="pos-open-cashier"><SelectValue placeholder={actor.name} /></SelectTrigger>
+                  <Select
+                    value={openCashier || actor.username || undefined}
+                    onValueChange={setOpenCashier}
+                    disabled
+                  >
+                    <SelectTrigger id="pos-open-cashier" className="w-full">
+                      <SelectValue
+                        placeholder={
+                          actor.name || sessionUser.name || "Kasir"
+                        }
+                      />
+                    </SelectTrigger>
                     <SelectContent>
                       {(operators.some((op) => op.username === actor.username)
                         ? operators.filter((op) => op.username === actor.username)
                         : [
                             {
-                              username: actor.username,
-                              name: actor.name || sessionUser.name || actor.username,
+                              username: actor.username || "kasir",
+                              name:
+                                actor.name ||
+                                sessionUser.name ||
+                                actor.username ||
+                                "Kasir",
                               role: actor.role ?? "—",
                             },
                           ]
@@ -3266,10 +4045,18 @@ export function PosPage() {
                   </Select>
                 </div>
                 <div className="grid gap-2">
-                  <Label htmlFor="pos-opening-cash">Modal awal{policy.requireOpeningCash ? " (wajib)" : " (opsional)"}</Label>
-                  <Input id="pos-opening-cash" type="number" min={0} value={openingCashInput} onChange={(e) => setOpeningCashInput(e.target.value)} placeholder="0" />
+                  <Label htmlFor="pos-opening-cash">
+                    Modal awal
+                    {policy.requireOpeningCash ? " (wajib)" : " (opsional)"}
+                  </Label>
+                  <OpeningCashInput
+                    id="pos-opening-cash"
+                    valueRef={openingCashRef}
+                    defaultValue={openingCashRef.current}
+                    currencySettings={currencySettings}
+                  />
                 </div>
-                <Button type="button" onClick={() => void openShift()}>
+                <Button type="button" className="sm:self-end" onClick={() => void openShift()}>
                   <PlayIcon /> Buka Shift
                 </Button>
               </CardContent>
@@ -3277,7 +4064,7 @@ export function PosPage() {
           ) : null}
 
           {shift && locked ? (
-            <Card>
+            <Card className="shrink-0">
               <CardHeader>
                 <CardTitle>Shift Terkunci</CardTitle>
                 <CardDescription>Shift {shift.id} milik {shift.cashierName}. Masukkan PIN kasir untuk melanjutkan.</CardDescription>
@@ -3289,7 +4076,7 @@ export function PosPage() {
             </Card>
           ) : null}
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex shrink-0 flex-wrap items-center gap-2">
             <Select
               value={category}
               onValueChange={(value) => setCategory(value as ProductCategory)}
@@ -3301,24 +4088,41 @@ export function PosPage() {
                 <SelectValue placeholder="Kategori" />
               </SelectTrigger>
               <SelectContent>
-                {CATEGORIES.map((item) => (
+                {categoryOptions.map((item) => (
                   <SelectItem key={item.value} value={item.value}>
-                    {tx(item.label, { All: "Semua", Beverages: "Minuman", Food: "Makanan", Merch: "Merchandise", Supplies: "Perlengkapan", Equipment: "Peralatan" }[item.label] ?? item.label)}
+                    {item.label}
                   </SelectItem>
                 ))}
               </SelectContent>
             </Select>
-            <div className="relative min-w-0 flex-1 basis-40">
-              <SearchIcon className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
-              <Input
-                ref={searchInputRef}
-                value={query}
-                onChange={(event) => setQuery(event.target.value)}
-                onKeyDown={handleSearchKeyDown}
-                placeholder={tx("Search products or SKU…", "Cari produk atau SKU…")}
-                className="ps-8"
-              />
-            </div>
+            <PosCatalogSearch
+              inputRef={searchInputRef}
+              placeholder={tx(
+                "Search name, SKU, or barcode…",
+                "Cari nama, SKU, atau barcode…",
+              )}
+              onQueryChange={onCatalogQueryChange}
+              onNavigate={navigateCatalogHighlight}
+              gridNavActive={highlightIndex >= 0}
+              onEnter={(raw) => {
+                if (highlightIndex >= 0 && products[highlightIndex]) {
+                  const added = addToCart(products[highlightIndex]!.id)
+                  if (added) {
+                    setHighlightIndex(-1)
+                    setSearchEpoch((n) => n + 1)
+                    setQuery("")
+                  }
+                  return
+                }
+                if (submitCatalogSearch(raw)) {
+                  // Remount search agar kotak kosong tanpa setState sinkron berat.
+                  setHighlightIndex(-1)
+                  setSearchEpoch((n) => n + 1)
+                  setQuery("")
+                }
+              }}
+              key={searchEpoch}
+            />
             <Tooltip>
               <TooltipTrigger asChild>
                 <Button
@@ -3337,67 +4141,18 @@ export function PosPage() {
             </Tooltip>
           </div>
 
-          {products.length === 0 ? (
-            <Card>
-              <CardHeader>
-                <CardTitle>{tx("No products found", "Produk tidak ditemukan")}</CardTitle>
-                <CardDescription>
-                  {tx("Try another search or category filter.", "Coba kata kunci atau filter kategori lain.")}
-                </CardDescription>
-              </CardHeader>
-            </Card>
-          ) : (
-            <div
-              className="grid gap-3"
-              style={{
-                gridTemplateColumns: "repeat(auto-fill, minmax(10rem, 1fr))",
-              }}
-            >
-              {products.map((product) => (
-                <Card
-                  key={product.id}
-                  data-testid="pos-product-card"
-                  size="sm"
-                  className="cursor-pointer gap-0 overflow-hidden bg-card pt-0 transition-colors hover:bg-muted/40"
-                  onClick={() => addToCart(product.id)}
-                >
-                  <ProductMedia product={product} />
-                  <CardHeader className="gap-1.5 pt-3">
-                    <CardTitle className="line-clamp-2 text-sm leading-snug">
-                      {product.name}
-                    </CardTitle>
-                    <CardDescription className="font-mono text-xs">
-                      {product.sku}
-                      {product.conversions.length > 0
-                        ? ` · ${unitLabel(product.unit)}+`
-                        : ` · ${unitLabel(product.unit)}`}
-                    </CardDescription>
-                  </CardHeader>
-                  <CardFooter className="flex items-center justify-between border-t-0 bg-transparent py-2.5">
-                    <span className="text-sm font-semibold tabular-nums">
-                      {formatMoney(product.price, currencySettings)}
-                      <span className="text-muted-foreground text-[10px] font-normal">
-                        /{unitLabel(product.unit)}
-                      </span>
-                    </span>
-                    <span className="text-[11px] text-muted-foreground">
-                      {product.stock} {unitLabel(product.unit)}
-                    </span>
-                  </CardFooter>
-                </Card>
-              ))}
-            </div>
-          )}
-          {searchResult.total > products.length ? (
-            <div className="flex items-center justify-center gap-3 py-2 text-xs text-muted-foreground" data-testid="pos-grid-more">
-              <span>
-                Menampilkan {products.length.toLocaleString("id-ID")} dari {searchResult.total.toLocaleString("id-ID")} produk — ketik nama/SKU atau scan barcode untuk mempersempit
-              </span>
-              <Button type="button" size="sm" variant="outline" onClick={() => setGridLimit((n) => n + POS_GRID_STEP * 2)}>
-                Tampilkan lebih banyak
-              </Button>
-            </div>
-          ) : null}
+          <FadeScrollArea contentClassName="pb-3">
+            <PosProductGrid
+              products={products}
+              currencySettings={currencySettings}
+              onAdd={addToCartStable}
+              shownCount={products.length}
+              totalCount={catalogTotalCount}
+              onShowMore={showMoreProducts}
+              activeIndex={highlightIndex}
+              onColumnsChange={onGridColumnsChange}
+            />
+          </FadeScrollArea>
         </div>
 
         <aside
@@ -3422,6 +4177,7 @@ export function PosPage() {
       />
 
       <Dialog open={checkoutOpen} onOpenChange={setCheckoutOpen}>
+        {checkoutOpen ? (
         <DialogContent className="flex max-h-[90vh] flex-col gap-0 overflow-hidden p-0 sm:max-w-lg">
           <DialogHeader className="shrink-0 border-b px-6 py-4 text-start">
             <DialogTitle>{tx("Complete sale", "Selesaikan Penjualan")}</DialogTitle>
@@ -3644,43 +4400,62 @@ export function PosPage() {
 
             <div className="grid gap-2">
               <Label id="payment-method-label">{tx("Payment method", "Metode pembayaran")}</Label>
+              <p className="text-muted-foreground text-xs">
+                {tx(
+                  "From Cash & Bank accounts (Finance).",
+                  "Dari akun Kas & Bank (Keuangan).",
+                )}
+              </p>
               <div
                 role="group"
                 aria-labelledby="payment-method-label"
-                className="grid grid-cols-3 gap-2"
+                className="grid grid-cols-2 gap-2 sm:grid-cols-3"
               >
-                {PAYMENT_METHODS.map((method) => (
-                  <Button
-                    key={method.value}
-                    type="button"
-                    variant={
-                      paymentMethod === method.value ? "default" : "outline"
-                    }
-                    className="h-auto min-h-10 px-2 py-2.5 text-sm"
-                    aria-pressed={paymentMethod === method.value}
-                    onClick={() => selectPaymentMethod(method.value)}
-                  >
-                    {tx(method.label, method.value === "cash" ? "Tunai" : method.value === "card" ? "Kartu" : "QR / Dompet Digital")}
-                  </Button>
-                ))}
+                {paymentOptions.length === 0 ? (
+                  <p className="text-destructive col-span-full text-sm">
+                    {tx(
+                      "No active Cash & Bank account. Add one in Finance → Cash & Bank.",
+                      "Belum ada akun Kas & Bank aktif. Tambahkan di Keuangan → Kas & Bank.",
+                    )}
+                  </p>
+                ) : (
+                  paymentOptions.map((method) => (
+                    <Button
+                      key={method.accountId}
+                      type="button"
+                      variant={
+                        paymentAccountId === method.accountId ? "default" : "outline"
+                      }
+                      className="h-auto min-h-10 px-2 py-2.5 text-sm"
+                      aria-pressed={paymentAccountId === method.accountId}
+                      onClick={() => selectPaymentAccount(method.accountId)}
+                    >
+                      <span className="flex flex-col items-start gap-0.5 text-left">
+                        <span>{method.label}</span>
+                        <span className="text-[10px] font-normal opacity-80">
+                          {method.kind === "cash"
+                            ? tx("Cash", "Kas")
+                            : tx("Bank / e-wallet", "Bank / e-wallet")}
+                        </span>
+                      </span>
+                    </Button>
+                  ))
+                )}
               </div>
             </div>
 
             <div className="grid gap-2">
               <Label htmlFor="tendered">
-                {paymentMethod === "cash" ? tx("Amount tendered", "Uang diterima") : tx("Amount", "Nominal")}
+                {isCashPayment
+                  ? tx("Amount tendered", "Uang diterima")
+                  : tx("Amount", "Nominal")}
               </Label>
-              <Input
+              <AmountInput
                 id="tendered"
-                inputMode="decimal"
-                autoComplete="off"
+                currencySettings={currencySettings}
                 placeholder={formatAmountInput(total, currencySettings)}
                 value={tendered}
-                onChange={(event) =>
-                  setTendered(
-                    sanitizeAmountInput(event.target.value, currencySettings),
-                  )
-                }
+                onValueChange={setTendered}
               />
               <div className="flex flex-wrap gap-1.5">
                 {quickTenders.map((amount) => (
@@ -3698,7 +4473,7 @@ export function PosPage() {
                   </Button>
                 ))}
               </div>
-              {paymentMethod === "cash" ? (
+              {isCashPayment ? (
                 <p
                   className={cn(
                     "text-sm tabular-nums",
@@ -3783,6 +4558,7 @@ export function PosPage() {
             </Button>
           </DialogFooter>
         </DialogContent>
+        ) : null}
       </Dialog>
 
       <Dialog open={heldOpen} onOpenChange={setHeldOpen}>
@@ -3829,8 +4605,14 @@ export function PosPage() {
             <div className="grid gap-2">
               <Label>Alasan</Label>
               <div className="flex flex-wrap gap-1.5">
-                {REASON_OPTIONS.map((reason) => (
-                  <Button key={reason} type="button" size="sm" variant={actionReason === reason ? "default" : "outline"} onClick={() => setActionReason(reason)}>
+                {reasonOptionsFor(pendingAction?.kind).map((reason) => (
+                  <Button
+                    key={reason}
+                    type="button"
+                    size="sm"
+                    variant={actionReason === reason ? "default" : "outline"}
+                    onClick={() => setActionReason(reason)}
+                  >
                     {reason}
                   </Button>
                 ))}
@@ -3871,22 +4653,39 @@ export function PosPage() {
           <DialogHeader>
             <DialogTitle>Tutup Shift</DialogTitle>
             <DialogDescription>
-              {shift ? (() => {
-                const b = drawerBreakdown(shift, movements)
-                return `Modal awal ${formatMoney(b.openingCash, currencySettings)} + penjualan tunai ${formatMoney(b.cashSales, currencySettings)} − retur/refund tunai ${formatMoney(b.cashRefunds, currencySettings)} + kas masuk ${formatMoney(b.cashIn, currencySettings)} − kas keluar ${formatMoney(b.cashOut, currencySettings)} = ekspektasi kas ${formatMoney(expectedCash, currencySettings)}.`
-              })() : `Ekspektasi kas ${formatMoney(expectedCash, currencySettings)}.`}
+              {canSeeCashExpectation
+                ? shift
+                  ? (() => {
+                      const b = drawerBreakdown(shift, movements)
+                      return `Modal awal ${formatMoney(b.openingCash, currencySettings)} + penjualan tunai ${formatMoney(b.cashSales, currencySettings)} − retur/refund tunai ${formatMoney(b.cashRefunds, currencySettings)} + kas masuk ${formatMoney(b.cashIn, currencySettings)} − kas keluar ${formatMoney(b.cashOut, currencySettings)} = ekspektasi kas ${formatMoney(expectedCash, currencySettings)}.`
+                    })()
+                  : `Ekspektasi kas ${formatMoney(expectedCash, currencySettings)}.`
+                : shift
+                  ? `Hitung uang fisik di laci (blind count). Modal awal ${formatMoney(shift.openingCash, currencySettings)}. Penjualan tunai & ekspektasi kas disembunyikan untuk peran kasir.`
+                  : "Hitung uang fisik di laci (blind count). Penjualan tunai & ekspektasi kas disembunyikan untuk peran kasir."}
             </DialogDescription>
           </DialogHeader>
           <div className="grid gap-3">
             <div className="grid gap-2">
               <Label htmlFor="pos-counted-cash">Hitungan uang laci{policy.requireCloseCount ? " (wajib)" : " (opsional)"}</Label>
-              <Input id="pos-counted-cash" type="number" min={0} value={countedCashInput} onChange={(e) => setCountedCashInput(e.target.value)} />
-              {closeVariance !== null ? (
+              <AmountInput
+                id="pos-counted-cash"
+                currencySettings={currencySettings}
+                value={countedCashInput}
+                onValueChange={setCountedCashInput}
+                placeholder="0"
+              />
+              {closeVariance !== null && canSeeCashExpectation ? (
                 <p className={cn("text-sm tabular-nums", varianceNeedsApproval(closeVariance, cashLimits) ? "text-destructive" : "text-muted-foreground")}>
                   Selisih: {formatMoney(closeVariance, currencySettings)}{" "}
                   {cashLimits.cashVarianceTolerance === null
                     ? "(dicatat di laporan shift — toleransi belum diatur)"
                     : `(toleransi ${formatMoney(cashLimits.cashVarianceTolerance, currencySettings)})`}
+                </p>
+              ) : null}
+              {closeVariance !== null && !canSeeCashExpectation && closeNeedsApproval ? (
+                <p className="text-sm text-amber-700 dark:text-amber-400">
+                  Hitungan di luar toleransi — butuh PIN supervisor (nominal selisih tidak ditampilkan).
                 </p>
               ) : null}
             </div>
@@ -3895,8 +4694,16 @@ export function PosPage() {
                 <div className="grid gap-2">
                   <Label>Alasan selisih</Label>
                   <div className="flex flex-wrap gap-1.5">
-                    {REASON_OPTIONS.map((reason) => (
-                      <Button key={reason} type="button" size="sm" variant={closeReason === reason ? "default" : "outline"} onClick={() => setCloseReason(reason)}>{reason}</Button>
+                    {CLOSE_VARIANCE_REASONS.map((reason) => (
+                      <Button
+                        key={reason}
+                        type="button"
+                        size="sm"
+                        variant={closeReason === reason ? "default" : "outline"}
+                        onClick={() => setCloseReason(reason)}
+                      >
+                        {reason}
+                      </Button>
                     ))}
                   </div>
                 </div>
@@ -3920,7 +4727,11 @@ export function PosPage() {
             <div className="flex items-center justify-between gap-4">
               <div className="space-y-0.5">
                 <Label htmlFor="pos-print-shift-report">Cetak laporan tutup shift</Label>
-                <p className="text-muted-foreground text-xs">Z-report: penjualan per metode bayar, void/refund/retur, kas masuk/keluar, ekspektasi, hitungan, selisih.</p>
+                <p className="text-muted-foreground text-xs">
+                  {canSeeCashExpectation
+                    ? "Z-report: penjualan per metode bayar, void/refund/retur, kas masuk/keluar, ekspektasi, hitungan, selisih."
+                    : "Laporan kasir (blind): tanpa penjualan tunai, ekspektasi, atau selisih — hanya hitungan fisik & ringkasan aman."}
+                </p>
               </div>
               <Switch id="pos-print-shift-report" checked={printShiftReport} onCheckedChange={setPrintShiftReport} />
             </div>
@@ -3960,7 +4771,8 @@ export function PosPage() {
       </Dialog>
 
       <Dialog open={historyOpen} onOpenChange={setHistoryOpen}>
-        <DialogContent className="sm:max-w-lg">
+        {historyOpen ? (
+        <DialogContent className="sm:max-w-3xl md:max-w-4xl">
           <DialogHeader>
             <DialogTitle>Riwayat Penjualan POS</DialogTitle>
             <DialogDescription>Penjualan terbaru (ledger lokal), nota lama dimuat dari master. Gunakan Cetak Ulang untuk salinan struk.</DialogDescription>
@@ -3969,8 +4781,8 @@ export function PosPage() {
             {sales.length === 0 ? (
               <p className="rounded-lg border border-dashed px-3 py-6 text-center text-sm text-muted-foreground">Belum ada penjualan tercatat.</p>
             ) : historySales.slice(0, historyShown).map((sale) => (
-              <div key={sale.id} className="flex items-center justify-between gap-3 rounded-lg border p-3">
-                <div className="min-w-0">
+              <div key={sale.id} className="flex flex-wrap items-center justify-between gap-3 rounded-lg border p-3">
+                <div className="min-w-0 flex-1 basis-48">
                   <p className="truncate text-sm font-medium">
                     {sale.saleNo} · {sale.cashierName}
                     {sale.status !== "completed" ? (
@@ -3994,7 +4806,7 @@ export function PosPage() {
                     </p>
                   ) : null}
                 </div>
-                <div className="flex shrink-0 gap-1">
+                <div className="flex shrink-0 flex-wrap justify-end gap-1">
                   <Button type="button" size="sm" variant="outline" onClick={() => void printSaleReceipt(sale, "COPY")}>
                     Cetak Ulang
                   </Button>
@@ -4029,6 +4841,7 @@ export function PosPage() {
             onLoadMore={() => void loadMoreHistory()}
           />
         </DialogContent>
+        ) : null}
       </Dialog>
 
       <Dialog open={returnTarget !== null} onOpenChange={(open) => { if (!open) setReturnTarget(null) }}>
@@ -4135,7 +4948,13 @@ export function PosPage() {
           <div className="grid gap-3">
             <div className="grid gap-2">
               <Label htmlFor="pos-cash-move-amount">Nominal</Label>
-              <Input id="pos-cash-move-amount" type="number" min={0} value={cashMoveAmount} onChange={(e) => setCashMoveAmount(e.target.value)} />
+              <AmountInput
+                id="pos-cash-move-amount"
+                currencySettings={currencySettings}
+                value={cashMoveAmount}
+                onValueChange={setCashMoveAmount}
+                placeholder="0"
+              />
             </div>
             <div className="grid gap-2">
               <Label htmlFor="pos-cash-move-reason">Alasan (wajib)</Label>
@@ -4159,12 +4978,14 @@ export function PosPage() {
           </DialogHeader>
           <div className="grid gap-2">
             <Label htmlFor="pos-override-price">Harga satuan baru</Label>
-            <Input
+            <AmountInput
               id="pos-override-price"
-              type="number"
-              min={0}
+              currencySettings={currencySettings}
               value={overrideLine?.value ?? ""}
-              onChange={(e) => setOverrideLine((prev) => (prev ? { ...prev, value: e.target.value } : prev))}
+              onValueChange={(display) =>
+                setOverrideLine((prev) => (prev ? { ...prev, value: display } : prev))
+              }
+              placeholder="0"
             />
           </div>
           <DialogFooter>
@@ -4174,62 +4995,18 @@ export function PosPage() {
         </DialogContent>
       </Dialog>
 
-      <Dialog
-        open={unitPickProduct !== null}
-        onOpenChange={(open) => {
-          if (!open) setUnitPickProduct(null)
+      <PosUnitPickDialog
+        product={unitPickProduct}
+        currencySettings={currencySettings}
+        reservedBase={
+          unitPickProduct ? reservedBaseForProduct(unitPickProduct.id) : 0
+        }
+        onClose={() => setUnitPickProduct(null)}
+        onPick={(productId, unit) => {
+          setUnitPickProduct(null)
+          addToCart(productId, unit)
         }}
-      >
-        <DialogContent className="sm:max-w-sm">
-          <DialogHeader>
-            <DialogTitle>{tx("Choose unit", "Pilih satuan")}</DialogTitle>
-            <DialogDescription>
-              {unitPickProduct
-                ? tx(
-                    `${unitPickProduct.name} · stock ${unitPickProduct.stock} ${unitPickProduct.unit}`,
-                    `${unitPickProduct.name} · stok ${unitPickProduct.stock} ${unitPickProduct.unit}`,
-                  )
-                : null}
-            </DialogDescription>
-          </DialogHeader>
-          <div className="grid gap-2">
-            {unitPickProduct
-              ? sellableUnits(unitPickProduct).map((unit) => {
-                  const price = priceForUnit(unitPickProduct, unit)
-                  const onHand = maxQtyInUnit(
-                    unitPickProduct,
-                    unit,
-                    reservedBaseForProduct(unitPickProduct.id),
-                  )
-                  return (
-                    <Button
-                      key={unit}
-                      type="button"
-                      variant="outline"
-                      className="h-auto justify-between px-3 py-2"
-                      disabled={price <= 0}
-                      onClick={() => {
-                        const productId = unitPickProduct.id
-                        setUnitPickProduct(null)
-                        addToCart(productId, unit)
-                      }}
-                    >
-                      <span className="font-medium">{unitLabel(unit)}</span>
-                      <span className="text-muted-foreground text-xs tabular-nums">
-                        {formatMoney(price, currencySettings)} · stok {onHand}
-                      </span>
-                    </Button>
-                  )
-                })
-              : null}
-          </div>
-          <DialogFooter>
-            <Button type="button" variant="outline" onClick={() => setUnitPickProduct(null)}>
-              {tx("Cancel", "Batal")}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      />
 
       <Dialog open={quickMemberOpen} onOpenChange={setQuickMemberOpen}>
         <DialogContent className="sm:max-w-sm">

@@ -137,46 +137,92 @@ function repoFor(name: string) {
 }
 type CollectionRepo = ReturnType<typeof repoFor>
 
+function toBatchPayload(op: SyncOp):
+  | { kind: "create"; body: CollectionEntity }
+  | { kind: "update"; id: string; body: Record<string, unknown> }
+  | { kind: "remove"; id: string } {
+  if (op.kind === "create") {
+    const { id, ...rest } = op.row
+    return {
+      kind: "create",
+      body: {
+        id,
+        createdAt: typeof rest.createdAt === "string" ? rest.createdAt : nowIso(),
+        updatedAt: typeof rest.updatedAt === "string" ? rest.updatedAt : nowIso(),
+        version: typeof rest.version === "number" ? rest.version : 1,
+        deletedAt: null,
+        originDeviceId: deviceId(),
+        ...rest,
+      } as CollectionEntity,
+    }
+  }
+  if (op.kind === "update") return { kind: "update", id: op.id, body: op.patch }
+  return { kind: "remove", id: op.id }
+}
+
+async function executeOpsSequential(
+  name: string,
+  repo: CollectionRepo,
+  ops: SyncOp[],
+  base: BaseSnapshot,
+): Promise<void> {
+  for (const op of ops) {
+    if (op.kind === "create") {
+      const payload = toBatchPayload(op)
+      if (payload.kind !== "create") continue
+      unwrapResult(await repo.create(payload.body), `create ${name}/${payload.body.id}`)
+    } else if (op.kind === "update") {
+      let result = await repo.update(op.id, op.patch)
+      if (!result.ok && result.error.code === "not-found") {
+        const current = await repo.getById(op.id)
+        result = current
+          ? await repo.update(op.id, { ...op.patch, deletedAt: null })
+          : await repo.create({ id: op.id, ...op.patch, originDeviceId: deviceId() } as CollectionEntity)
+      }
+      unwrapResult(result, `update ${name}/${op.id}`)
+    } else {
+      const result = await repo.remove(op.id)
+      if (!result.ok && result.error.code !== "not-found") unwrapResult(result, `remove ${name}/${op.id}`)
+    }
+    applyOpToBase(base, op)
+  }
+}
+
 async function executeOps(
   name: string,
   repo: CollectionRepo,
   ops: SyncOp[],
   base: BaseSnapshot,
 ): Promise<void> {
+  const applyBatch =
+    "applyBatch" in repo && typeof (repo as { applyBatch?: unknown }).applyBatch === "function"
+      ? (
+          repo as CollectionRepo & {
+            applyBatch: (
+              batchOps: ReturnType<typeof toBatchPayload>[],
+            ) => Promise<Result<{ results: Array<{ ok: boolean; error?: string }> }> | null>
+          }
+        ).applyBatch.bind(repo)
+      : null
+
   for (const batch of chunk(ops, COLLECTION_SYNC_BATCH_SIZE)) {
-    for (const op of batch) {
-      if (op.kind === "create") {
-        const { id, ...rest } = op.row
-        unwrapResult(
-          await repo.create({
-            id,
-            createdAt: typeof rest.createdAt === "string" ? rest.createdAt : nowIso(),
-            updatedAt: typeof rest.updatedAt === "string" ? rest.updatedAt : nowIso(),
-            version: typeof rest.version === "number" ? rest.version : 1,
-            deletedAt: null,
-            originDeviceId: deviceId(),
-            ...rest,
-          } as CollectionEntity),
-          `create ${name}/${id}`,
-        )
-      } else if (op.kind === "update") {
-        let result = await repo.update(op.id, op.patch)
-        if (!result.ok && result.error.code === "not-found") {
-          // Tidak ada di server (DB baru) atau dihapus perangkat lain sementara
-          // baris ini diubah lokal → hidupkan lagi / buat ulang.
-          const current = await repo.getById(op.id)
-          result = current
-            ? await repo.update(op.id, { ...op.patch, deletedAt: null })
-            : await repo.create({ id: op.id, ...op.patch, originDeviceId: deviceId() } as CollectionEntity)
-        }
-        unwrapResult(result, `update ${name}/${op.id}`)
-      } else {
-        const result = await repo.remove(op.id)
-        // Sudah terhapus di server = tujuan tercapai.
-        if (!result.ok && result.error.code !== "not-found") unwrapResult(result, `remove ${name}/${op.id}`)
+    if (applyBatch) {
+      const payload = batch.map(toBatchPayload)
+      const batchResult = await applyBatch(payload)
+      if (batchResult === null) {
+        // Server lama tanpa endpoint batch → fallback.
+        await executeOpsSequential(name, repo, batch, base)
+        continue
       }
-      applyOpToBase(base, op)
+      const outcome = unwrapResult(batchResult, `batch ${name}`)
+      const failed = outcome.results.find((row) => !row.ok)
+      if (failed) {
+        throw new Error(`batch ${name}: ${failed.error ?? "op gagal"}`)
+      }
+      for (const op of batch) applyOpToBase(base, op)
+      continue
     }
+    await executeOpsSequential(name, repo, batch, base)
   }
 }
 

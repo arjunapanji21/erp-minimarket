@@ -40,7 +40,7 @@ const NAV_MODULE_LABELS: Record<string, { id: string; en: string }> = {
   messaging: { id: "Pesan", en: "Messaging" },
   finance: { id: "Keuangan & Akuntansi", en: "Finance & Accounting" },
   procurement: { id: "Pengadaan & Pembelian", en: "Procurement & Purchasing" },
-  inventory: { id: "Inventaris & Gudang", en: "Inventory & Warehouse" },
+  inventory: { id: "Persediaan & Gudang", en: "Inventory & Warehouse" },
   sales: { id: "Penjualan & CRM", en: "Sales & CRM" },
   manufacturing: { id: "Manufaktur & Produksi", en: "Manufacturing & Production" },
   projects: { id: "Manajemen Proyek", en: "Project Management" },
@@ -64,7 +64,10 @@ const NAV_ITEM_TITLES: Record<string, { id: string; en: string }> = {
   po: { id: "Pesanan Pembelian", en: "Purchase Orders" },
   "goods-receipt": { id: "Penerimaan Barang", en: "Goods Receipt" },
   vendors: { id: "Manajemen Vendor", en: "Vendor Management" },
+  "purchase-reports": { id: "Laporan Pembelian", en: "Purchase Report" },
   "item-master": { id: "Master Item (SKU)", en: "Item Master (SKU)" },
+  "price-labels": { id: "Cetak Label Harga", en: "Price Labels" },
+  "stock-views": { id: "Kartu Stok, Batch & Saldo", en: "Stock Card, Batch & Balance" },
   "stock-movements": { id: "Pergerakan & Transfer Stok", en: "Movement & Transfers" },
   "stock-taking": { id: "Stok Opname", en: "Stock Taking" },
   valuation: { id: "Valuasi & Laporan", en: "Valuations & Reports" },
@@ -76,6 +79,7 @@ const NAV_ITEM_TITLES: Record<string, { id: string; en: string }> = {
   "sales-orders": { id: "Pesanan Penjualan", en: "Sales Orders" },
   "delivery-orders": { id: "Pengiriman (Surat Jalan)", en: "Delivery Orders" },
   customers: { id: "Manajemen Pelanggan", en: "Customer Management" },
+  "sales-reports": { id: "Laporan Penjualan", en: "Sales Report" },
   bom: { id: "Bill of Materials", en: "Bill of Materials" },
   "work-orders": { id: "Produksi", en: "Productions" },
   "material-issuance": { id: "Pengeluaran Material", en: "Material Issuance" },
@@ -106,8 +110,12 @@ export function navItemTitle(itemId: string, fallback: string, lang: UiLanguage)
 export function translateKnownLabel(label: string, lang: UiLanguage): string {
   if (label === "Home") return lang === "id" ? "Beranda" : "Home"
   if (label === "Page") return lang === "id" ? "Halaman" : "Page"
+  // Alias lama (sebelum rebrand inventaris → persediaan).
+  if (label === "Inventaris & Gudang" || label === "Inventaris") {
+    return lang === "id" ? "Persediaan & Gudang" : "Inventory & Warehouse"
+  }
   for (const entry of Object.values(NAV_MODULE_LABELS)) {
-    if (entry.en === label) return entry[lang]
+    if (entry.en === label || entry.id === label) return entry[lang]
   }
   for (const entry of Object.values(NAV_ITEM_TITLES)) {
     if (entry.en === label) return entry[lang]
@@ -196,6 +204,7 @@ const ID: StringTable = {
   "settings.tab.lan": "Peran LAN",
   "settings.tab.cloud": "Publikasi Cloud",
   "settings.tab.backup": "Backup & Pemulihan",
+  "settings.tab.system-check": "Cek & Perbaiki Sistem",
   "settings.tab.printing": "Pencetakan",
   // Dasbor
   "dashboard.title": "Dasbor",
@@ -205,7 +214,7 @@ const ID: StringTable = {
   "dashboard.lowStock": "Stok Menipis",
   "dashboard.activeMembers": "Member Aktif",
   "dashboard.viewPos": "Buka Kasir",
-  "dashboard.viewInventory": "Lihat Inventaris",
+  "dashboard.viewInventory": "Lihat Persediaan",
   // POS
   "pos.searchProducts": "Cari produk atau SKU…",
   "pos.categoryAll": "Semua",
@@ -235,8 +244,8 @@ const ID: StringTable = {
   "pos.cartEmpty": "Keranjang kosong",
   "pos.tapProduct": "Ketuk produk untuk mulai menjual",
   "pos.openCartHint": "Buka keranjang untuk meninjau atau membayar",
-  // Inventaris
-  "inventory.title": "Inventaris",
+  // Persediaan (barang dagangan untuk dijual)
+  "inventory.title": "Master Item (SKU)",
   "inventory.subtitle": "Master item (SKU), stok, dan harga jual untuk POS.",
   "inventory.addItem": "Tambah Item",
   "inventory.editItem": "Edit Item",
@@ -256,10 +265,11 @@ const ID: StringTable = {
   "inventory.lowStock": "Stok Menipis",
   "inventory.outOfStock": "Stok Habis",
   "inventory.stockValue": "Nilai Stok",
+  "inventory.stockReport": "Laporan Persediaan",
   // Halaman ritel lain (judul)
   "page.stockMovements.title": "Pergerakan & Transfer Stok",
   "page.stockTaking.title": "Stok Opname",
-  "page.valuations.title": "Valuasi & Laporan",
+  "page.valuations.title": "Valuasi & Laporan Persediaan",
   "page.customers.title": "Manajemen Pelanggan",
   "page.customers.subtitle": "Data induk pelanggan untuk penjualan dan CRM.",
   "page.customers.add": "Tambah Pelanggan",
@@ -342,6 +352,7 @@ const EN: StringTable = {
   "settings.tab.lan": "LAN Role",
   "settings.tab.cloud": "Cloud Publish",
   "settings.tab.backup": "Backup & Restore",
+  "settings.tab.system-check": "System Check & Repair",
   "settings.tab.printing": "Printing",
   "dashboard.title": "Dashboard",
   "dashboard.welcome": "Welcome back",
@@ -379,7 +390,7 @@ const EN: StringTable = {
   "pos.cartEmpty": "Cart is empty",
   "pos.tapProduct": "Tap a product to start a sale",
   "pos.openCartHint": "Open cart to review or charge",
-  "inventory.title": "Inventory",
+  "inventory.title": "Item Master (SKU)",
   "inventory.subtitle": "Item master (SKU), stock, and sell prices for POS.",
   "inventory.addItem": "Add Item",
   "inventory.editItem": "Edit Item",
@@ -396,6 +407,7 @@ const EN: StringTable = {
   "inventory.lowStock": "Low Stock",
   "inventory.outOfStock": "Out of Stock",
   "inventory.stockValue": "Stock Value",
+  "inventory.stockReport": "Merchandise Stock Report",
   "page.stockMovements.title": "Movement & Transfers",
   "page.stockTaking.title": "Stock Taking",
   "page.valuations.title": "Valuations & Reports",

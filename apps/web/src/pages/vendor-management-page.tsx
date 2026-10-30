@@ -1,13 +1,14 @@
 "use client"
 
 import { paymentTermsLabel, vendorCategoryLabel } from "@/lib/vendor-store"
-import { useEffect, useMemo, useState, type FormEvent } from "react"
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react"
 import {
   BanIcon,
   Building2Icon,
   CheckCircle2Icon,
   ClockIcon,
   EllipsisVerticalIcon,
+  FileUpIcon,
   PlusIcon,
   ShoppingCartIcon,
   StarIcon,
@@ -65,10 +66,12 @@ import {
   type PurchaseOrder,
 } from "@/lib/po-store"
 import {
+  applyVendorImport,
   createVendor,
   deleteVendor,
   loadVendorStore,
   nextVendorCode,
+  parseVendorsImportJson,
   persistVendorStore,
   setVendorStatus,
   sortVendorsByName,
@@ -266,6 +269,7 @@ export function VendorManagementPage() {
   const [sheetOpen, setSheetOpen] = useState(false)
   const [editingId, setEditingId] = useState<string | null>(null)
   const [form, setForm] = useState<VendorFormState>(() => emptyVendorForm())
+  const vendorImportRef = useRef<HTMLInputElement>(null)
 
   function refreshRelated() {
     try {
@@ -281,8 +285,11 @@ export function VendorManagementPage() {
   }
 
   useEffect(() => {
-    setStore(loadVendorStore())
-    refreshRelated()
+    void import("@/lib/party-bridges").then(({ syncVendorsWithAccountsPayable }) => {
+      syncVendorsWithAccountsPayable()
+      setStore(loadVendorStore())
+      refreshRelated()
+    })
   }, [])
 
   useEffect(() => {
@@ -426,6 +433,42 @@ export function VendorManagementPage() {
     setSheetOpen(true)
   }
 
+  async function onImportVendorsFile(file: File | null) {
+    if (!file) return
+    try {
+      const text = await file.text()
+      const parsed = parseVendorsImportJson(text)
+      if (parsed.drafts.length === 0) {
+        toast.error(
+          parsed.errors[0]?.message ??
+            tx("No vendors to import", "Tidak ada pemasok untuk diimpor"),
+        )
+        return
+      }
+      const result = applyVendorImport(store, parsed.drafts, "skip")
+      persistVendorStore(result.store)
+      setStore(result.store)
+      toast.success(
+        tx(
+          `Imported ${result.created} vendors (${result.skipped} skipped)`,
+          `Impor ${result.created} pemasok (${result.skipped} dilewati)`,
+        ),
+      )
+      if (result.errors[0]) {
+        toast.message(result.errors[0].message)
+      }
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : ""
+      toast.error(
+        detail
+          ? tx(`Import failed: ${detail}`, `Impor gagal: ${detail}`)
+          : tx("Import failed", "Impor gagal"),
+      )
+    } finally {
+      if (vendorImportRef.current) vendorImportRef.current.value = ""
+    }
+  }
+
   function openEdit(vendor: Vendor) {
     refreshRelated()
     setEditingId(vendor.id)
@@ -477,6 +520,12 @@ export function VendorManagementPage() {
         return
       }
       commitStore(result)
+      const updated = result.vendors.find((v) => v.id === editingId)
+      if (updated) {
+        void import("@/lib/party-bridges").then(({ ensureApVendorFromMaster }) => {
+          ensureApVendorFromMaster(updated)
+        })
+      }
       toast.success("Pemasok diperbarui")
     } else {
       const created = createVendor(store, input)
@@ -485,7 +534,10 @@ export function VendorManagementPage() {
         return
       }
       commitStore({ vendors: [created, ...store.vendors] })
-      toast.success("Pemasok dibuat")
+      void import("@/lib/party-bridges").then(({ ensureApVendorFromMaster }) => {
+        ensureApVendorFromMaster(created)
+      })
+      toast.success("Pemasok dibuat (tersinkron ke Utang Usaha)")
     }
     setSheetOpen(false)
     resetForm()
@@ -813,10 +865,27 @@ export function VendorManagementPage() {
                 {tx("Supplier master, contacts, payment terms, and performance — offline in localStorage.", "Data induk pemasok, kontak, termin pembayaran, dan kinerja — offline di penyimpanan lokal.")}
               </p>
             </div>
-            <Button size="sm" onClick={openCreate}>
-              <PlusIcon />
-              Pemasok baru
-            </Button>
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                ref={vendorImportRef}
+                type="file"
+                accept="application/json,.json"
+                className="hidden"
+                onChange={(e) => onImportVendorsFile(e.target.files?.[0] ?? null)}
+              />
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => vendorImportRef.current?.click()}
+              >
+                <FileUpIcon />
+                Impor JSON
+              </Button>
+              <Button size="sm" onClick={openCreate}>
+                <PlusIcon />
+                Pemasok baru
+              </Button>
+            </div>
           </div>
 
           <div className="grid grid-cols-1 gap-4 @xl/main:grid-cols-2 @3xl/main:grid-cols-4">

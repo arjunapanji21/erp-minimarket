@@ -12,6 +12,11 @@ import {
   DialogTitle,
 } from "@starter/ui/dialog"
 import { Input } from "@starter/ui/input"
+import {
+  AmountInput,
+  formatNominalDisplay,
+  parseNominalInput,
+} from "@/components/amount-input"
 import { Label } from "@starter/ui/label"
 import { recordAudit } from "@/lib/audit-store"
 import { formatMoney, loadCurrencySettings } from "@/lib/currency-settings"
@@ -29,7 +34,20 @@ export function LoyaltySettingsCard({ onChange }: { onChange?: () => void }) {
   const [config, setConfig] = React.useState<LoyaltyConfig>(() => loadLoyaltyConfig())
   const [open, setOpen] = React.useState(false)
   const [draft, setDraft] = React.useState<LoyaltyConfig>(config)
+  const [moneyDraft, setMoneyDraft] = React.useState({
+    spendPerPoint: "",
+    pointValue: "",
+    tierMinSpend: [] as string[],
+  })
   const readOnly = isLanSlaveDevice()
+
+  function syncMoneyDraft(from: LoyaltyConfig) {
+    setMoneyDraft({
+      spendPerPoint: formatNominalDisplay(from.spendPerPoint),
+      pointValue: formatNominalDisplay(from.pointValue),
+      tierMinSpend: from.tiers.map((t) => formatNominalDisplay(t.minLifetimeSpend)),
+    })
+  }
 
   React.useEffect(() => {
     const handler = () => setConfig(loadLoyaltyConfig())
@@ -42,18 +60,30 @@ export function LoyaltySettingsCard({ onChange }: { onChange?: () => void }) {
   }, [])
 
   function save() {
-    const prevTiers = draft.tiers.map((t) => t.minLifetimeSpend)
+    const spendPerPoint = parseNominalInput(moneyDraft.spendPerPoint)
+    const pointValue = parseNominalInput(moneyDraft.pointValue)
+    const tiers = draft.tiers.map((t, i) => ({
+      ...t,
+      minLifetimeSpend: parseNominalInput(moneyDraft.tierMinSpend[i] ?? "") || 0,
+    }))
+    const prevTiers = tiers.map((t) => t.minLifetimeSpend)
     for (let i = 1; i < prevTiers.length; i++) {
       if (prevTiers[i] <= prevTiers[i - 1]) {
         toast.error("Ambang tier harus naik: Silver < Gold < Platinum.")
         return
       }
     }
-    if (!(draft.spendPerPoint > 0) || !(draft.pointValue > 0)) {
+    if (!(spendPerPoint > 0) || !(pointValue > 0)) {
       toast.error("Belanja per poin dan nilai poin harus lebih dari 0.")
       return
     }
-    const next = saveLoyaltyConfig({ ...draft, configured: true })
+    const next = saveLoyaltyConfig({
+      ...draft,
+      spendPerPoint,
+      pointValue,
+      tiers,
+      configured: true,
+    })
     setConfig(next)
     setOpen(false)
     recordAudit({
@@ -112,6 +142,7 @@ export function LoyaltySettingsCard({ onChange }: { onChange?: () => void }) {
           title={readOnly ? "Aturan loyalti diatur dari PC master" : undefined}
           onClick={() => {
             setDraft(config)
+            syncMoneyDraft(config)
             setOpen(true)
           }}
           data-testid="loyalty-settings-edit"
@@ -132,22 +163,22 @@ export function LoyaltySettingsCard({ onChange }: { onChange?: () => void }) {
             <div className="grid grid-cols-2 gap-3">
               <div className="grid gap-1">
                 <Label htmlFor="loy-spend">Belanja per 1 poin (Rp)</Label>
-                <Input
+                <AmountInput
                   id="loy-spend"
-                  type="number"
-                  min={1}
-                  value={draft.spendPerPoint}
-                  onChange={(e) => setDraft({ ...draft, spendPerPoint: Number(e.target.value) })}
+                  value={moneyDraft.spendPerPoint}
+                  onValueChange={(spendPerPoint) =>
+                    setMoneyDraft((m) => ({ ...m, spendPerPoint }))
+                  }
                 />
               </div>
               <div className="grid gap-1">
                 <Label htmlFor="loy-value">Nilai 1 poin saat ditukar (Rp)</Label>
-                <Input
+                <AmountInput
                   id="loy-value"
-                  type="number"
-                  min={1}
-                  value={draft.pointValue}
-                  onChange={(e) => setDraft({ ...draft, pointValue: Number(e.target.value) })}
+                  value={moneyDraft.pointValue}
+                  onValueChange={(pointValue) =>
+                    setMoneyDraft((m) => ({ ...m, pointValue }))
+                  }
                 />
               </div>
             </div>
@@ -156,14 +187,15 @@ export function LoyaltySettingsCard({ onChange }: { onChange?: () => void }) {
                 <span className="pb-2 text-sm font-medium">{tier.label}</span>
                 <div className="grid gap-1">
                   <Label className="text-xs">Total belanja minimum (Rp)</Label>
-                  <Input
-                    type="number"
-                    min={0}
+                  <AmountInput
                     disabled={tier.value === "bronze"}
-                    value={tier.minLifetimeSpend}
-                    onChange={(e) => {
-                      const tiers = draft.tiers.map((t, i) => (i === idx ? { ...t, minLifetimeSpend: Number(e.target.value) } : t))
-                      setDraft({ ...draft, tiers })
+                    value={moneyDraft.tierMinSpend[idx] ?? ""}
+                    onValueChange={(display) => {
+                      setMoneyDraft((m) => {
+                        const tierMinSpend = [...m.tierMinSpend]
+                        tierMinSpend[idx] = display
+                        return { ...m, tierMinSpend }
+                      })
                     }}
                   />
                 </div>

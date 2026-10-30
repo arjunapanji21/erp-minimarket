@@ -32,7 +32,7 @@ export type Promo = {
   /** Persen (1–100) untuk kind=percent, nominal untuk kind=fixed. */
   value: number
   scope: PromoScope
-  /** Nilai kategori inventaris atau id item, tergantung scope. */
+  /** Nilai kategori persediaan atau id item, tergantung scope. */
   scopeValue: string
   /** Subtotal item yang memenuhi syarat minimum (0 = tanpa minimum). */
   minSubtotal: number

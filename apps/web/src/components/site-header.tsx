@@ -30,7 +30,6 @@ function formatHeaderDateTime(date: Date) {
   const time = new Intl.DateTimeFormat(undefined, {
     hour: "2-digit",
     minute: "2-digit",
-    second: "2-digit",
   }).format(date)
   const timeZone =
     new Intl.DateTimeFormat(undefined, { timeZoneName: "short" })
@@ -44,7 +43,8 @@ function HeaderDateTime() {
   const [now, setNow] = useState(() => new Date())
 
   useEffect(() => {
-    const id = window.setInterval(() => setNow(new Date()), 1000)
+    // Perf Fase 7: jangan re-render shell tiap detik; cukup tiap 30 dtk.
+    const id = window.setInterval(() => setNow(new Date()), 30_000)
     return () => window.clearInterval(id)
   }, [])
 

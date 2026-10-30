@@ -1,3 +1,4 @@
+import { useMemo } from "react"
 import { useLanguage } from "@/lib/i18n"
 import { Area, AreaChart, CartesianGrid, XAxis } from "recharts"
 import { buildDailySeries } from "@/lib/analytics-metrics"
@@ -6,6 +7,7 @@ import {
   monthToDateRange,
   type PeriodRange,
 } from "@/lib/period-range"
+import { usePosSalesSnapshot } from "@/lib/store-snapshots"
 
 import {
   Card,
@@ -53,7 +55,12 @@ export function ChartAreaInteractive({
   const { lang } = useLanguage()
   const locale = lang === "id" ? "id-ID" : "en-US"
   const label = formatPeriodRangeLabel(timeRange, locale)
-  const series = data ?? buildDailySeries(timeRange)
+  const sales = usePosSalesSnapshot()
+  const liveSeries = useMemo(
+    () => buildDailySeries(timeRange, sales),
+    [timeRange, sales],
+  )
+  const series = data ?? liveSeries
 
   return (
     <Card className="@container/card">

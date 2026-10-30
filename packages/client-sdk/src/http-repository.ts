@@ -97,4 +97,30 @@ export class HttpRepository<T extends BaseEntity>
     if (!res.ok) return err("http", `Remove gagal: HTTP ${res.status}`)
     return ok((await res.json()) as T)
   }
+
+  /**
+   * Batch mutasi (POST /collections/:name/batch). Mengembalikan null bila
+   * server belum mendukung (404) agar pemanggil fallback ke create/update/remove.
+   */
+  async applyBatch(
+    ops: Array<
+      | { kind: "create"; body: EntityInput<T> }
+      | { kind: "update"; id: string; body: EntityInput<T> }
+      | { kind: "remove"; id: string }
+    >,
+  ): Promise<Result<{
+    results: Array<{ ok: boolean; kind: string; id?: string; error?: string }>
+  }> | null> {
+    const res = await this.request("/batch", {
+      method: "POST",
+      body: JSON.stringify({ ops }),
+    })
+    if (res.status === 404) return null
+    if (!res.ok) return err("http", `Batch gagal: HTTP ${res.status}`)
+    return ok(
+      (await res.json()) as {
+        results: Array<{ ok: boolean; kind: string; id?: string; error?: string }>
+      },
+    )
+  }
 }

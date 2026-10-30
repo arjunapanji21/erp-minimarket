@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useMemo, useState } from "react"
+import { useMemo, useState } from "react"
 import { Bar, BarChart, CartesianGrid, XAxis, YAxis } from "recharts"
 import {
   ChartBarIcon,
@@ -39,7 +39,7 @@ import {
 } from "@/lib/analytics-metrics"
 import { useTx } from "@/lib/i18n"
 import { monthToDateRange, type PeriodRange } from "@/lib/period-range"
-import { POS_SALES_UPDATED_EVENT } from "@/lib/pos-sales-store"
+import { usePosSalesSnapshot } from "@/lib/store-snapshots"
 
 const funnelConfig = {
   value: {
@@ -66,22 +66,12 @@ export function AnalyticsPage() {
   const tx = useTx()
   const [range, setRange] = useState<PeriodRange>(() => monthToDateRange())
   const [channelQuery, setChannelQuery] = useState("")
-  const [tick, setTick] = useState(0)
+  const sales = usePosSalesSnapshot()
 
-  useEffect(() => {
-    const sync = () => setTick((n) => n + 1)
-    window.addEventListener(POS_SALES_UPDATED_EVENT, sync)
-    window.addEventListener("storage", sync)
-    return () => {
-      window.removeEventListener(POS_SALES_UPDATED_EVENT, sync)
-      window.removeEventListener("storage", sync)
-    }
-  }, [])
-
-  const summary = useMemo(() => buildAnalyticsSummary(range), [range, tick])
-  const funnel = useMemo(() => buildRetailFunnel(range), [range, tick])
-  const channelRows = useMemo(() => buildPaymentChannels(range), [range, tick])
-  const series = useMemo(() => buildDailySeries(range), [range, tick])
+  const summary = useMemo(() => buildAnalyticsSummary(range, sales), [range, sales])
+  const funnel = useMemo(() => buildRetailFunnel(range, sales), [range, sales])
+  const channelRows = useMemo(() => buildPaymentChannels(range, sales), [range, sales])
+  const series = useMemo(() => buildDailySeries(range, sales), [range, sales])
 
   const channels = useMemo(() => {
     const q = channelQuery.trim().toLowerCase()

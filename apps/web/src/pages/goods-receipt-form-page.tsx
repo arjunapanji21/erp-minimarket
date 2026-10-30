@@ -1,0 +1,990 @@
+"use client"
+
+import { useEffect, useMemo, useState, type FormEvent } from "react"
+import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom"
+import {
+  ArrowLeftIcon,
+  ClipboardCheckIcon,
+  PackageCheckIcon,
+  SaveIcon,
+  XCircleIcon,
+} from "lucide-react"
+import { toast } from "sonner"
+import { GrLinesKeyboardTable } from "@/components/goods-receipt/gr-lines-keyboard-table"
+import { ShellMainContent } from "@/components/shell-main-content"
+import { VendorCombobox } from "@/components/vendor-combobox"
+import { Badge } from "@starter/ui/badge"
+import { Button } from "@starter/ui/button"
+import { Card, CardContent } from "@starter/ui/card"
+import { Input } from "@starter/ui/input"
+import { Label } from "@starter/ui/label"
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@starter/ui/select"
+import { useSidebar } from "@starter/ui/sidebar"
+import { Textarea } from "@starter/ui/textarea"
+import { formatMoney, loadCurrencySettings } from "@/lib/currency-settings"
+import { useTx } from "@/lib/i18n"
+import { loadInventory, type InventoryItem } from "@/lib/inventory-store"
+import {
+  canCancelGr,
+  canEditGr,
+  canPostGr,
+  canReverseGr,
+  cancelGoodsReceipt,
+  createGoodsReceipt,
+  createManualGrLine,
+  GR_INVOICE_STATUSES,
+  GR_STORAGE_KEY,
+  linesFromPo,
+  listReceivablePos,
+  loadGrStore,
+  nextGrNumber,
+  persistGrStore,
+  postGoodsReceipt,
+  postedQtyByPoLine,
+  remainingQtyForPoLine,
+  reversePostedGoodsReceipt,
+  updateGoodsReceipt,
+  type GoodsReceipt,
+  type GrStore,
+} from "@/lib/gr-store"
+import { estimateGrBillAmount, listOpenApBillsForVendorName, postGrToAccountsPayable } from "@/lib/gr-ap-bridge"
+import {
+  emptyGrForm,
+  GR_NONE_PO,
+  poKeyFor,
+  resolvePoLink,
+  resolveVendorId,
+  toLineFormState,
+  type GrFormState,
+  type GrLineFormState,
+} from "@/lib/gr-form-state"
+import {
+  formatMarginInput,
+  formatMoneyInput,
+  marginFromCostAndSell,
+  parseMarginInput,
+  parseMoneyInput,
+  sellFromCostAndMargin,
+} from "@/lib/gr-pricing"
+import { factorToBase, priceForUnit } from "@/lib/inventory-store"
+import {
+  loadValuationStore,
+  unitCostFor,
+} from "@/lib/valuation-store"
+import { findVendorByIdOrName } from "@/lib/vendor-store"
+import { loadPoStore, PO_STORAGE_KEY, type PurchaseOrder } from "@/lib/po-store"
+import { formatTanggal } from "@/lib/format-date"
+import { FileTextIcon, PackageIcon } from "lucide-react"
+
+function StatusBadge({ status }: { status: GoodsReceipt["status"] }) {
+  const tx = useTx()
+  if (status === "posted") {
+    return (
+      <Badge variant="outline" className="gap-1 border-emerald-500/25 bg-emerald-500/10 px-1.5 text-emerald-700 dark:text-emerald-400">
+        <PackageCheckIcon className="size-3.5" />
+        {tx("Posted", "Diposting")}
+      </Badge>
+    )
+  }
+  if (status === "cancelled") {
+    return (
+      <Badge variant="outline" className="gap-1 border-destructive/30 bg-destructive/10 px-1.5 text-destructive">
+        <XCircleIcon className="size-3.5" />
+        {tx("Cancelled", "Dibatalkan")}
+      </Badge>
+    )
+  }
+  return (
+    <Badge variant="secondary" className="gap-1 px-1.5">
+      <FileTextIcon className="size-3.5" />
+      {tx("Draft", "Draft")}
+    </Badge>
+  )
+}
+
+export function GoodsReceiptFormPage() {
+  const tx = useTx()
+  const navigate = useNavigate()
+  const { setOpen: setSidebarOpen } = useSidebar()
+  const { id: routeId } = useParams<{ id: string }>()
+  const [searchParams] = useSearchParams()
+  const isCreate = !routeId || routeId === "new"
+  const editingId = isCreate ? null : routeId
+
+  const [store, setStore] = useState<GrStore>({ receipts: [] })
+  const [receivablePos, setReceivablePos] = useState<PurchaseOrder[]>([])
+  const [inventoryItems, setInventoryItems] = useState<InventoryItem[]>([])
+  const [form, setForm] = useState<GrFormState>(() => emptyGrForm())
+  const [hydrated, setHydrated] = useState(false)
+
+  // Fokus penuh seperti erp-master create GRN: sembunyikan sidebar saat entri.
+  useEffect(() => {
+    setSidebarOpen(false)
+    return () => setSidebarOpen(true)
+  }, [setSidebarOpen])
+
+  // Alt+S → simpan draft (pola erp-master).
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!(e.altKey && (e.key === "s" || e.key === "S"))) return
+      if (e.isComposing) return
+      e.preventDefault()
+      document.getElementById("gr-save-draft-btn")?.click()
+    }
+    window.addEventListener("keydown", onKey)
+    return () => window.removeEventListener("keydown", onKey)
+  }, [])
+
+  function refreshPos() {
+    setReceivablePos(listReceivablePos())
+  }
+
+  function refreshInventory() {
+    try {
+      setInventoryItems(loadInventory().filter((item) => item.status !== "archived"))
+    } catch {
+      setInventoryItems([])
+    }
+  }
+
+  function commitStore(next: GrStore) {
+    setStore(next)
+    persistGrStore(next)
+    refreshPos()
+  }
+
+  useEffect(() => {
+    const nextStore = loadGrStore()
+    setStore(nextStore)
+    refreshPos()
+    refreshInventory()
+
+    if (isCreate) {
+      const base = emptyGrForm(nextGrNumber(nextStore.receipts))
+      const poParam = searchParams.get("po")
+      if (poParam) {
+        const po =
+          listReceivablePos().find((p) => p.id === poParam) ??
+          loadPoStore().orders.find((p) => p.id === poParam)
+        if (po) {
+          const already = postedQtyByPoLine(nextStore.receipts, po.id)
+          const seeded = linesFromPo(po, already)
+          const matched = findVendorByIdOrName(po.vendor)
+          setForm({
+            ...base,
+            poKey: poKeyFor(po),
+            vendorId: matched?.id ?? "",
+            vendor: po.vendor,
+            invoiceStatus: "unpaid",
+            lines: seeded.map((line) =>
+              toLineFormState({
+                ...line,
+                key: line.id,
+                remainingHint: remainingQtyForPoLine(line.orderedQty, already.get(line.poLineId) ?? 0),
+              }),
+            ),
+          })
+          setHydrated(true)
+          return
+        }
+      }
+      // Baris kosong di tabel (add-row) — pola erp-master, tanpa seed palsu.
+      setForm(base)
+      setHydrated(true)
+      return
+    }
+
+    const receipt = nextStore.receipts.find((r) => r.id === editingId)
+    if (!receipt) {
+      toast.error(tx("Receipt not found", "Penerimaan tidak ditemukan"))
+      navigate("/procurement/goods-receipt", { replace: true })
+      return
+    }
+    const already = postedQtyByPoLine(nextStore.receipts, receipt.poId, receipt.id)
+    setForm({
+      number: receipt.number,
+      poKey: receipt.poId && receipt.poNumber ? `${receipt.poId}::${receipt.poNumber}` : GR_NONE_PO,
+      vendorId: resolveVendorId(receipt.vendorId, receipt.vendor),
+      vendor: receipt.vendor,
+      date: receipt.date,
+      status: receipt.status,
+      invoiceStatus: receipt.invoiceStatus ?? (receipt.poId ? "unpaid" : "none"),
+      invoiceAmount:
+        receipt.invoiceAmount != null && receipt.invoiceAmount > 0
+          ? String(receipt.invoiceAmount)
+          : "",
+      invoiceAmountPaid:
+        receipt.invoiceAmountPaid != null && receipt.invoiceAmountPaid > 0
+          ? String(receipt.invoiceAmountPaid)
+          : "",
+      notes: receipt.notes ?? "",
+      lines: receipt.lines.map((line) => {
+        const posted = already.get(line.poLineId) ?? 0
+        return toLineFormState({
+          ...line,
+          key: line.id,
+          remainingHint: remainingQtyForPoLine(line.orderedQty, posted),
+        })
+      }),
+    })
+    setHydrated(true)
+  }, [editingId, isCreate, navigate, searchParams, tx])
+
+  useEffect(() => {
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === PO_STORAGE_KEY || event.key === GR_STORAGE_KEY || event.key === null) {
+        refreshPos()
+        if (event.key === GR_STORAGE_KEY || event.key === null) setStore(loadGrStore())
+      }
+    }
+    window.addEventListener("storage", onStorage)
+    return () => window.removeEventListener("storage", onStorage)
+  }, [])
+
+  const editingReceipt = editingId
+    ? store.receipts.find((r) => r.id === editingId)
+    : undefined
+  const formReadOnly = Boolean(editingReceipt && !canEditGr(editingReceipt.status))
+  const isDirectReceipt = form.poKey === GR_NONE_PO
+  const linksToAp =
+    form.invoiceStatus === "unpaid" ||
+    form.invoiceStatus === "partial" ||
+    form.invoiceStatus === "paid"
+
+  const openApBills = useMemo(
+    () => (form.vendor.trim() ? listOpenApBillsForVendorName(form.vendor) : []),
+    [form.vendor],
+  )
+
+  const estimatedPoAmount = useMemo(() => {
+    if (isDirectReceipt || !form.vendor) return 0
+    const { poId, poNumber } = resolvePoLink(form.poKey)
+    if (!poId) return 0
+    const draftReceipt: GoodsReceipt = {
+      id: "tmp",
+      number: form.number || "TMP",
+      poId,
+      poNumber,
+      vendor: form.vendor,
+      vendorId: form.vendorId || undefined,
+      date: form.date,
+      status: "draft",
+      invoiceStatus: form.invoiceStatus,
+      invoiceAmount: Number(form.invoiceAmount) || undefined,
+      lines: form.lines.map((line) => ({
+        id: line.id || line.key,
+        poLineId: line.poLineId,
+        description: line.description,
+        unit: line.unit,
+        orderedQty: Number(line.orderedQty) || 0,
+        receivedQty: Number(line.receivedQty) || 0,
+        itemId: line.itemId || undefined,
+        sku: line.sku || undefined,
+      })),
+      updatedAt: form.date,
+    }
+    return estimateGrBillAmount(draftReceipt)
+  }, [isDirectReceipt, form])
+
+  const totalReceived = useMemo(
+    () => form.lines.reduce((sum, l) => sum + (Number(l.receivedQty) || 0), 0),
+    [form.lines],
+  )
+
+  const poSelectOptions = useMemo(() => {
+    const map = new Map<string, PurchaseOrder>()
+    for (const po of receivablePos) map.set(poKeyFor(po), po)
+    if (form.poKey !== GR_NONE_PO && !map.has(form.poKey)) {
+      const [poId, ...rest] = form.poKey.split("::")
+      const poNumber = rest.join("::")
+      if (poId && poNumber) {
+        const fromAll = loadPoStore().orders.find((item) => item.id === poId)
+        map.set(
+          form.poKey,
+          fromAll ?? {
+            id: poId,
+            number: poNumber,
+            vendor: form.vendor,
+            date: form.date,
+            status: "sent",
+            currency: "USD",
+            lines: [],
+            updatedAt: "",
+          },
+        )
+      }
+    }
+    return [...map.values()]
+  }, [receivablePos, form.poKey, form.vendor, form.date])
+
+  function updateLine(key: string, patch: Partial<Omit<GrLineFormState, "key">>) {
+    setForm((prev) => ({
+      ...prev,
+      lines: prev.lines.map((line) => {
+        if (line.key !== key) return line
+        let next = { ...line, ...patch }
+
+        // Ganti satuan → seed ulang harga dari master/valuation untuk satuan baru.
+        if (patch.unit !== undefined && line.itemId) {
+          const item = inventoryItems.find((row) => row.id === line.itemId)
+          if (item) {
+            const pricing = pricingFieldsForItem(item, patch.unit)
+            next = {
+              ...next,
+              unitCost: formatMoneyInput(pricing.unitCost),
+              sellPrice: formatMoneyInput(pricing.sellPrice),
+              marginPercent: formatMarginInput(pricing.marginPercent),
+            }
+            return next
+          }
+        }
+
+        const costTouched = patch.unitCost !== undefined
+        const marginTouched = patch.marginPercent !== undefined
+        const sellTouched = patch.sellPrice !== undefined
+        if (!costTouched && !marginTouched && !sellTouched) return next
+
+        const unitCost = parseMoneyInput(next.unitCost)
+        if (sellTouched && !marginTouched) {
+          next.marginPercent = formatMarginInput(
+            marginFromCostAndSell(unitCost, parseMoneyInput(next.sellPrice)),
+          )
+        } else if (marginTouched && !sellTouched) {
+          next.sellPrice = formatMoneyInput(
+            sellFromCostAndMargin(unitCost, parseMarginInput(next.marginPercent)),
+          )
+        } else if (costTouched && !sellTouched && !marginTouched) {
+          const marginPercent = parseMarginInput(next.marginPercent)
+          if (marginPercent !== 0 || next.marginPercent.trim() !== "") {
+            next.sellPrice = formatMoneyInput(
+              sellFromCostAndMargin(unitCost, marginPercent),
+            )
+          } else if (next.sellPrice.trim() !== "") {
+            next.marginPercent = formatMarginInput(
+              marginFromCostAndSell(unitCost, parseMoneyInput(next.sellPrice)),
+            )
+          }
+        }
+        return next
+      }),
+    }))
+  }
+
+  function onPoChange(value: string) {
+    setForm((prev) => {
+      if (value === GR_NONE_PO) return { ...prev, poKey: GR_NONE_PO, lines: [] }
+      const po =
+        receivablePos.find((item) => poKeyFor(item) === value) ??
+        loadPoStore().orders.find((item) => poKeyFor(item) === value)
+      if (!po) return { ...prev, poKey: value }
+      const already = postedQtyByPoLine(store.receipts, po.id, editingId ?? undefined)
+      const seeded = linesFromPo(po, already)
+      const matched = findVendorByIdOrName(po.vendor)
+      return {
+        ...prev,
+        poKey: value,
+        vendorId: matched?.id ?? "",
+        vendor: po.vendor,
+        invoiceStatus: prev.invoiceStatus === "none" ? "unpaid" : prev.invoiceStatus,
+        lines: seeded.map((line) => {
+          const posted = already.get(line.poLineId) ?? 0
+          return toLineFormState({
+            ...line,
+            key: line.id,
+            remainingHint: remainingQtyForPoLine(line.orderedQty, posted),
+          })
+        }),
+      }
+    })
+  }
+
+  function pricingFieldsForItem(item: InventoryItem, unit: string) {
+    const valuation = loadValuationStore()
+    const factor = factorToBase(item, unit)
+    const unitCost = unitCostFor(valuation, item) * (factor > 0 ? factor : 1)
+    const sellPrice = priceForUnit(item, unit)
+    const marginPercent =
+      unitCost > 0 && sellPrice > 0 ? marginFromCostAndSell(unitCost, sellPrice) : 0
+    return { unitCost, sellPrice, marginPercent }
+  }
+
+  function addManualLine() {
+    const line = createManualGrLine({ receivedQty: 1 })
+    setForm((prev) => ({
+      ...prev,
+      lines: [
+        ...prev.lines,
+        toLineFormState({
+          ...line,
+          key: line.id,
+          description: "",
+          orderedQty: 1,
+          receivedQty: 1,
+        }),
+      ],
+    }))
+  }
+
+  function removeLine(key: string) {
+    setForm((prev) => ({
+      ...prev,
+      lines: prev.lines.filter((l) => l.key !== key),
+    }))
+  }
+
+  function applyInventoryItem(
+    target: { kind: "row"; key: string } | { kind: "add" },
+    item: InventoryItem,
+    unit?: string,
+  ) {
+    if (formReadOnly || !isDirectReceipt) return
+    const resolvedUnit = unit || item.unit
+    const pricing = pricingFieldsForItem(item, resolvedUnit)
+
+    if (target.kind === "add") {
+      const existing = form.lines.find((line) => line.itemId === item.id)
+      if (existing) {
+        const nextQty = (Number(existing.receivedQty) || 0) + 1
+        updateLine(existing.key, {
+          receivedQty: String(nextQty),
+          orderedQty: String(nextQty),
+        })
+        toast.success(`+1 ${item.name}`)
+        return
+      }
+      const line = createManualGrLine({ receivedQty: 1 })
+      setForm((prev) => ({
+        ...prev,
+        lines: [
+          ...prev.lines,
+          toLineFormState({
+            ...line,
+            key: line.id,
+            description: item.name,
+            unit: resolvedUnit,
+            orderedQty: 1,
+            receivedQty: 1,
+            itemId: item.id,
+            sku: item.sku,
+            unitCost: pricing.unitCost,
+            marginPercent: pricing.marginPercent,
+            sellPrice: pricing.sellPrice,
+          }),
+        ],
+      }))
+      toast.success(tx(`Added ${item.sku}`, `Ditambah ${item.sku}`))
+      return
+    }
+
+    setForm((prev) => ({
+      ...prev,
+      lines: prev.lines.map((line) => {
+        if (line.key !== target.key) return line
+        const received = Number(line.receivedQty) || 1
+        return {
+          ...line,
+          itemId: item.id,
+          sku: item.sku,
+          description: item.name,
+          unit: resolvedUnit,
+          receivedQty: String(received),
+          orderedQty: String(received),
+          unitCost: formatMoneyInput(pricing.unitCost),
+          sellPrice: formatMoneyInput(pricing.sellPrice),
+          marginPercent: formatMarginInput(pricing.marginPercent),
+        }
+      }),
+    }))
+  }
+
+  function persistDraft(): string | null {
+    if (formReadOnly) {
+      toast.error(tx("This receipt cannot be edited", "Penerimaan ini tidak bisa diedit"))
+      return null
+    }
+    const { poId, poNumber } = resolvePoLink(form.poKey)
+    const lines = form.lines.map((line) => {
+      const receivedQty = Number(line.receivedQty) || 0
+      const orderedQty =
+        !poId && (Number(line.orderedQty) || 0) <= 0
+          ? receivedQty
+          : Number(line.orderedQty) || 0
+      const hasCost = line.unitCost.trim() !== ""
+      const hasMargin = line.marginPercent.trim() !== ""
+      const hasSell = line.sellPrice.trim() !== ""
+      const unitCost = parseMoneyInput(line.unitCost)
+      const marginPercent = parseMarginInput(line.marginPercent)
+      const sellPrice = parseMoneyInput(line.sellPrice)
+      return {
+        id: line.id,
+        poLineId: line.poLineId,
+        description: line.description,
+        unit: line.unit,
+        orderedQty,
+        receivedQty,
+        itemId: line.itemId || undefined,
+        sku: line.sku || undefined,
+        ...(hasCost ? { unitCost } : {}),
+        ...(hasMargin ? { marginPercent } : {}),
+        ...(hasSell ? { sellPrice } : {}),
+      }
+    })
+    const invoiceAmount = Number(form.invoiceAmount) || 0
+    const invoiceAmountPaid = Number(form.invoiceAmountPaid) || 0
+    if (
+      (form.invoiceStatus === "unpaid" ||
+        form.invoiceStatus === "partial" ||
+        form.invoiceStatus === "paid") &&
+      !poId &&
+      invoiceAmount <= 0
+    ) {
+      toast.error(
+        tx(
+          "Enter invoice amount to link Accounts Payable.",
+          "Isi nilai invoice agar terhubung ke Utang Usaha.",
+        ),
+      )
+      return null
+    }
+    if (form.invoiceStatus === "partial" && invoiceAmountPaid <= 0) {
+      toast.error(
+        tx("Enter amount already paid for partial invoices.", "Isi jumlah sudah dibayar untuk invoice sebagian."),
+      )
+      return null
+    }
+
+    if (editingId) {
+      const result = updateGoodsReceipt(store, editingId, {
+        number: form.number,
+        poId,
+        poNumber,
+        vendor: form.vendor,
+        vendorId: form.vendorId || undefined,
+        date: form.date,
+        invoiceStatus: form.invoiceStatus,
+        invoiceAmount,
+        invoiceAmountPaid,
+        lines,
+        notes: form.notes,
+      })
+      if ("error" in result) {
+        toast.error(result.error)
+        return null
+      }
+      commitStore(result)
+      toast.success(tx("Goods receipt updated", "Penerimaan diperbarui"))
+      return editingId
+    }
+
+    const created = createGoodsReceipt({
+      number: form.number,
+      poId,
+      poNumber,
+      vendor: form.vendor,
+      vendorId: form.vendorId || undefined,
+      date: form.date,
+      status: "draft",
+      invoiceStatus: form.invoiceStatus,
+      invoiceAmount,
+      invoiceAmountPaid,
+      lines,
+      notes: form.notes,
+    })
+    if ("error" in created) {
+      toast.error(created.error)
+      return null
+    }
+    const duplicate = store.receipts.some(
+      (item) => item.number.trim().toLowerCase() === created.number.trim().toLowerCase(),
+    )
+    if (duplicate) {
+      toast.error(tx("GR number already exists", "Nomor GR sudah dipakai"))
+      return null
+    }
+    commitStore({ receipts: [created, ...store.receipts] })
+    toast.success(tx("Goods receipt created", "Penerimaan dibuat"))
+    return created.id
+  }
+
+  function onSave(event: FormEvent) {
+    event.preventDefault()
+    const id = persistDraft()
+    if (!id) return
+    if (isCreate) navigate(`/procurement/goods-receipt/${id}`, { replace: true })
+  }
+
+  function onSaveAndPost(event: FormEvent) {
+    event.preventDefault()
+    const id = persistDraft()
+    if (!id) return
+    const latest = loadGrStore()
+    const result = postGoodsReceipt(latest, id)
+    if ("error" in result) {
+      toast.error(result.error)
+      if (isCreate) navigate(`/procurement/goods-receipt/${id}`, { replace: true })
+      return
+    }
+    commitStore(result.store)
+    refreshInventory()
+    const posted = result.store.receipts.find((r) => r.id === id)
+    let apNote = ""
+    if (posted) {
+      const ap = postGrToAccountsPayable(posted)
+      if (ap.ok) {
+        apNote = tx(
+          ` AP ${ap.billNumber} (${ap.status}) · ${formatMoney(ap.amount, loadCurrencySettings())}.`,
+          ` Utang ${ap.billNumber} (${ap.status}) · ${formatMoney(ap.amount, loadCurrencySettings())}.`,
+        )
+      } else if ("skipped" in ap && ap.skipped) {
+        apNote = ` ${ap.reason}`
+      } else if ("error" in ap) {
+        apNote = tx(` AP skipped: ${ap.error}`, ` AP dilewati: ${ap.error}`)
+      }
+    }
+    toast.success(tx("Goods receipt posted", "Penerimaan diposting"), {
+      description: tx(
+        `Stock +${result.baseUnitsAdded} base units across ${result.stockLines} item(s).${apNote}`,
+        `Stok +${result.baseUnitsAdded} satuan dasar pada ${result.stockLines} item.${apNote}`,
+      ),
+    })
+    navigate("/procurement/goods-receipt")
+  }
+
+  function onPostExisting() {
+    if (!editingId) return
+    const id = persistDraft()
+    if (!id) return
+    const latest = loadGrStore()
+    const result = postGoodsReceipt(latest, id)
+    if ("error" in result) {
+      toast.error(result.error)
+      return
+    }
+    commitStore(result.store)
+    refreshInventory()
+    const posted = result.store.receipts.find((r) => r.id === id)
+    if (posted) postGrToAccountsPayable(posted)
+    toast.success(tx("Goods receipt posted", "Penerimaan diposting"))
+    setForm((p) => ({ ...p, status: "posted" }))
+  }
+
+  function onCancelDraft() {
+    if (!editingId) return
+    const result = cancelGoodsReceipt(store, editingId)
+    if ("error" in result) {
+      toast.error(result.error)
+      return
+    }
+    commitStore(result)
+    toast.success(tx("Goods receipt cancelled", "Penerimaan dibatalkan"))
+    navigate("/procurement/goods-receipt")
+  }
+
+  function onReverse() {
+    if (!editingId) return
+    const result = reversePostedGoodsReceipt(store, editingId)
+    if ("error" in result) {
+      toast.error(result.error)
+      return
+    }
+    commitStore(result.store)
+    refreshInventory()
+    toast.success(tx("Posted receipt reversed", "Penerimaan ter-post dibatalkan"))
+    navigate("/procurement/goods-receipt")
+  }
+
+  if (!hydrated) {
+    return (
+      <div className="flex flex-1 items-center justify-center p-8 text-sm text-muted-foreground">
+        {tx("Loading…", "Memuat…")}
+      </div>
+    )
+  }
+
+  return (
+    <div className="flex flex-1 flex-col">
+      <ShellMainContent className="@container/main flex flex-1 flex-col gap-2">
+        <form
+          id="gr-nota-form"
+          className="flex flex-col gap-4 py-4 md:gap-5 md:py-6"
+          onSubmit={onSave}
+        >
+          {/* Document header */}
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+            <div className="flex items-start gap-3">
+              <Button type="button" variant="ghost" size="icon" asChild className="mt-0.5 shrink-0">
+                <Link to="/procurement/goods-receipt" aria-label={tx("Back", "Kembali")}>
+                  <ArrowLeftIcon />
+                </Link>
+              </Button>
+              <div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 className="text-lg font-semibold tracking-tight">
+                    {tx("Goods Receipt Note", "Nota Penerimaan Barang")}
+                  </h2>
+                  <StatusBadge status={form.status} />
+                </div>
+                <p className="text-sm text-muted-foreground">
+                  {isCreate
+                    ? tx(
+                        "Scan barcode or type name in the add row — F2 / Alt+S like desktop GRN.",
+                        "Scan barcode atau ketik nama di baris tambah — F2 / Alt+S seperti GRN desktop.",
+                      )
+                    : formReadOnly
+                      ? tx("View only — posted/cancelled receipts cannot be edited.", "Hanya lihat — penerimaan ter-post/batal tidak bisa diedit.")
+                      : tx(`Editing ${form.number}`, `Mengedit ${form.number}`)}
+                </p>
+              </div>
+            </div>
+            <div className="flex flex-wrap gap-2 sm:justify-end">
+              <Button type="button" variant="outline" asChild>
+                <Link to="/procurement/goods-receipt">{tx("Back to list", "Ke daftar")}</Link>
+              </Button>
+              {!formReadOnly ? (
+                <>
+                  <Button id="gr-save-draft-btn" type="submit" variant="outline">
+                    <SaveIcon />
+                    {tx("Save draft", "Simpan draft")}
+                  </Button>
+                  <Button type="button" onClick={onSaveAndPost}>
+                    <ClipboardCheckIcon />
+                    {tx("Save & post", "Simpan & posting")}
+                  </Button>
+                </>
+              ) : null}
+              {editingId && canPostGr(form.status) && !formReadOnly ? (
+                <Button type="button" variant="secondary" onClick={onPostExisting}>
+                  <PackageCheckIcon />
+                  {tx("Post", "Posting")}
+                </Button>
+              ) : null}
+              {editingId && canCancelGr(form.status) ? (
+                <Button type="button" variant="outline" onClick={onCancelDraft}>
+                  <XCircleIcon />
+                  {tx("Cancel draft", "Batalkan draft")}
+                </Button>
+              ) : null}
+              {editingId && canReverseGr(form.status) ? (
+                <Button type="button" variant="outline" onClick={onReverse}>
+                  <XCircleIcon />
+                  {tx("Reverse & void", "Batalkan & reverse")}
+                </Button>
+              ) : null}
+            </div>
+          </div>
+
+          {/* Nota card */}
+          <Card className="overflow-hidden border-2">
+            <div className="border-b bg-muted/30 px-4 py-3 md:px-6">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <PackageIcon className="size-5 text-primary" />
+                  <span className="font-semibold tracking-tight">
+                    {tx("Receiving document", "Dokumen penerimaan")}
+                  </span>
+                </div>
+                <span className="text-xs text-muted-foreground">
+                  {form.date ? formatTanggal(form.date) : "—"}
+                </span>
+              </div>
+            </div>
+            <CardContent className="grid gap-5 p-4 md:p-6">
+              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                <div className="grid gap-1.5">
+                  <Label htmlFor="gr-number">{tx("Number", "Nomor")}</Label>
+                  <Input
+                    id="gr-number"
+                    value={form.number}
+                    onChange={(e) => setForm((p) => ({ ...p, number: e.target.value }))}
+                    disabled={formReadOnly}
+                    className="font-mono"
+                  />
+                </div>
+                <div className="grid gap-1.5">
+                  <Label htmlFor="gr-date">{tx("Date", "Tanggal")}</Label>
+                  <Input
+                    id="gr-date"
+                    type="date"
+                    value={form.date}
+                    onChange={(e) => setForm((p) => ({ ...p, date: e.target.value }))}
+                    disabled={formReadOnly}
+                  />
+                </div>
+                <div className="grid gap-1.5 sm:col-span-2">
+                  <Label>{tx("Source", "Sumber")}</Label>
+                  <Select
+                    value={form.poKey}
+                    onValueChange={onPoChange}
+                    disabled={formReadOnly}
+                  >
+                    <SelectTrigger>
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value={GR_NONE_PO}>
+                        {tx("Direct receipt (no PO)", "Penerimaan langsung (tanpa PO)")}
+                      </SelectItem>
+                      {poSelectOptions.map((po) => (
+                        <SelectItem key={po.id} value={poKeyFor(po)}>
+                          {po.number} · {po.vendor}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+              </div>
+
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div className="grid gap-1.5">
+                  <Label>{tx("Vendor", "Vendor")}</Label>
+                  <VendorCombobox
+                    value={{ vendorId: form.vendorId, name: form.vendor }}
+                    onValueChange={(next) =>
+                      setForm((p) => ({
+                        ...p,
+                        vendorId: next.vendorId,
+                        vendor: next.name,
+                      }))
+                    }
+                    disabled={formReadOnly}
+                    allowCreate={!formReadOnly}
+                    placeholder={tx("Select or create supplier", "Pilih atau buat pemasok")}
+                  />
+                </div>
+                <div className="grid gap-1.5">
+                  <Label>{tx("Purchase invoice", "Invoice pembelian")}</Label>
+                  <Select
+                    value={form.invoiceStatus}
+                    onValueChange={(v) =>
+                      setForm((p) => ({
+                        ...p,
+                        invoiceStatus: v as GrFormState["invoiceStatus"],
+                      }))
+                    }
+                    disabled={formReadOnly}
+                  >
+                    <SelectTrigger>
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {GR_INVOICE_STATUSES.map((s) => (
+                        <SelectItem key={s.value} value={s.value}>
+                          {s.value === "none"
+                            ? tx("No AP bill", "Tanpa tagihan utang")
+                            : s.value === "unpaid"
+                              ? tx("Unpaid", "Belum dibayar")
+                              : s.value === "partial"
+                                ? tx("Partial", "Sebagian")
+                                : tx("Paid", "Lunas")}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+              </div>
+
+              {linksToAp ? (
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <div className="grid gap-1.5">
+                    <Label htmlFor="gr-inv-amt">{tx("Invoice amount", "Nilai invoice")}</Label>
+                    <Input
+                      id="gr-inv-amt"
+                      type="number"
+                      min={0}
+                      step="any"
+                      value={form.invoiceAmount}
+                      onChange={(e) => setForm((p) => ({ ...p, invoiceAmount: e.target.value }))}
+                      disabled={formReadOnly}
+                      placeholder={
+                        !isDirectReceipt && estimatedPoAmount > 0
+                          ? String(estimatedPoAmount)
+                          : undefined
+                      }
+                    />
+                    {!isDirectReceipt && estimatedPoAmount > 0 ? (
+                      <p className="text-xs text-muted-foreground">
+                        {tx("Est. from PO", "Perkiraan dari PO")}:{" "}
+                        {formatMoney(estimatedPoAmount, loadCurrencySettings())}
+                      </p>
+                    ) : null}
+                  </div>
+                  {form.invoiceStatus === "partial" ? (
+                    <div className="grid gap-1.5">
+                      <Label htmlFor="gr-inv-paid">{tx("Already paid", "Sudah dibayar")}</Label>
+                      <Input
+                        id="gr-inv-paid"
+                        type="number"
+                        min={0}
+                        step="any"
+                        value={form.invoiceAmountPaid}
+                        onChange={(e) =>
+                          setForm((p) => ({ ...p, invoiceAmountPaid: e.target.value }))
+                        }
+                        disabled={formReadOnly}
+                      />
+                    </div>
+                  ) : null}
+                  {openApBills.length > 0 ? (
+                    <p className="text-xs text-muted-foreground sm:col-span-2">
+                      {tx(
+                        `${openApBills.length} open AP bill(s) for this vendor`,
+                        `${openApBills.length} tagihan utang terbuka untuk vendor ini`,
+                      )}
+                    </p>
+                  ) : null}
+                </div>
+              ) : null}
+
+              <div className="grid gap-1.5">
+                <Label htmlFor="gr-notes">{tx("Notes", "Catatan")}</Label>
+                <Textarea
+                  id="gr-notes"
+                  rows={2}
+                  value={form.notes}
+                  onChange={(e) => setForm((p) => ({ ...p, notes: e.target.value }))}
+                  disabled={formReadOnly}
+                  placeholder={tx(
+                    "Delivery / warehouse notes (optional)",
+                    "Catatan pengiriman / gudang (opsional)",
+                  )}
+                />
+              </div>
+
+              <div className="border-t pt-4">
+                <div className="mb-3 flex flex-wrap items-end justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-semibold tracking-tight">
+                      {tx("Line items", "Baris item")}
+                    </h3>
+                    <p className="text-xs text-muted-foreground">
+                      {tx(
+                        `${form.lines.length} line(s) · total qty received ${totalReceived}`,
+                        `${form.lines.length} baris · total qty diterima ${totalReceived}`,
+                      )}
+                    </p>
+                  </div>
+                </div>
+                <GrLinesKeyboardTable
+                  lines={form.lines}
+                  inventoryItems={inventoryItems}
+                  isDirectReceipt={isDirectReceipt}
+                  readOnly={formReadOnly}
+                  onUpdateLine={updateLine}
+                  onApplyItem={applyInventoryItem}
+                  onAddBlankLine={isDirectReceipt && !formReadOnly ? addManualLine : undefined}
+                  onRemoveLine={isDirectReceipt && !formReadOnly ? removeLine : undefined}
+                />
+              </div>
+            </CardContent>
+          </Card>
+        </form>
+      </ShellMainContent>
+    </div>
+  )
+}

@@ -3,6 +3,7 @@
 import * as React from "react"
 import { PencilIcon, PlusIcon, SearchIcon, TicketPercentIcon, Trash2Icon } from "lucide-react"
 import { toast } from "sonner"
+import { ProductSearchSelect } from "@/components/product-search-select"
 import { ShellMainContent } from "@/components/shell-main-content"
 import { Badge } from "@starter/ui/badge"
 import { Button } from "@starter/ui/button"
@@ -16,6 +17,11 @@ import {
   DialogTitle,
 } from "@starter/ui/dialog"
 import { Input } from "@starter/ui/input"
+import {
+  AmountInput,
+  formatNominalDisplay,
+  parseNominalInput,
+} from "@/components/amount-input"
 import { Label } from "@starter/ui/label"
 import {
   Select,
@@ -219,9 +225,11 @@ export function PromotionsPage() {
     event.preventDefault()
     const input: VoucherProgramInput = {
       name: programForm.name,
-      minSpend: Math.max(0, Number(programForm.minSpend) || 0),
+      minSpend: Math.max(0, parseNominalInput(programForm.minSpend) || 0),
       kind: programForm.kind,
-      value: Math.max(0, Number(programForm.value) || 0),
+      value: programForm.kind === "percent"
+        ? Math.max(0, Number(programForm.value) || 0)
+        : Math.max(0, parseNominalInput(programForm.value) || 0),
       validityDays: Math.max(1, Math.floor(Number(programForm.validityDays) || 14)),
       active: programForm.active,
     }
@@ -262,11 +270,11 @@ export function PromotionsPage() {
       name: promo.name,
       code: promo.code,
       kind: promo.kind,
-      value: String(promo.value),
+      value: promo.kind === "percent" ? String(promo.value) : formatNominalDisplay(promo.value),
       scope: promo.scope,
       scopeValue: promo.scopeValue,
-      minSubtotal: String(promo.minSubtotal),
-      maxDiscount: String(promo.maxDiscount),
+      minSubtotal: formatNominalDisplay(promo.minSubtotal),
+      maxDiscount: formatNominalDisplay(promo.maxDiscount),
       startsAt: promo.startsAt,
       endsAt: promo.endsAt,
       usageLimit: String(promo.usageLimit),
@@ -275,7 +283,7 @@ export function PromotionsPage() {
       buyQty: String(promo.buyQty || 1),
       getQty: String(promo.getQty || 1),
       groupQty: String(promo.groupQty || 2),
-      groupPrice: String(promo.groupPrice || 0),
+      groupPrice: formatNominalDisplay(promo.groupPrice || 0),
       bundleItemIds: [...promo.bundleItemIds],
       minQty: String(promo.minQty),
       maxQtyPerTransaction: String(promo.maxQtyPerTransaction),
@@ -297,11 +305,13 @@ export function PromotionsPage() {
       name: form.name,
       code: form.code,
       kind: form.kind,
-      value: Number(form.value) || 0,
+      value: form.kind === "percent"
+        ? Number(form.value) || 0
+        : Math.max(0, parseNominalInput(form.value) || 0),
       scope: form.kind === "bundle" ? "all" : form.scope,
       scopeValue: form.kind === "bundle" || form.scope === "all" ? "" : form.scopeValue,
-      minSubtotal: Math.max(0, Number(form.minSubtotal) || 0),
-      maxDiscount: Math.max(0, Number(form.maxDiscount) || 0),
+      minSubtotal: Math.max(0, parseNominalInput(form.minSubtotal) || 0),
+      maxDiscount: Math.max(0, parseNominalInput(form.maxDiscount) || 0),
       startsAt: form.startsAt,
       endsAt: form.endsAt,
       usageLimit: Math.max(0, Math.floor(Number(form.usageLimit) || 0)),
@@ -310,7 +320,7 @@ export function PromotionsPage() {
       buyQty: Math.max(0, Math.floor(Number(form.buyQty) || 0)),
       getQty: Math.max(0, Math.floor(Number(form.getQty) || 0)),
       groupQty: Math.max(0, Math.floor(Number(form.groupQty) || 0)),
-      groupPrice: Math.max(0, Number(form.groupPrice) || 0),
+      groupPrice: Math.max(0, parseNominalInput(form.groupPrice) || 0),
       bundleItemIds: form.bundleItemIds,
       minQty: Math.max(0, Math.floor(Number(form.minQty) || 0)),
       maxQtyPerTransaction: Math.max(0, Math.floor(Number(form.maxQtyPerTransaction) || 0)),
@@ -552,9 +562,9 @@ export function PromotionsPage() {
                       setEditingProgramId(program.id)
                       setProgramForm({
                         name: program.name,
-                        minSpend: String(program.minSpend),
+                        minSpend: formatNominalDisplay(program.minSpend),
                         kind: program.kind,
-                        value: String(program.value),
+                        value: program.kind === "percent" ? String(program.value) : formatNominalDisplay(program.value),
                         validityDays: String(program.validityDays),
                         active: program.active,
                       })
@@ -642,7 +652,7 @@ export function PromotionsPage() {
             <div className="grid grid-cols-2 gap-3">
               <div className="grid gap-2">
                 <Label htmlFor="vprog-min">Belanja minimum</Label>
-                <Input id="vprog-min" type="number" min={0} step="0.01" value={programForm.minSpend} onChange={(e) => setProgramForm((p) => ({ ...p, minSpend: e.target.value }))} required />
+                <AmountInput id="vprog-min" value={programForm.minSpend} onValueChange={(minSpend) => setProgramForm((p) => ({ ...p, minSpend }))} required />
               </div>
               <div className="grid gap-2">
                 <Label htmlFor="vprog-kind">Jenis voucher</Label>
@@ -658,7 +668,11 @@ export function PromotionsPage() {
             <div className="grid grid-cols-2 gap-3">
               <div className="grid gap-2">
                 <Label htmlFor="vprog-value">Nilai voucher</Label>
-                <Input id="vprog-value" type="number" min={0} step="0.01" value={programForm.value} onChange={(e) => setProgramForm((p) => ({ ...p, value: e.target.value }))} required />
+                {programForm.kind === "percent" ? (
+                  <Input id="vprog-value" type="number" min={0} max={100} step="0.01" value={programForm.value} onChange={(e) => setProgramForm((p) => ({ ...p, value: e.target.value }))} required />
+                ) : (
+                  <AmountInput id="vprog-value" value={programForm.value} onValueChange={(value) => setProgramForm((p) => ({ ...p, value }))} required />
+                )}
               </div>
               <div className="grid gap-2">
                 <Label htmlFor="vprog-validity">Berlaku (hari)</Label>
@@ -737,19 +751,23 @@ export function PromotionsPage() {
                 </div>
                 <div className="grid gap-2">
                   <Label htmlFor="promo-group-price">Harga per grup</Label>
-                  <Input id="promo-group-price" type="number" min={0} step="0.01" value={form.groupPrice} onChange={(e) => setForm((p) => ({ ...p, groupPrice: e.target.value }))} required />
+                  <AmountInput id="promo-group-price" value={form.groupPrice} onValueChange={(groupPrice) => setForm((p) => ({ ...p, groupPrice }))} required />
                 </div>
               </div>
             ) : form.kind === "bundle" ? (
               <div className="grid gap-2">
                 <Label htmlFor="promo-bundle-price">Harga satu paket</Label>
-                <Input id="promo-bundle-price" type="number" min={0} step="0.01" value={form.groupPrice} onChange={(e) => setForm((p) => ({ ...p, groupPrice: e.target.value }))} required />
+                <AmountInput id="promo-bundle-price" value={form.groupPrice} onValueChange={(groupPrice) => setForm((p) => ({ ...p, groupPrice }))} required />
               </div>
             ) : (
               <div className="grid grid-cols-2 gap-3">
                 <div className="grid gap-2">
                   <Label htmlFor="promo-value">{form.kind === "percent" ? "Nilai (%)" : form.kind === "special-price" ? "Harga spesial per pcs" : "Nilai potongan"}</Label>
-                  <Input id="promo-value" type="number" min={0} max={form.kind === "percent" ? 100 : undefined} step="0.01" value={form.value} onChange={(e) => setForm((p) => ({ ...p, value: e.target.value }))} required />
+                  {form.kind === "percent" ? (
+                    <Input id="promo-value" type="number" min={0} max={100} step="0.01" value={form.value} onChange={(e) => setForm((p) => ({ ...p, value: e.target.value }))} required />
+                  ) : (
+                    <AmountInput id="promo-value" value={form.value} onValueChange={(value) => setForm((p) => ({ ...p, value }))} required />
+                  )}
                 </div>
                 <div className="grid gap-2">
                   <Label htmlFor="promo-scope">Cakupan</Label>
@@ -765,63 +783,78 @@ export function PromotionsPage() {
               </div>
             )}
             {form.kind === "buy-x-get-y" || form.kind === "multi-buy" || form.kind === "special-price" ? (
-              <div className="grid gap-2">
-                <Label htmlFor="promo-scope-item-kind">Item sasaran</Label>
-                <Select value={form.scopeValue} onValueChange={(value) => setForm((p) => ({ ...p, scope: "item", scopeValue: value }))}>
-                  <SelectTrigger id="promo-scope-item-kind"><SelectValue placeholder="Pilih item" /></SelectTrigger>
-                  <SelectContent>
-                    {sellableItems.map((item) => (
-                      <SelectItem key={item.id} value={item.id}>{item.name} ({item.sku})</SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
+              <ProductSearchSelect
+                id="promo-scope-item-kind"
+                label="Item sasaran"
+                value={form.scopeValue}
+                options={sellableItems}
+                onValueChange={(value) => setForm((p) => ({ ...p, scope: "item", scopeValue: value }))}
+              />
             ) : null}
             {form.kind === "bundle" ? (
               <div className="grid gap-2">
                 <Label>Item penyusun paket (minimal 2)</Label>
-                <div className="grid max-h-36 gap-1 overflow-y-auto rounded-lg border p-2">
-                  {sellableItems.map((item) => (
-                    <label key={item.id} className="flex cursor-pointer items-center gap-2 text-sm">
-                      <input
-                        type="checkbox"
-                        className="size-4 accent-primary"
-                        checked={form.bundleItemIds.includes(item.id)}
-                        onChange={(e) =>
-                          setForm((p) => ({
-                            ...p,
-                            bundleItemIds: e.target.checked
-                              ? [...p.bundleItemIds, item.id]
-                              : p.bundleItemIds.filter((id) => id !== item.id),
-                          }))
-                        }
-                      />
-                      {item.name} ({item.sku})
-                    </label>
-                  ))}
-                </div>
+                <ProductSearchSelect
+                  id="promo-bundle-add"
+                  value=""
+                  options={sellableItems.filter((item) => !form.bundleItemIds.includes(item.id))}
+                  placeholder="Cari lalu klik untuk menambah ke paket…"
+                  onValueChange={(id) =>
+                    setForm((p) =>
+                      p.bundleItemIds.includes(id)
+                        ? p
+                        : { ...p, bundleItemIds: [...p.bundleItemIds, id] },
+                    )
+                  }
+                />
+                {form.bundleItemIds.length > 0 ? (
+                  <ul className="grid max-h-36 gap-1 overflow-y-auto rounded-lg border p-2">
+                    {form.bundleItemIds.map((id) => {
+                      const item = sellableItems.find((row) => row.id === id)
+                      if (!item) return null
+                      return (
+                        <li key={id} className="flex items-center justify-between gap-2 text-sm">
+                          <span>
+                            {item.name} ({item.sku})
+                          </span>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="ghost"
+                            onClick={() =>
+                              setForm((p) => ({
+                                ...p,
+                                bundleItemIds: p.bundleItemIds.filter((x) => x !== id),
+                              }))
+                            }
+                          >
+                            Hapus
+                          </Button>
+                        </li>
+                      )
+                    })}
+                  </ul>
+                ) : (
+                  <p className="text-muted-foreground text-xs">Belum ada item paket.</p>
+                )}
               </div>
             ) : null}
             {form.kind === "redeem-cheap" || form.kind === "free-gift" ? (
               <div className="grid gap-3">
-                <div className="grid gap-2">
-                  <Label htmlFor="promo-redeem-item">Item imbalan</Label>
-                  <Select value={form.redeemItemId} onValueChange={(value) => setForm((p) => ({ ...p, redeemItemId: value }))}>
-                    <SelectTrigger id="promo-redeem-item"><SelectValue placeholder="Pilih item imbalan" /></SelectTrigger>
-                    <SelectContent>
-                      {sellableItems.map((item) => (
-                        <SelectItem key={item.id} value={item.id}>{item.name} ({item.sku})</SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                  <p className="text-xs text-muted-foreground">
-                    Syarat dihitung dari belanja item lain (Min. belanja / Min. kuantitas di bawah). Kasir akan ditawari menambahkan item ini saat syarat terpenuhi.
-                  </p>
-                </div>
+                <ProductSearchSelect
+                  id="promo-redeem-item"
+                  label="Item imbalan"
+                  value={form.redeemItemId}
+                  options={sellableItems}
+                  onValueChange={(value) => setForm((p) => ({ ...p, redeemItemId: value }))}
+                />
+                <p className="text-xs text-muted-foreground">
+                  Syarat dihitung dari belanja item lain (Min. belanja / Min. kuantitas di bawah). Kasir akan ditawari menambahkan item ini saat syarat terpenuhi.
+                </p>
                 {form.kind === "redeem-cheap" ? (
                   <div className="grid gap-2">
                     <Label htmlFor="promo-redeem-price">Harga tebus per pcs</Label>
-                    <Input id="promo-redeem-price" type="number" min={0} step="0.01" value={form.value} onChange={(e) => setForm((p) => ({ ...p, value: e.target.value }))} required />
+                    <AmountInput id="promo-redeem-price" value={form.value} onValueChange={(value) => setForm((p) => ({ ...p, value }))} required />
                   </div>
                 ) : (
                   <div className="grid gap-2">
@@ -845,26 +878,22 @@ export function PromotionsPage() {
               </div>
             ) : null}
             {form.scope === "item" && (form.kind === "percent" || form.kind === "fixed") ? (
-              <div className="grid gap-2">
-                <Label htmlFor="promo-scope-item">Barang</Label>
-                <Select value={form.scopeValue} onValueChange={(value) => setForm((p) => ({ ...p, scopeValue: value }))}>
-                  <SelectTrigger id="promo-scope-item"><SelectValue placeholder="Pilih item" /></SelectTrigger>
-                  <SelectContent>
-                    {sellableItems.map((item) => (
-                      <SelectItem key={item.id} value={item.id}>{item.name} ({item.sku})</SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
+              <ProductSearchSelect
+                id="promo-scope-item"
+                label="Barang"
+                value={form.scopeValue}
+                options={sellableItems}
+                onValueChange={(value) => setForm((p) => ({ ...p, scopeValue: value }))}
+              />
             ) : null}
             <div className="grid grid-cols-3 gap-3">
               <div className="grid gap-2">
                 <Label htmlFor="promo-min">Min. belanja</Label>
-                <Input id="promo-min" type="number" min={0} step="0.01" value={form.minSubtotal} onChange={(e) => setForm((p) => ({ ...p, minSubtotal: e.target.value }))} />
+                <AmountInput id="promo-min" value={form.minSubtotal} onValueChange={(minSubtotal) => setForm((p) => ({ ...p, minSubtotal }))} />
               </div>
               <div className="grid gap-2">
                 <Label htmlFor="promo-max">Maks. diskon</Label>
-                <Input id="promo-max" type="number" min={0} step="0.01" value={form.maxDiscount} onChange={(e) => setForm((p) => ({ ...p, maxDiscount: e.target.value }))} disabled={form.kind !== "percent"} />
+                <AmountInput id="promo-max" value={form.maxDiscount} onValueChange={(maxDiscount) => setForm((p) => ({ ...p, maxDiscount }))} disabled={form.kind !== "percent"} />
               </div>
               <div className="grid gap-2">
                 <Label htmlFor="promo-limit">Batas pakai (0=∞)</Label>

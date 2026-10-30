@@ -44,6 +44,11 @@ import {
   DropdownMenuTrigger,
 } from "@starter/ui/dropdown-menu"
 import { Input } from "@starter/ui/input"
+import {
+  AmountInput,
+  formatNominalDisplay,
+  parseNominalInput,
+} from "@/components/amount-input"
 import { Label } from "@starter/ui/label"
 import {
   Select,
@@ -417,8 +422,14 @@ export function CustomerManagementPage() {
   }
 
   useEffect(() => {
-    setStore(loadCustomerStore())
-    refreshRelated()
+    void import("@/lib/party-bridges").then(
+      ({ syncCustomersFromMembers, syncCustomersWithAccountsReceivable }) => {
+        syncCustomersFromMembers()
+        syncCustomersWithAccountsReceivable()
+        setStore(loadCustomerStore())
+        refreshRelated()
+      },
+    )
   }, [])
 
   useEffect(() => {
@@ -601,7 +612,7 @@ export function CustomerManagementPage() {
       address: customer.address,
       taxId: customer.taxId,
       paymentTerms: customer.paymentTerms,
-      creditLimit: customer.creditLimit ? String(customer.creditLimit) : "",
+      creditLimit: customer.creditLimit ? formatNominalDisplay(customer.creditLimit) : "",
       status: customer.status,
       tags: customer.tags.join(", "),
       notes: customer.notes ?? "",
@@ -640,7 +651,7 @@ export function CustomerManagementPage() {
       address: form.address,
       taxId: form.taxId,
       paymentTerms: form.paymentTerms,
-      creditLimit: form.creditLimit.trim() === "" ? 0 : Number(form.creditLimit),
+      creditLimit: form.creditLimit.trim() === "" ? 0 : parseNominalInput(form.creditLimit) || 0,
       status: form.status,
       tags: form.tags,
       notes: form.notes,
@@ -654,6 +665,12 @@ export function CustomerManagementPage() {
         return
       }
       commitStore(result)
+      const updated = result.customers.find((c) => c.id === editingId)
+      if (updated) {
+        void import("@/lib/party-bridges").then(({ ensureArCustomerFromMaster }) => {
+          ensureArCustomerFromMaster(updated)
+        })
+      }
       toast.success("Pelanggan diperbarui")
     } else {
       const created = createCustomer(store, input)
@@ -662,7 +679,10 @@ export function CustomerManagementPage() {
         return
       }
       commitStore({ customers: [created, ...store.customers] })
-      toast.success("Pelanggan dibuat")
+      void import("@/lib/party-bridges").then(({ ensureArCustomerFromMaster }) => {
+        ensureArCustomerFromMaster(created)
+      })
+      toast.success("Pelanggan dibuat (tersinkron ke Piutang Usaha)")
     }
     setSheetOpen(false)
     resetForm()
@@ -1300,14 +1320,10 @@ export function CustomerManagementPage() {
             </div>
             <div className="grid min-w-0 gap-2">
               <Label htmlFor="customer-credit">Batas Kredit</Label>
-              <Input
+              <AmountInput
                 id="customer-credit"
-                type="number"
-                min={0}
-                step="any"
-                inputMode="decimal"
                 value={form.creditLimit}
-                onChange={(e) => setForm((prev) => ({ ...prev, creditLimit: e.target.value }))}
+                onValueChange={(creditLimit) => setForm((prev) => ({ ...prev, creditLimit }))}
                 placeholder="0"
               />
             </div>

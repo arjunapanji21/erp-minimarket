@@ -43,7 +43,7 @@ function defaultRoles(): RoleDefinition[] {
   return [
     { id: "superadmin", name: "Superadmin", description: "Akses penuh ke semua modul dan pengaturan, termasuk manajemen peran.", isSystem: true, permissions: [...ALL_PERMISSION_IDS] },
     { id: "admin", name: "Admin", description: "Akses operasional penuh di semua modul, termasuk administrasi pengguna.", isSystem: true, permissions: [...ALL_PERMISSION_IDS] },
-    { id: "manager", name: "Manager", description: "Mengelola operasional toko harian: penjualan, inventaris, dan pembelian.", isSystem: true, permissions: permsForModules(["dashboard", "procurement", "inventory", "sales", "finance"]) },
+    { id: "manager", name: "Manager", description: "Mengelola operasional toko harian: penjualan, persediaan, dan pembelian.", isSystem: true, permissions: permsForModules(["dashboard", "procurement", "inventory", "sales", "finance"]) },
     {
       id: "cashier",
       name: "Cashier",

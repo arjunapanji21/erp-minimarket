@@ -14,9 +14,8 @@ import { lanUserSessionHeaders } from "@/lib/lan-user-session"
 import { posOutboxDeadCount, posOutboxPendingCount, flushPosOutbox, requeuePosDeadLetters } from "@/lib/pos-master-sync"
 import type { CheckStep, ProbeResult, ServerCheckResult, SystemCheckDeps } from "@/lib/system-check-core"
 
-export function isDesktopRuntime(): boolean {
-  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window
-}
+export { isDesktopRuntime, saveBlob } from "@/lib/save-blob"
+import { isDesktopRuntime } from "@/lib/save-blob"
 
 export class SystemApiError extends Error {
   readonly status: number
@@ -89,13 +88,30 @@ export class SystemApi {
   }
 
   backup() {
-    return this.request<{ name: string }>("POST", "/backup", { reason: "sebelum perbaikan" })
+    return this.request<{ name: string; syncLogPruned?: number }>("POST", "/backup", {
+      reason: "sebelum perbaikan",
+    })
   }
   async checks(clientTime: string) {
     return (await this.request<{ results: ServerCheckResult[] }>("POST", "/check", { clientTime })).results
   }
   backups() {
     return this.request<{ files: BackupFile[] }>("GET", "/backups")
+  }
+  diagnostics(clientTime?: string) {
+    const q = clientTime ? `?clientTime=${encodeURIComponent(clientTime)}` : ""
+    return this.request<{
+      counts?: Record<string, number | null>
+      db?: { bytes?: number | null; walBytes?: number | null; kind?: string }
+    }>("GET", `/diagnostics${q}`)
+  }
+  pruneSyncLog(keepRows = 100_000) {
+    return this.request<{
+      deleted: number
+      keepMinSeq: number
+      latest: number
+      keepRows: number
+    }>("POST", "/prune-sync-log", { keepRows })
   }
   reconcile(apply: boolean, ownerPin?: string) {
     return this.request<{ applied?: number; lines?: unknown[]; needsPin?: boolean }>("POST", "/reconcile", { apply, ...(ownerPin ? { ownerPin } : {}) })
@@ -160,24 +176,6 @@ export function clientInfo(extra: Record<string, unknown> = {}): Record<string, 
     screen: typeof window !== "undefined" ? `${window.innerWidth}x${window.innerHeight}` : "",
     ...extra,
   }
-}
-
-/** Simpan blob: desktop → folder Downloads (perintah Tauri), browser → unduhan biasa. */
-export async function saveBlob(blob: Blob, fileName: string): Promise<string> {
-  if (isDesktopRuntime()) {
-    const { invoke } = await import("@tauri-apps/api/core")
-    const bytes = Array.from(new Uint8Array(await blob.arrayBuffer()))
-    return invoke<string>("save_download", { fileName, bytes })
-  }
-  const url = URL.createObjectURL(blob)
-  const a = document.createElement("a")
-  a.href = url
-  a.download = fileName
-  document.body.appendChild(a)
-  a.click()
-  a.remove()
-  setTimeout(() => URL.revokeObjectURL(url), 5000)
-  return fileName
 }
 
 export function buildDeps(api: SystemApi, licence: SystemCheckDeps["licence"]): SystemCheckDeps {

@@ -53,6 +53,14 @@ export class SystemController {
     return this.system.reconcileApply(actor, body.ownerPin);
   }
 
+  /** Pangkas sync_log lama (default simpan 100k baris terbaru). */
+  @Post("prune-sync-log")
+  @HttpCode(200)
+  pruneSyncLog(@Headers("x-system-token") token: string, @Body() body: { keepRows?: number }) {
+    const actor = this.system.resolveToken(token);
+    return this.system.pruneSyncLog(actor, body?.keepRows);
+  }
+
   @Post("clock/ack")
   @HttpCode(200)
   clockAck(@Headers("x-system-token") token: string) {
@@ -107,7 +115,21 @@ export class SystemEmergencyController {
   async status(@Req() req: unknown, @Query("clientTime") clientTime?: string) {
     assertLoopback(req);
     const d = await this.system.diagnostics(clientTime);
-    return { version: d.version, serverTime: d.serverTime, db: { state: d.db.health.state, ok: d.db.health.ok }, backups: d.backups.latest, clock: d.clock };
+    return {
+      version: d.version,
+      serverTime: d.serverTime,
+      db: { state: d.db.health.state, ok: d.db.health.ok },
+      backups: d.backups.latest,
+      clock: d.clock,
+      counts: d.counts,
+    };
+  }
+
+  @Get("diagnostics")
+  async diagnostics(@Req() req: unknown, @Headers("x-system-token") token: string, @Query("clientTime") clientTime?: string) {
+    assertLoopback(req);
+    this.system.resolveToken(token);
+    return this.system.diagnostics(clientTime);
   }
 
   @Post("auth")
@@ -155,6 +177,14 @@ export class SystemEmergencyController {
     const actor = this.system.resolveToken(token);
     if (!body?.apply) return this.system.reconcilePlan();
     return this.system.reconcileApply(actor, body.ownerPin);
+  }
+
+  @Post("prune-sync-log")
+  @HttpCode(200)
+  pruneSyncLog(@Req() req: unknown, @Headers("x-system-token") token: string, @Body() body: { keepRows?: number }) {
+    assertLoopback(req);
+    const actor = this.system.resolveToken(token);
+    return this.system.pruneSyncLog(actor, body?.keepRows);
   }
 
   @Post("clock/ack")

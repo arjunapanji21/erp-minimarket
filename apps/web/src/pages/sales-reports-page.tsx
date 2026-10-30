@@ -1,0 +1,503 @@
+"use client"
+
+import { useEffect, useMemo, useState, type ReactNode } from "react"
+import {
+  BanknoteIcon,
+  DownloadIcon,
+  FileBarChartIcon,
+  PrinterIcon,
+  ShoppingCartIcon,
+  UsersIcon,
+} from "lucide-react"
+import { toast } from "sonner"
+import { CompanyPrintHeader } from "@/components/company-print-header"
+import { PeriodDateRangePicker } from "@/components/period-date-range-picker"
+import { ShellMainContent } from "@/components/shell-main-content"
+import { printPrintRootAfterPaint } from "@/lib/browser-print"
+import { Badge } from "@starter/ui/badge"
+import { Button } from "@starter/ui/button"
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@starter/ui/card"
+import { Input } from "@starter/ui/input"
+import { Label } from "@starter/ui/label"
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@starter/ui/select"
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@starter/ui/table"
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@starter/ui/tabs"
+import { formatMoney } from "@/lib/currency-settings"
+import { useTx } from "@/lib/i18n"
+import { formatPeriodRangeLabel, monthToDateRange, type PeriodRange } from "@/lib/period-range"
+import {
+  buildSalesByCashier,
+  buildSalesByPayment,
+  buildSalesByProduct,
+  buildSalesTransactions,
+  listPosCashiers,
+  listPosPaymentMethods,
+  summarizeSalesReport,
+} from "@/lib/sales-report"
+import { POS_SALES_KEY, POS_SALES_UPDATED_EVENT } from "@/lib/pos-sales-store"
+import { SALES_ORDER_STORAGE_KEY } from "@/lib/sales-order-store"
+import { downloadCsv } from "@/lib/valuation-store"
+import { businessDate } from "@/lib/business-day"
+import { cn } from "@/lib/utils"
+
+type TabId = "transactions" | "product" | "cashier" | "payment"
+
+/** Batas baris DOM di UI (export CSV tetap penuh) — perf Fase 3/4. */
+const REPORT_UI_STEP = 100
+
+function fmtQty(v: number): string {
+  return Number.isInteger(v) ? String(v) : v.toFixed(2)
+}
+
+export function SalesReportsPage() {
+  const tx = useTx()
+  const [period, setPeriod] = useState<PeriodRange>(() => monthToDateRange())
+  const [allTime, setAllTime] = useState(false)
+  const [source, setSource] = useState<"all" | "pos" | "so">("pos")
+  const [cashier, setCashier] = useState("all")
+  const [paymentMethod, setPaymentMethod] = useState("all")
+  const [search, setSearch] = useState("")
+  const [tab, setTab] = useState<TabId>("transactions")
+  const [tick, setTick] = useState(0)
+  const [txnLimit, setTxnLimit] = useState(REPORT_UI_STEP)
+  const [productLimit, setProductLimit] = useState(REPORT_UI_STEP)
+
+  const cashiers = useMemo(() => listPosCashiers(), [tick])
+  const payments = useMemo(() => listPosPaymentMethods(), [tick])
+
+  useEffect(() => {
+    const bump = () => setTick((n) => n + 1)
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === POS_SALES_KEY || e.key === SALES_ORDER_STORAGE_KEY || e.key === null) bump()
+    }
+    window.addEventListener("storage", onStorage)
+    window.addEventListener(POS_SALES_UPDATED_EVENT, bump)
+    return () => {
+      window.removeEventListener("storage", onStorage)
+      window.removeEventListener(POS_SALES_UPDATED_EVENT, bump)
+    }
+  }, [])
+
+  useEffect(() => {
+    setTxnLimit(REPORT_UI_STEP)
+    setProductLimit(REPORT_UI_STEP)
+  }, [period, allTime, source, cashier, paymentMethod, search, tab])
+
+  const filters = useMemo(
+    () => ({
+      period: allTime ? null : period,
+      source,
+      cashier: cashier === "all" ? undefined : cashier,
+      paymentMethod: paymentMethod === "all" ? undefined : paymentMethod,
+      search: search.trim() || undefined,
+    }),
+    [allTime, period, source, cashier, paymentMethod, search, tick], // eslint-disable-line react-hooks/exhaustive-deps
+  )
+
+  const txns = useMemo(() => buildSalesTransactions(filters), [filters])
+  const products = useMemo(() => buildSalesByProduct(filters), [filters])
+  const byCashier = useMemo(() => buildSalesByCashier(txns), [txns])
+  const byPayment = useMemo(() => buildSalesByPayment(txns), [txns])
+  const summary = useMemo(() => summarizeSalesReport(txns), [txns])
+
+  const periodLabel = allTime
+    ? tx("All time", "Semua waktu")
+    : formatPeriodRangeLabel(period)
+
+  async function onPrint() {
+    toast.message(tx("Opening print dialog…", "Membuka dialog cetak…"))
+    const result = await printPrintRootAfterPaint({ title: tx("Sales Report", "Laporan Penjualan") })
+    if (!result.ok) toast.error(result.error)
+  }
+
+  async function onExport() {
+    const stamp = businessDate(new Date())
+    if (tab === "product") {
+      await downloadCsv(
+        `sales-by-product-${stamp}.csv`,
+        ["SKU", "Name", "Qty", "Amount", "Txn Count"],
+        products.map((r) => [r.sku, r.name, r.qty, r.amount, r.txnCount]),
+        { title: tx("Sales by Product", "Penjualan per Produk") },
+      )
+    } else if (tab === "cashier") {
+      await downloadCsv(
+        `sales-by-cashier-${stamp}.csv`,
+        ["Cashier", "Txn Count", "Items", "Discount", "Total"],
+        byCashier.map((r) => [r.cashier, r.txnCount, r.itemCount, r.discount, r.total]),
+        { title: tx("Sales by Cashier", "Penjualan per Kasir") },
+      )
+    } else if (tab === "payment") {
+      await downloadCsv(
+        `sales-by-payment-${stamp}.csv`,
+        ["Payment Method", "Txn Count", "Total"],
+        byPayment.map((r) => [r.paymentMethod, r.txnCount, r.total]),
+        { title: tx("Sales by Payment", "Penjualan per Pembayaran") },
+      )
+    } else {
+      await downloadCsv(
+        `sales-transactions-${stamp}.csv`,
+        ["Date", "Type", "Number", "Customer", "Cashier", "Payment", "Status", "Items", "Subtotal", "Discount", "Tax", "Total"],
+        txns.map((r) => [
+          r.date,
+          r.kind === "pos" ? "POS" : "SO",
+          r.number,
+          r.customer,
+          r.cashier,
+          r.paymentMethod,
+          r.status,
+          r.itemCount,
+          r.subtotal,
+          r.discount,
+          r.tax,
+          r.total,
+        ]),
+        { title: tx("Sales Transactions", "Transaksi Penjualan") },
+      )
+    }
+    toast.success(tx("CSV exported", "CSV diekspor"))
+  }
+
+  return (
+    <div className="flex flex-1 flex-col">
+      <ShellMainContent className="@container/main flex flex-1 flex-col gap-2">
+        <div className="flex flex-col gap-4 py-4 md:gap-5 md:py-6">
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+            <div>
+              <h2 className="text-lg font-semibold tracking-tight">
+                {tx("Sales Report", "Laporan Penjualan")}
+              </h2>
+              <p className="text-sm text-muted-foreground">
+                {tx(
+                  "POS and sales order performance for the selected period.",
+                  "Kinerja POS dan pesanan penjualan per periode.",
+                )}
+              </p>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <Button type="button" variant="outline" size="sm" onClick={() => void onExport()}>
+                <DownloadIcon />
+                {tx("Export CSV", "Ekspor CSV")}
+              </Button>
+              <Button type="button" variant="outline" size="sm" onClick={() => void onPrint()}>
+                <PrinterIcon />
+                {tx("Print", "Cetak")}
+              </Button>
+            </div>
+          </div>
+
+          <Card>
+            <CardHeader className="pb-3">
+              <CardTitle className="text-base">{tx("Filters", "Filter")}</CardTitle>
+              <CardDescription>{periodLabel}</CardDescription>
+            </CardHeader>
+            <CardContent className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+              <div className="grid gap-1.5 sm:col-span-2">
+                <Label>{tx("Period", "Periode")}</Label>
+                <PeriodDateRangePicker
+                  value={period}
+                  onChange={(r) => {
+                    setAllTime(false)
+                    setPeriod(r)
+                  }}
+                  allowAllTime
+                  isAllTime={allTime}
+                  onClear={() => setAllTime(true)}
+                />
+              </div>
+              <div className="grid gap-1.5">
+                <Label>{tx("Source", "Sumber")}</Label>
+                <Select value={source} onValueChange={(v) => setSource(v as typeof source)}>
+                  <SelectTrigger>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="pos">{tx("POS only", "Hanya POS")}</SelectItem>
+                    <SelectItem value="so">{tx("Sales orders only", "Hanya pesanan penjualan")}</SelectItem>
+                    <SelectItem value="all">{tx("POS + Sales orders", "POS + Pesanan penjualan")}</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="grid gap-1.5">
+                <Label>{tx("Cashier", "Kasir")}</Label>
+                <Select value={cashier} onValueChange={setCashier}>
+                  <SelectTrigger>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">{tx("All cashiers", "Semua kasir")}</SelectItem>
+                    {cashiers.map((c) => (
+                      <SelectItem key={c} value={c}>
+                        {c}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="grid gap-1.5">
+                <Label>{tx("Payment", "Pembayaran")}</Label>
+                <Select value={paymentMethod} onValueChange={setPaymentMethod}>
+                  <SelectTrigger>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">{tx("All methods", "Semua metode")}</SelectItem>
+                    {payments.map((p) => (
+                      <SelectItem key={p} value={p}>
+                        {p}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="grid gap-1.5 sm:col-span-2 lg:col-span-5">
+                <Label htmlFor="sr-search">{tx("Search", "Cari")}</Label>
+                <Input
+                  id="sr-search"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  placeholder={tx("Number, customer, cashier…", "Nomor, pelanggan, kasir…")}
+                />
+              </div>
+            </CardContent>
+          </Card>
+
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            <SummaryStat
+              icon={<ShoppingCartIcon className="size-4" />}
+              label={tx("Transactions", "Transaksi")}
+              value={`${summary.txnCount}`}
+              hint={`${summary.posCount} POS · ${summary.soCount} SO`}
+            />
+            <SummaryStat
+              icon={<FileBarChartIcon className="size-4" />}
+              label={tx("Gross sales", "Penjualan kotor")}
+              value={formatMoney(summary.subtotal)}
+              hint={`${fmtQty(summary.itemCount)} ${tx("items", "item")}`}
+            />
+            <SummaryStat
+              icon={<BanknoteIcon className="size-4" />}
+              label={tx("Net sales", "Penjualan bersih")}
+              value={formatMoney(summary.total)}
+              hint={`${tx("Discount", "Diskon")} ${formatMoney(summary.discount)}`}
+            />
+            <SummaryStat
+              icon={<UsersIcon className="size-4" />}
+              label={tx("Cashiers", "Kasir")}
+              value={`${byCashier.length}`}
+              hint={
+                summary.voidedCount > 0
+                  ? `${summary.voidedCount} ${tx("voided excluded", "void dikecualikan")}`
+                  : tx("Completed only", "Hanya selesai")
+              }
+            />
+          </div>
+
+          <div data-print-root className="hidden print:block">
+            <CompanyPrintHeader title={tx("Sales Report", "Laporan Penjualan")} subtitle={periodLabel} />
+          </div>
+
+          <Tabs value={tab} onValueChange={(v) => setTab(v as TabId)}>
+            <TabsList className="flex h-auto flex-wrap">
+              <TabsTrigger value="transactions">{tx("Transactions", "Transaksi")}</TabsTrigger>
+              <TabsTrigger value="product">{tx("By product", "Per produk")}</TabsTrigger>
+              <TabsTrigger value="cashier">{tx("By cashier", "Per kasir")}</TabsTrigger>
+              <TabsTrigger value="payment">{tx("By payment", "Per pembayaran")}</TabsTrigger>
+            </TabsList>
+
+            <TabsContent value="transactions" className="mt-3">
+              <ReportTable empty={txns.length === 0}>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>{tx("Date", "Tanggal")}</TableHead>
+                    <TableHead>{tx("Type", "Jenis")}</TableHead>
+                    <TableHead>{tx("Number", "Nomor")}</TableHead>
+                    <TableHead>{tx("Customer", "Pelanggan")}</TableHead>
+                    <TableHead>{tx("Cashier", "Kasir")}</TableHead>
+                    <TableHead>{tx("Payment", "Bayar")}</TableHead>
+                    <TableHead className="text-right">{tx("Items", "Item")}</TableHead>
+                    <TableHead className="text-right">{tx("Total", "Total")}</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {txns.slice(0, txnLimit).map((row) => (
+                    <TableRow key={row.id}>
+                      <TableCell className="tabular-nums">{row.date}</TableCell>
+                      <TableCell>
+                        <Badge variant="outline">{row.kind === "pos" ? "POS" : "SO"}</Badge>
+                      </TableCell>
+                      <TableCell className="font-mono text-xs">{row.number}</TableCell>
+                      <TableCell>{row.customer}</TableCell>
+                      <TableCell>{row.cashier}</TableCell>
+                      <TableCell>{row.paymentMethod}</TableCell>
+                      <TableCell className="text-right tabular-nums">{fmtQty(row.itemCount)}</TableCell>
+                      <TableCell className="text-right tabular-nums">{formatMoney(row.total)}</TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </ReportTable>
+              {txns.length > txnLimit ? (
+                <div className="mt-2 flex justify-center">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setTxnLimit((n) => n + REPORT_UI_STEP)}
+                  >
+                    {tx(
+                      `Show more (${txnLimit} / ${txns.length})`,
+                      `Tampilkan lagi (${txnLimit} / ${txns.length})`,
+                    )}
+                  </Button>
+                </div>
+              ) : null}
+            </TabsContent>
+
+            <TabsContent value="product" className="mt-3">
+              <ReportTable empty={products.length === 0}>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>SKU</TableHead>
+                    <TableHead>{tx("Name", "Nama")}</TableHead>
+                    <TableHead className="text-right">{tx("Qty", "Qty")}</TableHead>
+                    <TableHead className="text-right">{tx("Amount", "Nilai")}</TableHead>
+                    <TableHead className="text-right">{tx("Txns", "Trx")}</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {products.slice(0, productLimit).map((row) => (
+                    <TableRow key={row.id}>
+                      <TableCell className="font-mono text-xs">{row.sku}</TableCell>
+                      <TableCell>{row.name}</TableCell>
+                      <TableCell className="text-right tabular-nums">{fmtQty(row.qty)}</TableCell>
+                      <TableCell className="text-right tabular-nums">{formatMoney(row.amount)}</TableCell>
+                      <TableCell className="text-right tabular-nums">{row.txnCount}</TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </ReportTable>
+              {products.length > productLimit ? (
+                <div className="mt-2 flex justify-center">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setProductLimit((n) => n + REPORT_UI_STEP)}
+                  >
+                    {tx(
+                      `Show more (${productLimit} / ${products.length})`,
+                      `Tampilkan lagi (${productLimit} / ${products.length})`,
+                    )}
+                  </Button>
+                </div>
+              ) : null}
+            </TabsContent>
+
+            <TabsContent value="cashier" className="mt-3">
+              <ReportTable empty={byCashier.length === 0}>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>{tx("Cashier", "Kasir")}</TableHead>
+                    <TableHead className="text-right">{tx("Txns", "Trx")}</TableHead>
+                    <TableHead className="text-right">{tx("Items", "Item")}</TableHead>
+                    <TableHead className="text-right">{tx("Discount", "Diskon")}</TableHead>
+                    <TableHead className="text-right">{tx("Total", "Total")}</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {byCashier.map((row) => (
+                    <TableRow key={row.id}>
+                      <TableCell>{row.cashier}</TableCell>
+                      <TableCell className="text-right tabular-nums">{row.txnCount}</TableCell>
+                      <TableCell className="text-right tabular-nums">{fmtQty(row.itemCount)}</TableCell>
+                      <TableCell className="text-right tabular-nums">{formatMoney(row.discount)}</TableCell>
+                      <TableCell className="text-right tabular-nums">{formatMoney(row.total)}</TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </ReportTable>
+            </TabsContent>
+
+            <TabsContent value="payment" className="mt-3">
+              <ReportTable empty={byPayment.length === 0}>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>{tx("Payment method", "Metode bayar")}</TableHead>
+                    <TableHead className="text-right">{tx("Txns", "Trx")}</TableHead>
+                    <TableHead className="text-right">{tx("Total", "Total")}</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {byPayment.map((row) => (
+                    <TableRow key={row.id}>
+                      <TableCell>{row.paymentMethod}</TableCell>
+                      <TableCell className="text-right tabular-nums">{row.txnCount}</TableCell>
+                      <TableCell className="text-right tabular-nums">{formatMoney(row.total)}</TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </ReportTable>
+            </TabsContent>
+          </Tabs>
+        </div>
+      </ShellMainContent>
+    </div>
+  )
+}
+
+function SummaryStat({
+  icon,
+  label,
+  value,
+  hint,
+}: {
+  icon: ReactNode
+  label: string
+  value: string
+  hint: string
+}) {
+  return (
+    <Card>
+      <CardContent className="flex items-start gap-3 p-4">
+        <div className="rounded-md bg-muted p-2 text-muted-foreground">{icon}</div>
+        <div className="min-w-0">
+          <p className="text-xs text-muted-foreground">{label}</p>
+          <p className="truncate text-lg font-semibold tabular-nums tracking-tight">{value}</p>
+          <p className="truncate text-xs text-muted-foreground">{hint}</p>
+        </div>
+      </CardContent>
+    </Card>
+  )
+}
+
+function ReportTable({
+  children,
+  empty,
+}: {
+  children: ReactNode
+  empty: boolean
+}) {
+  const tx = useTx()
+  return (
+    <div className={cn("overflow-x-auto rounded-lg border", empty && "opacity-90")}>
+      <Table>{children}</Table>
+      {empty ? (
+        <p className="px-4 py-8 text-center text-sm text-muted-foreground">
+          {tx("No rows for this filter.", "Tidak ada data untuk filter ini.")}
+        </p>
+      ) : null}
+    </div>
+  )
+}

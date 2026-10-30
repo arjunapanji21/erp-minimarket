@@ -1,0 +1,36 @@
+[
+  {
+    "code": "SUP-001",
+    "name": "CV Sumber Makmur",
+    "category": "General Trading",
+    "contactPerson": "Budi",
+    "email": "order@sumbermakmur.example",
+    "phone": "08123456789",
+    "city": "",
+    "address": "Jl. Raya No. 1",
+    "taxId": "",
+    "paymentTerms": "NET 30",
+    "status": "active",
+    "rating": 0,
+    "tags": ["alfarizqi-import"],
+    "notes": "legacy_supplier_id=1",
+    "legacyId": 1
+  },
+  {
+    "code": "SUP-002",
+    "name": "PT Distribusi Sejahtera",
+    "category": "General Trading",
+    "contactPerson": "Siti",
+    "email": "",
+    "phone": "0215550101",
+    "city": "",
+    "address": "Jakarta",
+    "taxId": "",
+    "paymentTerms": "NET 30",
+    "status": "active",
+    "rating": 0,
+    "tags": ["alfarizqi-import"],
+    "notes": "legacy_supplier_id=2",
+    "legacyId": 2
+  }
+]

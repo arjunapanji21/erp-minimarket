@@ -56,6 +56,11 @@ import {
   DropdownMenuTrigger,
 } from "@starter/ui/dropdown-menu"
 import { Input } from "@starter/ui/input"
+import {
+  AmountInput,
+  formatNominalDisplay,
+  parseNominalInput,
+} from "@/components/amount-input"
 import { Label } from "@starter/ui/label"
 import {
   Select,
@@ -403,9 +408,9 @@ export function FixedAssetsPage() {
       name: asset.name,
       categoryId: asset.categoryId,
       acquisitionDate: asset.acquisitionDate,
-      acquisitionCost: String(asset.acquisitionCost),
+      acquisitionCost: formatNominalDisplay(asset.acquisitionCost),
       usefulLifeMonths: String(asset.usefulLifeMonths),
-      salvageValue: String(asset.salvageValue),
+      salvageValue: formatNominalDisplay(asset.salvageValue),
       notes: asset.notes ?? "",
     })
     setAssetSheetOpen(true)
@@ -431,9 +436,9 @@ export function FixedAssetsPage() {
       name: assetForm.name,
       categoryId: assetForm.categoryId,
       acquisitionDate: assetForm.acquisitionDate,
-      acquisitionCost: Number(assetForm.acquisitionCost) || 0,
+      acquisitionCost: parseNominalInput(assetForm.acquisitionCost) || 0,
       usefulLifeMonths: Number(assetForm.usefulLifeMonths) || 0,
-      salvageValue: Number(assetForm.salvageValue) || 0,
+      salvageValue: parseNominalInput(assetForm.salvageValue) || 0,
       notes: assetForm.notes,
     })
     if ("error" in result) {
@@ -492,7 +497,7 @@ export function FixedAssetsPage() {
     const result = disposeFaAsset(store, {
       id: disposeForm.assetId,
       disposedAt: disposeForm.disposedAt,
-      disposalProceeds: Number(disposeForm.disposalProceeds) || 0,
+      disposalProceeds: parseNominalInput(disposeForm.disposalProceeds) || 0,
       notes: disposeForm.notes,
     })
     if ("error" in result) {
@@ -1189,34 +1194,28 @@ export function FixedAssetsPage() {
           <div className="grid grid-cols-2 gap-3">
             <div className="grid gap-2">
               <Label htmlFor="fa-cost">Harga perolehan</Label>
-              <Input
+              <AmountInput
                 id="fa-cost"
-                type="number"
-                min="0"
-                step="any"
                 value={assetForm.acquisitionCost}
-                onChange={(event) =>
+                onValueChange={(acquisitionCost) =>
                   setAssetForm((prev) => ({
                     ...prev,
-                    acquisitionCost: event.target.value,
+                    acquisitionCost,
                   }))
                 }
-                placeholder="0.00"
+                placeholder="0"
                 required
               />
             </div>
             <div className="grid gap-2">
               <Label htmlFor="fa-salvage">Nilai sisa</Label>
-              <Input
+              <AmountInput
                 id="fa-salvage"
-                type="number"
-                min="0"
-                step="any"
                 value={assetForm.salvageValue}
-                onChange={(event) =>
+                onValueChange={(salvageValue) =>
                   setAssetForm((prev) => ({
                     ...prev,
-                    salvageValue: event.target.value,
+                    salvageValue,
                   }))
                 }
                 placeholder="0"
@@ -1374,19 +1373,16 @@ export function FixedAssetsPage() {
             </div>
             <div className="grid gap-2">
               <Label htmlFor="fa-dispose-proceeds">Hasil penjualan</Label>
-              <Input
+              <AmountInput
                 id="fa-dispose-proceeds"
-                type="number"
-                min="0"
-                step="any"
                 value={disposeForm.disposalProceeds}
-                onChange={(event) =>
+                onValueChange={(disposalProceeds) =>
                   setDisposeForm((prev) => ({
                     ...prev,
-                    disposalProceeds: event.target.value,
+                    disposalProceeds,
                   }))
                 }
-                placeholder="0.00"
+                placeholder="0"
               />
             </div>
             <div className="grid gap-2">

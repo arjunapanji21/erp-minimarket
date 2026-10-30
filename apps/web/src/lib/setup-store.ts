@@ -12,6 +12,7 @@ import { recordAudit } from "@/lib/audit-store"
 import { ensureTrialStarted } from "@/lib/licensing/entitlements"
 import { isLanSlaveDevice, loadLanDeviceToken } from "@/lib/lan-role-store"
 import { businessDate } from "@/lib/business-day"
+import { seedAndPersistStandardChartOfAccounts } from "@/lib/gl-standard-coa"
 
 export const SETUP_COMPLETED_KEY = "starter.setup.completed"
 export const TEAM_STORAGE_KEY = "starter.team"
@@ -24,6 +25,8 @@ export type SetupWizardInput = {
   ownerEmail: string
   password: string
   outletName?: string
+  /** Default true: siapkan bagan akun standard minimarket agar POS/pembelian bisa jurnal otomatis. */
+  seedStandardCoa?: boolean
 }
 
 export function isSetupCompleted(): boolean {
@@ -148,11 +151,16 @@ export async function completeSetup(input: SetupWizardInput): Promise<void> {
 
   localStorage.setItem(SETUP_COMPLETED_KEY, "1")
 
+  const seedCoa = input.seedStandardCoa !== false
+  if (seedCoa) {
+    seedAndPersistStandardChartOfAccounts("if-empty")
+  }
+
   setSession({ email: account.email, name: account.name, role: account.role })
   recordAudit({
     action: "activate",
     module: "Setup",
     entity: `Owner ${account.email}`,
-    details: `First-run setup completed for ${companyName}.`,
+    details: `First-run setup completed for ${companyName}${seedCoa ? " · COA standard seeded" : ""}.`,
   })
 }

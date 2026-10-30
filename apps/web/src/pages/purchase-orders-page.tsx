@@ -51,6 +51,11 @@ import {
   DropdownMenuTrigger,
 } from "@starter/ui/dropdown-menu"
 import { Input } from "@starter/ui/input"
+import {
+  AmountInput,
+  formatNominalDisplay,
+  parseNominalInput,
+} from "@/components/amount-input"
 import { Label } from "@starter/ui/label"
 import {
   Select,
@@ -335,7 +340,7 @@ export function PurchaseOrdersPage() {
   const formTotal = useMemo(() => {
     return form.lines.reduce((acc, line) => {
       const qty = Math.max(0, Number(line.quantity) || 0)
-      const price = Math.max(0, Number(line.unitPrice) || 0)
+      const price = Math.max(0, parseNominalInput(line.unitPrice) || 0)
       return acc + qty * price
     }, 0)
   }, [form.lines])
@@ -406,7 +411,7 @@ export function PurchaseOrdersPage() {
               description: line.description,
               quantity: String(line.quantity),
               unit: line.unit,
-              unitPrice: String(line.unitPrice),
+              unitPrice: formatNominalDisplay(line.unitPrice),
             }))
           : [emptyLine()],
     })
@@ -470,7 +475,7 @@ export function PurchaseOrdersPage() {
               description: line.description,
               quantity: String(line.quantity),
               unit: line.unit,
-              unitPrice: String(line.estimatedPrice),
+              unitPrice: formatNominalDisplay(line.estimatedPrice),
             }))
           : prev.lines,
       }
@@ -524,7 +529,7 @@ export function PurchaseOrdersPage() {
               description: line.description,
               quantity: String(line.quantity),
               unit: line.unit,
-              unitPrice: String(
+              unitPrice: formatNominalDisplay(
                 pricesByDescription.get(line.description) ??
                   (unitHint > 0 ? Math.round(unitHint * 100) / 100 : 0),
               ),
@@ -546,7 +551,7 @@ export function PurchaseOrdersPage() {
       description: line.description,
       quantity: Number(line.quantity) || 0,
       unit: line.unit,
-      unitPrice: Number(line.unitPrice) || 0,
+      unitPrice: parseNominalInput(line.unitPrice) || 0,
     }))
     const { prId, prNumber } = resolvePrLink(form.prKey)
     const { rfqId, rfqNumber } = resolveRfqLink(form.rfqKey)
@@ -1270,14 +1275,10 @@ export function PurchaseOrdersPage() {
                   </div>
                   <div className="grid gap-1.5">
                     <Label className="text-xs">Harga satuan</Label>
-                    <Input
-                      type="number"
-                      min={0}
-                      step="any"
-                      inputMode="decimal"
+                    <AmountInput
                       value={line.unitPrice}
-                      onChange={(e) =>
-                        updateLine(line.key, { unitPrice: e.target.value })
+                      onValueChange={(unitPrice) =>
+                        updateLine(line.key, { unitPrice })
                       }
                       placeholder="0"
                       disabled={formReadOnly}
@@ -1288,7 +1289,7 @@ export function PurchaseOrdersPage() {
                   Total baris:{" "}
                   {formatMoney(
                     Math.max(0, Number(line.quantity) || 0) *
-                      Math.max(0, Number(line.unitPrice) || 0),
+                      Math.max(0, parseNominalInput(line.unitPrice) || 0),
                     {
                       code: form.currency,
                       locale:

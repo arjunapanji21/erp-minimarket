@@ -16,6 +16,7 @@ import {
   FileTextIcon,
   FolderIcon,
   HardDriveIcon,
+  HistoryIcon,
   LayoutDashboardIcon,
   MessageCircleIcon,
   PackageIcon,
@@ -23,6 +24,7 @@ import {
   ReceiptIcon,
   ScaleIcon,
   ShoppingCartIcon,
+  TagIcon,
   TicketPercentIcon,
   TruckIcon,
   UserCogIcon,
@@ -54,6 +56,18 @@ export type ErpNavItem = {
   page: "real" | "placeholder"
   /** Short copy for placeholder / search */
   description?: string
+  /**
+   * Default fitur aktif saat modul induk hidup.
+   * Minimarket: false untuk CRM B2B / PR / RFQ yang tidak dipakai ritel.
+   */
+  defaultEnabled?: boolean
+  /** Fitur tidak bisa dimatikan (mis. Settings home). */
+  alwaysOn?: boolean
+  /**
+   * Fitur disembunyikan & selalu off (mis. transfer antar lokasi untuk toko 1 outlet).
+   * Tidak bisa diaktifkan dari Pengaturan.
+   */
+  forceDisabled?: boolean
 }
 
 export type ErpModule = {
@@ -83,6 +97,15 @@ export function isModuleAvailableInKit(id: ErpModuleId): boolean {
 }
 
 export type EnabledErpModules = Record<ErpModuleId, boolean>
+
+/** Kunci fitur = `${moduleId}:${itemId}` (mis. `sales:leads`). */
+export type EnabledErpModuleItems = Record<string, boolean>
+
+export const ERP_MODULE_ITEMS_KEY = "_items"
+
+export function moduleItemKey(moduleId: ErpModuleId, itemId: string): string {
+  return `${moduleId}:${itemId}`
+}
 
 export const ERP_MODULES: ErpModule[] = [
   {
@@ -193,7 +216,7 @@ export const ERP_MODULES: ErpModule[] = [
   {
     id: "procurement",
     label: "Procurement & Purchasing",
-    description: "Requisitions, RFQs, POs, receipts, and vendors.",
+    description: "POs, goods receipts, and vendors (PR/RFQ optional).",
     // Minimarket wajib bisa PO/terima barang dari pemasok (E05).
     defaultEnabled: true,
     items: [
@@ -204,6 +227,7 @@ export const ERP_MODULES: ErpModule[] = [
         icon: ClipboardListIcon,
         page: "real",
         description: "Internal purchase requests",
+        defaultEnabled: false,
       },
       {
         id: "rfq",
@@ -212,6 +236,7 @@ export const ERP_MODULES: ErpModule[] = [
         icon: FileStackIcon,
         page: "real",
         description: "Invite vendors and collect quotes",
+        defaultEnabled: false,
       },
       {
         id: "po",
@@ -237,12 +262,20 @@ export const ERP_MODULES: ErpModule[] = [
         page: "real",
         description: "Supplier master and performance",
       },
+      {
+        id: "purchase-reports",
+        title: "Purchase Report",
+        url: "/procurement/reports",
+        icon: FileBarChartIcon,
+        page: "real",
+        description: "PO and goods receipt reports",
+      },
     ],
   },
   {
     id: "inventory",
     label: "Inventory & Warehouse",
-    description: "SKU master, movements, stock take, and valuation.",
+    description: "SKU master, stock card/batch/balance, stock take, and valuation.",
     defaultEnabled: true,
     items: [
       {
@@ -254,12 +287,30 @@ export const ERP_MODULES: ErpModule[] = [
         description: "Products and stock levels",
       },
       {
+        id: "price-labels",
+        title: "Price Labels",
+        url: "/inventory/price-labels",
+        icon: TagIcon,
+        page: "real",
+        description: "Print shelf / gondola price tags",
+      },
+      {
+        id: "stock-views",
+        title: "Stock Card, Batch & Balance",
+        url: "/inventory/stock",
+        icon: HistoryIcon,
+        page: "real",
+        description: "Kartu stok, batch penerimaan, dan saldo per SKU",
+      },
+      {
         id: "stock-movements",
         title: "Movement & Transfers",
         url: "/inventory/stock-movements",
         icon: BoxesIcon,
         page: "real",
-        description: "Transfers between locations",
+        description: "Transfers between locations (multi-outlet)",
+        defaultEnabled: false,
+        forceDisabled: true,
       },
       {
         id: "stock-taking",
@@ -282,7 +333,7 @@ export const ERP_MODULES: ErpModule[] = [
   {
     id: "sales",
     label: "Sales & CRM",
-    description: "POS, pipeline, quotations, orders, and customers.",
+    description: "POS, members, promos, and customers (B2B CRM optional).",
     defaultEnabled: true,
     items: [
       {
@@ -292,6 +343,7 @@ export const ERP_MODULES: ErpModule[] = [
         icon: ShoppingCartIcon,
         page: "real",
         description: "Quick retail checkout",
+        alwaysOn: true,
       },
       {
         id: "promotions",
@@ -316,6 +368,7 @@ export const ERP_MODULES: ErpModule[] = [
         icon: ChartBarIcon,
         page: "real",
         description: "CRM leads and deal stages",
+        defaultEnabled: false,
       },
       {
         id: "quotations",
@@ -324,6 +377,7 @@ export const ERP_MODULES: ErpModule[] = [
         icon: FileTextIcon,
         page: "real",
         description: "Quotes to customers",
+        defaultEnabled: false,
       },
       {
         id: "sales-orders",
@@ -332,6 +386,7 @@ export const ERP_MODULES: ErpModule[] = [
         icon: ClipboardListIcon,
         page: "real",
         description: "Confirmed sales orders",
+        defaultEnabled: false,
       },
       {
         id: "delivery-orders",
@@ -340,6 +395,7 @@ export const ERP_MODULES: ErpModule[] = [
         icon: TruckIcon,
         page: "real",
         description: "Shipments and DO documents",
+        defaultEnabled: false,
       },
       {
         id: "customers",
@@ -348,6 +404,14 @@ export const ERP_MODULES: ErpModule[] = [
         icon: UsersIcon,
         page: "real",
         description: "Customer master data",
+      },
+      {
+        id: "sales-reports",
+        title: "Sales Report",
+        url: "/sales/reports",
+        icon: FileBarChartIcon,
+        page: "real",
+        description: "POS and sales order reports",
       },
     ],
   },
@@ -518,14 +582,45 @@ export function getDefaultEnabledModules(): EnabledErpModules {
   ) as EnabledErpModules
 }
 
+export function getDefaultEnabledModuleItems(): EnabledErpModuleItems {
+  const items: EnabledErpModuleItems = {}
+  for (const mod of ERP_MODULES) {
+    for (const item of mod.items) {
+      if (item.forceDisabled) {
+        items[moduleItemKey(mod.id, item.id)] = false
+        continue
+      }
+      items[moduleItemKey(mod.id, item.id)] = item.defaultEnabled !== false
+    }
+  }
+  return items
+}
+
+function readModulesRaw(): Record<string, unknown> {
+  try {
+    const raw = localStorage.getItem(ERP_MODULES_STORAGE_KEY)
+    if (!raw) return {}
+    const parsed = JSON.parse(raw) as unknown
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : {}
+  } catch {
+    return {}
+  }
+}
+
+function writeModulesRaw(payload: Record<string, unknown>): void {
+  localStorage.setItem(ERP_MODULES_STORAGE_KEY, JSON.stringify(payload))
+  window.dispatchEvent(new Event(ERP_MODULES_CHANGED_EVENT))
+}
+
 export function loadEnabledModules(): EnabledErpModules {
   const defaults = getDefaultEnabledModules()
   try {
-    const raw = localStorage.getItem(ERP_MODULES_STORAGE_KEY)
-    if (!raw) {
+    const parsed = readModulesRaw()
+    if (Object.keys(parsed).length === 0) {
       return forceKitExclusions(defaults)
     }
-    const parsed = JSON.parse(raw) as Partial<EnabledErpModules>
     const next = { ...defaults }
     for (const mod of ERP_MODULES) {
       if (mod.alwaysOn) {
@@ -533,13 +628,42 @@ export function loadEnabledModules(): EnabledErpModules {
         continue
       }
       if (typeof parsed[mod.id] === "boolean") {
-        next[mod.id] = parsed[mod.id]!
+        next[mod.id] = parsed[mod.id] as boolean
       }
     }
     return forceKitExclusions(next)
   } catch {
     return forceKitExclusions(defaults)
   }
+}
+
+export function loadEnabledModuleItems(): EnabledErpModuleItems {
+  const defaults = getDefaultEnabledModuleItems()
+  const parsed = readModulesRaw()
+  const stored =
+    parsed[ERP_MODULE_ITEMS_KEY] &&
+    typeof parsed[ERP_MODULE_ITEMS_KEY] === "object" &&
+    !Array.isArray(parsed[ERP_MODULE_ITEMS_KEY])
+      ? (parsed[ERP_MODULE_ITEMS_KEY] as Record<string, unknown>)
+      : {}
+  const next = { ...defaults }
+  for (const mod of ERP_MODULES) {
+    for (const item of mod.items) {
+      const key = moduleItemKey(mod.id, item.id)
+      if (item.forceDisabled) {
+        next[key] = false
+        continue
+      }
+      if (item.alwaysOn) {
+        next[key] = true
+        continue
+      }
+      if (typeof stored[key] === "boolean") {
+        next[key] = stored[key] as boolean
+      }
+    }
+  }
+  return next
 }
 
 function forceKitExclusions(enabled: EnabledErpModules): EnabledErpModules {
@@ -555,8 +679,25 @@ export function saveEnabledModules(enabled: EnabledErpModules): EnabledErpModule
   for (const mod of ERP_MODULES) {
     if (mod.alwaysOn) next[mod.id] = true
   }
-  localStorage.setItem(ERP_MODULES_STORAGE_KEY, JSON.stringify(next))
-  window.dispatchEvent(new Event(ERP_MODULES_CHANGED_EVENT))
+  const items = loadEnabledModuleItems()
+  writeModulesRaw({ ...next, [ERP_MODULE_ITEMS_KEY]: items })
+  return next
+}
+
+export function saveEnabledModuleItems(
+  items: EnabledErpModuleItems,
+): EnabledErpModuleItems {
+  const defaults = getDefaultEnabledModuleItems()
+  const next = { ...defaults, ...items }
+  for (const mod of ERP_MODULES) {
+    for (const item of mod.items) {
+      const key = moduleItemKey(mod.id, item.id)
+      if (item.forceDisabled) next[key] = false
+      if (item.alwaysOn) next[key] = true
+    }
+  }
+  const modules = loadEnabledModules()
+  writeModulesRaw({ ...modules, [ERP_MODULE_ITEMS_KEY]: next })
   return next
 }
 
@@ -570,6 +711,36 @@ export function setModuleEnabled(
   }
   const current = loadEnabledModules()
   return saveEnabledModules({ ...current, [id]: value })
+}
+
+export function setModuleItemEnabled(
+  moduleId: ErpModuleId,
+  itemId: string,
+  value: boolean,
+): EnabledErpModuleItems {
+  const mod = ERP_MODULES.find((m) => m.id === moduleId)
+  const item = mod?.items.find((i) => i.id === itemId)
+  if (item?.alwaysOn || item?.forceDisabled) return loadEnabledModuleItems()
+  const current = loadEnabledModuleItems()
+  return saveEnabledModuleItems({
+    ...current,
+    [moduleItemKey(moduleId, itemId)]: value,
+  })
+}
+
+export function isModuleItemEnabled(
+  moduleId: ErpModuleId,
+  itemId: string,
+  modules = loadEnabledModules(),
+  items = loadEnabledModuleItems(),
+): boolean {
+  if (!isModuleEnabled(moduleId, modules)) return false
+  const mod = ERP_MODULES.find((m) => m.id === moduleId)
+  const item = mod?.items.find((i) => i.id === itemId)
+  if (item?.forceDisabled) return false
+  if (item?.alwaysOn) return true
+  const key = moduleItemKey(moduleId, itemId)
+  return items[key] !== false
 }
 
 export function isModuleEnabled(
@@ -643,7 +814,12 @@ export function getModuleIdForPath(pathname: string): ErpModuleId | null {
 export function isPathAllowed(
   pathname: string,
   enabled = loadEnabledModules(),
+  items = loadEnabledModuleItems(),
 ): boolean {
+  const match = findErpItemByPath(pathname)
+  if (match) {
+    return isModuleItemEnabled(match.module.id, match.item.id, enabled, items)
+  }
   const ids = getModuleIdsForPath(pathname)
   if (ids.length === 0) return true
   return ids.some((id) => isModuleEnabled(id, enabled))
@@ -668,6 +844,7 @@ export function getEnabledSidebarGroups(
   enabled = loadEnabledModules(),
   /** Bila diisi, item tanpa permission ini disembunyikan (RBAC). */
   allowedPermissions?: Iterable<string> | null,
+  itemFlags = loadEnabledModuleItems(),
 ) {
   const allow =
     allowedPermissions == null ? null : new Set(allowedPermissions)
@@ -683,6 +860,9 @@ export function getEnabledSidebarGroups(
       label: mod.label,
       items: mod.items
         .filter((item) => {
+          if (!isModuleItemEnabled(mod.id, item.id, enabled, itemFlags)) {
+            return false
+          }
           if (!allow) return true
           return allow.has(`${mod.id}:${item.id}`)
         })
@@ -697,7 +877,11 @@ export function getEnabledSidebarGroups(
     .filter((group) => group.items.length > 0)
 }
 
-export function flattenErpNavItems(enabledOnly = false, enabled = loadEnabledModules()) {
+export function flattenErpNavItems(
+  enabledOnly = false,
+  enabled = loadEnabledModules(),
+  itemFlags = loadEnabledModuleItems(),
+) {
   const items: Array<{
     moduleId: ErpModuleId
     moduleLabel: string
@@ -708,6 +892,9 @@ export function flattenErpNavItems(enabledOnly = false, enabled = loadEnabledMod
     if (mod.availableInKit === false) continue
     if (enabledOnly && !isModuleEnabled(mod.id, enabled)) continue
     for (const item of mod.items) {
+      if (enabledOnly && !isModuleItemEnabled(mod.id, item.id, enabled, itemFlags)) {
+        continue
+      }
       items.push({
         moduleId: mod.id,
         moduleLabel: mod.label,
@@ -729,5 +916,8 @@ export function subscribeErpModules(onStoreChange: () => void) {
 }
 
 export function getErpModulesSnapshot(): string {
-  return JSON.stringify(loadEnabledModules())
+  return JSON.stringify({
+    modules: loadEnabledModules(),
+    items: loadEnabledModuleItems(),
+  })
 }

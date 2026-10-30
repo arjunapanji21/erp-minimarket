@@ -76,7 +76,13 @@ const TIER_BADGE_CLASS: Record<string, string> = {
 
 export function MembersPage() {
   const tx = useTx()
-  const [members, setMembers] = React.useState<Member[]>(() => loadMembers())
+  const [members, setMembers] = React.useState<Member[]>(() => {
+    const list = loadMembers()
+    void import("@/lib/party-bridges").then(({ syncCustomersFromMembers }) => {
+      syncCustomersFromMembers(list)
+    })
+    return list
+  })
   const [sales, setSales] = React.useState<PosSaleRecord[]>(() => loadPosSales())
   const [query, setQuery] = React.useState("")
   const [formOpen, setFormOpen] = React.useState(false)
@@ -113,6 +119,9 @@ export function MembersPage() {
   function save(next: Member[]) {
     setMembers(next)
     persistMembers(next)
+    void import("@/lib/party-bridges").then(({ syncCustomersFromMembers }) => {
+      syncCustomersFromMembers(next)
+    })
     setDetail((prev) => (prev ? (next.find((member) => member.id === prev.id) ?? null) : prev))
   }
 
@@ -164,7 +173,7 @@ export function MembersPage() {
         entity: `Member ${result.code}`,
         details: `Member ${result.name} terdaftar dengan nomor ${result.phone}.`,
       })
-      toast.success(`Member ${result.code} terdaftar`)
+      toast.success(`Member ${result.code} terdaftar (juga di Manajemen Pelanggan)`)
     }
     setFormOpen(false)
   }

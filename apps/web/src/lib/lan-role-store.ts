@@ -308,16 +308,32 @@ export async function createSlavePairingCode(): Promise<{ code: string; expiresA
 }
 
 
+/** Pair ulang ke sidecar lokal dengan kode pairing resmi (hapus token basi dulu). */
+export async function repairMasterDeviceToken(): Promise<string | null> {
+  if (isLanSlaveDevice()) return null
+  clearLanDeviceCredentials()
+  masterRoleCheck = null
+  autoPairDelayMs = 0
+  autoPairNextAt = 0
+  autoPairInFlight = null
+  const base = resolveLanApiBaseUrl()
+  if (!base) return null
+  try {
+    const code = await resolveMasterPairingCode()
+    const data = await pairWithMaster({ code, name: "Master" })
+    autoPairDelayMs = 0
+    autoPairNextAt = 0
+    return data.token
+  } catch {
+    return null
+  }
+}
+
 /**
- * Token master lama (sebelum peran perangkat ada) dianggap slave oleh server.
- * Cek sekali per sesi; bila bukan master, pair ulang dengan kode master lokal.
+ * Validasi token master ke /devices/me.
+ * 401 / bukan master → pair ulang dengan kode master lokal (dev:desktop sering ganti DB sidecar).
  */
 async function ensureMasterRoleToken(existing: string): Promise<string | null> {
-  try {
-    if (localStorage.getItem(LAN_SERVER_ROLE_KEY) === "master") return existing
-  } catch {
-    /* ignore */
-  }
   const base = resolveLanApiBaseUrl()
   if (!base) return existing
   try {
@@ -328,15 +344,21 @@ async function ensureMasterRoleToken(existing: string): Promise<string | null> {
     if (res.ok) {
       const me = (await res.json()) as { role?: string }
       if (me.role === "master") {
-        localStorage.setItem(LAN_SERVER_ROLE_KEY, "master")
+        try {
+          localStorage.setItem(LAN_SERVER_ROLE_KEY, "master")
+        } catch {
+          /* ignore */
+        }
         return existing
       }
-    } else if (res.status !== 401) {
-      return existing
+      // Token valid tapi bukan peran master (token slave / lama) → pair ulang.
+      return (await repairMasterDeviceToken()) ?? null
     }
-    const code = await resolveMasterPairingCode()
-    const data = await pairWithMaster({ code, name: "Master" })
-    return data.token
+    if (res.status === 401) {
+      return (await repairMasterDeviceToken()) ?? null
+    }
+    // Sidecar belum siap / error sementara — pakai token yang ada.
+    return existing
   } catch {
     return existing
   }
@@ -347,10 +369,21 @@ async function ensureMasterRoleToken(existing: string): Promise<string | null> {
  * Master: auto-pair ke sidecar loopback dengan kode pairing resmi.
  * Slave: wajib pairing manual lewat Settings → LAN (kembalikan null bila belum).
  */
-export async function ensureLanDeviceToken(): Promise<string | null> {
+export async function ensureLanDeviceToken(options?: {
+  /** Paksa validasi /devices/me dan pair ulang bila 401. */
+  forceValidate?: boolean
+}): Promise<string | null> {
   const existing = loadLanDeviceToken()
   if (existing) {
     if (isLanSlaveDevice()) return existing
+    if (options?.forceValidate) {
+      masterRoleCheck = null
+      try {
+        localStorage.removeItem(LAN_SERVER_ROLE_KEY)
+      } catch {
+        /* ignore */
+      }
+    }
     masterRoleCheck ??= ensureMasterRoleToken(existing)
     return (await masterRoleCheck) ?? existing
   }

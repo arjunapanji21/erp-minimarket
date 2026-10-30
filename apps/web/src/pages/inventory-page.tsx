@@ -2,11 +2,17 @@
 
 import { formatTanggal } from "@/lib/format-date"
 import { useEffect, useMemo, useState, type FormEvent } from "react"
+import {
+  AmountInput,
+  formatNominalDisplay,
+  parseNominalInput,
+} from "@/components/amount-input"
 import { ConfirmDialog } from "@/components/confirm-dialog"
 import {
   AlertTriangleIcon,
   ArchiveIcon,
   CheckCircle2Icon,
+  ChevronDownIcon,
   DownloadIcon,
   EllipsisVerticalIcon,
   EyeIcon,
@@ -16,6 +22,7 @@ import {
   PackageIcon,
   PackageXIcon,
   PlusIcon,
+  PrinterIcon,
   StarIcon,
   Trash2Icon,
 } from "lucide-react"
@@ -56,6 +63,7 @@ import {
 import { Input } from "@starter/ui/input"
 import { Label } from "@starter/ui/label"
 import { Switch } from "@starter/ui/switch"
+import { Textarea } from "@starter/ui/textarea"
 import {
   Select,
   SelectContent,
@@ -74,21 +82,29 @@ import {
   INVENTORY_CSV_HEADERS,
   INVENTORY_STATUSES,
   INVENTORY_UPDATED_EVENT,
+  buildPersediaanReportRows,
   inventoryCsvTemplateText,
   inventoryToCsvRows,
   loadInventory,
   normalizeConversions,
+  parseAlfarizqiCatalogCsv,
   parseInventoryCsv,
   persistInventory,
+  persediaanReportToCsvRows,
+  PERSEDIAAN_REPORT_HEADERS,
   primaryImage,
   processImageFile,
   statusLabel,
+  summarizePersediaanReport,
   type InventoryCategory,
   type InventoryImportMode,
   type InventoryItem,
   type InventoryStatus,
   type InventoryUnitConversion,
 } from "@/lib/inventory-store"
+import { CompanyPrintHeader } from "@/components/company-print-header"
+import { printPrintRootAfterPaint } from "@/lib/browser-print"
+import { formatMoney } from "@/lib/currency-settings"
 import { UnitCombobox } from "@/components/unit-combobox"
 import { recordAudit } from "@/lib/audit-store"
 import { recordStockAdjustments } from "@/lib/movement-store"
@@ -97,7 +113,13 @@ import { pushNotification } from "@/lib/notifications-inbox"
 import { normalizeUnitCode, unitLabel } from "@/lib/unit-master-store"
 import { cn } from "@/lib/utils"
 import { useTx } from "@/lib/i18n"
-import { downloadCsv } from "@/lib/valuation-store"
+import {
+  downloadCsv,
+  loadValuationStore,
+  mergeItemUnitCosts,
+  persistValuationStore,
+  unitCostFor,
+} from "@/lib/valuation-store"
 import { businessDate } from "@/lib/business-day"
 import { useLatestHandlers } from "@/lib/use-latest-handlers"
 
@@ -191,12 +213,14 @@ type ConversionFormRow = {
   unit: string
   factorToBase: string
   sellPrice: string
+  barcode: string
 }
 
 type ItemFormState = {
   name: string
   sku: string
   category: InventoryCategory
+  categoryCustom: string
   quantity: string
   sellPrice: string
   unit: string
@@ -205,12 +229,17 @@ type ItemFormState = {
   status: InventoryStatus
   images: string[]
   showOnPublic: boolean
+  barcode: string
+  brand: string
+  description: string
+  hpp: string
 }
 
 const EMPTY_FORM: ItemFormState = {
   name: "",
   sku: "",
   category: "supplies",
+  categoryCustom: "",
   quantity: "0",
   sellPrice: "0",
   unit: "pcs",
@@ -219,13 +248,21 @@ const EMPTY_FORM: ItemFormState = {
   status: "in_stock",
   images: [],
   showOnPublic: false,
+  barcode: "",
+  brand: "",
+  description: "",
+  hpp: "",
 }
 
 function conversionsFromItem(item: InventoryItem): ConversionFormRow[] {
   return item.conversions.map((c) => ({
     unit: c.unit,
     factorToBase: String(c.factorToBase),
-    sellPrice: c.sellPrice != null && c.sellPrice > 0 ? String(c.sellPrice) : "",
+    sellPrice:
+      c.sellPrice != null && c.sellPrice > 0
+        ? formatNominalDisplay(c.sellPrice)
+        : "",
+    barcode: c.barcode ?? "",
   }))
 }
 
@@ -234,13 +271,30 @@ function parseConversionsForm(
   baseUnit: string,
 ): InventoryUnitConversion[] {
   return normalizeConversions(
-    rows.map((row) => ({
-      unit: row.unit,
-      factorToBase: Number(row.factorToBase),
-      sellPrice: row.sellPrice.trim() === "" ? undefined : Number(row.sellPrice),
-    })),
+    rows.map((row) => {
+      const price =
+        row.sellPrice.trim() === ""
+          ? undefined
+          : parseNominalInput(row.sellPrice)
+      return {
+        unit: row.unit,
+        factorToBase: Number(row.factorToBase),
+        sellPrice:
+          price != null && Number.isFinite(price) && price > 0
+            ? price
+            : undefined,
+        barcode: row.barcode.trim() || undefined,
+      }
+    }),
     baseUnit,
   )
+}
+
+function resolveFormCategory(form: ItemFormState): string {
+  if (form.category === "__custom__") {
+    return form.categoryCustom.trim() || "supplies"
+  }
+  return form.category
 }
 
 export function InventoryPage() {
@@ -265,6 +319,7 @@ export function InventoryPage() {
     fileName: string
     draftCount: number
     parseErrors: Array<{ line: number; message: string }>
+    legacyFormat?: boolean
   } | null>(null)
   const [importFileText, setImportFileText] = useState<string | null>(null)
 
@@ -282,13 +337,33 @@ export function InventoryPage() {
   const queryFiltered = useMemo(() => {
     const q = query.trim().toLowerCase()
     if (!q) return items
-    return items.filter(
-      (item) =>
-        item.name.toLowerCase().includes(q) ||
-        item.sku.toLowerCase().includes(q) ||
-        categoryLabel(item.category).toLowerCase().includes(q),
-    )
+    return items.filter((item) => {
+      if (item.name.toLowerCase().includes(q)) return true
+      if (item.sku.toLowerCase().includes(q)) return true
+      if (categoryLabel(item.category).toLowerCase().includes(q)) return true
+      if (item.barcode?.toLowerCase().includes(q)) return true
+      if (item.brand?.toLowerCase().includes(q)) return true
+      if (
+        item.conversions.some((c) => c.barcode?.toLowerCase().includes(q))
+      ) {
+        return true
+      }
+      return false
+    })
   }, [items, query])
+
+  const categoryFilterOptions = useMemo(() => {
+    const seen = new Set(INVENTORY_CATEGORIES.map((c) => c.value))
+    const extras: { label: string; value: string }[] = []
+    for (const item of items) {
+      const key = item.category
+      if (!key || seen.has(key)) continue
+      seen.add(key)
+      extras.push({ label: categoryLabel(key), value: key })
+    }
+    extras.sort((a, b) => a.label.localeCompare(b.label, "id"))
+    return [...INVENTORY_CATEGORIES, ...extras]
+  }, [items])
 
   const categoryFacets = useMemo(
     () => computeFacetCounts(queryFiltered, (item) => item.category),
@@ -361,6 +436,15 @@ export function InventoryPage() {
       out: items.filter((item) => item.status === "out_of_stock").length,
     }
   }, [items])
+
+  const persediaanReportRows = useMemo(
+    () => buildPersediaanReportRows(items),
+    [items],
+  )
+  const persediaanSummary = useMemo(
+    () => summarizePersediaanReport(persediaanReportRows),
+    [persediaanReportRows],
+  )
 
   function updateItems(next: InventoryItem[]) {
     setItems(next)
@@ -449,18 +533,25 @@ export function InventoryPage() {
   function openEdit(item: InventoryItem) {
     setEditingId(item.id)
     setImageUrlDraft("")
+    const preset = INVENTORY_CATEGORIES.some((c) => c.value === item.category)
+    const cost = unitCostFor(loadValuationStore(), item)
     setForm({
       name: item.name,
       sku: item.sku,
-      category: item.category,
+      category: preset ? item.category : "__custom__",
+      categoryCustom: preset ? "" : item.category,
       quantity: String(item.quantity),
-      sellPrice: String(item.sellPrice ?? 0),
+      sellPrice: formatNominalDisplay(item.sellPrice ?? 0),
       unit: item.unit,
       conversions: conversionsFromItem(item),
       lowStockThreshold: String(item.lowStockThreshold),
       status: item.status,
       images: [...item.images],
       showOnPublic: item.showOnPublic,
+      barcode: item.barcode ?? "",
+      brand: item.brand ?? "",
+      description: item.description ?? "",
+      hpp: cost > 0 ? formatNominalDisplay(cost) : "",
     })
     setSheetOpen(true)
   }
@@ -482,7 +573,7 @@ export function InventoryPage() {
       return
     }
 
-    const quantity = Math.max(0, Math.floor(Number(form.quantity) || 0))
+    const quantity = Math.max(0, Number(form.quantity) || 0)
     const lowStockThreshold = Math.max(
       0,
       Math.floor(Number(form.lowStockThreshold) || 0),
@@ -495,6 +586,7 @@ export function InventoryPage() {
       })),
       unit,
     )
+    const category = resolveFormCategory(form)
     const sku = form.sku.trim().toUpperCase()
     const duplicate = items.some(
       (item) =>
@@ -504,6 +596,15 @@ export function InventoryPage() {
       toast.error(tx("SKU already exists", "SKU sudah terdaftar"))
       return
     }
+    const hppParsed =
+      form.hpp.trim() === "" ? null : parseNominalInput(form.hpp)
+    const hppRaw =
+      hppParsed !== null && Number.isFinite(hppParsed) ? hppParsed : null
+    if (form.hpp.trim() !== "" && (hppRaw === null || hppRaw < 0)) {
+      toast.error(tx("HPP must be a valid number", "HPP harus angka valid"))
+      return
+    }
+    const sellPrice = Math.max(0, parseNominalInput(form.sellPrice) || 0)
 
     if (editingId) {
       const nextItems = items.map((item) =>
@@ -512,15 +613,18 @@ export function InventoryPage() {
                 ...item,
                 name: form.name.trim(),
                 sku,
-                category: form.category,
+                category,
                 quantity,
-                sellPrice: Math.max(0, Number(form.sellPrice) || 0),
+                sellPrice,
                 unit,
                 conversions,
                 lowStockThreshold,
                 images: form.images,
                 imageUrl: form.images[0] ?? "",
                 showOnPublic: form.showOnPublic,
+                barcode: form.barcode.trim(),
+                brand: form.brand.trim(),
+                description: form.description.trim(),
                 status: deriveInventoryStatus(
                   quantity,
                   lowStockThreshold,
@@ -531,6 +635,12 @@ export function InventoryPage() {
             : item,
       )
       updateItems(nextItems)
+      if (hppRaw !== null) {
+        const store = mergeItemUnitCosts(loadValuationStore(), {
+          [editingId]: hppRaw,
+        })
+        persistValuationStore(store)
+      }
       // E06: qty diubah di form → mutasi penyesuaian agar stok master ikut berubah.
       recordStockAdjustments({
         refNumber: `ADJ-${sku}`,
@@ -548,17 +658,26 @@ export function InventoryPage() {
       const item = createInventoryItem({
         name: form.name,
         sku,
-        category: form.category,
+        category,
         quantity,
-        sellPrice: Math.max(0, Number(form.sellPrice) || 0),
+        sellPrice,
         unit,
         conversions,
         lowStockThreshold,
         status: form.status === "archived" ? "archived" : undefined,
         images: form.images,
         showOnPublic: form.showOnPublic,
+        barcode: form.barcode.trim(),
+        brand: form.brand.trim(),
+        description: form.description.trim(),
       })
       updateItems([item, ...items])
+      if (hppRaw !== null) {
+        const store = mergeItemUnitCosts(loadValuationStore(), {
+          [item.id]: hppRaw,
+        })
+        persistValuationStore(store)
+      }
       toast.success(tx("Item added", "Item ditambahkan"))
       recordAudit({
         action: "create",
@@ -619,76 +738,182 @@ export function InventoryPage() {
     })
   }
 
-  function onExportCsv() {
+  function onExportImportCsv() {
     const stamp = businessDate(new Date())
+    const costs = loadValuationStore().costs
     downloadCsv(
       `inventory-master-${stamp}.csv`,
       [...INVENTORY_CSV_HEADERS],
-      inventoryToCsvRows(items),
-      { title: tx("Inventory master", "Master inventaris") },
+      inventoryToCsvRows(items, costs),
+      { title: tx("Inventory master (re-import)", "Master persediaan (untuk impor ulang)") },
     )
     toast.success(
       tx(
         `${items.length} item diekspor`,
-        `Diekspor ${items.length} item`,
+        `Diekspor ${items.length} item (format impor)`,
       ),
     )
     recordAudit({
       action: "export",
       module: "Inventory & Warehouse",
       entity: "Item Master",
-      details: `Exported ${items.length} inventory items to CSV.`,
-      metadata: { format: "csv", rows: items.length },
+      details: `Exported ${items.length} inventory items to re-import CSV.`,
+      metadata: { format: "csv", kind: "import", rows: items.length },
     })
   }
 
-  function onDownloadTemplate() {
-    const blob = new Blob([`\uFEFF${inventoryCsvTemplateText()}`], {
-      type: "text/csv;charset=utf-8",
+  function onExportPersediaanReport() {
+    const stamp = businessDate(new Date())
+    const rows = buildPersediaanReportRows(items)
+    const summary = summarizePersediaanReport(rows)
+    downloadCsv(
+      `laporan-persediaan-${stamp}.csv`,
+      [...PERSEDIAAN_REPORT_HEADERS],
+      persediaanReportToCsvRows(rows),
+      {
+        title: tx(
+          `Merchandise stock report · ${summary.skuCount} SKUs · sell value ${formatMoney(summary.totalSellValue)}`,
+          `Laporan Persediaan · ${summary.skuCount} SKU · nilai jual ${formatMoney(summary.totalSellValue)}`,
+        ),
+      },
+    )
+    toast.success(
+      tx(
+        `Exported stock report (${rows.length} SKUs)`,
+        `Laporan persediaan diekspor (${rows.length} SKU)`,
+      ),
+    )
+    recordAudit({
+      action: "export",
+      module: "Inventory & Warehouse",
+      entity: "Stock Report",
+      details: `Exported persediaan report (${rows.length} SKUs, sell value ${summary.totalSellValue}).`,
+      metadata: { format: "csv", kind: "persediaan-report", rows: rows.length },
     })
-    const url = URL.createObjectURL(blob)
-    const a = document.createElement("a")
-    a.href = url
-    a.download = "inventory-import-template.csv"
-    document.body.appendChild(a)
-    a.click()
-    a.remove()
-    URL.revokeObjectURL(url)
+  }
+
+  async function onPrintPersediaanReport() {
+    toast.message(tx("Opening print dialog…", "Membuka dialog cetak…"))
+    const result = await printPrintRootAfterPaint({
+      title: tx("Merchandise Stock Report", "Laporan Persediaan"),
+      getRoot: () => document.querySelector("[data-print-root='persediaan']"),
+    })
+    toast.dismiss()
+    if (!result.ok) toast.error(result.error)
+  }
+
+  async function onDownloadTemplate() {
+    try {
+      const blob = new Blob([`\uFEFF${inventoryCsvTemplateText()}`], {
+        type: "text/csv;charset=utf-8",
+      })
+      const { saveBlob } = await import("@/lib/save-blob")
+      const path = await saveBlob(blob, "inventory-import-template.csv")
+      toast.success(
+        tx(
+          `Template saved to Downloads: ${path}`,
+          `Template disimpan ke Downloads: ${path}`,
+        ),
+      )
+    } catch (error) {
+      const detail =
+        error instanceof Error
+          ? error.message
+          : typeof error === "string"
+            ? error
+            : ""
+      toast.error(
+        detail
+          ? tx(`Download failed: ${detail}`, `Gagal mengunduh: ${detail}`)
+          : tx("Could not download template", "Gagal mengunduh template"),
+      )
+    }
   }
 
   async function onImportFileChange(file: File | null) {
     setImportPreview(null)
     setImportFileText(null)
     if (!file) return
-    if (!/\.csv$/i.test(file.name) && file.type && !file.type.includes("csv")) {
-      toast.error(tx("Please choose a .csv file", "Pilih file .csv"))
+    const name = file.name.toLowerCase()
+    const isCsv =
+      /\.csv$/i.test(name) ||
+      (Boolean(file.type) && file.type.includes("csv"))
+    const isXlsx =
+      /\.xlsx$/i.test(name) ||
+      file.type ===
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    if (!isCsv && !isXlsx) {
+      toast.error(
+        tx("Please choose a .csv or .xlsx file", "Pilih file .csv atau .xlsx"),
+      )
       return
     }
     try {
-      const text = await file.text()
-      const parsed = parseInventoryCsv(text)
+      let text: string
+      if (isXlsx) {
+        const { readFirstSheetRows, sheetRowsToCsv } = await import(
+          "@/lib/xlsx-first-sheet"
+        )
+        const rows = await readFirstSheetRows(file)
+        text = sheetRowsToCsv(rows)
+      } else {
+        text = await file.text()
+      }
+      const useAlfarizqi =
+        /alfarizqi|average_cost/i.test(file.name) ||
+        /average_cost|catalog-alfarizqi/i.test(text.slice(0, 400))
+      const parsed = useAlfarizqi
+        ? parseAlfarizqiCatalogCsv(text)
+        : parseInventoryCsv(text)
       setImportFileText(text)
       setImportPreview({
         fileName: file.name,
         draftCount: parsed.drafts.length,
         parseErrors: parsed.errors.slice(0, 8),
+        legacyFormat: Boolean(parsed.legacyFormat),
       })
       if (parsed.drafts.length === 0 && parsed.errors.length > 0) {
-        toast.error(parsed.errors[0]?.message ?? "CSV tidak valid")
+        toast.error(parsed.errors[0]?.message ?? "File tidak valid")
+      } else if (useAlfarizqi) {
+        toast.message(
+          tx(
+            "Alfarizqi catalog — HPP from average_cost will wire to valuation.",
+            "Katalog Alfarizqi — HPP dari average_cost akan masuk ke valuasi.",
+          ),
+        )
+      } else if (parsed.legacyFormat) {
+        toast.message(
+          tx(
+            "Legacy ERP export detected — rows grouped by SKU/UOM.",
+            "Export ERP lama terdeteksi — baris digabung per SKU/UOM.",
+          ),
+        )
       }
-    } catch {
-      toast.error(tx("Could not read file", "Gagal membaca file"))
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : ""
+      toast.error(
+        detail
+          ? tx(`Could not read file: ${detail}`, `Gagal membaca file: ${detail}`)
+          : tx("Could not read file", "Gagal membaca file"),
+      )
     }
   }
 
   function onConfirmImport() {
     if (!importFileText) {
-      toast.error(tx("Choose a CSV file first", "Pilih file CSV dulu"))
+      toast.error(
+        tx("Choose a CSV/XLSX file first", "Pilih file CSV/XLSX dulu"),
+      )
       return
     }
     setImportBusy(true)
     try {
-      const parsed = parseInventoryCsv(importFileText)
+      const useAlfarizqi =
+        /alfarizqi|average_cost/i.test(importPreview?.fileName ?? "") ||
+        /average_cost|catalog-alfarizqi/i.test(importFileText.slice(0, 400))
+      const parsed = useAlfarizqi
+        ? parseAlfarizqiCatalogCsv(importFileText)
+        : parseInventoryCsv(importFileText)
       if (parsed.drafts.length === 0) {
         toast.error(
           tx("No valid rows to import", "Tidak ada baris valid untuk diimpor"),
@@ -704,6 +929,11 @@ export function InventoryPage() {
           ),
         )
         return
+      }
+      if (Object.keys(result.costsByItemId).length > 0) {
+        persistValuationStore(
+          mergeItemUnitCosts(loadValuationStore(), result.costsByItemId),
+        )
       }
       setItems(result.items)
       // E06: SKU yang diperbarui dengan qty berbeda → mutasi penyesuaian.
@@ -734,17 +964,19 @@ export function InventoryPage() {
         action: "create",
         module: "Inventory & Warehouse",
         entity: "Item Master",
-        details: `Imported CSV: ${result.created} created, ${result.updated} updated, ${result.skipped} skipped.`,
+        details: `Imported inventory: ${result.created} created, ${result.updated} updated, ${result.skipped} skipped.`,
         metadata: {
           created: result.created,
           updated: result.updated,
           skipped: result.skipped,
           mode: importMode,
+          hppUpdated: Object.keys(result.costsByItemId).length,
+          legacyFormat: Boolean(parsed.legacyFormat),
         },
       })
       pushNotification({
-        title: tx("Inventory import finished", "Impor inventaris selesai"),
-        body: parts.join(" · ") || tx("CSV applied.", "CSV diterapkan."),
+        title: tx("Inventory import finished", "Impor persediaan selesai"),
+        body: parts.join(" · ") || tx("File applied.", "File diterapkan."),
         category: "system",
       })
       if (parsed.errors.length > 0) {
@@ -803,7 +1035,15 @@ export function InventoryPage() {
                 <span className="truncate font-medium">{row.original.name}</span>
                 <span className="font-mono text-xs text-muted-foreground">
                   {row.original.sku}
+                  {row.original.barcode
+                    ? ` · ${row.original.barcode}`
+                    : ""}
                 </span>
+                {row.original.brand ? (
+                  <span className="truncate text-xs text-muted-foreground">
+                    {row.original.brand}
+                  </span>
+                ) : null}
               </div>
             </div>
           ),
@@ -926,11 +1166,13 @@ export function InventoryPage() {
     <div className="flex flex-1 flex-col gap-6 p-4 md:gap-8 md:p-6 lg:p-8">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
         <div>
-          <h2 className="text-lg font-semibold tracking-tight">{tx("Inventory", "Inventaris")}</h2>
+          <h2 className="text-lg font-semibold tracking-tight">
+            {tx("Item Master (SKU)", "Master Item (SKU)")}
+          </h2>
           <p className="text-sm text-muted-foreground">
             {tx(
               "Manage SKUs, stock levels, and low-stock alerts offline. Synced to the master database when online. Import/export via CSV.",
-              "Kelola SKU, tingkat stok, dan peringatan stok menipis secara offline. Disinkronkan ke database master saat online. Impor/ekspor lewat CSV.",
+              "Kelola SKU, barcode, multi-UOM, HPP, dan stok secara offline. Disinkronkan ke master saat online. Impor/ekspor CSV atau XLSX.",
             )}
           </p>
         </div>
@@ -953,17 +1195,97 @@ export function InventoryPage() {
             <FileUpIcon data-icon="inline-start" />
             {tx("Import", "Impor")}
           </Button>
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={items.length === 0}
+              >
+                <DownloadIcon data-icon="inline-start" />
+                {tx("Export", "Ekspor")}
+                <ChevronDownIcon className="size-3.5 opacity-70" />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="w-64">
+              <DropdownMenuItem
+                onClick={onExportPersediaanReport}
+                disabled={persediaanReportRows.length === 0}
+              >
+                <DownloadIcon className="size-3.5" />
+                {tx("Stock report (sell value)", "Laporan Persediaan (nilai jual)")}
+              </DropdownMenuItem>
+              <DropdownMenuItem onClick={onExportImportCsv}>
+                <DownloadIcon className="size-3.5" />
+                {tx("CSV for re-import", "CSV untuk impor ulang")}
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
           <Button
             type="button"
             variant="outline"
             size="sm"
-            onClick={onExportCsv}
-            disabled={items.length === 0}
+            disabled={persediaanReportRows.length === 0}
+            onClick={() => void onPrintPersediaanReport()}
           >
-            <DownloadIcon data-icon="inline-start" />
-            {tx("Export", "Ekspor")}
+            <PrinterIcon data-icon="inline-start" />
+            {tx("Print report", "Cetak laporan")}
           </Button>
         </div>
+      </div>
+
+      <div data-print-root="persediaan" className="hidden print:block">
+        <CompanyPrintHeader
+          title={tx("Merchandise Stock Report", "Laporan Persediaan")}
+          subtitle={tx(
+            `${persediaanSummary.skuCount} SKUs · ${persediaanSummary.totalUnits} units · sell value ${formatMoney(persediaanSummary.totalSellValue)}`,
+            `${persediaanSummary.skuCount} SKU · ${persediaanSummary.totalUnits} unit · nilai jual ${formatMoney(persediaanSummary.totalSellValue)}`,
+          )}
+        />
+        <table className="mt-3 w-full border-collapse text-[10px] leading-snug">
+          <thead className="[display:table-header-group]">
+            <tr>
+              {PERSEDIAAN_REPORT_HEADERS.map((h) => (
+                <th
+                  key={h}
+                  className={cn(
+                    "border px-1.5 py-1 font-semibold",
+                    h === "Stok" || h === "Harga Jual" || h === "Nilai Stok"
+                      ? "text-right"
+                      : "text-left",
+                  )}
+                >
+                  {h}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {persediaanReportRows.map((row) => (
+              <tr key={row.sku}>
+                <td className="border px-1.5 py-1 font-mono">{row.sku}</td>
+                <td className="border px-1.5 py-1">{row.name}</td>
+                <td className="border px-1.5 py-1">{row.category}</td>
+                <td className="border px-1.5 py-1 text-right tabular-nums">{row.quantity}</td>
+                <td className="border px-1.5 py-1">{row.unit}</td>
+                <td className="border px-1.5 py-1 text-right tabular-nums whitespace-nowrap">
+                  {formatMoney(row.sellPrice)}
+                </td>
+                <td className="border px-1.5 py-1 text-right tabular-nums whitespace-nowrap font-medium">
+                  {formatMoney(row.stockValue)}
+                </td>
+                <td className="border px-1.5 py-1">{row.status}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        <p className="mt-2 text-xs font-medium">
+          {tx("Total sell value", "Total nilai jual")}{" "}
+          <span className="tabular-nums">{formatMoney(persediaanSummary.totalSellValue)}</span>
+          {" · "}
+          {persediaanSummary.totalUnits} {tx("units", "unit")} · {persediaanSummary.skuCount} SKU
+        </p>
       </div>
 
       <ResourceDataTable
@@ -971,7 +1293,10 @@ export function InventoryPage() {
         columns={columns}
         searchValue={query}
         onSearchChange={setQuery}
-        searchPlaceholder={tx("Search name, SKU, or category", "Cari nama, SKU, atau kategori")}
+        searchPlaceholder={tx(
+          "Search name, SKU, barcode, brand…",
+          "Cari nama, SKU, barcode, merek…",
+        )}
         batchEntityName="item"
         onBatchDelete={onBulkDelete}
         addLabel={tx("Add item", "Tambah Item")}
@@ -980,7 +1305,7 @@ export function InventoryPage() {
           <div className="flex flex-wrap items-center gap-2">
             <DataTableFacetedFilter
               title={tx("Category", "Kategori")}
-              options={INVENTORY_CATEGORIES}
+              options={categoryFilterOptions}
               value={categoryFilters}
               onValueChange={setCategoryFilters}
               facets={categoryFacets}
@@ -1009,8 +1334,8 @@ export function InventoryPage() {
       {items.length === 0 && !isFiltered ? (
         <p className="text-muted-foreground -mt-2 text-center text-sm">
           {tx(
-            "No products yet — add one manually or import a CSV (use the template).",
-            "Belum ada produk — tambah manual atau impor CSV (pakai template).",
+            "No products yet — add one manually or import CSV/XLSX (use the template).",
+            "Belum ada produk — tambah manual atau impor CSV/XLSX (pakai template).",
           )}
         </p>
       ) : null}
@@ -1038,7 +1363,7 @@ export function InventoryPage() {
         description={
           editingId
             ? tx("Update product details and stock thresholds.", "Perbarui detail produk dan batas stok.")
-            : tx("Add a product SKU to the local inventory list.", "Tambahkan SKU produk ke daftar inventaris lokal.")
+            : tx("Add a product SKU to the local inventory list.", "Tambahkan SKU produk ke daftar persediaan lokal.")
         }
         footer={
           <CreateSheetSubmit form="inventory-item-form">
@@ -1073,6 +1398,50 @@ export function InventoryPage() {
               }
               placeholder="e.g. BEV-ESP-1KG"
               className="font-mono uppercase"
+            />
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div className="grid gap-2">
+              <Label htmlFor="inv-barcode">
+                {tx("Barcode (base unit)", "Barcode (satuan dasar)")}
+              </Label>
+              <Input
+                id="inv-barcode"
+                value={form.barcode}
+                onChange={(e) =>
+                  setForm((prev) => ({ ...prev, barcode: e.target.value }))
+                }
+                placeholder="EAN / UPC / kode toko"
+                className="font-mono"
+              />
+            </div>
+            <div className="grid gap-2">
+              <Label htmlFor="inv-brand">{tx("Brand", "Merek")}</Label>
+              <Input
+                id="inv-brand"
+                value={form.brand}
+                onChange={(e) =>
+                  setForm((prev) => ({ ...prev, brand: e.target.value }))
+                }
+                placeholder={tx("Optional", "Opsional")}
+              />
+            </div>
+          </div>
+          <div className="grid gap-2">
+            <Label htmlFor="inv-description">
+              {tx("Description", "Deskripsi")}
+            </Label>
+            <Textarea
+              id="inv-description"
+              value={form.description}
+              onChange={(e) =>
+                setForm((prev) => ({ ...prev, description: e.target.value }))
+              }
+              placeholder={tx(
+                "Optional product notes",
+                "Catatan produk (opsional)",
+              )}
+              rows={2}
             />
           </div>
           <div className="grid gap-2">
@@ -1209,6 +1578,8 @@ export function InventoryPage() {
                 setForm((prev) => ({
                   ...prev,
                   category: value as InventoryCategory,
+                  categoryCustom:
+                    value === "__custom__" ? prev.categoryCustom : "",
                 }))
               }
             >
@@ -1221,8 +1592,24 @@ export function InventoryPage() {
                     {category.label}
                   </SelectItem>
                 ))}
+                <SelectItem value="__custom__">
+                  {tx("Custom…", "Kustom…")}
+                </SelectItem>
               </SelectContent>
             </Select>
+            {form.category === "__custom__" ? (
+              <Input
+                id="inv-category-custom"
+                value={form.categoryCustom}
+                onChange={(e) =>
+                  setForm((prev) => ({
+                    ...prev,
+                    categoryCustom: e.target.value,
+                  }))
+                }
+                placeholder={tx("Type category name", "Ketik nama kategori")}
+              />
+            ) : null}
           </div>
           <div className="grid grid-cols-2 gap-3">
             <div className="grid gap-2">
@@ -1250,35 +1637,49 @@ export function InventoryPage() {
               />
             </div>
           </div>
-          <div className="grid gap-2">
-            <Label htmlFor="inv-sell-price">
-              {tx("Sell price per base unit (POS)", "Harga jual per satuan dasar (POS)")}
-            </Label>
-            <Input
-              id="inv-sell-price"
-              type="number"
-              min={0}
-              inputMode="decimal"
-              value={form.sellPrice}
-              onChange={(e) =>
-                setForm((prev) => ({ ...prev, sellPrice: e.target.value }))
-              }
-            />
-            <p className="text-muted-foreground text-xs">
-              {tx(
-                "Price for 1 base unit at POS. Set 0 to keep this item off POS. Alternate units can override price below.",
-                "Harga untuk 1 satuan dasar di POS. Isi 0 agar item tidak dijual di POS. Satuan alternatif bisa override harga di bawah.",
-              )}
-            </p>
+          <div className="grid grid-cols-2 gap-3">
+            <div className="grid gap-2">
+              <Label htmlFor="inv-sell-price">
+                {tx(
+                  "Sell price / base (POS)",
+                  "Harga jual / dasar (POS)",
+                )}
+              </Label>
+              <AmountInput
+                id="inv-sell-price"
+                value={form.sellPrice}
+                onValueChange={(sellPrice) =>
+                  setForm((prev) => ({ ...prev, sellPrice }))
+                }
+                placeholder="0"
+              />
+            </div>
+            <div className="grid gap-2">
+              <Label htmlFor="inv-hpp">
+                {tx("HPP / unit cost", "HPP / harga pokok")}
+              </Label>
+              <AmountInput
+                id="inv-hpp"
+                value={form.hpp}
+                onValueChange={(hpp) => setForm((prev) => ({ ...prev, hpp }))}
+                placeholder={tx("From valuation", "Dari valuasi")}
+              />
+            </div>
           </div>
+          <p className="text-muted-foreground -mt-2 text-xs">
+            {tx(
+              "Sell price = POS. HPP is stored in valuation (not as a margin %). Set sell 0 to hide from POS unless an alternate unit has a price.",
+              "Harga jual = POS. HPP disimpan di valuasi (bukan % margin). Harga jual 0 menyembunyikan dari POS kecuali satuan alternatif punya harga.",
+            )}
+          </p>
           <div className="grid gap-2 rounded-lg border p-3">
             <div className="flex items-center justify-between gap-2">
               <div>
                 <Label>{tx("Unit conversions", "Konversi satuan")}</Label>
                 <p className="text-muted-foreground text-xs">
                   {tx(
-                    "e.g. 1 dus = 24 pcs. Stock stays in the base unit.",
-                    "Mis. 1 dus = 24 pcs. Stok tetap dalam satuan dasar.",
+                    "e.g. 1 dus = 24 pcs. Stock stays in the base unit; optional barcode per unit for POS scan.",
+                    "Mis. 1 dus = 24 pcs. Stok tetap satuan dasar; barcode per satuan opsional untuk scan POS.",
                   )}
                 </p>
               </div>
@@ -1291,7 +1692,12 @@ export function InventoryPage() {
                     ...prev,
                     conversions: [
                       ...prev.conversions,
-                      { unit: "", factorToBase: "", sellPrice: "" },
+                      {
+                        unit: "",
+                        factorToBase: "",
+                        sellPrice: "",
+                        barcode: "",
+                      },
                     ],
                   }))
                 }
@@ -1305,95 +1711,119 @@ export function InventoryPage() {
                 {tx("No alternate units yet.", "Belum ada satuan alternatif.")}
               </p>
             ) : (
-              <ul className="flex flex-col gap-2">
+              <ul className="flex flex-col gap-3">
                 {form.conversions.map((row, index) => (
                   <li
                     key={index}
-                    className="grid grid-cols-[1fr_1fr_1fr_auto] items-end gap-2"
+                    className="grid gap-2 rounded-md border border-dashed p-2"
                   >
-                    <div className="grid gap-1">
-                      <Label className="text-xs">{tx("Unit", "Satuan")}</Label>
-                      <UnitCombobox
-                        value={row.unit}
-                        exclude={[
-                          form.unit,
-                          ...form.conversions
-                            .map((c, i) => (i === index ? "" : c.unit))
-                            .filter(Boolean),
-                        ]}
-                        placeholder={tx("Select unit", "Pilih satuan")}
-                        onValueChange={(code) =>
+                    <div className="grid grid-cols-[1fr_1fr_1fr_auto] items-end gap-2">
+                      <div className="grid gap-1">
+                        <Label className="text-xs">
+                          {tx("Unit", "Satuan")}
+                        </Label>
+                        <UnitCombobox
+                          value={row.unit}
+                          exclude={[
+                            form.unit,
+                            ...form.conversions
+                              .map((c, i) => (i === index ? "" : c.unit))
+                              .filter(Boolean),
+                          ]}
+                          placeholder={tx("Select unit", "Pilih satuan")}
+                          onValueChange={(code) =>
+                            setForm((prev) => ({
+                              ...prev,
+                              conversions: prev.conversions.map((c, i) =>
+                                i === index ? { ...c, unit: code } : c,
+                              ),
+                            }))
+                          }
+                        />
+                      </div>
+                      <div className="grid gap-1">
+                        <Label className="text-xs">
+                          {tx(
+                            `= base (${unitLabel(form.unit || "pcs")})`,
+                            `= dasar (${unitLabel(form.unit || "pcs")})`,
+                          )}
+                        </Label>
+                        <Input
+                          type="number"
+                          min={0.0001}
+                          step="any"
+                          inputMode="decimal"
+                          value={row.factorToBase}
+                          placeholder="24"
+                          onChange={(e) =>
+                            setForm((prev) => ({
+                              ...prev,
+                              conversions: prev.conversions.map((c, i) =>
+                                i === index
+                                  ? { ...c, factorToBase: e.target.value }
+                                  : c,
+                              ),
+                            }))
+                          }
+                        />
+                      </div>
+                      <div className="grid gap-1">
+                        <Label className="text-xs">
+                          {tx("Price (opt.)", "Harga (ops.)")}
+                        </Label>
+                        <AmountInput
+                          value={row.sellPrice}
+                          placeholder={tx("auto", "otomatis")}
+                          onValueChange={(sellPrice) =>
+                            setForm((prev) => ({
+                              ...prev,
+                              conversions: prev.conversions.map((c, i) =>
+                                i === index ? { ...c, sellPrice } : c,
+                              ),
+                            }))
+                          }
+                        />
+                      </div>
+                      <Button
+                        type="button"
+                        size="icon-sm"
+                        variant="ghost"
+                        aria-label={tx("Remove unit", "Hapus satuan")}
+                        onClick={() =>
                           setForm((prev) => ({
                             ...prev,
-                            conversions: prev.conversions.map((c, i) =>
-                              i === index ? { ...c, unit: code } : c,
+                            conversions: prev.conversions.filter(
+                              (_, i) => i !== index,
                             ),
                           }))
                         }
-                      />
+                      >
+                        <Trash2Icon />
+                      </Button>
                     </div>
                     <div className="grid gap-1">
                       <Label className="text-xs">
-                        {tx(
-                          `= base (${unitLabel(form.unit || "pcs")})`,
-                          `= dasar (${unitLabel(form.unit || "pcs")})`,
+                        {tx("Barcode (opt.)", "Barcode (ops.)")}
+                      </Label>
+                      <Input
+                        value={row.barcode}
+                        className="font-mono"
+                        placeholder={tx(
+                          "Scan code for this unit",
+                          "Kode scan untuk satuan ini",
                         )}
-                      </Label>
-                      <Input
-                        type="number"
-                        min={0.0001}
-                        step="any"
-                        inputMode="decimal"
-                        value={row.factorToBase}
-                        placeholder="24"
                         onChange={(e) =>
                           setForm((prev) => ({
                             ...prev,
                             conversions: prev.conversions.map((c, i) =>
                               i === index
-                                ? { ...c, factorToBase: e.target.value }
+                                ? { ...c, barcode: e.target.value }
                                 : c,
                             ),
                           }))
                         }
                       />
                     </div>
-                    <div className="grid gap-1">
-                      <Label className="text-xs">
-                        {tx("Price (opt.)", "Harga (ops.)")}
-                      </Label>
-                      <Input
-                        type="number"
-                        min={0}
-                        inputMode="decimal"
-                        value={row.sellPrice}
-                        placeholder={tx("auto", "otomatis")}
-                        onChange={(e) =>
-                          setForm((prev) => ({
-                            ...prev,
-                            conversions: prev.conversions.map((c, i) =>
-                              i === index
-                                ? { ...c, sellPrice: e.target.value }
-                                : c,
-                            ),
-                          }))
-                        }
-                      />
-                    </div>
-                    <Button
-                      type="button"
-                      size="icon-sm"
-                      variant="ghost"
-                      aria-label={tx("Remove unit", "Hapus satuan")}
-                      onClick={() =>
-                        setForm((prev) => ({
-                          ...prev,
-                          conversions: prev.conversions.filter((_, i) => i !== index),
-                        }))
-                      }
-                    >
-                      <Trash2Icon />
-                    </Button>
                   </li>
                 ))}
               </ul>
@@ -1490,6 +1920,61 @@ export function InventoryPage() {
                   ))}
                 </div>
               ) : null}
+              <dl className="grid grid-cols-2 gap-x-3 gap-y-2 text-sm">
+                <div>
+                  <dt className="text-muted-foreground text-xs">{tx("Barcode", "Barcode")}</dt>
+                  <dd className="font-mono">
+                    {detailItem.barcode || "—"}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-muted-foreground text-xs">
+                    {tx("Brand", "Merek")}
+                  </dt>
+                  <dd>{detailItem.brand || "—"}</dd>
+                </div>
+                <div>
+                  <dt className="text-muted-foreground text-xs">HPP</dt>
+                  <dd className="tabular-nums">
+                    {unitCostFor(loadValuationStore(), detailItem) || "—"}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-muted-foreground text-xs">
+                    {tx("Sell price", "Harga jual")}
+                  </dt>
+                  <dd className="tabular-nums">{detailItem.sellPrice}</dd>
+                </div>
+                {detailItem.description ? (
+                  <div className="col-span-2">
+                    <dt className="text-muted-foreground text-xs">
+                      {tx("Description", "Deskripsi")}
+                    </dt>
+                    <dd className="whitespace-pre-wrap">
+                      {detailItem.description}
+                    </dd>
+                  </div>
+                ) : null}
+                {detailItem.conversions.length > 0 ? (
+                  <div className="col-span-2">
+                    <dt className="text-muted-foreground text-xs">
+                      {tx("Conversions", "Konversi")}
+                    </dt>
+                    <dd className="space-y-1">
+                      {detailItem.conversions.map((c) => (
+                        <div key={c.unit} className="font-mono text-xs">
+                          1 {unitLabel(c.unit)} = {c.factorToBase}{" "}
+                          {unitLabel(detailItem.unit)}
+                          {c.sellPrice != null && c.sellPrice > 0
+                            ? ` · @${c.sellPrice}`
+                            : ""}
+                          {c.barcode ? ` · ${c.barcode}` : ""}
+                        </div>
+                      ))}
+                    </dd>
+                  </div>
+                ) : null}
+              </dl>
               <div className="flex flex-wrap gap-2">
                 <StatusBadge status={detailItem.status} />
                 {detailItem.showOnPublic ? (
@@ -1587,12 +2072,12 @@ export function InventoryPage() {
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
               <FileUpIcon className="size-4 text-muted-foreground" />
-              {tx("Import inventory CSV", "Impor inventaris CSV")}
+              {tx("Import inventory", "Impor persediaan")}
             </DialogTitle>
             <DialogDescription>
               {tx(
-                "Upload a CSV with sku, name, category, quantity, sell_price, unit, low_stock_threshold, show_on_public, status. Existing SKUs follow the mode below.",
-                "Unggah CSV berisi sku, name, category, quantity, sell_price, unit, low_stock_threshold, show_on_public, status. SKU yang sudah ada mengikuti mode di bawah.",
+                "CSV or XLSX: sku, name, category, quantity, sell_price, unit, barcode, brand, description, hpp, conversion_*. Legacy ERP exports (1 row per UOM) are auto-detected.",
+                "CSV atau XLSX: sku, name, category, quantity, sell_price, unit, barcode, brand, description, hpp, conversion_*. Export ERP lama (1 baris per UOM) terdeteksi otomatis.",
               )}
             </DialogDescription>
           </DialogHeader>
@@ -1602,7 +2087,7 @@ export function InventoryPage() {
                 type="button"
                 variant="outline"
                 size="sm"
-                onClick={onDownloadTemplate}
+                onClick={() => void onDownloadTemplate()}
               >
                 <DownloadIcon data-icon="inline-start" />
                 {tx("Download template", "Unduh template")}
@@ -1610,12 +2095,12 @@ export function InventoryPage() {
             </div>
             <div className="grid gap-2">
               <Label htmlFor="inv-import-file">
-                {tx("CSV file", "File CSV")}
+                {tx("CSV / XLSX file", "File CSV / XLSX")}
               </Label>
               <Input
                 id="inv-import-file"
                 type="file"
-                accept=".csv,text/csv"
+                accept=".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
                 disabled={importBusy}
                 onChange={(e) => {
                   void onImportFileChange(e.target.files?.[0] ?? null)
@@ -1650,9 +2135,12 @@ export function InventoryPage() {
                 <p className="font-medium">{importPreview.fileName}</p>
                 <p className="text-muted-foreground">
                   {tx(
-                    `${importPreview.draftCount} valid row(s) ready`,
-                    `${importPreview.draftCount} baris valid siap diimpor`,
+                    `${importPreview.draftCount} product(s) ready`,
+                    `${importPreview.draftCount} produk siap diimpor`,
                   )}
+                  {importPreview.legacyFormat
+                    ? tx(" · legacy UOM format", " · format UOM lama")
+                    : ""}
                 </p>
                 {importPreview.parseErrors.length > 0 ? (
                   <ul className="text-destructive list-inside list-disc text-xs">

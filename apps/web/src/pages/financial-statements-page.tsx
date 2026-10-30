@@ -12,6 +12,7 @@ import {
 import { toast } from "sonner"
 import { CompanyPrintHeader } from "@/components/company-print-header"
 import { ShellMainContent } from "@/components/shell-main-content"
+import { printPrintRootAfterPaint } from "@/lib/browser-print"
 import { Badge } from "@starter/ui/badge"
 import { Button } from "@starter/ui/button"
 import {
@@ -241,14 +242,13 @@ export function FinancialStatementsPage() {
 
   const periodLabel = formatPeriodLabel(period)
 
-  function onPrint() {
+  async function onPrint() {
     toast.message("Membuka dialog cetak…", {
-      description: "Gunakan dialog cetak untuk tata letak laporan yang rapi.",
+      description: "Desktop: dialog print sistem. Browser: dialog cetak web.",
     })
-    window.setTimeout(() => {
-      toast.dismiss()
-      window.print()
-    }, 150)
+    const result = await printPrintRootAfterPaint({ title: "Laporan Keuangan" })
+    toast.dismiss()
+    if (!result.ok) toast.error(result.error)
   }
 
   return (

@@ -57,6 +57,10 @@ import {
   DropdownMenuTrigger,
 } from "@starter/ui/dropdown-menu"
 import { Input } from "@starter/ui/input"
+import {
+  AmountInput,
+  parseNominalInput,
+} from "@/components/amount-input"
 import { Label } from "@starter/ui/label"
 import {
   Select,
@@ -408,7 +412,7 @@ export function CashBankPage() {
       commitStore(result)
       toast.success("Akun diperbarui")
     } else {
-      const balance = Math.max(0, Number(form.balance) || 0)
+      const balance = Math.max(0, parseNominalInput(form.balance) || 0)
       const account = createCashBankAccount({
         name: form.name,
         type: form.type,
@@ -463,7 +467,7 @@ export function CashBankPage() {
     event.preventDefault()
     if (!movementMode) return
 
-    const amount = Number(movementForm.amount)
+    const amount = parseNominalInput(movementForm.amount)
     if (!Number.isFinite(amount) || amount <= 0) {
       toast.error("Masukkan nominal yang valid")
       return
@@ -1130,15 +1134,11 @@ export function CashBankPage() {
           {!editingId ? (
             <div className="grid gap-2">
               <Label htmlFor="cba-balance">Saldo awal</Label>
-              <Input
+              <AmountInput
                 id="cba-balance"
-                type="number"
-                min={0}
-                step="any"
-                inputMode="decimal"
                 value={form.balance}
-                onChange={(e) =>
-                  setForm((prev) => ({ ...prev, balance: e.target.value }))
+                onValueChange={(balance) =>
+                  setForm((prev) => ({ ...prev, balance }))
                 }
               />
             </div>
@@ -1276,20 +1276,16 @@ export function CashBankPage() {
             <div className="grid grid-cols-2 gap-3">
               <div className="grid gap-2">
                 <Label htmlFor="cbm-amount">Nominal</Label>
-                <Input
+                <AmountInput
                   id="cbm-amount"
-                  type="number"
-                  min={0}
-                  step="any"
-                  inputMode="decimal"
                   value={movementForm.amount}
-                  onChange={(e) =>
+                  onValueChange={(amount) =>
                     setMovementForm((prev) => ({
                       ...prev,
-                      amount: e.target.value,
+                      amount,
                     }))
                   }
-                  placeholder="0.00"
+                  placeholder="0"
                 />
               </div>
               <div className="grid gap-2">

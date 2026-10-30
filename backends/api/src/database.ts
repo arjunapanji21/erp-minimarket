@@ -77,6 +77,11 @@ export interface DataStore {
   ): Promise<{ rows: ChangeRow[]; nextCursor: number; hasMore: boolean }>;
   /** seq terakhir sync_log (tanpa memuat seluruh log). */
   latestCursor(): Promise<number>;
+  /**
+   * Hapus baris sync_log dengan seq &lt; keepMinSeq (perf: cegah DB membengkak).
+   * Perangkat dengan cursor lebih tua akan full-hydrate (sudah ditangani live-refresh).
+   */
+  pruneSyncLog?(keepMinSeq: number): Promise<{ deleted: number }>;
   /** Snapshot konsisten (SQLite `VACUUM INTO`) — aman saat server berjalan (B32). */
   snapshotTo?(file: string): Promise<void>;
   /**
@@ -483,6 +488,13 @@ class SqliteStore implements DataStore {
     return Number(row.seq);
   }
 
+  async pruneSyncLog(keepMinSeq: number): Promise<{ deleted: number }> {
+    const floor = Math.max(0, Math.floor(keepMinSeq));
+    if (floor <= 0) return { deleted: 0 };
+    const result = this.db.prepare("DELETE FROM sync_log WHERE seq < ?").run(floor);
+    return { deleted: Number(result.changes ?? 0) };
+  }
+
 }
 
 // ---------------------------------------------------------------- Postgres
@@ -633,6 +645,13 @@ class PostgresStore implements DataStore {
   async latestCursor(): Promise<number> {
     const { rows } = await this.pool.query("SELECT COALESCE(MAX(seq), 0) AS seq FROM sync_log");
     return Number(rows[0]?.seq ?? 0);
+  }
+
+  async pruneSyncLog(keepMinSeq: number): Promise<{ deleted: number }> {
+    const floor = Math.max(0, Math.floor(keepMinSeq));
+    if (floor <= 0) return { deleted: 0 };
+    const { rowCount } = await this.pool.query("DELETE FROM sync_log WHERE seq < $1", [floor]);
+    return { deleted: Number(rowCount ?? 0) };
   }
 
 }

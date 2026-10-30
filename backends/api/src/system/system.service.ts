@@ -283,8 +283,47 @@ export class SystemService implements OnModuleInit, OnModuleDestroy {
     if (!storeHealthy(this.db)) throw new ServiceUnavailableException("Database rusak — backup baru tidak dibuat (pakai backup sehat terakhir)");
     const outcome = await createVerifiedBackup(this.db, "pre-repair", `backup_pre-repair_${uniqueStamp()}.db`);
     if (!outcome.ok) throw new ServiceUnavailableException(outcome.detail);
-    await this.audit(actor, "system-backup", `Backup ${reason} dibuat & diverifikasi: ${outcome.record.name}`, { ...outcome.record });
-    return outcome.record;
+    // Setelah backup sukses: pangkas sync_log lama (aman — backup sudah menyimpan riwayat).
+    const prune = await this.pruneSyncLogQuiet();
+    await this.audit(actor, "system-backup", `Backup ${reason} dibuat & diverifikasi: ${outcome.record.name}`, {
+      ...outcome.record,
+      syncLogPruned: prune.deleted,
+    });
+    return { ...outcome.record, syncLogPruned: prune.deleted };
+  }
+
+  /**
+   * Pertahankan ~100k baris sync_log terbaru (perf). Cursor perangkat yang tertinggal
+   * jauh akan full-hydrate (live-refresh sudah menangani).
+   */
+  async pruneSyncLog(actor: { username: string; role: string }, keepRows = 100_000) {
+    if (!this.db.pruneSyncLog) {
+      throw new BadRequestException("Pemangkasan sync_log tidak didukung backend ini");
+    }
+    const latest = await this.db.latestCursor();
+    const keep = Math.max(10_000, Math.floor(keepRows));
+    const keepMinSeq = Math.max(0, latest - keep);
+    const result = await this.db.pruneSyncLog(keepMinSeq);
+    await this.audit(actor, "system-prune-sync-log", `sync_log dipangkas: ${result.deleted} baris (keepSeq>=${keepMinSeq})`, {
+      deleted: result.deleted,
+      keepMinSeq,
+      latest,
+      keepRows: keep,
+    });
+    return { deleted: result.deleted, keepMinSeq, latest, keepRows: keep };
+  }
+
+  private async pruneSyncLogQuiet(keepRows = 100_000): Promise<{ deleted: number }> {
+    if (!this.db.pruneSyncLog) return { deleted: 0 };
+    try {
+      const latest = await this.db.latestCursor();
+      const keep = Math.max(10_000, Math.floor(keepRows));
+      const keepMinSeq = Math.max(0, latest - keep);
+      if (keepMinSeq <= 0) return { deleted: 0 };
+      return await this.db.pruneSyncLog(keepMinSeq);
+    } catch {
+      return { deleted: 0 };
+    }
   }
 
   listBackups() {
@@ -463,6 +502,8 @@ export class SystemService implements OnModuleInit, OnModuleDestroy {
       counts.openShifts = await this.db.count("pos_shifts", { status: "open" }).catch(() => null);
       counts.openExceptions = await this.db.count("pos_exceptions", { status: "open" }).catch(() => null);
       counts.syncCursor = await this.db.latestCursor().catch(() => null);
+      // Perkiraan ukuran sync_log = cursor (seq AUTOINCREMENT); cukup untuk pantau pertumbuhan.
+      counts.syncLogApprox = counts.syncCursor;
     }
     return {
       version: appVersion(),
@@ -542,6 +583,22 @@ export class SystemService implements OnModuleInit, OnModuleDestroy {
         title: "Ruang disk",
         status: gb < 0.5 ? "error" : gb < 2 ? "warn" : "ok",
         message: gb < 2 ? `Sisa ruang disk tinggal ${gb.toFixed(1)} GB — hapus file yang tidak perlu agar backup tetap berjalan.` : `Sisa ruang disk ${gb.toFixed(1)} GB.`,
+      });
+    }
+
+    // 3b) Pertumbuhan sync_log (cursor ≈ jumlah baris).
+    const syncApprox = Number(diag.counts.syncLogApprox ?? diag.counts.syncCursor ?? 0);
+    if (Number.isFinite(syncApprox) && syncApprox > 0) {
+      const over = syncApprox > 100_000;
+      const dbMb = diag.db.bytes != null ? ` Database ~${(diag.db.bytes / (1024 * 1024)).toFixed(1)} MB.` : "";
+      results.push({
+        id: "sync_log",
+        title: "Riwayat sync",
+        status: syncApprox > 500_000 ? "warn" : over ? "warn" : "ok",
+        message: over
+          ? `Riwayat sync (~${syncApprox.toLocaleString("id-ID")} baris) sudah besar — PC bisa terasa lambat. Pangkas lewat tombol di bawah (simpan ~100 ribu terbaru).${dbMb}`
+          : `Riwayat sync ~${syncApprox.toLocaleString("id-ID")} baris — masih wajar.${dbMb}`,
+        data: { syncLogApprox: syncApprox, dbBytes: diag.db.bytes },
       });
     }
 

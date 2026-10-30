@@ -1,8 +1,13 @@
-import { useEffect, useState } from "react"
+import { useState } from "react"
 import { ShieldCheckIcon } from "lucide-react"
 import { toast } from "sonner"
 import { Button } from "@starter/ui/button"
 import { Input } from "@starter/ui/input"
+import {
+  AmountInput,
+  formatNominalDisplay,
+  parseNominalInput,
+} from "@/components/amount-input"
 import { Label } from "@starter/ui/label"
 import {
   Select,
@@ -16,21 +21,17 @@ import { Switch } from "@starter/ui/switch"
 import { useTx } from "@/lib/i18n"
 import { getCurrentActor, loadEntries, recordAudit } from "@/lib/audit-store"
 import {
-  hasPosPin,
   isPrivilegedRole,
-  loadPosOperators,
   loadPosPolicy,
   presetPolicy,
   savePosPolicy,
-  setPosPin,
   type ApprovalMode,
   type PosPreset,
   type PosSecurityPolicy,
 } from "@/lib/pos-security-store"
 import { getRegisterCode, setRegisterCode } from "@/lib/pos-sales-store"
-import { posMasterEnabled, registerUserOnMaster } from "@/lib/pos-master-sync"
-import { isLanSlaveDevice } from "@/lib/lan-role-store"
 import { businessDate } from "@/lib/business-day"
+import { Link } from "react-router-dom"
 
 const RULE_FIELDS: { key: keyof PosSecurityPolicy["rules"]; label: string; thresholdLabel: string }[] = [
   { key: "voidLine", label: "Hapus item dari cart", thresholdLabel: "Cukup alasan sampai nilai item" },
@@ -89,19 +90,7 @@ export function PosSecuritySettingsPanel() {
   const actor = getCurrentActor()
   const canManage = isPrivilegedRole(actor.role)
   const [policy, setPolicy] = useState<PosSecurityPolicy>(() => loadPosPolicy())
-  const [pinUser, setPinUser] = useState("")
-  const [newPin, setNewPin] = useState("")
-  const [currentPin, setCurrentPin] = useState("")
-  // Temuan r7: user/PIN baru di slave wajib sesi owner/admin/manager atau PIN supervisor.
-  const [approverUser, setApproverUser] = useState("")
-  const [approverPin, setApproverPin] = useState("")
   const [registerCode, setRegisterCodeInput] = useState(() => getRegisterCode())
-  const operators = loadPosOperators()
-
-  useEffect(() => {
-    if (!pinUser && operators[0]) setPinUser(operators[0].username)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
 
   function applyPreset(preset: Exclude<PosPreset, "custom">) {
     setPolicy((prev) => ({ ...presetPolicy(preset), defaultOpeningCash: prev.defaultOpeningCash }))
@@ -125,47 +114,6 @@ export function PosSecuritySettingsPanel() {
       metadata: { preset: policy.preset, shiftMode: policy.shiftMode },
     })
     toast.success("Kebijakan keamanan POS disimpan")
-  }
-
-  async function savePin() {
-    if (!/^\d{4,6}$/.test(newPin)) {
-      toast.error("PIN harus 4–6 digit angka")
-      return
-    }
-    const operator = operators.find((o) => o.username === pinUser)
-    const slave = isLanSlaveDevice()
-    if (posMasterEnabled() && operator) {
-      const result = await registerUserOnMaster({
-        username: operator.username,
-        name: operator.name,
-        role: operator.role,
-        pin: newPin,
-        ...(currentPin ? { currentPin } : {}),
-        ...(approverUser && approverPin ? { approverUsername: approverUser, approverPin } : {}),
-      })
-      if (result.status === "rejected") {
-        toast.error(`Master menolak: ${result.message}`)
-        return
-      }
-      if (result.status === "unreachable" && slave) {
-        // PIN dikelola master; slave tidak boleh mengubahnya sendiri saat offline.
-        toast.error("Master tak terjangkau — PIN hanya bisa diubah saat terhubung ke master.")
-        return
-      }
-      await setPosPin(pinUser, newPin, { skipMaster: true })
-      setNewPin("")
-      setCurrentPin("")
-      setApproverPin("")
-      if (result.status === "ok") {
-        toast.success(`PIN POS untuk ${pinUser} diperbarui lokal & terdaftar di master`)
-      } else {
-        toast.message(`PIN ${pinUser} diperbarui lokal; master tak terjangkau — daftarkan ulang saat master tersedia`)
-      }
-      return
-    }
-    await setPosPin(pinUser, newPin, { skipMaster: true })
-    setNewPin("")
-    toast.success(`PIN POS untuk ${pinUser} diperbarui`)
   }
 
   return (
@@ -241,12 +189,17 @@ export function PosSecuritySettingsPanel() {
           </div>
           <div className="grid gap-2">
             <Label htmlFor="pos-default-opening">Modal awal default (Rp)</Label>
-            <Input
+            <AmountInput
               id="pos-default-opening"
-              type="number"
-              min={0}
-              value={policy.defaultOpeningCash}
-              onChange={(e) => setPolicy((p) => ({ ...p, preset: "custom", defaultOpeningCash: Number(e.target.value) || 0 }))}
+              value={formatNominalDisplay(policy.defaultOpeningCash)}
+              onValueChange={(display) => {
+                const n = parseNominalInput(display)
+                setPolicy((p) => ({
+                  ...p,
+                  preset: "custom",
+                  defaultOpeningCash: Number.isFinite(n) ? Math.max(0, n) : 0,
+                }))
+              }}
             />
           </div>
           <p className="text-xs text-muted-foreground sm:col-span-2">
@@ -300,12 +253,15 @@ export function PosSecuritySettingsPanel() {
                   {MODE_OPTIONS.map((o) => <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>)}
                 </SelectContent>
               </Select>
-              <Input
-                type="number"
-                min={0}
+              <AmountInput
                 aria-label={field.thresholdLabel}
-                value={policy.rules[field.key].freeUpTo}
-                onChange={(e) => updateRule(field.key, { freeUpTo: Number(e.target.value) || 0 })}
+                value={formatNominalDisplay(policy.rules[field.key].freeUpTo)}
+                onValueChange={(display) => {
+                  const n = parseNominalInput(display)
+                  updateRule(field.key, {
+                    freeUpTo: Number.isFinite(n) ? Math.max(0, n) : 0,
+                  })
+                }}
               />
             </div>
           ))}
@@ -350,57 +306,19 @@ export function PosSecuritySettingsPanel() {
         </div>
 
         <Separator />
-        <div className="space-y-3">
-          <h4 className="text-sm font-medium">PIN POS per pengguna</h4>
-          <p className="text-muted-foreground max-w-xl text-xs">
-            Atur PIN 4–6 digit untuk setiap kasir. Pengguna tanpa PIN tidak dapat membuka laci/override
-            yang dilindungi. PIN tersimpan sebagai hash PBKDF2, tidak pernah dalam teks biasa.
+        <div className="space-y-2 rounded-lg border p-3 text-sm">
+          <h4 className="font-medium">PIN POS</h4>
+          <p className="text-muted-foreground text-xs">
+            Atur PIN Anda di{" "}
+            <Link className="text-foreground underline underline-offset-2" to="/settings?tab=profile">
+              Profil &amp; Akun
+            </Link>
+            . Pemilik dapat mereset PIN pengguna lain di{" "}
+            <Link className="text-foreground underline underline-offset-2" to="/settings?tab=users">
+              Pengguna &amp; Peran
+            </Link>
+            .
           </p>
-          <div className="flex max-w-xl flex-wrap items-end gap-2">
-            <div className="grid min-w-44 flex-1 gap-2">
-              <Label htmlFor="pos-pin-user">Pengguna</Label>
-              <Select value={pinUser} onValueChange={setPinUser}>
-                <SelectTrigger id="pos-pin-user"><SelectValue /></SelectTrigger>
-                <SelectContent>
-                  {operators.map((op) => (
-                    <SelectItem key={op.username} value={op.username}>
-                      {op.name} ({op.role}){hasPosPin(op.username) ? " · PIN aktif" : ""}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-            <div className="grid gap-2">
-              <Label htmlFor="pos-pin-new">PIN baru (4–6 digit)</Label>
-              <Input type="password" autoComplete="off" id="pos-pin-new" inputMode="numeric" maxLength={6} value={newPin} onChange={(e) => setNewPin(e.target.value.replace(/\D/g, ""))} className="w-36" />
-            </div>
-            {isLanSlaveDevice() ? (
-              <div className="grid gap-2">
-                <Label htmlFor="pos-pin-current">PIN lama (wajib di kasir)</Label>
-                <Input type="password" autoComplete="off" id="pos-pin-current" inputMode="numeric" maxLength={6} value={currentPin} onChange={(e) => setCurrentPin(e.target.value.replace(/\D/g, ""))} className="w-36" />
-              </div>
-            ) : null}
-            {isLanSlaveDevice() && !canManage ? (
-              <>
-                <div className="grid min-w-44 gap-2">
-                  <Label htmlFor="pos-pin-approver">Penyetuju (user/PIN baru)</Label>
-                  <Select value={approverUser} onValueChange={setApproverUser}>
-                    <SelectTrigger id="pos-pin-approver"><SelectValue placeholder="Pilih manager" /></SelectTrigger>
-                    <SelectContent>
-                      {operators.filter((op) => isPrivilegedRole(op.role)).map((op) => (
-                        <SelectItem key={op.username} value={op.username}>{op.name}</SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
-                <div className="grid gap-2">
-                  <Label htmlFor="pos-pin-approver-pin">PIN penyetuju</Label>
-                  <Input type="password" autoComplete="off" id="pos-pin-approver-pin" inputMode="numeric" maxLength={6} value={approverPin} onChange={(e) => setApproverPin(e.target.value.replace(/\D/g, ""))} className="w-36" />
-                </div>
-              </>
-            ) : null}
-            <Button type="button" variant="outline" onClick={() => void savePin()}>Atur PIN</Button>
-          </div>
         </div>
       </fieldset>
     </div>

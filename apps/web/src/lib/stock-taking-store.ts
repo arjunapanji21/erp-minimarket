@@ -420,7 +420,7 @@ function validateInput(
   )
     return "Session number already exists"
   if (!isKnownStockLocation(input.locationId)) return "Pilih lokasi"
-  if (input.lines.length === 0) return "Add at least one count line"
+  // Draft/counting boleh kosong (pola SO: buat sesi dulu, scan barang saat hitung).
   const seen = new Set<string>()
   for (const line of input.lines) {
     if (!line.sku.trim() || !line.name.trim()) return "Each line needs an inventory item"
@@ -512,7 +512,7 @@ export function deleteStockTakingSession(
   return { sessions: store.sessions.filter((s) => s.id !== id) }
 }
 
-/** draft → counting. */
+/** draft → counting. Boleh tanpa baris (pola SO: scan/tambah saat menghitung). */
 export function startCountingSession(
   store: StockTakingStore,
   id: string,
@@ -520,11 +520,175 @@ export function startCountingSession(
   const existing = store.sessions.find((s) => s.id === id)
   if (!existing) return { error: "Sesi tidak ditemukan" }
   if (existing.status !== "draft") return { error: "Hanya sesi draf yang bisa mulai dihitung" }
-  if (existing.lines.length === 0) return { error: "Tambahkan minimal satu baris hitung sebelum mulai menghitung" }
   return {
     sessions: store.sessions.map((s) =>
       s.id === id ? { ...s, status: "counting" as const, updatedAt: nowIso() } : s,
     ),
+  }
+}
+
+/** Buat sesi kosong lalu langsung status counting (alur SO: Mulai → hitung). */
+export function createAndStartStockTakingSession(
+  store: StockTakingStore,
+  input: Omit<StockTakingInput, "lines"> & { lines?: StockTakingInput["lines"] },
+): StockTakingStore | { error: string } {
+  const created = createStockTakingSession(store, {
+    ...input,
+    lines: input.lines ?? [],
+  })
+  if ("error" in created) return created
+  const session = created.sessions[0]
+  if (!session) return { error: "Gagal membuat sesi" }
+  return startCountingSession(created, session.id)
+}
+
+/**
+ * Upsert baris hitung (pola SO: scan → input qty fisik).
+ * Jika item sudah ada: timpa countedQty (atau akumulasi bila `accumulate`).
+ */
+export function upsertStockTakingCount(
+  store: StockTakingStore,
+  sessionId: string,
+  input: {
+    item: InventoryItem
+    countedQty: number
+    notes?: string
+    accumulate?: boolean
+    unitCost?: number
+  },
+): StockTakingStore | { error: string } {
+  const existing = store.sessions.find((s) => s.id === sessionId)
+  if (!existing) return { error: "Sesi tidak ditemukan" }
+  if (!canEditSession(existing.status)) {
+    return { error: "Sesi ini tidak bisa diubah" }
+  }
+  const qty = Math.max(0, Number(input.countedQty) || 0)
+  const found = existing.lines.find((l) => l.itemId === input.item.id)
+  let lines: StockTakingLine[]
+  if (found) {
+    const nextCounted = input.accumulate
+      ? Math.max(0, (found.countedQty ?? 0) + qty)
+      : qty
+    lines = existing.lines.map((l) =>
+      l.id === found.id
+        ? {
+            ...l,
+            countedQty: nextCounted,
+            systemQty: input.item.quantity,
+            unitCost: input.unitCost ?? l.unitCost,
+          }
+        : l,
+    )
+  } else {
+    const line = lineFromInventoryItem(input.item)
+    line.countedQty = qty
+    if (input.unitCost != null) line.unitCost = Math.max(0, input.unitCost)
+    lines = [line, ...existing.lines]
+  }
+  return {
+    sessions: store.sessions.map((s) =>
+      s.id === sessionId
+        ? {
+            ...s,
+            status: s.status === "draft" ? ("counting" as const) : s.status,
+            lines,
+            updatedAt: nowIso(),
+          }
+        : s,
+    ),
+  }
+}
+
+export function removeStockTakingLine(
+  store: StockTakingStore,
+  sessionId: string,
+  lineId: string,
+): StockTakingStore | { error: string } {
+  const existing = store.sessions.find((s) => s.id === sessionId)
+  if (!existing) return { error: "Sesi tidak ditemukan" }
+  if (!canEditSession(existing.status)) {
+    return { error: "Sesi ini tidak bisa diubah" }
+  }
+  return {
+    sessions: store.sessions.map((s) =>
+      s.id === sessionId
+        ? {
+            ...s,
+            lines: s.lines.filter((l) => l.id !== lineId),
+            updatedAt: nowIso(),
+          }
+        : s,
+    ),
+  }
+}
+
+export function updateStockTakingLineCount(
+  store: StockTakingStore,
+  sessionId: string,
+  lineId: string,
+  countedQty: number,
+): StockTakingStore | { error: string } {
+  const existing = store.sessions.find((s) => s.id === sessionId)
+  if (!existing) return { error: "Sesi tidak ditemukan" }
+  if (!canEditSession(existing.status)) {
+    return { error: "Sesi ini tidak bisa diubah" }
+  }
+  if (!existing.lines.some((l) => l.id === lineId)) {
+    return { error: "Baris tidak ditemukan" }
+  }
+  const qty = Math.max(0, Number(countedQty) || 0)
+  return {
+    sessions: store.sessions.map((s) =>
+      s.id === sessionId
+        ? {
+            ...s,
+            lines: s.lines.map((l) =>
+              l.id === lineId ? { ...l, countedQty: qty } : l,
+            ),
+            updatedAt: nowIso(),
+          }
+        : s,
+    ),
+  }
+}
+
+/** Statistik ringkas pola SO (lebih/kurang/nilai). */
+export function stockOpnameStatistics(session: Pick<StockTakingSession, "lines">): {
+  totalItems: number
+  itemsWithVariance: number
+  positiveVariance: number
+  negativeVariance: number
+  positiveVarianceValue: number
+  negativeVarianceValue: number
+  netVarianceValue: number
+} {
+  let itemsWithVariance = 0
+  let positiveVariance = 0
+  let negativeVariance = 0
+  let positiveVarianceValue = 0
+  let negativeVarianceValue = 0
+  for (const line of session.lines) {
+    if (line.countedQty === null) continue
+    const v = lineVariance(line)
+    if (v === 0) continue
+    itemsWithVariance += 1
+    const value = Math.abs(v) * Math.max(0, line.unitCost)
+    if (v > 0) {
+      positiveVariance += 1
+      positiveVarianceValue += value
+    } else {
+      negativeVariance += 1
+      negativeVarianceValue += value
+    }
+  }
+  return {
+    totalItems: session.lines.filter((l) => l.countedQty !== null).length,
+    itemsWithVariance,
+    positiveVariance,
+    negativeVariance,
+    positiveVarianceValue,
+    negativeVarianceValue,
+    netVarianceValue: positiveVarianceValue - negativeVarianceValue,
   }
 }
 

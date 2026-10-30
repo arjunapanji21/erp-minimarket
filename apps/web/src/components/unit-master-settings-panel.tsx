@@ -130,7 +130,7 @@ export function UnitMasterSettingsPanel() {
       toast.message(
         tx(
           "Unit is used by inventory items — deactivated but kept for existing data.",
-          "Satuan dipakai item inventaris — dinonaktifkan tetapi tetap untuk data lama.",
+          "Satuan dipakai item persediaan — dinonaktifkan tetapi tetap untuk data lama.",
         ),
       )
     }
@@ -165,7 +165,7 @@ export function UnitMasterSettingsPanel() {
         <p className="text-muted-foreground text-sm">
           {tx(
             "Master list for inventory and POS. Codes stay stable; labels can change. Prefer deactivate over delete when a unit is already used.",
-            "Daftar induk untuk inventaris dan POS. Kode tetap stabil; label boleh diubah. Lebih baik nonaktifkan daripada hapus jika satuan sudah dipakai.",
+            "Daftar induk untuk persediaan dan POS. Kode tetap stabil; label boleh diubah. Lebih baik nonaktifkan daripada hapus jika satuan sudah dipakai.",
           )}
         </p>
       </div>

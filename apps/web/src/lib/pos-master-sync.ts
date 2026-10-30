@@ -789,12 +789,31 @@ export async function registerUserOnMaster(input: {
 }): Promise<RegisterUserResult> {
   const base = apiUrl()
   if (!base) return { status: "unreachable" }
-  try {
-    const res = await fetch(`${base}/pos/users`, {
+
+  const { getSafeFetch } = await import("@starter/client-sdk")
+  const {
+    clearLanDeviceCredentials,
+    ensureLanDeviceToken,
+    isLanSlaveDevice,
+    repairMasterDeviceToken,
+  } = await import("@/lib/lan-role-store")
+
+  async function postOnce(): Promise<Response> {
+    return getSafeFetch()(`${base}/pos/users`, {
       method: "POST",
       headers: await authHeaders(),
       body: JSON.stringify(input),
     })
+  }
+
+  try {
+    let res = await postOnce()
+    // Master desktop: token basi (sidecar DB baru) → pair ulang sekali lalu coba lagi.
+    if (res.status === 401 && !isLanSlaveDevice()) {
+      clearLanDeviceCredentials()
+      const repaired = (await repairMasterDeviceToken()) ?? (await ensureLanDeviceToken({ forceValidate: true }))
+      if (repaired) res = await postOnce()
+    }
     if (res.ok) return { status: "ok" }
     let message = `HTTP ${res.status}`
     try {
@@ -805,6 +824,15 @@ export async function registerUserOnMaster(input: {
       /* ignore */
     }
     if (res.status >= 500) return { status: "unreachable" }
+    if (res.status === 401) {
+      return {
+        status: "rejected",
+        message:
+          message.includes("Token") || message.includes("token")
+            ? `${message} — buka Pengaturan → Peran LAN → Pasang ulang ke sidecar.`
+            : message,
+      }
+    }
     return { status: "rejected", message }
   } catch {
     return { status: "unreachable" }

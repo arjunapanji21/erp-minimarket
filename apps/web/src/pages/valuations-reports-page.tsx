@@ -23,10 +23,15 @@ import {
 import { CompanyPrintHeader } from "@/components/company-print-header"
 import { PeriodDateRangePicker } from "@/components/period-date-range-picker"
 import { ShellMainContent } from "@/components/shell-main-content"
+import { printPrintRootAfterPaint } from "@/lib/browser-print"
 import { Badge } from "@starter/ui/badge"
 import { Button } from "@starter/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@starter/ui/card"
-import { Input } from "@starter/ui/input"
+import {
+  AmountInput,
+  formatNominalDisplay,
+  parseNominalInput,
+} from "@/components/amount-input"
 import { Label } from "@starter/ui/label"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@starter/ui/select"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@starter/ui/tabs"
@@ -165,20 +170,20 @@ function StatusBadge({ status }: { status: InventoryItem["status"] }) {
 /** Inline unit-cost editor — commits on blur / Enter, persists to the valuation cost map. */
 function UnitCostCell({ row, onCommit }: { row: ValuationRow; onCommit: (item: InventoryItem, value: number) => void }) {
   const [draft, setDraft] = useState<string | null>(null)
-  const value = draft ?? (row.unitCost ? String(row.unitCost) : "")
+  const value = draft ?? (row.unitCost ? formatNominalDisplay(row.unitCost) : "")
   function commit() {
     if (draft === null) return
-    const parsed = Number(draft)
+    const parsed = parseNominalInput(draft)
     onCommit(row.item, Number.isFinite(parsed) ? parsed : 0)
     setDraft(null)
   }
   return (
-    <Input
-      type="number" min={0} step="any" inputMode="decimal" placeholder="0"
+    <AmountInput
+      placeholder="0"
       aria-label={`Unit cost for ${row.item.name}`}
-      className="h-8 w-28 tabular-nums print:border-0 print:bg-transparent"
+      className="h-8 w-28 print:border-0 print:bg-transparent"
       value={value}
-      onChange={(e) => setDraft(e.target.value)}
+      onValueChange={(v) => setDraft(v)}
       onBlur={commit}
       onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); (e.target as HTMLInputElement).blur() } if (e.key === "Escape") setDraft(null) }}
     />
@@ -223,30 +228,57 @@ function buildMovementRows(
 }
 
 /** Plain, unpaginated table used only in print — renders every row it is given. */
-function PrintSection({ title, subtitle, headers, rows, footer, emptyText }: {
+function PrintSection({ title, subtitle, headers, rows, footer, emptyText, alignEndFrom }: {
   title: string
   subtitle?: string
   headers: string[]
   rows: string[][]
   footer?: string
   emptyText: string
+  /** Column indexes that should be right-aligned (qty / money). */
+  alignEndFrom?: number
 }) {
+  const endFrom = alignEndFrom ?? Math.max(0, headers.length - 3)
   return (
-    <section className="flex flex-col gap-2">
+    <section className="flex flex-col gap-2 break-inside-avoid">
       <div>
-        <h3 className="text-base font-semibold tracking-tight">{title}</h3>
+        <h3 className="text-base font-semibold tracking-tight text-foreground">{title}</h3>
         {subtitle ? <p className="text-xs text-muted-foreground">{subtitle}</p> : null}
       </div>
       {rows.length === 0 ? (
         <p className="rounded-lg border border-dashed px-4 py-6 text-center text-sm text-muted-foreground">{emptyText}</p>
       ) : (
-        <table className="w-full border-collapse text-[11px] leading-snug">
+        <table className="w-full border-collapse text-[10px] leading-snug">
           <thead className="[display:table-header-group]">
-            <tr>{headers.map((h) => <th key={h} className="border px-2 py-1 text-left font-semibold">{h}</th>)}</tr>
+            <tr>
+              {headers.map((h, j) => (
+                <th
+                  key={`${h}-${j}`}
+                  className={cn(
+                    "border px-1.5 py-1 font-semibold",
+                    j >= endFrom ? "text-right" : "text-left",
+                  )}
+                >
+                  {h}
+                </th>
+              ))}
+            </tr>
           </thead>
           <tbody>
             {rows.map((cells, i) => (
-              <tr key={i}>{cells.map((cell, j) => <td key={j} className="border px-2 py-1 align-top">{cell}</td>)}</tr>
+              <tr key={i}>
+                {cells.map((cell, j) => (
+                  <td
+                    key={j}
+                    className={cn(
+                      "border px-1.5 py-1 align-top",
+                      j >= endFrom ? "text-right tabular-nums whitespace-nowrap" : "text-left break-words",
+                    )}
+                  >
+                    {cell}
+                  </td>
+                ))}
+              </tr>
             ))}
           </tbody>
         </table>
@@ -399,8 +431,6 @@ export function ValuationsReportsPage() {
   const lowStatusFacets = useMemo(() => computeFacetCounts(lowStockRows, (r) => r.item.status), [lowStockRows])
 
   const movementRows = useMemo(() => buildMovementRows(movements, movePeriod), [movements, movePeriod])
-  /** All-time movement rows for print — ignores the on-screen period filter. */
-  const movementAllRows = useMemo(() => buildMovementRows(movements, null), [movements])
   const movementFiltered = useMemo(() => {
     const q = moveQuery.trim().toLowerCase()
     return q ? movementRows.filter((r) => `${r.name} ${r.sku}`.toLowerCase().includes(q)) : movementRows
@@ -450,7 +480,7 @@ export function ValuationsReportsPage() {
     summaryHelper.accessor("label", { header: ({ column }) => <ResourceColumnHeader column={column} title={summaryDimension === "category" ? tx("Category", "Kategori") : tx("Status", "Status")} />, cell: ({ row }) => <span className="font-medium">{row.original.label}</span> }),
     summaryHelper.accessor("skuCount", { header: ({ column }) => <ResourceColumnHeader column={column} title="SKU" />, cell: ({ row }) => <span className="tabular-nums">{row.original.skuCount}</span> }),
     summaryHelper.accessor("units", { header: ({ column }) => <ResourceColumnHeader column={column} title={tx("Units on Hand", "Unit di tangan")} />, cell: ({ row }) => <span className="tabular-nums">{fmtQty(row.original.units)}</span> }),
-    summaryHelper.accessor("value", { header: ({ column }) => <ResourceColumnHeader column={column} title={tx("Inventory Value", "Nilai inventaris")} />, cell: ({ row }) => <span className="tabular-nums font-medium">{formatMoney(row.original.value)}</span> }),
+    summaryHelper.accessor("value", { header: ({ column }) => <ResourceColumnHeader column={column} title={tx("Inventory Value", "Nilai persediaan")} />, cell: ({ row }) => <span className="tabular-nums font-medium">{formatMoney(row.original.value)}</span> }),
     summaryHelper.accessor("share", { header: ({ column }) => <ResourceColumnHeader column={column} title={tx("Share of Value", "Porsi nilai")} />, cell: ({ row }) => <span className="tabular-nums text-muted-foreground">{row.original.share.toFixed(1)}%</span> }),
   ]), [summaryDimension, tx])
 
@@ -494,57 +524,68 @@ export function ValuationsReportsPage() {
   // search/filter/pagination-limited `*Filtered` arrays shown on screen.
   // Report-defining choices (group-by dimension, movement period) are kept;
   // search text, facet filters and table pagination are ignored.
-  function onExportCsv() {
+  async function onExportCsv() {
     const stamp = businessDate(new Date())
-    if (activeTab === "valuation") {
-      downloadCsv(`valuation-${stamp}.csv`,
-        [tx("SKU", "SKU"), tx("Item", "Item"), tx("Category", "Kategori"), tx("Qty on Hand", "Qty di tangan"), tx("Unit", "Satuan"), tx("Unit Cost", "Biaya satuan"), tx("Method", "Metode"), tx("Total Value", "Nilai total"), tx("Status", "Status")],
-        rows.map((r) => [r.item.sku, r.item.name, categoryLabel(r.item.category), r.quantity, r.item.unit, r.unitCost, methodLabelTx(r.method, tx), Number(r.totalValue.toFixed(2)), statusLabel(r.item.status)]),
-        { title: `${tx("Inventory Valuation", "Valuasi Inventaris")} — ${methodLabelTx(valuation.method, tx)}` })
-      toast.success(tx(`Exported all ${rows.length} valuation rows`, `Diekspor semua ${rows.length} baris valuasi`))
-      return
-    }
-    if (reportType === "summary") {
-      downloadCsv(`stock-summary-by-${summaryDimension}-${stamp}.csv`,
-        [summaryDimension === "category" ? tx("Category", "Kategori") : tx("Status", "Status"), "SKU", tx("Units on Hand", "Unit di tangan"), tx("Inventory Value", "Nilai inventaris"), tx("Share %", "Porsi %")],
-        summaryRows.map((r) => [r.label, r.skuCount, r.units, Number(r.value.toFixed(2)), Number(r.share.toFixed(1))]),
-        { title: `${tx("Stock Summary by", "Ringkasan Stok per")} ${summaryDimension === "category" ? tx("Category", "Kategori") : tx("Status", "Status")}` })
-      toast.success(tx(`Exported all ${summaryRows.length} summary rows`, `Diekspor semua ${summaryRows.length} baris ringkasan`))
-    } else if (reportType === "low-stock") {
-      downloadCsv(`low-stock-report-${stamp}.csv`,
-        [tx("SKU", "SKU"), tx("Item", "Item"), tx("Category", "Kategori"), tx("Status", "Status"), tx("Qty on Hand", "Qty di tangan"), tx("Unit", "Satuan"), tx("Reorder Threshold", "Ambang reorder"), tx("Shortage", "Kekurangan"), tx("Suggested Reorder", "Saran reorder"), tx("Unit Cost", "Biaya satuan"), tx("Value on Hand", "Nilai di tangan")],
-        lowStockRows.map((r) => [r.item.sku, r.item.name, categoryLabel(r.item.category), statusLabel(r.item.status), r.item.quantity, r.item.unit, r.item.lowStockThreshold, r.shortage, r.reorderQty, r.unitCost, Number(r.value.toFixed(2))]),
-        { title: tx("Low Stock / Reorder Report", "Laporan Stok Rendah / Reorder") })
-      toast.success(tx(`Exported all ${lowStockRows.length} low-stock rows`, `Diekspor semua ${lowStockRows.length} baris stok rendah`))
-    } else if (reportType === "movement") {
-      downloadCsv(`movement-summary-${stamp}.csv`,
-        [tx("SKU", "SKU"), tx("Item", "Item"), tx("Unit", "Satuan"), tx("Transferred In", "Transfer masuk"), tx("Transferred Out", "Transfer keluar"), tx("Adjustment Net", "Penyesuaian neto"), tx("Ledger Entries", "Entri buku"), tx("Last Movement", "Pergerakan terakhir")],
-        movementRows.map((r) => [r.sku, r.name, r.unit, r.transferIn, r.transferOut, r.adjustmentNet, r.entries, r.lastDate]),
-        { title: tx("Movement Summary", "Ringkasan Pergerakan") })
-      toast.success(tx(`Exported all ${movementRows.length} movement rows`, `Diekspor semua ${movementRows.length} baris pergerakan`))
-    } else {
-      downloadCsv(`stock-taking-variance-${stamp}.csv`,
-        [tx("Session", "Sesi"), tx("Date", "Tanggal"), tx("Location", "Lokasi"), tx("Session Status", "Status sesi"), tx("SKU", "SKU"), tx("Item", "Item"), tx("System Qty", "Qty sistem"), tx("Counted Qty", "Qty hitung"), tx("Variance", "Selisih"), tx("Unit Cost", "Biaya satuan"), tx("Variance Value", "Nilai selisih")],
-        varianceReport.map((r) => [r.sessionNumber, r.date, locationLabel(r.locationId), sessionStatusTx(r.status, tx), r.sku, r.name, r.systemQty, r.countedQty, r.variance, r.unitCost, Number(r.varianceValue.toFixed(2))]),
-        { title: tx("Stock Taking Variance Report", "Laporan Selisih Stok Opname") })
-      toast.success(tx(`Exported all ${varianceReport.length} variance rows`, `Diekspor semua ${varianceReport.length} baris selisih`))
+    try {
+      if (activeTab === "valuation") {
+        await downloadCsv(`valuation-${stamp}.csv`,
+          [tx("SKU", "SKU"), tx("Item", "Item"), tx("Category", "Kategori"), tx("Qty on Hand", "Qty di tangan"), tx("Unit", "Satuan"), tx("Unit Cost", "HPP satuan"), tx("Method", "Metode"), tx("Total Value", "Nilai persediaan"), tx("Status", "Status")],
+          rows.map((r) => [r.item.sku, r.item.name, categoryLabel(r.item.category), r.quantity, r.item.unit, r.unitCost, methodLabelTx(r.method, tx), Number(r.totalValue.toFixed(2)), statusLabel(r.item.status)]),
+          { title: `${tx("Inventory Valuation", "Valuasi Persediaan")} — ${methodLabelTx(valuation.method, tx)}` })
+        toast.success(tx(`Exported all ${rows.length} valuation rows`, `Diekspor semua ${rows.length} baris valuasi`))
+        return
+      }
+      if (reportType === "summary") {
+        await downloadCsv(`stock-summary-by-${summaryDimension}-${stamp}.csv`,
+          [summaryDimension === "category" ? tx("Category", "Kategori") : tx("Status", "Status"), "SKU", tx("Units on Hand", "Unit di tangan"), tx("Inventory Value", "Nilai persediaan"), tx("Share %", "Porsi %")],
+          summaryRows.map((r) => [r.label, r.skuCount, r.units, Number(r.value.toFixed(2)), Number(r.share.toFixed(1))]),
+          { title: `${tx("Stock Summary by", "Ringkasan Persediaan per")} ${summaryDimension === "category" ? tx("Category", "Kategori") : tx("Status", "Status")}` })
+        toast.success(tx(`Exported all ${summaryRows.length} summary rows`, `Diekspor semua ${summaryRows.length} baris ringkasan`))
+      } else if (reportType === "low-stock") {
+        await downloadCsv(`low-stock-report-${stamp}.csv`,
+          [tx("SKU", "SKU"), tx("Item", "Item"), tx("Category", "Kategori"), tx("Status", "Status"), tx("Qty on Hand", "Qty di tangan"), tx("Unit", "Satuan"), tx("Reorder Threshold", "Ambang reorder"), tx("Shortage", "Kekurangan"), tx("Suggested Reorder", "Saran reorder"), tx("Unit Cost", "HPP satuan"), tx("Value on Hand", "Nilai di tangan")],
+          lowStockRows.map((r) => [r.item.sku, r.item.name, categoryLabel(r.item.category), statusLabel(r.item.status), r.item.quantity, r.item.unit, r.item.lowStockThreshold, r.shortage, r.reorderQty, r.unitCost, Number(r.value.toFixed(2))]),
+          { title: tx("Low Stock / Reorder Report", "Laporan Stok Rendah / Reorder") })
+        toast.success(tx(`Exported all ${lowStockRows.length} low-stock rows`, `Diekspor semua ${lowStockRows.length} baris stok rendah`))
+      } else if (reportType === "movement") {
+        await downloadCsv(`movement-summary-${stamp}.csv`,
+          [tx("SKU", "SKU"), tx("Item", "Item"), tx("Unit", "Satuan"), tx("Transferred In", "Transfer masuk"), tx("Transferred Out", "Transfer keluar"), tx("Adjustment Net", "Penyesuaian neto"), tx("Ledger Entries", "Entri buku"), tx("Last Movement", "Pergerakan terakhir")],
+          movementRows.map((r) => [r.sku, r.name, r.unit, r.transferIn, r.transferOut, r.adjustmentNet, r.entries, r.lastDate]),
+          { title: tx("Movement Summary", "Ringkasan Pergerakan") })
+        toast.success(tx(`Exported all ${movementRows.length} movement rows`, `Diekspor semua ${movementRows.length} baris pergerakan`))
+      } else {
+        await downloadCsv(`stock-taking-variance-${stamp}.csv`,
+          [tx("Session", "Sesi"), tx("Date", "Tanggal"), tx("Location", "Lokasi"), tx("Session Status", "Status sesi"), tx("SKU", "SKU"), tx("Item", "Item"), tx("System Qty", "Qty sistem"), tx("Counted Qty", "Qty hitung"), tx("Variance", "Selisih"), tx("Unit Cost", "HPP satuan"), tx("Variance Value", "Nilai selisih")],
+          varianceReport.map((r) => [r.sessionNumber, r.date, locationLabel(r.locationId), sessionStatusTx(r.status, tx), r.sku, r.name, r.systemQty, r.countedQty, r.variance, r.unitCost, Number(r.varianceValue.toFixed(2))]),
+          { title: tx("Stock Taking Variance Report", "Laporan Selisih Stok Opname") })
+        toast.success(tx(`Exported all ${varianceReport.length} variance rows`, `Diekspor semua ${varianceReport.length} baris selisih`))
+      }
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : tx("Export failed", "Ekspor gagal"))
     }
   }
 
-  function onPrint() {
+  async function onPrint() {
     toast.message(tx("Opening print dialog…", "Membuka dialog cetak…"), {
-      description: tx("Use your browser print dialog for a report-friendly layout.", "Gunakan dialog cetak browser untuk tata letak laporan."),
+      description: tx(
+        "Desktop uses the system print dialog; browser uses the web print dialog.",
+        "Desktop memakai dialog print sistem; di browser memakai dialog cetak web.",
+      ),
     })
-    window.setTimeout(() => { toast.dismiss(); window.print() }, 150)
+    const result = await printPrintRootAfterPaint({
+      title: tx("Inventory Valuation & Reports", "Valuasi & Laporan Persediaan"),
+    })
+    toast.dismiss()
+    if (!result.ok) toast.error(result.error)
   }
 
   const summaryCards = [
     {
-      label: tx("Total Inventory Value", "Total Nilai Inventaris"),
+      label: tx("Total Inventory Value", "Total Nilai Persediaan"),
       value: formatMoney(summary.totalValue),
       hint: `${methodLabelTx(valuation.method, tx)} · ${summary.missingCostCount > 0
-        ? tx(`${summary.missingCostCount} SKU${summary.missingCostCount === 1 ? "" : "s"} without a cost`, `${summary.missingCostCount} SKU tanpa biaya`)
-        : tx("all SKUs costed", "semua SKU sudah berbiaya")}`,
+        ? tx(`${summary.missingCostCount} SKU${summary.missingCostCount === 1 ? "" : "s"} without a cost`, `${summary.missingCostCount} SKU tanpa HPP`)
+        : tx("all SKUs costed", "semua SKU sudah ada HPP")}`,
       icon: ScaleIcon,
     },
     {
@@ -575,6 +616,32 @@ export function ValuationsReportsPage() {
     },
   ]
 
+  const printSubtitle =
+    activeTab === "valuation"
+      ? tx(
+          `Inventory valuation (${methodLabelTx(valuation.method, tx)}) · ${rows.length} SKUs · Total ${formatMoney(summary.totalValue)}`,
+          `Valuasi persediaan (${methodLabelTx(valuation.method, tx)}) · ${rows.length} SKU · Total ${formatMoney(summary.totalValue)}`,
+        )
+      : reportType === "summary"
+        ? tx(
+            `Stock summary by ${summaryDimension} · ${summaryRows.length} groups · Total ${formatMoney(summary.totalValue)}`,
+            `Ringkasan persediaan per ${summaryDimension === "category" ? "kategori" : "status"} · ${summaryRows.length} kelompok · Total ${formatMoney(summary.totalValue)}`,
+          )
+        : reportType === "low-stock"
+          ? tx(
+              `Low stock / reorder · ${lowStockRows.length} SKUs`,
+              `Stok rendah / reorder · ${lowStockRows.length} SKU`,
+            )
+          : reportType === "movement"
+            ? tx(
+                `Movement summary · ${movementRows.length} SKUs`,
+                `Ringkasan pergerakan · ${movementRows.length} SKU`,
+              )
+            : tx(
+                `Stock taking variance · ${varianceReport.length} lines`,
+                `Selisih stok opname · ${varianceReport.length} baris`,
+              )
+
   const methodInfo = VALUATION_METHODS.find((m) => m.value === valuation.method)
 
   return (
@@ -583,12 +650,12 @@ export function ValuationsReportsPage() {
         <div className="flex flex-col gap-4 py-4 md:gap-6 md:py-6 print:gap-3 print:py-0">
           <div className="flex flex-col gap-3 print:hidden sm:flex-row sm:items-end sm:justify-between">
             <div>
-              <h2 className="text-lg font-semibold tracking-tight">{tx("Valuations & Reports", "Valuasi & Laporan")}</h2>
-              <p className="text-sm text-muted-foreground">{tx("Valuation methods and stock reports — computed live from Item Master, the movement ledger, and stock taking, offline in localStorage.", "Metode valuasi dan laporan stok — dihitung langsung dari Master Item, buku pergerakan, dan stok opname, offline di penyimpanan lokal.")}</p>
+              <h2 className="text-lg font-semibold tracking-tight">{tx("Valuations & Reports", "Valuasi & Laporan Persediaan")}</h2>
+              <p className="text-sm text-muted-foreground">{tx("Valuation methods and stock reports — computed live from Item Master, the movement ledger, and stock taking, offline in localStorage.", "Metode valuasi dan laporan persediaan — dihitung langsung dari Master Item, buku pergerakan, dan stok opname.")}</p>
             </div>
             <div className="flex flex-wrap gap-2">
               <Button variant="outline" size="sm" onClick={onExportCsv} title="Export CSV — all rows of the current view (ignores search, filters & pagination)"><DownloadIcon />{tx("Export CSV", "Ekspor CSV")}</Button>
-              <Button variant="outline" size="sm" onClick={onPrint} title="Print — valuation & all stock reports, all rows (ignores active tab, search, filters & pagination)"><PrinterIcon />{tx("Print / Export", "Cetak / Ekspor")}</Button>
+              <Button variant="outline" size="sm" onClick={onPrint} title={tx("Print the active report (all rows)", "Cetak laporan yang sedang dibuka (semua baris)")}><PrinterIcon />{tx("Print", "Cetak")}</Button>
             </div>
           </div>
 
@@ -606,11 +673,8 @@ export function ValuationsReportsPage() {
 
           <div data-print-root className="flex min-w-0 flex-col gap-4">
             <CompanyPrintHeader
-              title={tx("Valuations & Reports", "Valuasi & Laporan")}
-              subtitle={tx(
-                `Complete report — Inventory Valuation (${methodLabelTx(valuation.method, tx)}) and all stock reports, all rows · Total inventory value ${formatMoney(summary.totalValue)} · ${fmtQty(summary.totalUnits)} units across ${summary.skuCount} SKUs`,
-                `Laporan lengkap — Valuasi Inventaris (${methodLabelTx(valuation.method, tx)}) dan semua laporan stok, semua baris · Total nilai inventaris ${formatMoney(summary.totalValue)} · ${fmtQty(summary.totalUnits)} unit dari ${summary.skuCount} SKU`,
-              )}
+              title={tx("Valuations & Reports", "Valuasi & Laporan Persediaan")}
+              subtitle={printSubtitle}
             />
 
             {/* Screen-only interactive tables: paginated (10/page) and tab-scoped,
@@ -626,8 +690,8 @@ export function ValuationsReportsPage() {
                 <div className="flex flex-col gap-3">
                   <div className="flex flex-col gap-3 lg:flex-row lg:items-end lg:justify-between print:hidden">
                     <div>
-                      <h3 className="text-base font-semibold tracking-tight">{tx("Inventory Valuation", "Valuasi Inventaris")}</h3>
-                      <p className="text-sm text-muted-foreground">{tx("Per-item value at qty on hand × unit cost. Edit a unit cost inline — it saves to the valuation cost map and never changes Item Master.", "Nilai per item = qty di tangan × biaya satuan. Edit biaya satuan inline — tersimpan di peta biaya valuasi, tidak mengubah Master Item.")}</p>
+                      <h3 className="text-base font-semibold tracking-tight">{tx("Inventory Valuation", "Valuasi Persediaan")}</h3>
+                      <p className="text-sm text-muted-foreground">{tx("Per-item value at qty on hand × unit cost. Edit a unit cost inline — it saves to the valuation cost map and never changes Item Master.", "Nilai per item = qty di tangan × HPP satuan. Edit HPP inline — tersimpan di peta biaya valuasi, tidak mengubah Master Item.")}</p>
                     </div>
                     <div className="grid gap-1.5 sm:w-64">
                       <Label htmlFor="valuation-method">{tx("Valuation Method", "Metode Valuasi")}</Label>
@@ -694,7 +758,7 @@ export function ValuationsReportsPage() {
                           <p className="text-sm text-muted-foreground">
                             {tx(
                               `Units and inventory value grouped by ${summaryDimension}.`,
-                              `Unit dan nilai inventaris dikelompokkan per ${summaryDimension === "category" ? "kategori" : "status"}.`,
+                              `Unit dan nilai persediaan dikelompokkan per ${summaryDimension === "category" ? "kategori" : "status"}.`,
                             )}
                           </p>
                         </div>
@@ -772,7 +836,7 @@ export function ValuationsReportsPage() {
                     <div className="flex flex-col gap-3">
                       <div>
                         <h3 className="text-base font-semibold tracking-tight">{tx("Stock Taking Variance Report", "Laporan Selisih Stok Opname")}</h3>
-                        <p className="text-sm text-muted-foreground">{tx("Every counted line where physical count differed from system qty. Completed sessions are posted to inventory; counting sessions are shown for review.", "Setiap baris hitung di mana jumlah fisik berbeda dari qty sistem. Sesi selesai diposting ke inventaris; sesi sedang dihitung ditampilkan untuk ditinjau.")}</p>
+                        <p className="text-sm text-muted-foreground">{tx("Every counted line where physical count differed from system qty. Completed sessions are posted to inventory; counting sessions are shown for review.", "Setiap baris hitung di mana jumlah fisik berbeda dari qty sistem. Sesi selesai diposting ke persediaan; sesi sedang dihitung ditampilkan untuk ditinjau.")}</p>
                       </div>
                       <ResourceDataTable data={varianceFiltered} columns={varianceColumns} searchValue={varQuery} onSearchChange={setVarQuery} searchPlaceholder={tx("Search item, SKU, session, location…", "Cari item, SKU, sesi, lokasi…")} batchEntityName="line" showToolbarAddButton={false} />
                       <div className="flex flex-wrap justify-end gap-x-4 rounded-lg border bg-muted/30 px-4 py-3 text-sm">
@@ -785,9 +849,8 @@ export function ValuationsReportsPage() {
               </TabsContent>
             </Tabs>
 
-            {/* Print-only: complete, unpaginated data for every report,
-                regardless of active tab / search / filters / pagination. */}
-            <div className="hidden flex-col gap-6 print:flex">
+            {/* Print-only: active report, all rows (ignores search/filter/pagination). */}
+            <div className="hidden flex-col gap-4 print:flex">
               <div className="grid grid-cols-2 gap-2">
                 {summaryCards.map((card) => (
                   <div key={card.label} className="rounded-lg border px-3 py-2">
@@ -798,58 +861,65 @@ export function ValuationsReportsPage() {
                 ))}
               </div>
 
-              <PrintSection
-                title={`${tx("Inventory Valuation", "Valuasi Inventaris")} — ${methodLabelTx(valuation.method, tx)}`}
-                subtitle={tx(`${rows.length} items · all rows`, `${rows.length} item · semua baris`)}
-                headers={[tx("SKU", "SKU"), tx("Item", "Item"), tx("Category", "Kategori"), tx("Qty on Hand", "Qty di tangan"), tx("Unit Cost", "Biaya satuan"), tx("Method", "Metode"), tx("Total Value", "Nilai total"), tx("Status", "Status")]}
-                rows={rows.map((r) => [r.item.sku, r.item.name, categoryLabel(r.item.category), `${fmtQty(r.quantity)} ${r.item.unit}`, formatMoney(r.unitCost), methodShortTx(r.method, tx), formatMoney(r.totalValue), statusLabel(r.item.status)])}
-                footer={`${tx("Total Valuation", "Total Valuasi")} ${formatMoney(summary.totalValue)} · ${fmtQty(summary.totalUnits)} ${tx("units", "unit")} · ${summary.skuCount} SKU`}
-                emptyText={tx("No valuation items.", "Tidak ada item valuasi.")}
-              />
+              {activeTab === "valuation" ? (
+                <PrintSection
+                  title={`${tx("Inventory Valuation", "Valuasi Persediaan")} — ${methodLabelTx(valuation.method, tx)}`}
+                  subtitle={tx(`${rows.length} items · all rows`, `${rows.length} item · semua baris`)}
+                  headers={[tx("SKU", "SKU"), tx("Item", "Item"), tx("Category", "Kategori"), tx("Qty on Hand", "Qty"), tx("Unit Cost", "HPP"), tx("Method", "Metode"), tx("Total Value", "Nilai persediaan"), tx("Status", "Status")]}
+                  rows={rows.map((r) => [r.item.sku, r.item.name, categoryLabel(r.item.category), `${fmtQty(r.quantity)} ${r.item.unit}`, formatMoney(r.unitCost), methodShortTx(r.method, tx), formatMoney(r.totalValue), statusLabel(r.item.status)])}
+                  footer={`${tx("Total Valuation", "Total valuasi")} ${formatMoney(summary.totalValue)} · ${fmtQty(summary.totalUnits)} ${tx("units", "unit")} · ${summary.skuCount} SKU`}
+                  emptyText={tx("No valuation items.", "Tidak ada item valuasi.")}
+                  alignEndFrom={3}
+                />
+              ) : null}
 
-              <PrintSection
-                title={tx("Stock Summary — By Category", "Ringkasan Stok — Per Kategori")}
-                headers={[tx("Category", "Kategori"), "SKU", tx("Units on Hand", "Unit di tangan"), tx("Inventory Value", "Nilai inventaris"), tx("Share of Value", "Porsi nilai")]}
-                rows={summaryByCategory.map((r) => [r.label, String(r.skuCount), fmtQty(r.units), formatMoney(r.value), `${r.share.toFixed(1)}%`])}
-                footer={`${tx("Total", "Total")} ${formatMoney(summary.totalValue)} · ${fmtQty(summary.totalUnits)} ${tx("units", "unit")} · ${summary.skuCount} SKU`}
-                emptyText={tx("No stock summary data.", "Tidak ada data ringkasan stok.")}
-              />
+              {activeTab === "reports" && reportType === "summary" ? (
+                <PrintSection
+                  title={`${tx("Stock Summary", "Ringkasan Persediaan")} — ${summaryDimension === "category" ? tx("By Category", "Per Kategori") : tx("By Status", "Per Status")}`}
+                  headers={[summaryDimension === "category" ? tx("Category", "Kategori") : tx("Status", "Status"), "SKU", tx("Units on Hand", "Unit di tangan"), tx("Inventory Value", "Nilai persediaan"), tx("Share of Value", "Porsi nilai")]}
+                  rows={summaryRows.map((r) => [r.label, String(r.skuCount), fmtQty(r.units), formatMoney(r.value), `${r.share.toFixed(1)}%`])}
+                  footer={`${tx("Total", "Total")} ${formatMoney(summary.totalValue)} · ${fmtQty(summary.totalUnits)} ${tx("units", "unit")} · ${summary.skuCount} SKU`}
+                  emptyText={tx("No stock summary data.", "Tidak ada data ringkasan persediaan.")}
+                  alignEndFrom={1}
+                />
+              ) : null}
 
-              <PrintSection
-                title={tx("Stock Summary — By Status", "Ringkasan Stok — Per Status")}
-                headers={[tx("Status", "Status"), "SKU", tx("Units on Hand", "Unit di tangan"), tx("Inventory Value", "Nilai inventaris"), tx("Share of Value", "Porsi nilai")]}
-                rows={summaryByStatus.map((r) => [r.label, String(r.skuCount), fmtQty(r.units), formatMoney(r.value), `${r.share.toFixed(1)}%`])}
-                footer={`${tx("Total", "Total")} ${formatMoney(summary.totalValue)} · ${fmtQty(summary.totalUnits)} ${tx("units", "unit")} · ${summary.skuCount} SKU`}
-                emptyText={tx("No stock summary data.", "Tidak ada data ringkasan stok.")}
-              />
+              {activeTab === "reports" && reportType === "low-stock" ? (
+                <PrintSection
+                  title={tx("Low Stock / Reorder Report", "Laporan Stok Rendah / Reorder")}
+                  subtitle={tx(`${lowStockRows.length} items at or below reorder threshold · all rows`, `${lowStockRows.length} item pada atau di bawah ambang reorder · semua baris`)}
+                  headers={[tx("SKU", "SKU"), tx("Item", "Item"), tx("Category", "Kategori"), tx("Status", "Status"), tx("Qty on Hand", "Qty"), tx("Reorder Threshold", "Ambang"), tx("Shortage", "Kurang"), tx("Suggested Reorder", "Saran reorder"), tx("Value on Hand", "Nilai di tangan")]}
+                  rows={lowStockRows.map((r) => [r.item.sku, r.item.name, categoryLabel(r.item.category), statusLabel(r.item.status), `${fmtQty(r.item.quantity)} ${r.item.unit}`, fmtQty(r.item.lowStockThreshold), fmtQty(r.shortage), `${fmtQty(r.reorderQty)} ${r.item.unit}`, formatMoney(r.value)])}
+                  emptyText={tx("No low-stock or out-of-stock items.", "Tidak ada item stok rendah atau habis.")}
+                  alignEndFrom={4}
+                />
+              ) : null}
 
-              <PrintSection
-                title={tx("Low Stock / Reorder Report", "Laporan Stok Rendah / Reorder")}
-                subtitle={tx(`${lowStockRows.length} items at or below reorder threshold · all rows`, `${lowStockRows.length} item pada atau di bawah ambang reorder · semua baris`)}
-                headers={[tx("SKU", "SKU"), tx("Item", "Item"), tx("Category", "Kategori"), tx("Status", "Status"), tx("Qty on Hand", "Qty di tangan"), tx("Reorder Threshold", "Ambang reorder"), tx("Shortage", "Kekurangan"), tx("Suggested Reorder", "Saran reorder"), tx("Value on Hand", "Nilai di tangan")]}
-                rows={lowStockRows.map((r) => [r.item.sku, r.item.name, categoryLabel(r.item.category), statusLabel(r.item.status), `${fmtQty(r.item.quantity)} ${r.item.unit}`, fmtQty(r.item.lowStockThreshold), fmtQty(r.shortage), `${fmtQty(r.reorderQty)} ${r.item.unit}`, formatMoney(r.value)])}
-                emptyText={tx("No low-stock or out-of-stock items.", "Tidak ada item stok rendah atau habis.")}
-              />
+              {activeTab === "reports" && reportType === "movement" ? (
+                <PrintSection
+                  title={tx("Movement Summary", "Ringkasan Pergerakan")}
+                  subtitle={tx(`${movementRows.length} items · selected period, all rows`, `${movementRows.length} item · periode dipilih, semua baris`)}
+                  headers={[tx("SKU", "SKU"), tx("Item", "Item"), tx("Transferred In", "Transfer masuk"), tx("Transferred Out", "Transfer keluar"), tx("Adjustment (Net)", "Penyesuaian (neto)"), tx("Ledger Entries", "Entri buku"), tx("Last Movement", "Terakhir")]}
+                  rows={movementRows.map((r) => [r.sku, `${r.name} (${r.unit})`, fmtQty(r.transferIn), fmtQty(r.transferOut), signedQty(r.adjustmentNet), String(r.entries), r.lastDate])}
+                  emptyText={tx("No movement ledger entries.", "Tidak ada entri buku pergerakan.")}
+                  alignEndFrom={2}
+                />
+              ) : null}
 
-              <PrintSection
-                title={tx("Movement Summary — All Time", "Ringkasan Pergerakan — Semua waktu")}
-                subtitle={tx(`${movementAllRows.length} items · all ledger periods, all rows`, `${movementAllRows.length} item · semua periode buku, semua baris`)}
-                headers={[tx("SKU", "SKU"), tx("Item", "Item"), tx("Transferred In", "Transfer masuk"), tx("Transferred Out", "Transfer keluar"), tx("Adjustment (Net)", "Penyesuaian (neto)"), tx("Ledger Entries", "Entri buku"), tx("Last Movement", "Pergerakan terakhir")]}
-                rows={movementAllRows.map((r) => [r.sku, `${r.name} (${r.unit})`, fmtQty(r.transferIn), fmtQty(r.transferOut), signedQty(r.adjustmentNet), String(r.entries), r.lastDate])}
-                emptyText={tx("No movement ledger entries.", "Tidak ada entri buku pergerakan.")}
-              />
-
-              <PrintSection
-                title={tx("Stock Taking Variance Report", "Laporan Selisih Stok Opname")}
-                subtitle={tx(`${varianceReport.length} variance lines · all rows`, `${varianceReport.length} baris selisih · semua baris`)}
-                headers={[tx("Session", "Sesi"), tx("Date", "Tanggal"), tx("Location", "Lokasi"), tx("Item", "Item"), tx("System Qty", "Qty sistem"), tx("Counted Qty", "Qty hitung"), tx("Variance", "Selisih"), tx("Variance Value", "Nilai selisih"), tx("Session Status", "Status sesi")]}
-                rows={varianceReport.map((r) => [r.sessionNumber, r.date, locationLabel(r.locationId), `${r.name} (${r.sku})`, fmtQty(r.systemQty), fmtQty(r.countedQty), signedQty(r.variance), signedMoney(r.varianceValue), sessionStatusTx(r.status, tx)])}
-                footer={tx(
-                  `Completed Absolute Variance ${fmtQty(completedVariance.units)} units · ${formatMoney(completedVariance.value)} · ${completedVariance.sessions} completed session${completedVariance.sessions === 1 ? "" : "s"}`,
-                  `Selisih Absolut Selesai ${fmtQty(completedVariance.units)} unit · ${formatMoney(completedVariance.value)} · ${completedVariance.sessions} sesi selesai`,
-                )}
-                emptyText={tx("No counted lines with a variance.", "Tidak ada baris hitung dengan selisih.")}
-              />
+              {activeTab === "reports" && reportType === "variance" ? (
+                <PrintSection
+                  title={tx("Stock Taking Variance Report", "Laporan Selisih Stok Opname")}
+                  subtitle={tx(`${varianceReport.length} variance lines · all rows`, `${varianceReport.length} baris selisih · semua baris`)}
+                  headers={[tx("Session", "Sesi"), tx("Date", "Tanggal"), tx("Location", "Lokasi"), tx("Item", "Item"), tx("System Qty", "Qty sistem"), tx("Counted Qty", "Qty hitung"), tx("Variance", "Selisih"), tx("Variance Value", "Nilai selisih"), tx("Session Status", "Status sesi")]}
+                  rows={varianceReport.map((r) => [r.sessionNumber, r.date, locationLabel(r.locationId), `${r.name} (${r.sku})`, fmtQty(r.systemQty), fmtQty(r.countedQty), signedQty(r.variance), signedMoney(r.varianceValue), sessionStatusTx(r.status, tx)])}
+                  footer={tx(
+                    `Completed Absolute Variance ${fmtQty(completedVariance.units)} units · ${formatMoney(completedVariance.value)} · ${completedVariance.sessions} completed session${completedVariance.sessions === 1 ? "" : "s"}`,
+                    `Selisih absolut selesai ${fmtQty(completedVariance.units)} unit · ${formatMoney(completedVariance.value)} · ${completedVariance.sessions} sesi selesai`,
+                  )}
+                  emptyText={tx("No counted lines with a variance.", "Tidak ada baris hitung dengan selisih.")}
+                  alignEndFrom={4}
+                />
+              ) : null}
             </div>
           </div>
 

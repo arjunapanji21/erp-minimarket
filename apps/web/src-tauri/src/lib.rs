@@ -1,4 +1,5 @@
 mod db_backup;
+mod html_print;
 mod lan_role;
 mod local_store;
 mod machine_id;
@@ -235,16 +236,22 @@ fn restart_sidecar(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
 }
 
 /// Nama file aman untuk disimpan (tanpa folder / karakter terlarang Windows).
+/// Ekstensi diizinkan mencakup unduhan bisnis (CSV master item, paket support, dll).
 pub(crate) fn safe_download_name(name: &str) -> Option<String> {
     let cleaned: String = name
         .chars()
         .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
         .collect();
     let trimmed = cleaned.trim_start_matches('.').to_string();
-    if trimmed.is_empty() || trimmed.len() > 120 || !(trimmed.ends_with(".zip") || trimmed.ends_with(".json") || trimmed.ends_with(".txt")) {
-        None
-    } else {
+    if trimmed.is_empty() || trimmed.len() > 120 {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    const ALLOWED: &[&str] = &[".zip", ".json", ".txt", ".csv", ".pdf", ".xlsx", ".tsv"];
+    if ALLOWED.iter().any(|ext| lower.ends_with(ext)) {
         Some(trimmed)
+    } else {
+        None
     }
 }
 
@@ -282,6 +289,7 @@ pub fn run() {
             db_backup::list_master_backups,
             print::list_printers,
             print::print_raw,
+            html_print::print_html,
             local_store::local_store_load_all,
             local_store::local_store_write_batch,
             local_store::local_store_status,

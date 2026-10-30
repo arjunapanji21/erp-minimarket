@@ -1,0 +1,90 @@
+name: Release on main (bump + Windows installer)
+
+# Setiap push ke main: naikkan versi → commit + tag v* → build installer Windows → GitHub Release.
+# Commit bump memakai pesan "[skip release]" agar tidak loop.
+# Build dipanggil lewat workflow_call (push tag dengan GITHUB_TOKEN tidak memicu workflow lain).
+#
+# Default bump = auto:
+#   - masih prerelease (1.0.0-rc.1) → rc.2, rc.3, …
+#   - stabil (1.0.0) → patch 1.0.1
+# Manual: Actions → "Release on main" → pilih rc|patch|minor|major.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: "Jenis kenaikan versi"
+        type: choice
+        options: [auto, rc, patch, minor, major]
+        default: auto
+
+concurrency:
+  group: release-on-main
+  cancel-in-progress: false
+
+jobs:
+  bump-tag:
+    if: >
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'push' &&
+       !contains(github.event.head_commit.message, '[skip release]'))
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      tag: ${{ steps.bump.outputs.tag }}
+      version: ${{ steps.bump.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          # Opsional: secret RELEASE_PAT (PAT/fine-grained dengan contents:write)
+          # bila branch main dilindungi dan GITHUB_TOKEN tidak boleh push langsung.
+          token: ${{ secrets.RELEASE_PAT || secrets.GITHUB_TOKEN }}
+
+      - name: Naikkan versi
+        id: bump
+        env:
+          BUMP: ${{ github.event_name == 'workflow_dispatch' && inputs.bump || 'auto' }}
+        run: |
+          set -euo pipefail
+          node scripts/check-release-version.mjs --bump "$BUMP"
+          # Skrip menulis version= dan tag= ke GITHUB_OUTPUT.
+
+      - name: Commit + tag + push
+        env:
+          TAG: ${{ steps.bump.outputs.tag }}
+          VERSION: ${{ steps.bump.outputs.version }}
+        run: |
+          set -euo pipefail
+          test -n "${TAG:-}"
+          test -n "${VERSION:-}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          if git rev-parse "$TAG" >/dev/null 2>&1; then
+            echo "Tag $TAG sudah ada — batalkan (hindari overwrite)."
+            exit 1
+          fi
+
+          git add \
+            package.json \
+            apps/web/package.json \
+            apps/web/src-tauri/tauri.conf.json \
+            apps/web/src-tauri/Cargo.toml
+          git commit -m "chore(release): ${TAG} [skip release]"
+          git tag -a "$TAG" -m "LUNAKERAS ERP ${TAG}"
+          git push origin "HEAD:${{ github.ref_name }}"
+          git push origin "$TAG"
+
+  build-release:
+    needs: bump-tag
+    if: needs.bump-tag.result == 'success'
+    permissions:
+      contents: write
+    uses: ./.github/workflows/build-windows.yml
+    with:
+      release_tag: ${{ needs.bump-tag.outputs.tag }}
+    secrets: inherit
