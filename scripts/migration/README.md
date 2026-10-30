@@ -19,4 +19,5 @@ node apps/web/scripts/migration-pack-self-check.mjs
 
 Outputs include `migration-pack-alfarizqi.json` for **Pengaturan → Backup & pemulihan → Impor migration pack**.
 
-History: sales tetap di app lama; PO/GR masuk pack sebagai arsip (tanpa side-effect stok); batch sisa → `opening_balance`.
+History: PO/GR masuk pack sebagai arsip (tanpa side-effect stok); batch sisa → `opening_balance`.
+Penjualan historis biasanya tetap di app lama; **penjualan offline belum sync** bisa masuk field `offlineSales` (dipotong stok saat impor).

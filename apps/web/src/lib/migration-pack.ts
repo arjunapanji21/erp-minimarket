@@ -8,12 +8,21 @@
  */
 
 import {
+  adjustInventoryQuantity,
   applyInventoryImport,
   loadInventory,
   parseAlfarizqiCatalogCsv,
   persistInventory,
+  toBaseQuantity,
   type InventoryImportMode,
+  type InventoryItem,
 } from "@/lib/inventory-store"
+import {
+  appendPosSale,
+  loadPosSales,
+  type PosSaleRecord,
+} from "@/lib/pos-sales-store"
+import { pushSaleToMaster } from "@/lib/pos-master-sync"
 import {
   loadMovementStore,
   persistMovementStore,
@@ -103,6 +112,33 @@ export type MigrationPackGr = {
   lines: MigrationPackGrLine[]
 }
 
+/** Penjualan offline kasir lama yang belum sync ke DO — dipotong stok saat impor. */
+export type MigrationPackOfflineSaleLine = {
+  sku: string
+  name?: string
+  unit?: string
+  quantity: number
+  unitPrice: number
+  lineTotal?: number
+  discount?: number
+}
+
+export type MigrationPackOfflineSale = {
+  /** UUID / id transaksi kasir offline (idempoten). */
+  legacyId?: string
+  saleNo: string
+  completedAt: string
+  cashierName?: string
+  cashierUsername?: string
+  paymentMethod?: string
+  tendered?: number
+  change?: number
+  subtotal?: number
+  discount?: number
+  total: number
+  lines: MigrationPackOfflineSaleLine[]
+}
+
 export type MigrationPack = {
   format: typeof MIGRATION_PACK_FORMAT
   version: number
@@ -113,6 +149,8 @@ export type MigrationPack = {
   batches?: MigrationPackBatch[]
   purchaseOrders?: MigrationPackPo[]
   goodsReceipts?: MigrationPackGr[]
+  /** Transaksi POS offline belum sync — diterapkan + potong stok. */
+  offlineSales?: MigrationPackOfflineSale[]
   notes?: string[]
 }
 
@@ -129,6 +167,7 @@ export type MigrationPackApplyResult = {
   batchesLinked: number
   purchaseOrdersImported: number
   goodsReceiptsImported: number
+  offlineSalesImported: number
   warnings: string[]
 }
 
@@ -146,6 +185,7 @@ function emptyFail(error: string, warnings: string[] = []): MigrationPackApplyRe
     batchesLinked: 0,
     purchaseOrdersImported: 0,
     goodsReceiptsImported: 0,
+    offlineSalesImported: 0,
     warnings,
   }
 }
@@ -409,6 +449,121 @@ export function applyMigrationPack(
     persistGrStore({ receipts: [...importedGrs, ...grStore.receipts] })
   }
 
+  /** Offline POS belum sync ke DO: tulis nota + potong stok (katalog cutover belum menghitung penjualan ini). */
+  const existingSales = loadPosSales()
+  const existingSaleNos = new Set(existingSales.map((s) => s.saleNo.toUpperCase()))
+  const existingSaleIds = new Set(existingSales.map((s) => s.id))
+  let inventoryAfterSales: InventoryItem[] = invResult.items
+  let offlineSalesImported = 0
+  for (const draft of pack.offlineSales ?? []) {
+    const saleNo = String(draft.saleNo || "").trim()
+    const legacyId = String(draft.legacyId || "").trim()
+    const saleId = legacyId
+      ? `sale_mig_${legacyId}`
+      : `sale_mig_${saleNo.replace(/\W+/g, "_").slice(0, 40)}`
+    if (!saleNo) {
+      warnings.push("Offline sale tanpa nomor nota — dilewati.")
+      continue
+    }
+    if (existingSaleNos.has(saleNo.toUpperCase()) || existingSaleIds.has(saleId)) {
+      continue
+    }
+    const lines = (draft.lines || [])
+      .map((line) => {
+        const sku = String(line.sku || "").trim().toUpperCase()
+        const item = itemsBySku.get(sku)
+        if (!item) {
+          warnings.push(`Offline sale ${saleNo}: SKU tidak ada di katalog (${sku || "kosong"})`)
+          return null
+        }
+        const qty = Math.max(0, Number(line.quantity) || 0)
+        if (qty <= 0) return null
+        const unit = String(line.unit || item.unit || "pcs").trim() || item.unit
+        const unitPrice = Math.max(0, Number(line.unitPrice) || 0)
+        const lineTotal =
+          Number.isFinite(Number(line.lineTotal)) && Number(line.lineTotal) > 0
+            ? Number(line.lineTotal)
+            : unitPrice * qty
+        const baseQuantity = toBaseQuantity(item, qty, unit)
+        return {
+          productId: item.id,
+          name: String(line.name || item.name).trim() || item.name,
+          sku: item.sku,
+          quantity: qty,
+          unit,
+          baseQuantity,
+          unitPrice,
+          lineTotal,
+        }
+      })
+      .filter((l): l is NonNullable<typeof l> => l != null)
+    if (lines.length === 0) {
+      warnings.push(`Offline sale ${saleNo}: tidak ada baris valid.`)
+      continue
+    }
+    const cashierName = String(draft.cashierName || "Kasir migrasi").trim() || "Kasir migrasi"
+    const cashierUsername = String(
+      draft.cashierUsername || cashierName.toLowerCase().replace(/\s+/g, ".") || "kasir",
+    )
+      .trim()
+      .slice(0, 64)
+    const completedAt = String(draft.completedAt || nowIso())
+    const total = Math.max(
+      0,
+      Number(draft.total) || lines.reduce((s, l) => s + l.lineTotal, 0),
+    )
+    const subtotal = Math.max(
+      0,
+      Number(draft.subtotal) || lines.reduce((s, l) => s + l.lineTotal, 0),
+    )
+    const discount = Math.max(0, Number(draft.discount) || 0)
+    const tendered = Math.max(0, Number(draft.tendered) || total)
+    const change = Math.max(0, Number(draft.change) || Math.max(0, tendered - total))
+    const paymentMethod = String(draft.paymentMethod || "cash").toLowerCase() || "cash"
+    const sale: PosSaleRecord = {
+      id: saleId,
+      saleNo,
+      registerCode: "MIG",
+      shiftId: null,
+      cashierUsername,
+      cashierName,
+      completedAt: completedAt.includes("T")
+        ? completedAt.endsWith("Z") || /[+-]\d{2}:\d{2}$/.test(completedAt)
+          ? completedAt
+          : `${completedAt}Z`
+        : completedAt,
+      lines,
+      itemCount: lines.reduce((s, l) => s + l.quantity, 0),
+      subtotal,
+      discount,
+      tax: 0,
+      total,
+      paymentMethod,
+      paymentAccountId: null,
+      tendered,
+      change,
+      paymentReference: legacyId || null,
+      status: "completed",
+    }
+    for (const line of lines) {
+      const item = inventoryAfterSales.find((i) => i.id === line.productId)
+      if (!item) continue
+      const next = adjustInventoryQuantity(item, -(line.baseQuantity ?? line.quantity))
+      inventoryAfterSales = inventoryAfterSales.map((c) =>
+        c.id === item.id ? next : c,
+      )
+      itemsBySku.set(next.sku.toUpperCase(), next)
+    }
+    appendPosSale(sale)
+    pushSaleToMaster(sale)
+    existingSaleNos.add(saleNo.toUpperCase())
+    existingSaleIds.add(saleId)
+    offlineSalesImported += 1
+  }
+  if (offlineSalesImported > 0) {
+    persistInventory(inventoryAfterSales)
+  }
+
   return {
     ok: true,
     itemsCreated: invResult.created,
@@ -421,6 +576,7 @@ export function applyMigrationPack(
     batchesLinked: newBatchMoves.length,
     purchaseOrdersImported: importedPos.length,
     goodsReceiptsImported: importedGrs.length,
+    offlineSalesImported,
     warnings,
   }
 }
