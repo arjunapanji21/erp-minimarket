@@ -122,6 +122,15 @@ export class PosController {
     return this.pos.importArchiveSale(requestDevice(request), body ?? {});
   }
 
+  /** Batch arsip (hingga 100) — lebih cepat untuk migrasi ribuan nota. */
+  @Post("sales/archive-batch")
+  importArchiveSalesBatch(
+    @Req() request: AuthedRequest,
+    @Body() body: { sales?: EntityRow[] },
+  ) {
+    return this.pos.importArchiveSalesBatch(requestDevice(request), body?.sales ?? []);
+  }
+
   @Post("sales/:id/status")
   updateSaleStatus(
     @Req() request: AuthedRequest,

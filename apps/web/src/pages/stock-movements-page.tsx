@@ -516,6 +516,8 @@ export function StockMovementsPage() {
                   searchValue={movementQuery}
                   onSearchChange={setMovementQuery}
                   searchPlaceholder={tx("Search item, SKU, ref, date…", "Cari item, SKU, ref, tanggal…")}
+                  initialPageSize={25}
+                  pageSizes={[10, 25, 50, 100]}
                   getRowId={(row) => row.id}
                   filterSlot={
                     <div className="flex flex-wrap items-center gap-2">

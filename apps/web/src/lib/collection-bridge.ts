@@ -110,8 +110,11 @@ function chunk<T>(items: T[], size: number): T[][] {
   return out
 }
 
+const HYDRATE_PAGE_SIZE = 1000
+
 /**
- * Ambil semua row hidup dari koleksi Nest.
+ * Ambil semua row hidup dari koleksi Nest (berhalaman agar LAN/katalog besar
+ * tidak timeout satu request dan UI sempat bernapas).
  * `null` = gagal jaringan — biarkan cache lokal (jangan tulis kosong).
  */
 export async function hydrateCollection(
@@ -121,15 +124,34 @@ export async function hydrateCollection(
   try {
     await prepareKitDataClient()
     const repo = getKitDataClient().collection<CollectionEntity>(name)
-    // auth_accounts: hanya master yang membaca salt/hash (server menolak untuk slave, B11).
+    const includeSecrets = name === "auth_accounts" && !isLanSlaveDevice()
     // Koleksi log besar: hanya N baris terbaru (sisanya via "muat lebih banyak").
-    const rows = await repo.list({
-      includeDeleted: false,
-      includeSecrets: name === "auth_accounts" && !isLanSlaveDevice(),
-      ...(opts.limit ? { limit: opts.limit, order: "desc" as const } : {}),
-    })
-    rememberServerBase(name, rows)
-    return rows
+    if (opts.limit) {
+      const rows = await repo.list({
+        includeDeleted: false,
+        includeSecrets,
+        limit: opts.limit,
+        order: "desc",
+      })
+      rememberServerBase(name, rows)
+      return rows
+    }
+    const all: CollectionEntity[] = []
+    for (let offset = 0; ; offset += HYDRATE_PAGE_SIZE) {
+      const page = await repo.list({
+        includeDeleted: false,
+        includeSecrets,
+        limit: HYDRATE_PAGE_SIZE,
+        offset,
+        order: "asc",
+      })
+      if (!Array.isArray(page) || page.length === 0) break
+      all.push(...page)
+      if (page.length < HYDRATE_PAGE_SIZE) break
+      await yieldToUi()
+    }
+    rememberServerBase(name, all)
+    return all
   } catch (error) {
     console.warn(`[collection-bridge] hydrate ${name} gagal:`, error)
     return null
@@ -238,17 +260,28 @@ async function executeOps(
   }
 }
 
-/** Jalur lama (belum ada basis): bandingkan dengan daftar server sekali. */
+/** Jalur lama (belum ada basis): bandingkan dengan daftar server (berhalaman). */
 async function planAgainstServer(
   name: string,
   repo: CollectionRepo,
   rows: SyncRow[],
   base: BaseSnapshot | null,
 ): Promise<{ ops: SyncOp[]; base: BaseSnapshot }> {
-  const existing = await repo.list({
-    includeDeleted: true,
-    includeSecrets: name === "auth_accounts" && !isLanSlaveDevice(),
-  })
+  const includeSecrets = name === "auth_accounts" && !isLanSlaveDevice()
+  const existing: CollectionEntity[] = []
+  for (let offset = 0; ; offset += HYDRATE_PAGE_SIZE) {
+    const page = await repo.list({
+      includeDeleted: true,
+      includeSecrets,
+      limit: HYDRATE_PAGE_SIZE,
+      offset,
+      order: "asc",
+    })
+    if (!Array.isArray(page) || page.length === 0) break
+    existing.push(...page)
+    if (page.length < HYDRATE_PAGE_SIZE) break
+    await yieldToUi()
+  }
   const byId = new Map(existing.map((row) => [row.id, row]))
   const ops: SyncOp[] = []
   // Basis awal = keadaan server sekarang (agar sync berikutnya cukup dari basis).

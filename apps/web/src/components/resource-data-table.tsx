@@ -326,6 +326,8 @@ export function ResourceDataTable<
   batchEntityName = "baris",
   onBatchDelete,
   renderBatchActions,
+  initialPageSize = 10,
+  pageSizes,
 }: {
   data: TData[]
   columns: ColumnDef<ResourceTableFeatures, TData, unknown>[]
@@ -345,6 +347,9 @@ export function ResourceDataTable<
   renderBatchActions?: (
     context: ResourceDataTableBatchContext<TData>,
   ) => React.ReactNode
+  /** Baris per halaman awal (katalog besar: 25–50). */
+  initialPageSize?: number
+  pageSizes?: number[]
 }) {
   const [rowSelection, setRowSelection] = React.useState({})
   const [columnVisibility, setColumnVisibility] =
@@ -355,7 +360,7 @@ export function ResourceDataTable<
   const [sorting, setSorting] = React.useState<SortingState>([])
   const [pagination, setPagination] = React.useState({
     pageIndex: 0,
-    pageSize: 10,
+    pageSize: Math.max(5, Math.min(initialPageSize, 200)),
   })
   const sortableId = React.useId()
   const sensors = useSensors(
@@ -369,6 +374,13 @@ export function ResourceDataTable<
     () => data.map((row) => row.id),
     [data],
   )
+
+  // Filter/cari berubah → kembali ke halaman 1 (hindari halaman kosong).
+  React.useEffect(() => {
+    setPagination((prev) =>
+      prev.pageIndex === 0 ? prev : { ...prev, pageIndex: 0 },
+    )
+  }, [searchValue, data.length])
 
   const table = useTable({
     features: resourceTableFeatures,
@@ -548,7 +560,11 @@ export function ResourceDataTable<
           )}
         </div>
 
-        <DataTablePagination table={table} className="px-1" />
+        <DataTablePagination
+          table={table}
+          className="px-1"
+          pageSizes={pageSizes}
+        />
       </div>
 
       <ResourceDataTableBatchBar table={table} entityName={batchEntityName}>

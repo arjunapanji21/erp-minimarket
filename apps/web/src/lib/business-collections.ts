@@ -923,17 +923,26 @@ export async function forceHydrateBusinessCollections(
   hydrationEnabled = true
   const reports: HydrateCollectionReport[] = []
   try {
-    await runLimited(bindings, async (b) => {
-      const outcome = await hydrateBusinessCollectionDetailed(b.collection)
-      const cached = readLocalCache<unknown>(b.storageKey, null)
-      const rows = defaultToRows(b, cached)
-      reports.push({ collection: b.collection, outcome, localRows: rows.length })
-      // hydrateOnce menyimpan Promise boolean — catat agar sesi konsisten.
-      sessionHydrate.set(b.collection, Promise.resolve(outcome === "written" || outcome === "skipped"))
-      if (outcome === "failed") failedAt.set(b.collection, Date.now())
-      else failedAt.delete(b.collection)
-      return outcome === "written" || outcome === "skipped"
+    const { yieldToUi } = await import("@/lib/heavy-work")
+    // Parallelism rendah agar UI tetap responsif saat katalog besar.
+    const queue = [...bindings]
+    const workers = Array.from({ length: Math.min(2, queue.length) }, async () => {
+      for (let next = queue.shift(); next; next = queue.shift()) {
+        const b = next
+        const outcome = await hydrateBusinessCollectionDetailed(b.collection)
+        const cached = readLocalCache<unknown>(b.storageKey, null)
+        const rows = defaultToRows(b, cached)
+        reports.push({ collection: b.collection, outcome, localRows: rows.length })
+        sessionHydrate.set(
+          b.collection,
+          Promise.resolve(outcome === "written" || outcome === "skipped"),
+        )
+        if (outcome === "failed") failedAt.set(b.collection, Date.now())
+        else failedAt.delete(b.collection)
+        await yieldToUi()
+      }
     })
+    await Promise.all(workers)
   } finally {
     hydrationEnabled = prev || hydrationEnabled
   }

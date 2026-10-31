@@ -531,6 +531,8 @@ export function GoodsReceiptPage() {
                 "Search GR, PO, vendor, item…",
                 "Cari GR, PO, vendor, item…",
               )}
+              initialPageSize={25}
+              pageSizes={[10, 25, 50, 100]}
               batchEntityName="penerimaan"
               onBatchDelete={onBulkDelete}
               addLabel={tx("New receipt", "Penerimaan baru")}

@@ -1463,6 +1463,32 @@ export class PosService {
     return stored;
   }
 
+  /** Batch impor arsip (maks 100) — idempoten per id/saleNo. */
+  async importArchiveSalesBatch(
+    device: AuthedDevice,
+    sales: EntityRow[],
+  ): Promise<{ ok: number; failed: number; errors: string[] }> {
+    if (device.role !== "master") {
+      throw new ForbiddenException("Impor arsip penjualan hanya dari PC master");
+    }
+    const list = Array.isArray(sales) ? sales.slice(0, 100) : [];
+    let ok = 0;
+    let failed = 0;
+    const errors: string[] = [];
+    for (const sale of list) {
+      try {
+        await this.importArchiveSale(device, sale ?? {});
+        ok += 1;
+      } catch (error) {
+        failed += 1;
+        if (errors.length < 8) {
+          errors.push(error instanceof Error ? error.message : String(error));
+        }
+      }
+    }
+    return { ok, failed, errors };
+  }
+
   /**
    * E06: terapkan baris `stock_movements` BARU (GR/penyesuaian/opname/produksi/
    * pengiriman SO) sebagai delta ke qty Item Master. Tepat sekali per id mutasi

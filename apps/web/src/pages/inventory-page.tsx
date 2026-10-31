@@ -1,7 +1,7 @@
 "use client"
 
 import { formatTanggal } from "@/lib/format-date"
-import { useEffect, useMemo, useState, type FormEvent } from "react"
+import { useDeferredValue, useEffect, useMemo, useState, type FormEvent } from "react"
 import {
   AmountInput,
   formatNominalDisplay,
@@ -334,8 +334,10 @@ export function InventoryPage() {
     }
   }, [])
 
+  // Katalog 5k+ SKU: defer filter agar ketikan tidak memblok UI.
+  const deferredQuery = useDeferredValue(query)
   const queryFiltered = useMemo(() => {
-    const q = query.trim().toLowerCase()
+    const q = deferredQuery.trim().toLowerCase()
     if (!q) return items
     return items.filter((item) => {
       if (item.name.toLowerCase().includes(q)) return true
@@ -350,7 +352,7 @@ export function InventoryPage() {
       }
       return false
     })
-  }, [items, query])
+  }, [items, deferredQuery])
 
   const categoryFilterOptions = useMemo(() => {
     const seen = new Set(INVENTORY_CATEGORIES.map((c) => c.value))
@@ -1297,6 +1299,8 @@ export function InventoryPage() {
           "Search name, SKU, barcode, brand…",
           "Cari nama, SKU, barcode, merek…",
         )}
+        initialPageSize={25}
+        pageSizes={[10, 25, 50, 100]}
         batchEntityName="item"
         onBatchDelete={onBulkDelete}
         addLabel={tx("Add item", "Tambah Item")}

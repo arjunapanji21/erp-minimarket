@@ -73,10 +73,16 @@ export function buildAnalyticsSummary(
   salesSource?: PosSaleRecord[],
 ): AnalyticsSummary {
   const sales = completedSalesInRange(range, salesSource)
-  const revenue = sales.reduce((s, row) => s + netSaleTotal(row), 0)
-  const cogs = sales.reduce((s, row) => s + saleCogs(row), 0)
-  const itemsSold = sales.reduce((s, row) => s + (Number(row.itemCount) || 0), 0)
-  const memberTx = sales.filter((row) => row.memberId).length
+  let revenue = 0
+  let cogs = 0
+  let itemsSold = 0
+  let memberTx = 0
+  for (const row of sales) {
+    revenue += netSaleTotal(row)
+    cogs += saleCogs(row)
+    itemsSold += Number(row.itemCount) || 0
+    if (row.memberId) memberTx += 1
+  }
   return {
     transactions: sales.length,
     revenue,

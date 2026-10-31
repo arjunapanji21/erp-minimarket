@@ -134,7 +134,12 @@ function lastFullAt(): number {
 async function fullResync(api: string): Promise<void> {
   // Cursor diambil SEBELUM hydrate: perubahan selama hydrate ikut di poll berikutnya.
   const { cursor } = await getJson<{ cursor: string }>(`${api}/sync/cursor`)
-  for (const collection of LIVE_COLLECTIONS) await hydrateBusinessCollection(collection)
+  const { yieldToUi } = await import("@/lib/heavy-work")
+  for (let i = 0; i < LIVE_COLLECTIONS.length; i++) {
+    await hydrateBusinessCollection(LIVE_COLLECTIONS[i])
+    // Lepas giliran UI antar koleksi (katalog + GR + finance bisa berat).
+    if (i % 2 === 1) await yieldToUi()
+  }
   try {
     const { hydratePosSalesFromMaster } = await import("@/lib/pos-master-sync")
     await hydratePosSalesFromMaster()

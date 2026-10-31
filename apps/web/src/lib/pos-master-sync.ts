@@ -749,17 +749,23 @@ export async function hydratePosSalesFromMaster(): Promise<number> {
   }
   try {
     await ensureLanDeviceToken()
-    const res = await fetch(`${base}/pos/sales?limit=${POS_SALES_HYDRATE_LIMIT}`, { headers: await authHeaders() })
-    if (!res.ok) {
+    const { yieldToUi } = await import("@/lib/heavy-work")
+    const PAGE = 500
+    const sales: PosSaleRecord[] = []
+    for (let offset = 0; offset < POS_SALES_HYDRATE_LIMIT; offset += PAGE) {
+      const page = await fetchPosSalesPage({
+        limit: Math.min(PAGE, POS_SALES_HYDRATE_LIMIT - offset),
+        offset,
+      })
+      if (!page || page.rows.length === 0) break
+      sales.push(...page.rows)
+      if (page.rows.length < PAGE || sales.length >= page.total) break
+      await yieldToUi()
+    }
+    if (sales.length === 0) {
       await reconcileHydratedSalesToFinance(loadPosSales())
       return 0
     }
-    const rows = (await res.json()) as Record<string, unknown>[]
-    if (!Array.isArray(rows)) {
-      await reconcileHydratedSalesToFinance(loadPosSales())
-      return 0
-    }
-    const sales = rows.map(coercePosSale).filter((s): s is PosSaleRecord => Boolean(s))
     const merged = mergePosSalesFromMaster(sales)
     // Slave tidak menulis ledger keuangan; master merekonsiliasi setelah merge.
     await reconcileHydratedSalesToFinance(merged)
@@ -790,22 +796,46 @@ export async function publishArchiveSalesToMaster(
   let ok = 0
   let failed = 0
   const total = sales.length
-  for (let i = 0; i < sales.length; i++) {
-    const sale = sales[i]
+  const BATCH = 50
+  for (let i = 0; i < sales.length; i += BATCH) {
+    const chunk = sales.slice(i, i + BATCH).map((sale) => ({
+      ...sale,
+      archive: true,
+      stockEffect: "none",
+    }))
     try {
-      await post("/pos/sales/archive", {
-        ...sale,
-        archive: true,
-        stockEffect: "none",
+      const res = await fetch(`${base}/pos/sales/archive-batch`, {
+        method: "POST",
+        headers: await authHeaders(),
+        body: JSON.stringify({ sales: chunk }),
       })
-      ok += 1
+      if (res.ok) {
+        const body = (await res.json()) as { ok?: number; failed?: number }
+        ok += Number(body.ok) || chunk.length
+        failed += Number(body.failed) || 0
+      } else {
+        // Server lama tanpa batch → fallback satu-satu.
+        for (const sale of chunk) {
+          try {
+            await post("/pos/sales/archive", sale)
+            ok += 1
+          } catch {
+            failed += 1
+          }
+        }
+      }
     } catch {
-      failed += 1
+      for (const sale of chunk) {
+        try {
+          await post("/pos/sales/archive", sale)
+          ok += 1
+        } catch {
+          failed += 1
+        }
+      }
     }
-    opts?.onProgress?.(i + 1, total)
-    if ((i + 1) % 25 === 0) {
-      await new Promise<void>((r) => setTimeout(r, 0))
-    }
+    opts?.onProgress?.(Math.min(i + chunk.length, total), total)
+    await new Promise<void>((r) => setTimeout(r, 0))
   }
   return { ok, failed }
 }

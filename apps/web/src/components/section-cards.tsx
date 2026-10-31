@@ -72,12 +72,16 @@ export function SectionCards({ range = monthToDateRange() }: SectionCardsProps) 
   const summary = useMemo(() => buildAnalyticsSummary(range, sales), [range, sales])
 
   const stockAttention = useMemo(() => {
-    const items = inventory.filter((item) => item.status !== "archived")
-    return {
-      low: items.filter((item) => item.status === "low_stock").length,
-      out: items.filter((item) => item.status === "out_of_stock").length,
-      total: items.length,
+    let low = 0
+    let out = 0
+    let total = 0
+    for (const item of inventory) {
+      if (item.status === "archived") continue
+      total += 1
+      if (item.status === "low_stock") low += 1
+      else if (item.status === "out_of_stock") out += 1
     }
+    return { low, out, total }
   }, [inventory])
 
   const hasSales = summary.transactions > 0
