@@ -679,6 +679,31 @@ export async function applyMigrationPack(
     report("penjualan", `Menyimpan ${builtSales.length.toLocaleString("id-ID")} nota historis…`, 88)
     await yieldToUi()
     upsertPosSales(builtSales)
+    // SoT Nest: arsip laporan tanpa potong stok — agar slave hydrate omzet sama.
+    report(
+      "penjualan",
+      `Mempublikasikan ${builtSales.length.toLocaleString("id-ID")} nota arsip ke Nest…`,
+      90,
+    )
+    await yieldToUi()
+    try {
+      const { publishArchiveSalesToMaster } = await import("@/lib/pos-master-sync")
+      await publishArchiveSalesToMaster(builtSales, {
+        onProgress: (done, total) => {
+          report(
+            "penjualan",
+            `Arsip Nest ${done.toLocaleString("id-ID")}/${total.toLocaleString("id-ID")}…`,
+            90 + Math.round((done / Math.max(1, total)) * 5),
+          )
+        },
+      })
+    } catch (error) {
+      warnings.push(
+        `Gagal publikasi arsip penjualan ke Nest: ${
+          error instanceof Error ? error.message : String(error)
+        } — gunakan Pengaturan → Peran LAN → Publikasikan data toko.`,
+      )
+    }
   }
   if (offlineSalesImported > 0) {
     persistInventory(inventoryAfterSales)

@@ -1367,6 +1367,103 @@ export class PosService {
   }
 
   /**
+   * Impor arsip penjualan (migrasi / laporan) ke Nest **tanpa** potong stok dan
+   * tanpa shift terbuka. Hanya perangkat master — agar slave bisa hydrate omzet
+   * sama dengan master tanpa double-cut inventory.
+   */
+  async importArchiveSale(device: AuthedDevice, sale: EntityRow): Promise<EntityRow> {
+    if (device.role !== "master") {
+      throw new ForbiddenException("Impor arsip penjualan hanya dari PC master");
+    }
+    if (!sale || !sale.saleNo) {
+      throw new BadRequestException("saleNo wajib");
+    }
+    const id = typeof sale.id === "string" && sale.id.trim() ? sale.id.trim() : randomUUID();
+    const existingById = await this.db.get(SALES, id);
+    if (existingById) return existingById;
+    const registerCode = String(sale.registerCode ?? "MIG").trim() || "MIG";
+    const saleNo = String(sale.saleNo);
+    const dup = await this.db.find(SALES, { registerCode, saleNo }, { includeDeleted: true, limit: 1 });
+    if (dup.length > 0) return dup[0];
+
+    const rawLines = Array.isArray(sale.lines) ? (sale.lines as SaleLine[]) : [];
+    if (rawLines.length === 0) throw new BadRequestException("Penjualan tanpa baris item");
+    const settings = await this.settings();
+    const digits = settings.currencyFractionDigits;
+    const finalLines: SaleLine[] = [];
+    let subtotal = 0;
+    let itemCount = 0;
+    for (const raw of rawLines) {
+      if (!raw || typeof raw !== "object") continue;
+      const qty = Number(raw.quantity);
+      if (!Number.isFinite(qty) || qty <= 0) continue;
+      const unitPrice = Number(raw.unitPrice ?? raw.price) || 0;
+      const lineTotal =
+        Number.isFinite(Number(raw.lineTotal)) && Number(raw.lineTotal) >= 0
+          ? Number(raw.lineTotal)
+          : qty * unitPrice;
+      const item = await this.findInventoryItem(raw);
+      const inventoryId = item
+        ? String(item.id)
+        : raw.inventoryId != null
+          ? String(raw.inventoryId)
+          : raw.productId != null
+            ? String(raw.productId)
+            : undefined
+      finalLines.push({
+        ...raw,
+        ...(inventoryId ? { inventoryId } : {}),
+        quantity: qty,
+        unit: String(raw.unit ?? item?.unit ?? "pcs"),
+        baseQuantity: Number(raw.baseQuantity) || qty,
+        unitPrice,
+        lineTotal: roundTo(lineTotal, Math.max(digits, 2)),
+        stockDeducted: 0,
+      });
+      subtotal += lineTotal;
+      itemCount += qty;
+    }
+    if (finalLines.length === 0) throw new BadRequestException("Tidak ada baris valid");
+    subtotal = roundTo(subtotal, Math.max(digits, 2));
+    const discount = Math.max(0, Number(sale.discount ?? 0) || 0);
+    const tax = Math.max(0, Number(sale.tax ?? 0) || 0);
+    const total =
+      Number.isFinite(Number(sale.total)) && Number(sale.total) >= 0
+        ? roundTo(Number(sale.total), digits)
+        : roundTo(Math.max(0, subtotal - discount) + tax, digits);
+    const tendered = Math.max(0, Number(sale.tendered ?? total) || total);
+    const change = Math.max(0, Number(sale.change ?? 0) || 0);
+
+    const stored: EntityRow = {
+      ...baseFields(device.id),
+      ...sale,
+      id,
+      registerCode,
+      saleNo,
+      lines: finalLines,
+      subtotal,
+      discount: roundTo(discount, Math.max(digits, 2)),
+      tax: roundTo(tax, Math.max(digits, 2)),
+      total,
+      tendered,
+      change,
+      itemCount,
+      shiftId: typeof sale.shiftId === "string" ? sale.shiftId : null,
+      deviceId: device.id,
+      originDeviceId: device.id,
+      status: "completed",
+      archive: true,
+      stockEffect: "none",
+      serverReceivedAt: new Date().toISOString(),
+      reviewRequired: true,
+      reviewReasons: ["migration-archive"],
+    };
+    delete (stored as Record<string, unknown>).approvalId;
+    await this.save(SALES, stored, "insert", device.id);
+    return stored;
+  }
+
+  /**
    * E06: terapkan baris `stock_movements` BARU (GR/penyesuaian/opname/produksi/
    * pengiriman SO) sebagai delta ke qty Item Master. Tepat sekali per id mutasi
    * (`_stock_ledger`), diserialkan dengan penjualan POS (antrian yang sama).

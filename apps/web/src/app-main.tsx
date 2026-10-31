@@ -105,15 +105,15 @@ async function boot() {
         // Slave: bila katalog lokal jauh lebih sedikit dari Nest, unduh ulang sekali otomatis.
         if (slave) {
           try {
-            const health = await live.checkCatalogSyncHealth()
-            if (health.stale) {
+            const health = await live.checkStoreSyncHealth()
+            if (health.reportStale) {
               console.warn(
-                `[boot] katalog slave stale ${health.local}/${health.remote} — force full resync`,
+                `[boot] store slave stale SKU ${health.local}/${health.remote} GR ${health.goodsReceiptsLocal}/${health.goodsReceiptsRemote} sales ${health.salesLocal}/${health.salesRemote} — force full resync`,
               )
               await live.forceFullResyncFromMaster()
             }
           } catch (error) {
-            console.warn('[boot] catalog health/resync gagal:', error)
+            console.warn('[boot] store health/resync gagal:', error)
           }
         }
         live.startLiveRefresh()

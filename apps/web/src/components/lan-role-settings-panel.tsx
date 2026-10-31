@@ -29,9 +29,9 @@ import {
   retryPosOutboxFlush,
 } from "@/lib/pos-master-sync"
 import {
-  checkCatalogSyncHealth,
+  checkStoreSyncHealth,
   forceFullResyncFromMaster,
-  type CatalogSyncHealth,
+  type StoreSyncHealth,
 } from "@/lib/live-refresh"
 
 export function LanRoleSettingsPanel() {
@@ -46,11 +46,12 @@ export function LanRoleSettingsPanel() {
   const [paired, setPaired] = useState(() => Boolean(loadLanDeviceToken()))
   const [busy, setBusy] = useState(false)
   const [resyncBusy, setResyncBusy] = useState(false)
+  const [publishBusy, setPublishBusy] = useState(false)
   const [sidecarHealth, setSidecarHealth] = useState<string | null>(null)
   const [masterAddresses, setMasterAddresses] = useState<string[]>([])
   const [outboxPending, setOutboxPending] = useState(() => posOutboxPendingCount())
   const [outboxDead, setOutboxDead] = useState(() => posOutboxDeadCount())
-  const [catalogHealth, setCatalogHealth] = useState<CatalogSyncHealth | null>(null)
+  const [storeHealth, setStoreHealth] = useState<StoreSyncHealth | null>(null)
 
   useEffect(() => {
     const refresh = () => {
@@ -83,25 +84,26 @@ export function LanRoleSettingsPanel() {
   }, [role])
 
   useEffect(() => {
-    if (role !== "slave" || !paired) {
-      setCatalogHealth(null)
+    if (!paired && role === "slave") {
+      setStoreHealth(null)
       return
     }
+    if (role !== "slave" && role !== "master") return
     let cancelled = false
-    void checkCatalogSyncHealth().then((health) => {
-      if (!cancelled) setCatalogHealth(health)
-    })
-    const onResync = () => {
-      void checkCatalogSyncHealth().then((health) => {
-        if (!cancelled) setCatalogHealth(health)
+    const refresh = () => {
+      void checkStoreSyncHealth().then((health) => {
+        if (!cancelled) setStoreHealth(health)
       })
     }
-    window.addEventListener("starter:catalog-resync", onResync)
-    window.addEventListener("starter:inventory-updated", onResync)
+    refresh()
+    window.addEventListener("starter:catalog-resync", refresh)
+    window.addEventListener("starter:inventory-updated", refresh)
+    window.addEventListener("starter:pos-sales-updated", refresh)
     return () => {
       cancelled = true
-      window.removeEventListener("starter:catalog-resync", onResync)
-      window.removeEventListener("starter:inventory-updated", onResync)
+      window.removeEventListener("starter:catalog-resync", refresh)
+      window.removeEventListener("starter:inventory-updated", refresh)
+      window.removeEventListener("starter:pos-sales-updated", refresh)
     }
   }, [role, paired])
 
@@ -207,22 +209,19 @@ export function LanRoleSettingsPanel() {
       )
       // Unduh penuh dari master (sama seperti tombol ulang sync).
       const result = await forceFullResyncFromMaster()
-      setCatalogHealth({
-        local: result.inventoryLocal,
-        remote: result.inventoryRemote,
-        stale: !result.ok,
-      })
+      const health = await checkStoreSyncHealth()
+      setStoreHealth(health)
       if (result.ok) {
         toast.success(
           tx(
-            `Catalog synced: ${result.inventoryLocal} SKUs`,
-            `Katalog tersinkron: ${result.inventoryLocal} SKU`,
+            `Synced: ${result.inventoryLocal} SKUs`,
+            `Tersinkron: ${result.inventoryLocal} SKU`,
           ),
         )
       } else {
         toast.error(
           result.error ??
-            tx("Catalog sync incomplete — use Re-sync", "Sync katalog belum lengkap — gunakan Ulang sync"),
+            tx("Sync incomplete — use Re-sync", "Sync belum lengkap — gunakan Ulang sync"),
         )
       }
     } catch (error) {
@@ -239,22 +238,15 @@ export function LanRoleSettingsPanel() {
     }
     setResyncBusy(true)
     try {
-      toast.message(tx("Downloading catalog from master…", "Mengunduh katalog dari master…"))
+      toast.message(
+        tx("Downloading store data from master…", "Mengunduh data toko dari master…"),
+      )
       const result = await forceFullResyncFromMaster()
-      setCatalogHealth({
-        local: result.inventoryLocal,
-        remote: result.inventoryRemote,
-        stale: Boolean(result.error) || (result.inventoryRemote != null && result.inventoryLocal < Math.floor((result.inventoryRemote ?? 0) * 0.9)),
-      })
+      setStoreHealth(await checkStoreSyncHealth())
       if (result.ok) {
-        toast.success(
-          tx(
-            `Re-sync done: ${result.inventoryLocal} SKUs` +
-              (result.inventoryRemote != null ? ` (master ${result.inventoryRemote})` : ""),
-            `Ulang sync selesai: ${result.inventoryLocal} SKU` +
-              (result.inventoryRemote != null ? ` (master ${result.inventoryRemote})` : ""),
-          ),
-        )
+        toast.success(tx("Re-sync done", "Ulang sync selesai"), {
+          description: result.error,
+        })
       } else {
         toast.error(
           result.error ??
@@ -265,6 +257,29 @@ export function LanRoleSettingsPanel() {
       toast.error(error instanceof Error ? error.message : tx("Re-sync failed", "Ulang sync gagal"))
     } finally {
       setResyncBusy(false)
+    }
+  }
+
+  async function publishMasterStore() {
+    setPublishBusy(true)
+    try {
+      const { publishMasterStoreToNest } = await import("@/lib/master-publish")
+      const result = await publishMasterStoreToNest()
+      setStoreHealth(await checkStoreSyncHealth())
+      toast.success(tx("Published to Nest", "Dipublikasikan ke Nest"), {
+        description: tx(
+          `${result.collectionsQueued} collections · ${result.archiveOk} archive sales`,
+          `${result.collectionsQueued} koleksi · ${result.archiveOk} nota arsip`,
+        ),
+      })
+    } catch (error) {
+      toast.error(
+        error instanceof Error
+          ? error.message
+          : tx("Publish failed", "Publikasi gagal"),
+      )
+    } finally {
+      setPublishBusy(false)
     }
   }
 
@@ -391,6 +406,44 @@ export function LanRoleSettingsPanel() {
       {role === "master" ? (
         <div className="grid gap-3">
           <div className="grid gap-2 rounded-lg border p-3">
+            <Label>{tx("Publish store data to Nest", "Publikasikan data toko ke Nest")}</Label>
+            <div className="flex flex-wrap items-center gap-2 text-sm">
+              <Badge variant="outline">
+                SKU {storeHealth?.local ?? "…"}
+                {storeHealth?.remote != null ? ` / Nest ${storeHealth.remote}` : ""}
+              </Badge>
+              <Badge variant="outline">
+                GR {storeHealth?.goodsReceiptsLocal ?? "…"}
+                {storeHealth?.goodsReceiptsRemote != null
+                  ? ` / Nest ${storeHealth.goodsReceiptsRemote}`
+                  : ""}
+              </Badge>
+              <Badge variant="outline">
+                {tx("Sales", "Jual")} {storeHealth?.salesLocal ?? "…"}
+                {storeHealth?.salesRemote != null ? ` / Nest ${storeHealth.salesRemote}` : ""}
+              </Badge>
+              {storeHealth?.reportStale ? (
+                <Badge variant="destructive">{tx("Nest incomplete", "Nest belum lengkap")}</Badge>
+              ) : null}
+            </div>
+            <Button
+              type="button"
+              size="sm"
+              disabled={busy || publishBusy}
+              onClick={() => void publishMasterStore()}
+            >
+              {publishBusy
+                ? tx("Publishing…", "Mempublikasikan…")
+                : tx("Publish catalog, GR & archive sales", "Publikasikan katalog, GR & arsip penjualan")}
+            </Button>
+            <p className="text-xs text-muted-foreground">
+              {tx(
+                "Required once after migration so every slave sees the same dashboard, GR list, and sales reports. Archive sales do not cut stock again.",
+                "Wajib sekali setelah migrasi agar setiap slave melihat dasbor, daftar GR, dan laporan penjualan yang sama. Arsip penjualan tidak memotong stok lagi.",
+              )}
+            </p>
+          </div>
+          <div className="grid gap-2 rounded-lg border p-3">
             <Label>{tx("Master local server", "Server lokal master")}</Label>
             <div className="flex flex-wrap items-center gap-2">
               <Button
@@ -462,17 +515,39 @@ export function LanRoleSettingsPanel() {
         <div className="grid gap-3">
           {paired ? (
             <div className="grid gap-2 rounded-lg border p-3">
-              <Label>{tx("Catalog from master", "Katalog dari master")}</Label>
+              <Label>{tx("Store data from master", "Data toko dari master")}</Label>
               <div className="flex flex-wrap items-center gap-2 text-sm">
-                <Badge variant={catalogHealth?.stale ? "destructive" : "outline"}>
-                  {tx("This PC", "PC ini")}: {catalogHealth?.local ?? "…"} SKU
+                <Badge variant={storeHealth?.stale ? "destructive" : "outline"}>
+                  SKU {storeHealth?.local ?? "…"}
+                  {storeHealth?.remote != null ? ` / ${storeHealth.remote}` : ""}
                 </Badge>
-                {catalogHealth?.remote != null ? (
-                  <Badge variant="secondary">
-                    {tx("Master", "Master")}: {catalogHealth.remote} SKU
-                  </Badge>
-                ) : null}
-                {catalogHealth?.stale ? (
+                <Badge
+                  variant={
+                    storeHealth &&
+                    storeHealth.goodsReceiptsRemote != null &&
+                    storeHealth.goodsReceiptsLocal < Math.floor(storeHealth.goodsReceiptsRemote * 0.9)
+                      ? "destructive"
+                      : "outline"
+                  }
+                >
+                  GR {storeHealth?.goodsReceiptsLocal ?? "…"}
+                  {storeHealth?.goodsReceiptsRemote != null
+                    ? ` / ${storeHealth.goodsReceiptsRemote}`
+                    : ""}
+                </Badge>
+                <Badge
+                  variant={
+                    storeHealth &&
+                    storeHealth.salesRemote != null &&
+                    storeHealth.salesLocal < Math.floor(storeHealth.salesRemote * 0.9)
+                      ? "destructive"
+                      : "outline"
+                  }
+                >
+                  {tx("Sales", "Jual")} {storeHealth?.salesLocal ?? "…"}
+                  {storeHealth?.salesRemote != null ? ` / ${storeHealth.salesRemote}` : ""}
+                </Badge>
+                {storeHealth?.reportStale ? (
                   <Badge variant="destructive">
                     {tx("Incomplete sync", "Sync belum lengkap")}
                   </Badge>
@@ -490,8 +565,8 @@ export function LanRoleSettingsPanel() {
               </Button>
               <p className="text-xs text-muted-foreground">
                 {tx(
-                  "Use this if the cashier shows far fewer SKUs than the master after a failed sync. Downloads the full catalog again over LAN.",
-                  "Pakai bila kasir menampilkan jauh lebih sedikit SKU daripada master setelah sync gagal. Mengunduh ulang seluruh katalog lewat LAN.",
+                  "Downloads catalog, GR, purchase docs, finance mirrors, and POS sales from Nest. If sales/GR stay low, ask the master PC to Publish store data first.",
+                  "Mengunduh katalog, GR, dokumen pembelian, mirror keuangan, dan penjualan POS dari Nest. Jika jual/GR tetap rendah, minta PC master menekan Publikasikan data toko dulu.",
                 )}
               </p>
             </div>

@@ -116,6 +116,12 @@ export class PosController {
     return this.pos.submitSale(requestDevice(request), body ?? {});
   }
 
+  /** Arsip laporan (migrasi): tanpa potong stok — hanya PC master. */
+  @Post("sales/archive")
+  importArchiveSale(@Req() request: AuthedRequest, @Body() body: EntityRow) {
+    return this.pos.importArchiveSale(requestDevice(request), body ?? {});
+  }
+
   @Post("sales/:id/status")
   updateSaleStatus(
     @Req() request: AuthedRequest,

@@ -740,7 +740,7 @@ async function reconcileHydratedSalesToFinance(sales: PosSaleRecord[]): Promise<
   }
 }
 
-/** Tarik penjualan terbaru dari Nest agar dashboard master melihat penjualan slave. */
+/** Tarik penjualan terbaru dari Nest agar dashboard/slave melihat omzet toko. */
 export async function hydratePosSalesFromMaster(): Promise<number> {
   const base = apiUrl()
   if (!base) {
@@ -768,6 +768,57 @@ export async function hydratePosSalesFromMaster(): Promise<number> {
     await reconcileHydratedSalesToFinance(loadPosSales())
     return 0
   }
+}
+
+/** Total nota di Nest (header X-Total-Count). */
+export async function fetchPosSalesTotalFromMaster(): Promise<number | null> {
+  const page = await fetchPosSalesPage({ limit: 1, offset: 0 })
+  return page ? page.total : null
+}
+
+/**
+ * Publikasikan nota arsip/laporan ke Nest **tanpa** potong stok (POST /pos/sales/archive).
+ * Dipakai setelah migrasi historis dan tombol “Publikasikan data laporan” di master.
+ */
+export async function publishArchiveSalesToMaster(
+  sales: PosSaleRecord[],
+  opts?: { onProgress?: (done: number, total: number) => void },
+): Promise<{ ok: number; failed: number }> {
+  const base = apiUrl()
+  if (!base || isLanSlaveDevice()) return { ok: 0, failed: 0 }
+  await ensureLanDeviceToken()
+  let ok = 0
+  let failed = 0
+  const total = sales.length
+  for (let i = 0; i < sales.length; i++) {
+    const sale = sales[i]
+    try {
+      await post("/pos/sales/archive", {
+        ...sale,
+        archive: true,
+        stockEffect: "none",
+      })
+      ok += 1
+    } catch {
+      failed += 1
+    }
+    opts?.onProgress?.(i + 1, total)
+    if ((i + 1) % 25 === 0) {
+      await new Promise<void>((r) => setTimeout(r, 0))
+    }
+  }
+  return { ok, failed }
+}
+
+/** Nota migrasi / register MIG yang perlu masuk Nest untuk laporan slave. */
+export function listLocalArchiveSalesForPublish(): PosSaleRecord[] {
+  return loadPosSales().filter(
+    (s) =>
+      s.status === "completed" &&
+      (s.registerCode === "MIG" ||
+        s.id.startsWith("sale_mig_") ||
+        Boolean((s as { archive?: boolean }).archive)),
+  )
 }
 
 function enqueue(item: OutboxItem): void {

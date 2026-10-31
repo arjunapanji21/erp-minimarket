@@ -25,6 +25,10 @@ import { ensureLanDeviceToken, loadLanDeviceToken } from "@/lib/lan-role-store"
 import { getLanStatus, LAN_RECONNECTED_EVENT } from "@/lib/lan-status"
 import { lanUserSessionHeaders } from "@/lib/lan-user-session"
 
+/**
+ * Koleksi yang di-stream inkremental (slave = read-replica Nest).
+ * Lebih luas dari katalog saja agar GR, PO, keuangan, dan CRM ikut konsisten.
+ */
 export const LIVE_COLLECTIONS = [
   "inventory",
   "promos",
@@ -36,6 +40,27 @@ export const LIVE_COLLECTIONS = [
   "roles",
   "company_profile",
   "license_status",
+  "erp_modules",
+  "loyalty_config",
+  "outlets",
+  "vendors",
+  "purchase_orders",
+  "purchase_requisitions",
+  "rfqs",
+  "goods_receipts",
+  "stock_movements",
+  "stock_locations",
+  "valuations",
+  "stock_taking",
+  "customers",
+  "leads",
+  "quotations",
+  "sales_orders",
+  "delivery_orders",
+  "cash_bank",
+  "gl",
+  "ap",
+  "ar",
 ] as const
 
 const CURSOR_KEY = "starter.sync.live-cursor"
@@ -110,6 +135,12 @@ async function fullResync(api: string): Promise<void> {
   // Cursor diambil SEBELUM hydrate: perubahan selama hydrate ikut di poll berikutnya.
   const { cursor } = await getJson<{ cursor: string }>(`${api}/sync/cursor`)
   for (const collection of LIVE_COLLECTIONS) await hydrateBusinessCollection(collection)
+  try {
+    const { hydratePosSalesFromMaster } = await import("@/lib/pos-master-sync")
+    await hydratePosSalesFromMaster()
+  } catch {
+    /* best-effort */
+  }
   saveCursor(api, cursor)
   markFull()
 }
@@ -258,13 +289,65 @@ export type CatalogSyncHealth = {
   stale: boolean
 }
 
+export type StoreSyncHealth = CatalogSyncHealth & {
+  goodsReceiptsLocal: number
+  goodsReceiptsRemote: number | null
+  salesLocal: number
+  salesRemote: number | null
+  /** Ada gap signifikan di SKU, GR, atau penjualan. */
+  reportStale: boolean
+}
+
+function wrapCount(cached: unknown): number {
+  if (Array.isArray(cached)) return cached.length
+  if (cached && typeof cached === "object") {
+    const receipts = (cached as { receipts?: unknown }).receipts
+    if (Array.isArray(receipts)) return receipts.length
+  }
+  return 0
+}
+
+function gapStale(local: number, remote: number | null): boolean {
+  return remote != null && remote > 0 && local < Math.floor(remote * 0.9)
+}
+
 /** Bandingkan jumlah SKU lokal vs Nest (X-Total-Count). */
 export async function checkCatalogSyncHealth(): Promise<CatalogSyncHealth> {
   const localRaw = readLocalCache<unknown>("starter.inventory", [])
   const local = Array.isArray(localRaw) ? localRaw.length : 0
   const remote = await fetchCollectionTotal("inventory")
-  const stale = remote != null && remote > 0 && local < Math.floor(remote * 0.9)
-  return { local, remote, stale }
+  return { local, remote, stale: gapStale(local, remote) }
+}
+
+/** Kesehatan sync toko: katalog + GR + penjualan (untuk owner di slave). */
+export async function checkStoreSyncHealth(): Promise<StoreSyncHealth> {
+  const catalog = await checkCatalogSyncHealth()
+  const grLocal = wrapCount(readLocalCache<unknown>("starter.procurement.gr", null))
+  const grRemote = await fetchCollectionTotal("goods_receipts")
+  let salesLocal = 0
+  try {
+    const { loadPosSales } = await import("@/lib/pos-sales-store")
+    salesLocal = loadPosSales().filter((s) => s.status === "completed").length
+  } catch {
+    salesLocal = 0
+  }
+  let salesRemote: number | null = null
+  try {
+    const { fetchPosSalesTotalFromMaster } = await import("@/lib/pos-master-sync")
+    salesRemote = await fetchPosSalesTotalFromMaster()
+  } catch {
+    salesRemote = null
+  }
+  const reportStale =
+    catalog.stale || gapStale(grLocal, grRemote) || gapStale(salesLocal, salesRemote)
+  return {
+    ...catalog,
+    goodsReceiptsLocal: grLocal,
+    goodsReceiptsRemote: grRemote,
+    salesLocal,
+    salesRemote,
+    reportStale,
+  }
 }
 
 async function fetchCollectionTotal(collection: string): Promise<number | null> {
@@ -366,7 +449,17 @@ export async function forceFullResyncFromMaster(): Promise<ForceFullResyncResult
       percent: 15,
     })
     reports = await forceHydrateBusinessCollections(bindings)
-    updateHeavyWork(workId, { detail: "Menyimpan cache lokal…", percent: 85 })
+    updateHeavyWork(workId, {
+      detail: "Mengunduh penjualan POS dari master…",
+      percent: 78,
+    })
+    try {
+      const { hydratePosSalesFromMaster } = await import("@/lib/pos-master-sync")
+      await hydratePosSalesFromMaster()
+    } catch {
+      /* best-effort — koleksi lain tetap */
+    }
+    updateHeavyWork(workId, { detail: "Menyimpan cache lokal…", percent: 90 })
   } catch (error) {
     const msg = error instanceof Error ? error.message : "Hydrate gagal"
     endHeavyWork(workId, { ok: false, title: "Ulang sync gagal", detail: msg })
@@ -393,11 +486,11 @@ export async function forceFullResyncFromMaster(): Promise<ForceFullResyncResult
     markFull()
   }
 
-  const health = await checkCatalogSyncHealth()
+  const health = await checkStoreSyncHealth()
   const failed = reports
     .filter((r) => r.outcome === "failed")
     .map((r) => r.collection)
-  const ok = failed.length === 0 && !health.stale
+  const ok = failed.length === 0 && !health.reportStale
 
   if (typeof window !== "undefined") {
     try {
@@ -407,6 +500,7 @@ export async function forceFullResyncFromMaster(): Promise<ForceFullResyncResult
         }),
       )
       window.dispatchEvent(new Event("starter:inventory-updated"))
+      window.dispatchEvent(new Event("starter:pos-sales-updated"))
       window.dispatchEvent(new Event("starter:hydrated"))
     } catch {
       /* ignore */
@@ -415,8 +509,8 @@ export async function forceFullResyncFromMaster(): Promise<ForceFullResyncResult
 
   const error = ok
     ? undefined
-    : health.stale
-      ? `Katalog lokal ${health.local} / master ${health.remote ?? "?"} — sync belum lengkap.`
+    : health.reportStale
+      ? `Data belum lengkap — SKU ${health.local}/${health.remote ?? "?"} · GR ${health.goodsReceiptsLocal}/${health.goodsReceiptsRemote ?? "?"} · jual ${health.salesLocal}/${health.salesRemote ?? "?"}. Di master: Publikasikan data toko ke Nest, lalu ulang sync di slave.`
       : failed.length
         ? `Gagal menulis koleksi: ${failed.join(", ")}`
         : "Sync tidak lengkap"
@@ -426,8 +520,7 @@ export async function forceFullResyncFromMaster(): Promise<ForceFullResyncResult
     title: ok ? "Ulang sync selesai" : "Ulang sync belum lengkap",
     detail:
       error ??
-      `${health.local.toLocaleString("id-ID")} SKU lokal` +
-        (health.remote != null ? ` · master ${health.remote.toLocaleString("id-ID")}` : ""),
+      `${health.local.toLocaleString("id-ID")} SKU · ${health.salesLocal.toLocaleString("id-ID")} nota · ${health.goodsReceiptsLocal.toLocaleString("id-ID")} GR`,
   })
 
   return {
