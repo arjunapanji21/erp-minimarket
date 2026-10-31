@@ -680,7 +680,21 @@ async function hydrateBusinessCollectionDetailed(collection: string): Promise<Hy
   const next = defaultFromRows(binding, mergeLocalVerifiers(binding, rows))
   // Jangan timpa cache lokal dengan null/undefined dari koleksi Nest kosong.
   if (next === null || next === undefined) return "skipped"
-  writeLocalCache(binding.storageKey, next)
+  if (!writeLocalCache(binding.storageKey, next)) {
+    console.warn(
+      `[hydrate] gagal menulis cache ${binding.storageKey} (${rows.length} baris) — kuota/penyimpanan`,
+    )
+    return "failed"
+  }
+  // Katalog besar: flush SQLite/IDB segera agar tidak hilang sebelum debounce.
+  if (binding.collection === "inventory") {
+    try {
+      const { flushBigStorage } = await import("@/lib/big-storage")
+      await flushBigStorage()
+    } catch {
+      /* best-effort */
+    }
+  }
   const eventName = HYDRATE_EVENTS[binding.storageKey]
   if (eventName && typeof window !== "undefined") {
     try {
@@ -719,7 +733,7 @@ export function applyRemoteCollectionChanges(collection: string, changes: Remote
   if (result.changed === 0) return true
   const next = defaultFromRows(binding, result.rows)
   if (next === null || next === undefined) return true
-  writeLocalCache(binding.storageKey, next)
+  if (!writeLocalCache(binding.storageKey, next)) return false
   const eventName = CHANGE_EVENTS[binding.storageKey] ?? HYDRATE_EVENTS[binding.storageKey]
   if (eventName && typeof window !== "undefined") {
     try {
@@ -864,11 +878,24 @@ export function pendingModuleHydration(moduleIds: string[]): Promise<void> | nul
   return runLimited(bindings, (b) => hydrateOnce(b.collection))
 }
 
+/** Hapus cache sesi hydrate agar koleksi diunduh ulang (bukan skip “sudah di sesi ini”). */
+export function resetHydrationSession(collections?: Iterable<string>): void {
+  if (!collections) {
+    sessionHydrate.clear()
+    failedAt.clear()
+    return
+  }
+  for (const name of collections) {
+    sessionHydrate.delete(name)
+    failedAt.delete(name)
+  }
+}
+
 /** Paksa hydrate ulang (mis. setelah pairing / ganti master): reset cache sesi. */
 export async function hydrateAllBusinessCollections(
   bindings: CollectionBinding[] = ALL_COLLECTION_BINDINGS,
 ): Promise<void> {
-  for (const b of bindings) sessionHydrate.delete(b.collection)
+  resetHydrationSession(bindings.map((b) => b.collection))
   const prev = hydrationEnabled
   hydrationEnabled = true
   try {
@@ -876,6 +903,41 @@ export async function hydrateAllBusinessCollections(
   } finally {
     hydrationEnabled = prev || hydrationEnabled
   }
+}
+
+export type HydrateCollectionReport = {
+  collection: string
+  outcome: HydrateOutcome
+  localRows: number
+}
+
+/**
+ * Hydrate ulang paksa + laporkan hasil per koleksi (untuk tombol “Ulang sync” di slave).
+ * Tidak memakai cache sesi; setiap koleksi diunduh lagi dari master.
+ */
+export async function forceHydrateBusinessCollections(
+  bindings: CollectionBinding[] = ALL_COLLECTION_BINDINGS,
+): Promise<HydrateCollectionReport[]> {
+  resetHydrationSession(bindings.map((b) => b.collection))
+  const prev = hydrationEnabled
+  hydrationEnabled = true
+  const reports: HydrateCollectionReport[] = []
+  try {
+    await runLimited(bindings, async (b) => {
+      const outcome = await hydrateBusinessCollectionDetailed(b.collection)
+      const cached = readLocalCache<unknown>(b.storageKey, null)
+      const rows = defaultToRows(b, cached)
+      reports.push({ collection: b.collection, outcome, localRows: rows.length })
+      // hydrateOnce menyimpan Promise boolean — catat agar sesi konsisten.
+      sessionHydrate.set(b.collection, Promise.resolve(outcome === "written" || outcome === "skipped"))
+      if (outcome === "failed") failedAt.set(b.collection, Date.now())
+      else failedAt.delete(b.collection)
+      return outcome === "written" || outcome === "skipped"
+    })
+  } finally {
+    hydrationEnabled = prev || hydrationEnabled
+  }
+  return reports
 }
 
 export function scheduleBindingSync(binding: CollectionBinding, cached: unknown): void {

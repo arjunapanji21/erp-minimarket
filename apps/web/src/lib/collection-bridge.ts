@@ -11,12 +11,18 @@ import {
   BASE_META_KEYS,
   fieldHashes,
   hashValue,
-  planSyncFromBase,
+  planSyncFromBaseAsync,
   type AppendOnlyPolicy,
   type BaseSnapshot,
   type SyncOp,
   type SyncRow,
 } from "@/lib/collection-sync-plan"
+import {
+  endHeavyWork,
+  startHeavyWork,
+  updateHeavyWork,
+  yieldToUi,
+} from "@/lib/heavy-work"
 
 /** Ukuran batch mutasi per koleksi (selaras maxSyncBatchSize kontrak). */
 export const COLLECTION_SYNC_BATCH_SIZE = 100
@@ -193,6 +199,7 @@ async function executeOps(
   repo: CollectionRepo,
   ops: SyncOp[],
   base: BaseSnapshot,
+  opts?: { onProgress?: (done: number, total: number) => void },
 ): Promise<void> {
   const applyBatch =
     "applyBatch" in repo && typeof (repo as { applyBatch?: unknown }).applyBatch === "function"
@@ -205,24 +212,29 @@ async function executeOps(
         ).applyBatch.bind(repo)
       : null
 
-  for (const batch of chunk(ops, COLLECTION_SYNC_BATCH_SIZE)) {
+  const batches = chunk(ops, COLLECTION_SYNC_BATCH_SIZE)
+  let done = 0
+  for (const batch of batches) {
     if (applyBatch) {
       const payload = batch.map(toBatchPayload)
       const batchResult = await applyBatch(payload)
       if (batchResult === null) {
         // Server lama tanpa endpoint batch → fallback.
         await executeOpsSequential(name, repo, batch, base)
-        continue
+      } else {
+        const outcome = unwrapResult(batchResult, `batch ${name}`)
+        const failed = outcome.results.find((row) => !row.ok)
+        if (failed) {
+          throw new Error(`batch ${name}: ${failed.error ?? "op gagal"}`)
+        }
+        for (const op of batch) applyOpToBase(base, op)
       }
-      const outcome = unwrapResult(batchResult, `batch ${name}`)
-      const failed = outcome.results.find((row) => !row.ok)
-      if (failed) {
-        throw new Error(`batch ${name}: ${failed.error ?? "op gagal"}`)
-      }
-      for (const op of batch) applyOpToBase(base, op)
-      continue
+    } else {
+      await executeOpsSequential(name, repo, batch, base)
     }
-    await executeOpsSequential(name, repo, batch, base)
+    done += batch.length
+    opts?.onProgress?.(done, ops.length)
+    await yieldToUi()
   }
 }
 
@@ -289,25 +301,96 @@ export async function syncCollectionSnapshot(
   rows: SyncRow[],
   options: SyncOptions = {},
 ): Promise<boolean> {
+  const heavy =
+    rows.length >= 400
+      ? startHeavyWork({
+          id: `sync-${name}`,
+          title: `Sinkron ${name}`,
+          detail: `Menyiapkan ${rows.length.toLocaleString("id-ID")} baris ke master…`,
+          percent: 0,
+        })
+      : null
   try {
     await prepareKitDataClient()
     const repo = getKitDataClient().collection<CollectionEntity>(name)
     const base = loadBase(name)
-    const planned = base
-      ? { ops: planSyncFromBase({ collection: name, rows, base, appendOnly: options.appendOnly }), base }
-      : await planAgainstServer(name, repo, rows, base)
-    const ops = planned.ops
-    if (ops.length === 0 && base) return true
-    const nextBase: BaseSnapshot = { ...planned.base }
+    let ops: SyncOp[]
+    let plannedBase: BaseSnapshot
+    if (base) {
+      if (heavy) {
+        updateHeavyWork(heavy, {
+          detail: `Menghitung perubahan lokal (${rows.length.toLocaleString("id-ID")} baris)…`,
+          percent: 5,
+        })
+      }
+      ops = await planSyncFromBaseAsync(
+        { collection: name, rows, base, appendOnly: options.appendOnly },
+        {
+          yieldFn: yieldToUi,
+          onProgress: (done, total) => {
+            if (!heavy || total <= 0) return
+            updateHeavyWork(heavy, {
+              detail: `Menghitung perubahan… ${done.toLocaleString("id-ID")}/${total.toLocaleString("id-ID")}`,
+              percent: 5 + Math.round((done / total) * 25),
+            })
+          },
+        },
+      )
+      plannedBase = base
+    } else {
+      if (heavy) {
+        updateHeavyWork(heavy, {
+          detail: "Membandingkan dengan data master…",
+          percent: 10,
+        })
+      }
+      const planned = await planAgainstServer(name, repo, rows, base)
+      ops = planned.ops
+      plannedBase = planned.base
+      await yieldToUi()
+    }
+    if (ops.length === 0 && base) {
+      if (heavy) endHeavyWork(heavy)
+      return true
+    }
+    if (heavy) {
+      updateHeavyWork(heavy, {
+        detail: `Mengirim ${ops.length.toLocaleString("id-ID")} perubahan ke master…`,
+        percent: 35,
+      })
+    }
+    const nextBase: BaseSnapshot = { ...plannedBase }
     try {
-      await executeOps(name, repo, ops, nextBase)
+      await executeOps(name, repo, ops, nextBase, {
+        onProgress: (done, total) => {
+          if (!heavy || total <= 0) return
+          updateHeavyWork(heavy, {
+            detail: `Mengirim ke master… ${done.toLocaleString("id-ID")}/${total.toLocaleString("id-ID")}`,
+            percent: 35 + Math.round((done / total) * 60),
+          })
+        },
+      })
     } finally {
       // Simpan kemajuan parsial juga agar op sukses tidak diulang.
       saveBase(name, nextBase)
     }
+    if (heavy) {
+      endHeavyWork(heavy, {
+        ok: true,
+        title: `Sinkron ${name} selesai`,
+        detail: `${ops.length.toLocaleString("id-ID")} perubahan terkirim.`,
+      })
+    }
     return true
   } catch (error) {
     console.warn(`[collection-bridge] sync ${name} gagal:`, error)
+    if (heavy) {
+      endHeavyWork(heavy, {
+        ok: false,
+        title: `Sinkron ${name} gagal`,
+        detail: error instanceof Error ? error.message : String(error),
+      })
+    }
     return false
   }
 }
@@ -355,12 +438,29 @@ export function scheduleCollectionSync(name: string, rows: SyncRow[], options: S
   return run
 }
 
-/** Tulis cache localStorage dari hasil hydrate Nest (array JSON). */
-export function writeLocalCache(key: string, value: unknown): void {
+/**
+ * Tulis cache lokal dari hasil hydrate Nest.
+ * Mengembalikan `false` bila kuota penuh / tulis gagal / isi tidak terbaca kembali
+ * (dulu gagal diam-diam → slave tetap menampilkan katalog lama).
+ */
+export function writeLocalCache(key: string, value: unknown): boolean {
   try {
-    localStorage.setItem(key, JSON.stringify(value))
+    const serialized = JSON.stringify(value)
+    localStorage.setItem(key, serialized)
+    const raw = localStorage.getItem(key)
+    if (raw == null) return false
+    // Array: pastikan panjang tersimpan (deteksi potong/kuota).
+    if (Array.isArray(value)) {
+      try {
+        const parsed = JSON.parse(raw) as unknown
+        if (!Array.isArray(parsed) || parsed.length !== value.length) return false
+      } catch {
+        return false
+      }
+    }
+    return true
   } catch {
-    /* ignore */
+    return false
   }
 }
 

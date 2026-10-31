@@ -186,21 +186,45 @@ export function DbBackupPanel() {
   async function onImportMigrationPack(file: File | null) {
     if (!file) return
     setBusy(true)
+    const { endHeavyWork, startHeavyWork, updateHeavyWork } = await import("@/lib/heavy-work")
+    const workId = startHeavyWork({
+      title: tx("Importing migration pack…", "Mengimpor migration pack…"),
+      detail: tx(
+        "Large import — keep the app open. UI stays usable; please wait.",
+        "Impor besar — biarkan aplikasi tetap terbuka. UI tetap bisa dipakai; harap tunggu.",
+      ),
+      percent: 0,
+    })
     try {
+      updateHeavyWork(workId, {
+        detail: tx("Reading pack file…", "Membaca file pack…"),
+        percent: 1,
+      })
       const text = await file.text()
       const { pack, error } = parseMigrationPack(text)
       if (!pack) throw new Error(error || "Pack tidak valid")
       if (
         !window.confirm(
           tx(
-            "Import Alfarizqi migration pack? This writes items (with HPP), vendors, remaining batches, and archived PO/GR. Stock qty comes from the catalog — history is not replayed into live stock.",
-            "Impor migration pack Alfarizqi? Ini menulis item (dengan HPP), pemasok, batch sisa, serta arsip PO/GR. Qty stok dari katalog — riwayat tidak diulang ke stok hidup.",
+            "Import Alfarizqi migration pack? This writes items (with HPP), vendors, remaining batches, and archived PO/GR. Stock qty comes from the catalog — history is not replayed into live stock. Keep the app open until the progress banner finishes.",
+            "Impor migration pack Alfarizqi? Ini menulis item (dengan HPP), pemasok, batch sisa, serta arsip PO/GR. Qty stok dari katalog — riwayat tidak diulang ke stok hidup. Biarkan aplikasi terbuka sampai banner progres selesai.",
           ),
         )
       ) {
+        endHeavyWork(workId)
         return
       }
-      const result = applyMigrationPack(pack, { inventoryMode: "update", vendorMode: "skip" })
+      const result = await applyMigrationPack(pack, {
+        inventoryMode: "update",
+        vendorMode: "skip",
+        onProgress: (p) => {
+          updateHeavyWork(workId, {
+            title: tx(`Import: ${p.phase}`, `Impor: ${p.phase}`),
+            detail: p.detail,
+            percent: p.percent,
+          })
+        },
+      })
       if (!result.ok) throw new Error(result.error || "Impor gagal")
       const parts = [
         tx(
@@ -236,8 +260,10 @@ export function DbBackupPanel() {
           ? tx(`${result.shiftsImported} shifts`, `${result.shiftsImported} shift`)
           : null,
       ].filter(Boolean)
-      toast.success(tx("Migration import finished", "Impor migrasi selesai"), {
-        description: parts.join(" · "),
+      endHeavyWork(workId, {
+        ok: true,
+        title: tx("Migration import finished", "Impor migrasi selesai"),
+        detail: parts.join(" · "),
       })
       if (result.warnings.length > 0) {
         toast.message(
@@ -248,9 +274,20 @@ export function DbBackupPanel() {
           { description: result.warnings.slice(0, 3).join(" · ") },
         )
       }
-      window.setTimeout(() => window.location.reload(), 1500)
+      toast.message(
+        tx(
+          "Syncing catalog to Nest in background — do not quit yet.",
+          "Sinkron katalog ke Nest berjalan di latar — jangan tutup dulu.",
+        ),
+        { duration: 8_000 },
+      )
+      window.setTimeout(() => window.location.reload(), 2500)
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : String(error))
+      endHeavyWork(workId, {
+        ok: false,
+        title: tx("Migration import failed", "Impor migrasi gagal"),
+        detail: error instanceof Error ? error.message : String(error),
+      })
     } finally {
       setBusy(false)
       if (packFileRef.current) packFileRef.current.value = ""

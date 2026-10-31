@@ -28,6 +28,11 @@ import {
   requeuePosDeadLetters,
   retryPosOutboxFlush,
 } from "@/lib/pos-master-sync"
+import {
+  checkCatalogSyncHealth,
+  forceFullResyncFromMaster,
+  type CatalogSyncHealth,
+} from "@/lib/live-refresh"
 
 export function LanRoleSettingsPanel() {
   const tx = useTx()
@@ -40,10 +45,12 @@ export function LanRoleSettingsPanel() {
   const [slaveName, setSlaveName] = useState("Kasir")
   const [paired, setPaired] = useState(() => Boolean(loadLanDeviceToken()))
   const [busy, setBusy] = useState(false)
+  const [resyncBusy, setResyncBusy] = useState(false)
   const [sidecarHealth, setSidecarHealth] = useState<string | null>(null)
   const [masterAddresses, setMasterAddresses] = useState<string[]>([])
   const [outboxPending, setOutboxPending] = useState(() => posOutboxPendingCount())
   const [outboxDead, setOutboxDead] = useState(() => posOutboxDeadCount())
+  const [catalogHealth, setCatalogHealth] = useState<CatalogSyncHealth | null>(null)
 
   useEffect(() => {
     const refresh = () => {
@@ -74,6 +81,29 @@ export function LanRoleSettingsPanel() {
     void checkSidecarHealth(true)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [role])
+
+  useEffect(() => {
+    if (role !== "slave" || !paired) {
+      setCatalogHealth(null)
+      return
+    }
+    let cancelled = false
+    void checkCatalogSyncHealth().then((health) => {
+      if (!cancelled) setCatalogHealth(health)
+    })
+    const onResync = () => {
+      void checkCatalogSyncHealth().then((health) => {
+        if (!cancelled) setCatalogHealth(health)
+      })
+    }
+    window.addEventListener("starter:catalog-resync", onResync)
+    window.addEventListener("starter:inventory-updated", onResync)
+    return () => {
+      cancelled = true
+      window.removeEventListener("starter:catalog-resync", onResync)
+      window.removeEventListener("starter:inventory-updated", onResync)
+    }
+  }, [role, paired])
 
   async function generatePairingCode() {
     setBusy(true)
@@ -170,23 +200,71 @@ export function LanRoleSettingsPanel() {
     try {
       await pairWithMaster({ code: slaveCode, name: slaveName })
       resetKitDataClient()
-      try {
-        const { hydrateAllBusinessCollections, bindingsForModules, CORE_MODULE } = await import("@/lib/business-collections")
-        const { loadEnabledModules } = await import("@/lib/erp-modules")
-        const enabled = Object.entries(loadEnabledModules()).filter(([, on]) => on).map(([id]) => id)
-        await hydrateAllBusinessCollections(bindingsForModules([CORE_MODULE, ...enabled]))
-      } catch {
-        /* hydrate best-effort — login bisa refresh auth lagi */
-      }
       setPaired(true)
       toast.success(
         tx("Paired with master", "Berhasil dipasangkan ke master") +
           (loadLanDeviceId() ? ` · ${loadLanDeviceId()}` : ""),
       )
+      // Unduh penuh dari master (sama seperti tombol ulang sync).
+      const result = await forceFullResyncFromMaster()
+      setCatalogHealth({
+        local: result.inventoryLocal,
+        remote: result.inventoryRemote,
+        stale: !result.ok,
+      })
+      if (result.ok) {
+        toast.success(
+          tx(
+            `Catalog synced: ${result.inventoryLocal} SKUs`,
+            `Katalog tersinkron: ${result.inventoryLocal} SKU`,
+          ),
+        )
+      } else {
+        toast.error(
+          result.error ??
+            tx("Catalog sync incomplete — use Re-sync", "Sync katalog belum lengkap — gunakan Ulang sync"),
+        )
+      }
     } catch (error) {
       toast.error(error instanceof Error ? error.message : tx("Pairing failed", "Pairing gagal"))
     } finally {
       setBusy(false)
+    }
+  }
+
+  async function resyncFromMaster() {
+    if (!paired) {
+      toast.error(tx("Pair with master first", "Pasangkan ke master terlebih dahulu"))
+      return
+    }
+    setResyncBusy(true)
+    try {
+      toast.message(tx("Downloading catalog from master…", "Mengunduh katalog dari master…"))
+      const result = await forceFullResyncFromMaster()
+      setCatalogHealth({
+        local: result.inventoryLocal,
+        remote: result.inventoryRemote,
+        stale: Boolean(result.error) || (result.inventoryRemote != null && result.inventoryLocal < Math.floor((result.inventoryRemote ?? 0) * 0.9)),
+      })
+      if (result.ok) {
+        toast.success(
+          tx(
+            `Re-sync done: ${result.inventoryLocal} SKUs` +
+              (result.inventoryRemote != null ? ` (master ${result.inventoryRemote})` : ""),
+            `Ulang sync selesai: ${result.inventoryLocal} SKU` +
+              (result.inventoryRemote != null ? ` (master ${result.inventoryRemote})` : ""),
+          ),
+        )
+      } else {
+        toast.error(
+          result.error ??
+            tx("Re-sync failed — check LAN and master", "Ulang sync gagal — cek LAN dan master"),
+        )
+      }
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : tx("Re-sync failed", "Ulang sync gagal"))
+    } finally {
+      setResyncBusy(false)
     }
   }
 
@@ -381,34 +459,72 @@ export function LanRoleSettingsPanel() {
           <LanDevicesCard />
         </div>
       ) : (
-        <div className="grid gap-3 rounded-lg border p-3">
-          <div className="grid gap-2">
-            <Label htmlFor="lan-slave-name">{tx("This device name", "Nama perangkat ini")}</Label>
-            <Input
-              id="lan-slave-name"
-              value={slaveName}
-              onChange={(e) => setSlaveName(e.target.value)}
-              placeholder="Kasir-2"
-            />
+        <div className="grid gap-3">
+          {paired ? (
+            <div className="grid gap-2 rounded-lg border p-3">
+              <Label>{tx("Catalog from master", "Katalog dari master")}</Label>
+              <div className="flex flex-wrap items-center gap-2 text-sm">
+                <Badge variant={catalogHealth?.stale ? "destructive" : "outline"}>
+                  {tx("This PC", "PC ini")}: {catalogHealth?.local ?? "…"} SKU
+                </Badge>
+                {catalogHealth?.remote != null ? (
+                  <Badge variant="secondary">
+                    {tx("Master", "Master")}: {catalogHealth.remote} SKU
+                  </Badge>
+                ) : null}
+                {catalogHealth?.stale ? (
+                  <Badge variant="destructive">
+                    {tx("Incomplete sync", "Sync belum lengkap")}
+                  </Badge>
+                ) : null}
+              </div>
+              <Button
+                type="button"
+                size="sm"
+                disabled={busy || resyncBusy}
+                onClick={() => void resyncFromMaster()}
+              >
+                {resyncBusy
+                  ? tx("Re-syncing…", "Mengunduh ulang…")
+                  : tx("Re-sync all data from master", "Ulang sync semua data dari master")}
+              </Button>
+              <p className="text-xs text-muted-foreground">
+                {tx(
+                  "Use this if the cashier shows far fewer SKUs than the master after a failed sync. Downloads the full catalog again over LAN.",
+                  "Pakai bila kasir menampilkan jauh lebih sedikit SKU daripada master setelah sync gagal. Mengunduh ulang seluruh katalog lewat LAN.",
+                )}
+              </p>
+            </div>
+          ) : null}
+          <div className="grid gap-3 rounded-lg border p-3">
+            <div className="grid gap-2">
+              <Label htmlFor="lan-slave-name">{tx("This device name", "Nama perangkat ini")}</Label>
+              <Input
+                id="lan-slave-name"
+                value={slaveName}
+                onChange={(e) => setSlaveName(e.target.value)}
+                placeholder="Kasir-2"
+              />
+            </div>
+            <div className="grid gap-2">
+              <Label htmlFor="lan-slave-code">{tx("Pairing code from master", "Kode pairing dari master")}</Label>
+              <Input
+                id="lan-slave-code"
+                value={slaveCode}
+                onChange={(e) => setSlaveCode(e.target.value.replace(/\s/g, ""))}
+                className="font-mono tracking-widest"
+                placeholder="12345678"
+                autoComplete="off"
+              />
+            </div>
+            <Button type="button" disabled={busy || resyncBusy} onClick={() => void pairSlave()}>
+              {busy
+                ? tx("Pairing…", "Memasangkan…")
+                : paired
+                  ? tx("Re-pair with master", "Pair ulang ke master")
+                  : tx("Pair with master", "Pasangkan ke master")}
+            </Button>
           </div>
-          <div className="grid gap-2">
-            <Label htmlFor="lan-slave-code">{tx("Pairing code from master", "Kode pairing dari master")}</Label>
-            <Input
-              id="lan-slave-code"
-              value={slaveCode}
-              onChange={(e) => setSlaveCode(e.target.value.replace(/\s/g, ""))}
-              className="font-mono tracking-widest"
-              placeholder="12345678"
-              autoComplete="off"
-            />
-          </div>
-          <Button type="button" disabled={busy} onClick={() => void pairSlave()}>
-            {busy
-              ? tx("Pairing…", "Memasangkan…")
-              : paired
-                ? tx("Re-pair with master", "Pair ulang ke master")
-                : tx("Pair with master", "Pasangkan ke master")}
-          </Button>
         </div>
       )}
     </div>

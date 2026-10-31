@@ -101,8 +101,22 @@ async function boot() {
       const { startPosAutoFlush } = await import('@/lib/pos-master-sync')
       startPosAutoFlush()
       if (canHydrate) {
-        const { startLiveRefresh } = await import('@/lib/live-refresh')
-        startLiveRefresh()
+        const live = await import('@/lib/live-refresh')
+        // Slave: bila katalog lokal jauh lebih sedikit dari Nest, unduh ulang sekali otomatis.
+        if (slave) {
+          try {
+            const health = await live.checkCatalogSyncHealth()
+            if (health.stale) {
+              console.warn(
+                `[boot] katalog slave stale ${health.local}/${health.remote} — force full resync`,
+              )
+              await live.forceFullResyncFromMaster()
+            }
+          } catch (error) {
+            console.warn('[boot] catalog health/resync gagal:', error)
+          }
+        }
+        live.startLiveRefresh()
       }
       if (!slave) {
         const { publishMasterLicenseStatus } = await import('@/lib/licensing/master-license')

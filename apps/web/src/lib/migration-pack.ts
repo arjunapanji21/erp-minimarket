@@ -287,21 +287,34 @@ function batchNotes(batch: MigrationPackBatch): string {
   return parts.join(" · ")
 }
 
+export type MigrationPackProgress = {
+  phase: string
+  detail: string
+  percent: number
+}
+
 /**
- * Terapkan pack ke store lokal + sync Nest.
+ * Terapkan pack ke store lokal + sync Nest (async, yield ke UI antar fase).
  * Mode default inventory=`update`, vendor=`skip` — cocok cutover PC master fresh.
  */
-export function applyMigrationPack(
+export async function applyMigrationPack(
   pack: MigrationPack,
   opts?: {
     inventoryMode?: InventoryImportMode
     vendorMode?: VendorImportMode
+    onProgress?: (p: MigrationPackProgress) => void
   },
-): MigrationPackApplyResult {
+): Promise<MigrationPackApplyResult> {
+  const { yieldEvery, yieldToUi } = await import("@/lib/heavy-work")
+  const report = (phase: string, detail: string, percent: number) => {
+    opts?.onProgress?.({ phase, detail, percent })
+  }
   const warnings: string[] = []
   const inventoryMode = opts?.inventoryMode ?? "update"
   const vendorMode = opts?.vendorMode ?? "skip"
 
+  report("katalog", "Membaca CSV katalog…", 2)
+  await yieldToUi()
   const parsed = parseAlfarizqiCatalogCsv(pack.catalogCsv)
   if (parsed.drafts.length === 0) {
     return emptyFail(
@@ -313,7 +326,14 @@ export function applyMigrationPack(
     warnings.push(`Katalog baris ${err.line}: ${err.message}`)
   }
 
+  report(
+    "katalog",
+    `Mengimpor ${parsed.drafts.length.toLocaleString("id-ID")} item…`,
+    8,
+  )
+  await yieldToUi()
   const invResult = applyInventoryImport(loadInventory(), parsed.drafts, inventoryMode)
+  await yieldToUi()
   if (!persistInventory(invResult.items)) {
     return {
       ...emptyFail("Penyimpanan penuh — katalog tidak bisa disimpan.", warnings),
@@ -325,6 +345,7 @@ export function applyMigrationPack(
   if (Object.keys(invResult.costsByItemId).length > 0) {
     persistValuationStore(mergeItemUnitCosts(loadValuationStore(), invResult.costsByItemId))
   }
+  await yieldToUi()
 
   const { drafts: vendorDrafts, errors: vendorParseErrors } = parseVendorsImportJson(
     JSON.stringify(pack.vendors),
@@ -344,9 +365,20 @@ export function applyMigrationPack(
    * tidak menulis SALDO-AWAL ganda untuk item baru.
    */
   const batches = Array.isArray(pack.batches) ? pack.batches : []
+  report("batch", `Memproses ${batches.length.toLocaleString("id-ID")} batch…`, 18)
+  await yieldToUi()
   const claimedOpeningId = new Set<string>()
   const batchMovements: StockMovement[] = []
-  for (const batch of batches) {
+  for (let bi = 0; bi < batches.length; bi++) {
+    const batch = batches[bi]
+    await yieldEvery(bi, 80)
+    if (bi > 0 && bi % 400 === 0) {
+      report(
+        "batch",
+        `Batch ${bi.toLocaleString("id-ID")}/${batches.length.toLocaleString("id-ID")}…`,
+        18 + Math.round((bi / Math.max(1, batches.length)) * 12),
+      )
+    }
     const sku = String(batch.sku || "").trim().toUpperCase()
     const item = itemsBySku.get(sku)
     if (!item) {
@@ -390,6 +422,8 @@ export function applyMigrationPack(
     })
   }
 
+  report("dokumen", "Mengimpor PO / GR arsip…", 32)
+  await yieldToUi()
   const currency = loadCurrencySettings().code
   const poStore = loadPoStore()
   const poByLegacy = new Map<string, string>()
@@ -439,7 +473,10 @@ export function applyMigrationPack(
   const grStore = loadGrStore()
   const existingGrNumbers = new Set(grStore.receipts.map((r) => r.number.toUpperCase()))
   const importedGrs: GoodsReceipt[] = []
-  for (const draft of pack.goodsReceipts ?? []) {
+  const grDrafts = pack.goodsReceipts ?? []
+  for (let gi = 0; gi < grDrafts.length; gi++) {
+    const draft = grDrafts[gi]
+    await yieldEvery(gi, 40)
     const legacy = String(draft.legacyGrnId || "").trim()
     const number = String(draft.number || "").trim()
     if (!number || existingGrNumbers.has(number.toUpperCase())) continue
@@ -506,11 +543,27 @@ export function applyMigrationPack(
     })),
   ]
 
+  report(
+    "penjualan",
+    `Mengimpor ${saleDrafts.length.toLocaleString("id-ID")} nota penjualan…`,
+    48,
+  )
+  await yieldToUi()
+
   const existingSales = loadPosSales()
   const existingSaleNos = new Set(existingSales.map((s) => s.saleNo.toUpperCase()))
   const existingSaleIds = new Set(existingSales.map((s) => s.id))
 
-  for (const draft of saleDrafts) {
+  for (let si = 0; si < saleDrafts.length; si++) {
+    const draft = saleDrafts[si]
+    await yieldEvery(si, 40)
+    if (si > 0 && si % 200 === 0) {
+      report(
+        "penjualan",
+        `Nota ${si.toLocaleString("id-ID")}/${saleDrafts.length.toLocaleString("id-ID")}…`,
+        48 + Math.round((si / Math.max(1, saleDrafts.length)) * 35),
+      )
+    }
     const saleNo = String(draft.saleNo || "").trim()
     const legacyId = String(draft.legacyId || "").trim()
     const saleId = legacyId
@@ -623,12 +676,16 @@ export function applyMigrationPack(
   }
 
   if (builtSales.length > 0) {
+    report("penjualan", `Menyimpan ${builtSales.length.toLocaleString("id-ID")} nota historis…`, 88)
+    await yieldToUi()
     upsertPosSales(builtSales)
   }
   if (offlineSalesImported > 0) {
     persistInventory(inventoryAfterSales)
   }
 
+  report("shift", "Mengimpor riwayat shift kasir…", 92)
+  await yieldToUi()
   const shiftEntries: ShiftHistoryEntry[] = []
   for (const draft of pack.shifts ?? []) {
     const legacy = String(draft.legacyShiftId || "").trim()
@@ -679,6 +736,8 @@ export function applyMigrationPack(
     })
   }
   const shiftsImported = upsertShiftHistory(shiftEntries)
+  report("selesai", "Menyelesaikan impor…", 98)
+  await yieldToUi()
 
   return {
     ok: true,

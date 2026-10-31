@@ -10,10 +10,16 @@
 import {
   adoptIncrementalHydration,
   applyRemoteCollectionChanges,
+  bindingsForModules,
+  CORE_MODULE,
+  forceHydrateBusinessCollections,
   hasHydrationBase,
   hydrateBusinessCollection,
+  type HydrateCollectionReport,
 } from "@/lib/business-collections"
 import type { RemoteChange } from "@/lib/collection-sync-plan"
+import { readLocalCache } from "@/lib/collection-bridge"
+import { loadEnabledModules } from "@/lib/erp-modules"
 import { resolveKitApiBaseUrl } from "@/lib/kit-data-client"
 import { ensureLanDeviceToken, loadLanDeviceToken } from "@/lib/lan-role-store"
 import { getLanStatus, LAN_RECONNECTED_EVENT } from "@/lib/lan-status"
@@ -232,4 +238,204 @@ export function stopLiveRefreshForTests(): void {
   if (timer) clearInterval(timer)
   timer = null
   started = false
+}
+
+/** Batalkan cursor inkremental → boot/sync berikutnya wajib hydrate penuh. */
+export function invalidateLiveSyncState(): void {
+  try {
+    localStorage.removeItem(CURSOR_KEY)
+    localStorage.removeItem(FULL_AT_KEY)
+  } catch {
+    /* ignore */
+  }
+  verifiedApi = null
+}
+
+export type CatalogSyncHealth = {
+  local: number
+  remote: number | null
+  /** true bila remote diketahui dan local jauh lebih sedikit (< 90%). */
+  stale: boolean
+}
+
+/** Bandingkan jumlah SKU lokal vs Nest (X-Total-Count). */
+export async function checkCatalogSyncHealth(): Promise<CatalogSyncHealth> {
+  const localRaw = readLocalCache<unknown>("starter.inventory", [])
+  const local = Array.isArray(localRaw) ? localRaw.length : 0
+  const remote = await fetchCollectionTotal("inventory")
+  const stale = remote != null && remote > 0 && local < Math.floor(remote * 0.9)
+  return { local, remote, stale }
+}
+
+async function fetchCollectionTotal(collection: string): Promise<number | null> {
+  const api = resolveKitApiBaseUrl()
+  if (!api) return null
+  try {
+    const token = (await ensureLanDeviceToken()) ?? loadLanDeviceToken()
+    const res = await fetch(
+      `${api}/collections/${encodeURIComponent(collection)}?limit=1`,
+      {
+        headers: token
+          ? { "x-device-token": token, ...lanUserSessionHeaders() }
+          : { ...lanUserSessionHeaders() },
+        cache: "no-store",
+      },
+    )
+    if (!res.ok) return null
+    const header = res.headers.get("X-Total-Count")
+    if (header != null && header !== "") {
+      const n = Number(header)
+      return Number.isFinite(n) ? n : null
+    }
+    // Server lama tanpa header: hitung dari body limit=1 tidak cukup — fallback null.
+    return null
+  } catch {
+    return null
+  }
+}
+
+export type ForceFullResyncResult = {
+  ok: boolean
+  inventoryLocal: number
+  inventoryRemote: number | null
+  failed: string[]
+  reports: HydrateCollectionReport[]
+  error?: string
+}
+
+/**
+ * Slave: unduh ulang seluruh data master (katalog + modul aktif).
+ * Dipakai bila sync sebelumnya gagal / katalog lokal jauh lebih sedikit dari Nest.
+ */
+export async function forceFullResyncFromMaster(): Promise<ForceFullResyncResult> {
+  const api = resolveKitApiBaseUrl()
+  if (!api) {
+    return {
+      ok: false,
+      inventoryLocal: 0,
+      inventoryRemote: null,
+      failed: [],
+      reports: [],
+      error: "API master tidak tersedia — cek IP master dan pairing.",
+    }
+  }
+  if (!loadLanDeviceToken()) {
+    return {
+      ok: false,
+      inventoryLocal: 0,
+      inventoryRemote: null,
+      failed: [],
+      reports: [],
+      error: "Belum dipasangkan ke master — pair dulu.",
+    }
+  }
+
+  const { endHeavyWork, startHeavyWork, updateHeavyWork } = await import("@/lib/heavy-work")
+  const workId = startHeavyWork({
+    title: "Ulang sync dari master",
+    detail: "Mengunduh ulang katalog dan data modul — jangan tutup aplikasi.",
+    percent: 0,
+  })
+
+  invalidateLiveSyncState()
+  // Ambil cursor SEBELUM hydrate agar perubahan selama unduh ikut poll berikutnya.
+  let primed: string | null = null
+  try {
+    primed = (await getJson<{ cursor: string }>(`${api}/sync/cursor`)).cursor
+  } catch (error) {
+    const msg = error instanceof Error ? error.message : "Gagal menghubungi master"
+    endHeavyWork(workId, { ok: false, title: "Ulang sync gagal", detail: msg })
+    return {
+      ok: false,
+      inventoryLocal: 0,
+      inventoryRemote: null,
+      failed: [],
+      reports: [],
+      error: msg,
+    }
+  }
+
+  const enabled = Object.entries(loadEnabledModules())
+    .filter(([, on]) => on)
+    .map(([id]) => id)
+  const bindings = bindingsForModules([CORE_MODULE, ...enabled])
+  let reports: HydrateCollectionReport[] = []
+  try {
+    updateHeavyWork(workId, {
+      detail: `Mengunduh ${bindings.length} koleksi dari master…`,
+      percent: 15,
+    })
+    reports = await forceHydrateBusinessCollections(bindings)
+    updateHeavyWork(workId, { detail: "Menyimpan cache lokal…", percent: 85 })
+  } catch (error) {
+    const msg = error instanceof Error ? error.message : "Hydrate gagal"
+    endHeavyWork(workId, { ok: false, title: "Ulang sync gagal", detail: msg })
+    return {
+      ok: false,
+      inventoryLocal: 0,
+      inventoryRemote: null,
+      failed: [],
+      reports: [],
+      error: msg,
+    }
+  }
+
+  try {
+    const { flushBigStorage } = await import("@/lib/big-storage")
+    await flushBigStorage()
+  } catch {
+    /* best-effort */
+  }
+
+  if (primed) {
+    saveCursor(api, primed)
+    verifiedApi = api
+    markFull()
+  }
+
+  const health = await checkCatalogSyncHealth()
+  const failed = reports
+    .filter((r) => r.outcome === "failed")
+    .map((r) => r.collection)
+  const ok = failed.length === 0 && !health.stale
+
+  if (typeof window !== "undefined") {
+    try {
+      window.dispatchEvent(
+        new CustomEvent("starter:catalog-resync", {
+          detail: { ...health, ok, failed },
+        }),
+      )
+      window.dispatchEvent(new Event("starter:inventory-updated"))
+      window.dispatchEvent(new Event("starter:hydrated"))
+    } catch {
+      /* ignore */
+    }
+  }
+
+  const error = ok
+    ? undefined
+    : health.stale
+      ? `Katalog lokal ${health.local} / master ${health.remote ?? "?"} — sync belum lengkap.`
+      : failed.length
+        ? `Gagal menulis koleksi: ${failed.join(", ")}`
+        : "Sync tidak lengkap"
+
+  endHeavyWork(workId, {
+    ok,
+    title: ok ? "Ulang sync selesai" : "Ulang sync belum lengkap",
+    detail:
+      error ??
+      `${health.local.toLocaleString("id-ID")} SKU lokal` +
+        (health.remote != null ? ` · master ${health.remote.toLocaleString("id-ID")}` : ""),
+  })
+
+  return {
+    ok,
+    inventoryLocal: health.local,
+    inventoryRemote: health.remote,
+    failed,
+    reports,
+    error,
+  }
 }

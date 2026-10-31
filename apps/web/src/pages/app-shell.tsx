@@ -12,6 +12,7 @@ import { ErpModuleGuard } from "@/components/erp-module-guard"
 import { SiteCredit } from "@/components/site-credit"
 import { SiteHeader } from "@/components/site-header"
 import { SmartSearchProvider } from "@/components/smart-search"
+import { HeavyWorkBanner } from "@/components/heavy-work-banner"
 import { LicenseReadonlyBanner } from "@/components/licensing/license-readonly-banner"
 import { SidecarHealthBanner } from "@/components/sidecar-health-banner"
 import { useLicenseReadOnly } from "@/components/licensing/license-access-context"
@@ -204,6 +205,7 @@ function AuthenticatedShell() {
           <SidebarInset className="relative z-0 min-h-0 overflow-hidden">
             <LicenseReadonlyBanner />
             <SidecarHealthBanner />
+            <HeavyWorkBanner />
             <SiteHeader />
             {/*
               Konten scroll terpisah dari credit: footer selalu di bawah inset

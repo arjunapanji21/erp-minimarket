@@ -92,6 +92,59 @@ export function planSyncFromBase(input: {
   return ops
 }
 
+/**
+ * Sama seperti planSyncFromBase, tetapi yield tiap chunk agar UI tidak freeze
+ * saat merencanakan sync katalog ribuan SKU.
+ */
+export async function planSyncFromBaseAsync(
+  input: {
+    collection: string
+    rows: SyncRow[]
+    base: BaseSnapshot
+    appendOnly?: AppendOnlyPolicy
+  },
+  opts?: {
+    chunkSize?: number
+    onProgress?: (done: number, total: number) => void
+    yieldFn?: () => Promise<void>
+  },
+): Promise<SyncOp[]> {
+  const chunkSize = Math.max(20, opts?.chunkSize ?? 100)
+  const yieldFn =
+    opts?.yieldFn ??
+    (() => new Promise<void>((r) => (typeof setTimeout === "function" ? setTimeout(r, 0) : r())))
+  const { collection, rows, base, appendOnly } = input
+  const skip = new Set(serverOwnedFields(collection))
+  const ops: SyncOp[] = []
+  const seen = new Set<string>()
+  const total = rows.length
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i]
+    if (!row || typeof row.id !== "string" || !row.id || seen.has(row.id)) continue
+    seen.add(row.id)
+    const known = base[row.id]
+    if (!known) {
+      ops.push({ kind: "create", row })
+    } else {
+      const patch: Record<string, unknown> = {}
+      for (const [key, value] of Object.entries(row)) {
+        if (BASE_META_KEYS.has(key) || skip.has(key)) continue
+        if (known[key] !== hashValue(value)) patch[key] = value
+      }
+      if (Object.keys(patch).length > 0) ops.push({ kind: "update", id: row.id, patch })
+    }
+    if ((i + 1) % chunkSize === 0) {
+      opts?.onProgress?.(i + 1, total)
+      await yieldFn()
+    }
+  }
+  opts?.onProgress?.(total, total)
+  for (const [id, known] of Object.entries(base)) {
+    if (!seen.has(id) && mayRemove(known, appendOnly)) ops.push({ kind: "remove", id })
+  }
+  return ops
+}
+
 /** Basis baru setelah op sukses (field yang dikirim menggantikan sidik lama). */
 export function applyOpToBase(base: BaseSnapshot, op: SyncOp): void {
   if (op.kind === "create") {
