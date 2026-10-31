@@ -1,0 +1,4 @@
+# Artefak ETL lokal — jangan commit
+*.zip
+out/*
+!out/.gitignore
