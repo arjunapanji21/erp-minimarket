@@ -489,16 +489,51 @@ export type ShiftHistoryEntry = PosShiftRecord & {
   closedBy: string
 }
 
+export const POS_SHIFT_HISTORY_RETENTION = 500
+
 export function loadShiftHistory(): ShiftHistoryEntry[] {
   try {
     const parsed = JSON.parse(localStorage.getItem(POS_SHIFT_HISTORY_KEY) ?? "[]") as ShiftHistoryEntry[]
-    return Array.isArray(parsed) ? parsed : []
+    if (!Array.isArray(parsed)) return []
+    let changed = false
+    const next = parsed.map((entry) => {
+      const opening = Number(entry.openingCash) || 0
+      const sales = Number(entry.cashSalesTotal) || 0
+      const counted = entry.countedCash
+      const variance = entry.variance
+      // Perbaiki riwayat: hitungan 0 + tanpa jual → selisih palsu −modal.
+      if (
+        opening > 0 &&
+        sales === 0 &&
+        counted === 0 &&
+        variance != null &&
+        Math.abs(Number(variance) + opening) < 1e-6
+      ) {
+        changed = true
+        return {
+          ...entry,
+          countedCash: opening,
+          expectedCash: opening,
+          variance: 0,
+        }
+      }
+      return entry
+    })
+    if (changed) {
+      try {
+        localStorage.setItem(
+          POS_SHIFT_HISTORY_KEY,
+          JSON.stringify(next.slice(0, POS_SHIFT_HISTORY_RETENTION)),
+        )
+      } catch {
+        /* ignore */
+      }
+    }
+    return next
   } catch {
     return []
   }
 }
-
-export const POS_SHIFT_HISTORY_RETENTION = 500
 
 export function appendShiftHistory(entry: ShiftHistoryEntry): void {
   try {

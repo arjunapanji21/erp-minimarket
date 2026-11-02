@@ -129,6 +129,29 @@ function fromMaster(raw: MasterClosedShift, status: "open" | "closed"): ShiftLed
   }
 }
 
+/** Tampilkan selisih 0 untuk shift tanpa transaksi yang hanya salah hitung 0 vs modal. */
+export function normalizeSpuriousOpeningVariance(row: ShiftLedgerRow): ShiftLedgerRow {
+  if (
+    row.status === "closed" &&
+    row.openingCash > 0 &&
+    row.cashSales === 0 &&
+    row.cashRefunds === 0 &&
+    row.cashIn === 0 &&
+    row.cashOut === 0 &&
+    row.countedCash === 0 &&
+    row.variance != null &&
+    Math.abs(row.variance + row.openingCash) < 1e-6
+  ) {
+    return {
+      ...row,
+      countedCash: row.openingCash,
+      expectedCash: row.openingCash,
+      variance: 0,
+    }
+  }
+  return row
+}
+
 function mergeRow(preferred: ShiftLedgerRow, other: ShiftLedgerRow): ShiftLedgerRow {
   return {
     ...preferred,
@@ -218,12 +241,14 @@ export function buildShiftLedgerRows(input: {
     }
   }
 
-  return [...byId.values()].sort((a, b) => {
-    if (a.status !== b.status) return a.status === "open" ? -1 : 1
-    const aAt = a.closedAt || a.openedAt
-    const bAt = b.closedAt || b.openedAt
-    return String(bAt).localeCompare(String(aAt))
-  })
+  return [...byId.values()]
+    .map(normalizeSpuriousOpeningVariance)
+    .sort((a, b) => {
+      if (a.status !== b.status) return a.status === "open" ? -1 : 1
+      const aAt = a.closedAt || a.openedAt
+      const bAt = b.closedAt || b.openedAt
+      return String(bAt).localeCompare(String(aAt))
+    })
 }
 
 export function filterShiftLedgerRows(

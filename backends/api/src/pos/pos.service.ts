@@ -769,6 +769,19 @@ export class PosService {
         throw new BadRequestException("Kas terhitung tidak valid");
       }
       const server = await this.serverExpectedCash(shift);
+      // Cegah selisih palsu −modal: hitungan 0 padahal tidak ada jual/kas in-out (hanya modal).
+      if (
+        counted === 0 &&
+        server.cashSales === 0 &&
+        server.cashRefunds === 0 &&
+        server.cashIn === 0 &&
+        server.cashOut === 0 &&
+        server.expectedCash > 0
+      ) {
+        throw new BadRequestException(
+          `Hitungan kas 0 tidak valid: belum ada transaksi tunai, ekspektasi masih modal ${rupiah(server.expectedCash)}. Isi hitungan laci (= modal) atau catat kas keluar jika modal sudah disetor.`,
+        );
+      }
       const tolerance = (await this.settings()).cashVarianceTolerance;
       const serverVariance = counted === null ? null : counted - server.expectedCash;
       const clientVariance =

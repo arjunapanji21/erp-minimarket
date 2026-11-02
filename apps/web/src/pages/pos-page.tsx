@@ -196,7 +196,15 @@ import {
   shiftRecordFromMaster,
   type ShiftConflict,
 } from "@/lib/pos-master-sync"
-import { drawerBreakdown, evaluateCashMovement, refundIsCash, saleActionBlockedReason, varianceNeedsApproval, type RefundMethod } from "@/lib/pos-cash-rules"
+import {
+  drawerBreakdown,
+  evaluateCashMovement,
+  isSpuriousZeroCountAgainstOpening,
+  refundIsCash,
+  saleActionBlockedReason,
+  varianceNeedsApproval,
+  type RefundMethod,
+} from "@/lib/pos-cash-rules"
 import { isFullyReturned, memberReturnEffect, planSaleReturn, remainingReturnable } from "@/lib/pos-returns"
 import {
   buildCatalogIndex,
@@ -3048,6 +3056,24 @@ export function PosPage() {
       toast.error("Hitungan uang laci wajib diisi sesuai kebijakan POS.")
       return
     }
+    {
+      const b = drawerBreakdown(owned, movements)
+      if (
+        isSpuriousZeroCountAgainstOpening({
+          openingCash: b.openingCash,
+          cashSales: b.cashSales,
+          cashRefunds: b.cashRefunds,
+          cashIn: b.cashIn,
+          cashOut: b.cashOut,
+          countedCash,
+        })
+      ) {
+        toast.error(
+          `Hitungan 0 tidak valid: belum ada transaksi, ekspektasi masih modal ${formatMoney(b.openingCash, currencySettings)}. Isi hitungan laci (= modal) atau catat Kas Keluar jika modal sudah disetor.`,
+        )
+        return
+      }
+    }
     let varianceApprovalId: string | undefined
     let varianceOfflineApproval: { approverUsername: string; reason: string; approvedAt: string } | undefined
     if (closeNeedsApproval) {
@@ -4764,7 +4790,7 @@ export function PosPage() {
                 currencySettings={currencySettings}
                 value={countedCashInput}
                 onValueChange={setCountedCashInput}
-                placeholder="0"
+                placeholder={tx("Physical drawer total", "Total uang fisik di laci")}
               />
               {closeVariance !== null && canSeeCashExpectation ? (
                 <p className={cn("text-sm tabular-nums", varianceNeedsApproval(closeVariance, cashLimits) ? "text-destructive" : "text-muted-foreground")}>

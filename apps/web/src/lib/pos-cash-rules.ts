@@ -108,6 +108,30 @@ export function drawerBreakdown(
   }
 }
 
+/**
+ * Tutup shift tanpa aktivitas kas tapi hitungan = 0 → selisih palsu = −modal.
+ * Biasanya kasir mengetik 0 / placeholder, padahal modal masih di laci.
+ */
+export function isSpuriousZeroCountAgainstOpening(input: {
+  openingCash: number
+  cashSales: number
+  cashRefunds?: number
+  cashIn?: number
+  cashOut?: number
+  countedCash: number | null | undefined
+}): boolean {
+  const counted = input.countedCash
+  if (counted == null || !Number.isFinite(counted) || counted !== 0) return false
+  const opening = Number(input.openingCash) || 0
+  if (!(opening > 0)) return false
+  return (
+    (Number(input.cashSales) || 0) === 0 &&
+    (Number(input.cashRefunds) || 0) === 0 &&
+    (Number(input.cashIn) || 0) === 0 &&
+    (Number(input.cashOut) || 0) === 0
+  )
+}
+
 export type CashMovementCheck =
   | { ok: false; error: string }
   | { ok: true; needsApproval: boolean; warning?: string }
