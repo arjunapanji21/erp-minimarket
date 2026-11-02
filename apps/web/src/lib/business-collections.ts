@@ -16,6 +16,7 @@ import {
   type AppendOnlyPolicy,
   type RemoteChange,
 } from "@/lib/collection-sync-plan"
+import { mayPushCollectionToMaster } from "@/lib/collection-write-policy"
 import { isLanSlaveDevice } from "@/lib/lan-role-store"
 import { hasManagerLanSession } from "@/lib/lan-user-session"
 
@@ -654,15 +655,17 @@ async function hydrateBusinessCollectionDetailed(collection: string): Promise<Hy
   const fetched = await hydrateCollection(binding.collection, { limit: binding.hydrateLimit })
   if (fetched === null) return "failed"
   // Pertahankan baris lokal yang belum sempat tersinkron (master sempat offline).
-  const rows =
-    binding.collection === "auth_accounts"
-      ? fetched
-      : mergePendingLocalRows({
-          serverRows: fetched,
-          localRows: defaultToRows(binding, readLocalCache<unknown>(binding.storageKey, null)),
-          base: previousBase,
-        })
-  if (rows.length !== fetched.length) {
+  // Kecuali koleksi yang slave kasir tidak boleh push (gl dll) — ambil SoT master saja.
+  const keepPending =
+    binding.collection !== "auth_accounts" && mayPushCollectionToMaster(binding.collection)
+  const rows = keepPending
+    ? mergePendingLocalRows({
+        serverRows: fetched,
+        localRows: defaultToRows(binding, readLocalCache<unknown>(binding.storageKey, null)),
+        base: previousBase,
+      })
+    : fetched
+  if (keepPending && rows.length !== fetched.length) {
     // Basis (dicatat hydrateCollection) = server saja → baris pending terdeteksi sebagai create.
     scheduleCollectionSync(
       binding.collection,
@@ -959,29 +962,11 @@ export function bindingByStorageKey(key: string): CollectionBinding | undefined 
   return ALL_COLLECTION_BINDINGS.find((b) => b.storageKey === key)
 }
 
-/**
- * Koleksi SoT toko — hanya PC master yang boleh push.
- * Mirror `MASTER_WRITE_ONLY` di backends/api/src/access/collection-policy.ts
- * agar slave tidak mengantre sync yang pasti ditolak (dan tidak menimpa cache lokal).
- */
-const CLIENT_MASTER_WRITE_ONLY = new Set([
-  "auth_accounts",
-  "pos_users",
-  "users",
-  "roles",
-  "pos_security_policy",
-  "company_profile",
-  "outlets",
-  "pos_server_settings",
-  "license_status",
-  "erp_modules",
-  "loyalty_config",
-])
-
 /** Dual-write: setelah persist localStorage, sync snapshot ke Nest. */
 export function syncStorageKeyToNest(storageKey: string, cached: unknown): void {
   const binding = bindingByStorageKey(storageKey)
   if (!binding) return
-  if (isLanSlaveDevice() && CLIENT_MASTER_WRITE_ONLY.has(binding.collection)) return
+  // E14: slave kasir tidak push gl/keuangan/stok/dll (403 di master).
+  if (!mayPushCollectionToMaster(binding.collection)) return
   scheduleBindingSync(binding, cached)
 }

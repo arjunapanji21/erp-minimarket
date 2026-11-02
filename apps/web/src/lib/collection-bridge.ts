@@ -23,6 +23,10 @@ import {
   updateHeavyWork,
   yieldToUi,
 } from "@/lib/heavy-work"
+import {
+  isForbiddenSyncError,
+  mayPushCollectionToMaster,
+} from "@/lib/collection-write-policy"
 
 /** Ukuran batch mutasi per koleksi (selaras maxSyncBatchSize kontrak). */
 export const COLLECTION_SYNC_BATCH_SIZE = 100
@@ -323,17 +327,22 @@ async function planAgainstServer(
   return { ops, base: { ...serverBase, ...(base ?? {}) } }
 }
 
+export type CollectionSyncOutcome = "ok" | "failed" | "skipped"
+
 /**
  * Sync snapshot lokal → Nest:
  * - ada basis: rencana dihitung lokal (tanpa GET seluruh koleksi) — B31
  * - append-only (log): baris yang dipangkas lokal TIDAK dihapus di master
  * - batch `COLLECTION_SYNC_BATCH_SIZE`, diserialkan per koleksi
+ * - slave kasir: koleksi di luar allow-list E14 di-skip (hindari toast 403)
  */
 export async function syncCollectionSnapshot(
   name: string,
   rows: SyncRow[],
   options: SyncOptions = {},
-): Promise<boolean> {
+): Promise<CollectionSyncOutcome> {
+  if (!mayPushCollectionToMaster(name)) return "skipped"
+
   const heavy =
     rows.length >= 400
       ? startHeavyWork({
@@ -384,7 +393,7 @@ export async function syncCollectionSnapshot(
     }
     if (ops.length === 0 && base) {
       if (heavy) endHeavyWork(heavy)
-      return true
+      return "ok"
     }
     if (heavy) {
       updateHeavyWork(heavy, {
@@ -414,7 +423,7 @@ export async function syncCollectionSnapshot(
         detail: `${ops.length.toLocaleString("id-ID")} perubahan terkirim.`,
       })
     }
-    return true
+    return "ok"
   } catch (error) {
     console.warn(`[collection-bridge] sync ${name} gagal:`, error)
     if (heavy) {
@@ -424,7 +433,8 @@ export async function syncCollectionSnapshot(
         detail: error instanceof Error ? error.message : String(error),
       })
     }
-    return false
+    // 403 kebijakan: jangan retry (akan gagal terus dan mengganggu kasir).
+    return isForbiddenSyncError(error) ? "skipped" : "failed"
   }
 }
 
@@ -437,6 +447,17 @@ const syncLatest = new Map<string, { rows: SyncRow[]; options: SyncOptions }>()
 const syncRetry = new Map<string, ReturnType<typeof setTimeout>>()
 
 export function scheduleCollectionSync(name: string, rows: SyncRow[], options: SyncOptions = {}): Promise<void> {
+  // E14: jangan antre push yang pasti ditolak (mis. gl dari kasir slave).
+  if (!mayPushCollectionToMaster(name)) {
+    syncPending.delete(name)
+    syncLatest.delete(name)
+    const timer = syncRetry.get(name)
+    if (timer) {
+      clearTimeout(timer)
+      syncRetry.delete(name)
+    }
+    return Promise.resolve()
+  }
   syncPending.set(name, { rows, options })
   syncLatest.set(name, { rows, options })
   const timer = syncRetry.get(name)
@@ -451,7 +472,7 @@ export function scheduleCollectionSync(name: string, rows: SyncRow[], options: S
     try {
       for (let next = syncPending.get(name); next; next = syncPending.get(name)) {
         syncPending.delete(name)
-        failed = !(await syncCollectionSnapshot(name, next.rows, next.options))
+        failed = (await syncCollectionSnapshot(name, next.rows, next.options)) === "failed"
       }
     } finally {
       syncRunning.delete(name)
