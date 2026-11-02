@@ -58,6 +58,7 @@ import {
 import {
   buildValuationRows,
   downloadCsv,
+  fillMissingCostsFromOpeningBalances,
   loadValuationStore,
   persistValuationStore,
   setValuationMethod,
@@ -72,6 +73,7 @@ import {
   type ValuationRow,
   type ValuationStore,
 } from "@/lib/valuation-store"
+import { isLanSlaveDevice } from "@/lib/lan-role-store"
 import { cn } from "@/lib/utils"
 import { businessDate } from "@/lib/business-day"
 
@@ -546,6 +548,48 @@ export function ValuationsReportsPage() {
     if (!result.ok) toast.error(result.error)
   }
 
+  function onRepairHppFromOpening() {
+    if (isLanSlaveDevice()) {
+      toast.error(
+        tx(
+          "Repair HPP only on the master PC",
+          "Perbaiki HPP hanya di PC master",
+        ),
+      )
+      return
+    }
+    const result = fillMissingCostsFromOpeningBalances(
+      loadValuationStore(),
+      movements.movements,
+    )
+    if (result.filled === 0) {
+      toast.message(
+        tx("No missing HPP found in opening-balance notes", "Tidak ada HPP kosong dari catatan saldo awal"),
+        {
+          description: tx(
+            `${result.candidates} notes scanned · existing costs left unchanged`,
+            `${result.candidates} catatan dipindai · HPP yang sudah ada tidak diubah`,
+          ),
+        },
+      )
+      return
+    }
+    persistValuationStore(result.store)
+    setValuation(result.store)
+    toast.success(
+      tx(
+        `Filled HPP for ${result.filled} items`,
+        `HPP diisi untuk ${result.filled} item`,
+      ),
+      {
+        description: tx(
+          "From migration opening-balance notes · synced to Nest when online",
+          "Dari catatan saldo awal migrasi · disinkron ke Nest bila online",
+        ),
+      },
+    )
+  }
+
   const summaryCards = [
     {
       label: tx("Total Inventory Value", "Total Nilai Persediaan"),
@@ -621,6 +665,23 @@ export function ValuationsReportsPage() {
               <p className="text-sm text-muted-foreground">{tx("Valuation methods and stock reports — computed live from Item Master, the movement ledger, and stock taking, offline in localStorage.", "Metode valuasi dan laporan persediaan — dihitung langsung dari Master Item, buku pergerakan, dan stok opname.")}</p>
             </div>
             <div className="flex flex-wrap gap-2">
+              {summary.missingCostCount > 0 && !isLanSlaveDevice() ? (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={onRepairHppFromOpening}
+                  title={tx(
+                    "Fill empty HPP from opening-balance migration notes (HPP nnn)",
+                    "Isi HPP kosong dari catatan saldo awal migrasi (HPP nnn)",
+                  )}
+                >
+                  <ScaleIcon />
+                  {tx(
+                    `Repair HPP (${summary.missingCostCount})`,
+                    `Perbaiki HPP (${summary.missingCostCount})`,
+                  )}
+                </Button>
+              ) : null}
               <Button variant="outline" size="sm" onClick={onExportCsv} title="Export CSV — all rows of the current view (ignores search, filters & pagination)"><DownloadIcon />{tx("Export CSV", "Ekspor CSV")}</Button>
               <Button variant="outline" size="sm" onClick={onPrint} title={tx("Print the active report (all rows)", "Cetak laporan yang sedang dibuka (semua baris)")}><PrinterIcon />{tx("Print", "Cetak")}</Button>
             </div>

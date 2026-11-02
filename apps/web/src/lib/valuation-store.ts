@@ -177,6 +177,73 @@ export function mergeItemUnitCosts(
   return { ...store, costs, updatedAt: nowIso() }
 }
 
+/** Parse `… · HPP 10400 · …` dari catatan migrasi saldo awal. */
+export function parseHppFromMovementNotes(notes: string | null | undefined): number | null {
+  const text = String(notes ?? "")
+  const match = text.match(/\bHPP\s+([0-9]+(?:[.,][0-9]+)?)/i)
+  if (!match) return null
+  const n = Number(String(match[1]).replace(",", "."))
+  return Number.isFinite(n) && n > 0 ? n : null
+}
+
+/**
+ * Isi HPP kosong dari catatan `opening_balance` (migrasi Alfarizqi).
+ * Rata-rata tertimbang per item bila ada beberapa batch; tidak menimpa HPP > 0.
+ */
+export function collectHppFromOpeningBalances(
+  movements: Array<{
+    type?: string
+    itemId?: string
+    quantity?: number
+    notes?: string | null
+  }>,
+): Record<string, number> {
+  const acc = new Map<string, { costSum: number; qtySum: number; max: number }>()
+  for (const move of movements) {
+    if (move.type !== "opening_balance") continue
+    const itemId = String(move.itemId ?? "").trim()
+    const hpp = parseHppFromMovementNotes(move.notes)
+    if (!itemId || hpp == null) continue
+    const qty = Math.max(0, Number(move.quantity) || 0)
+    const prev = acc.get(itemId) ?? { costSum: 0, qtySum: 0, max: 0 }
+    if (qty > 0) {
+      prev.costSum += hpp * qty
+      prev.qtySum += qty
+    }
+    prev.max = Math.max(prev.max, hpp)
+    acc.set(itemId, prev)
+  }
+  const out: Record<string, number> = {}
+  for (const [id, row] of acc) {
+    out[id] = Math.round((row.qtySum > 0 ? row.costSum / row.qtySum : row.max) * 100) / 100
+  }
+  return out
+}
+
+/** Gabungkan HPP dari saldo awal ke store — hanya id yang masih kosong/0. */
+export function fillMissingCostsFromOpeningBalances(
+  store: ValuationStore,
+  movements: Array<{
+    type?: string
+    itemId?: string
+    quantity?: number
+    notes?: string | null
+  }>,
+): { store: ValuationStore; filled: number; candidates: number } {
+  const fromNotes = collectHppFromOpeningBalances(movements)
+  const patch: Record<string, number> = {}
+  for (const [id, hpp] of Object.entries(fromNotes)) {
+    const current = Number(store.costs[id]) || 0
+    if (current > 0) continue
+    if (hpp > 0) patch[id] = hpp
+  }
+  return {
+    store: Object.keys(patch).length ? mergeItemUnitCosts(store, patch) : store,
+    filled: Object.keys(patch).length,
+    candidates: Object.keys(fromNotes).length,
+  }
+}
+
 /** Unit cost for an item: by item id first, then by SKU (seed / legacy keys). */
 export function unitCostFor(store: ValuationStore, item: Pick<InventoryItem, "id" | "sku">): number {
   const byId = store.costs[item.id]
