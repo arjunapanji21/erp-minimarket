@@ -120,8 +120,11 @@ export function CloudPublishSettingsPanel() {
               {settings.kind === "gas" ? (
                 <p className="text-muted-foreground text-xs">
                   Tempel URL deployment yang berakhiran <code>/exec</code> (bukan
-                  <code>?action=dashboard</code>). Publish memakai HTTP native di
-                  desktop agar tidak kena CORS Google.
+                  <code>?action=dashboard</code>). Deploy: Execute as Me · Who has
+                  access = <strong>Anyone</strong> (anonymous — bukan “with Google
+                  account”). Setelah ubah kode/izin: New version / New deployment
+                  lalu salin URL baru. Uji di browser:{" "}
+                  <code>…/exec?action=owner-summary</code> harus JSON.
                 </p>
               ) : null}
             </div>

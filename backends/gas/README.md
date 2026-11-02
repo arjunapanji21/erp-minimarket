@@ -54,6 +54,11 @@ Catatan platform: Apps Script tidak membaca header HTTP pada Web App, sehingga
 tanda tangan dikirim sebagai query `signature`. Endpoint baca bersifat publik
 secara sengaja (proyeksi whitelist); dashboard owner boleh dikunci token.
 
+**Redirect 302:** Google menjawab POST `/exec` dengan 302 ke
+`script.googleusercontent.com`. Hop kedua harus **GET** (bukan POST ulang) —
+kalau klien mempertahankan POST, Google membalas **HTTP 405**. Aplikasi desktop
+LUNAKERAS sudah mengikuti pola GET setelah 302.
+
 ## Dashboard Owner
 
 UI mengikuti pola aplikasi desktop: chrome gelap (sidebar), konten putih, kartu

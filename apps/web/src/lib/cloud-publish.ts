@@ -187,12 +187,31 @@ async function postToGasWebApp(
 function interpretGasJson(bodyText: string, httpStatus: number): { ok: true } | { ok: false; message: string } {
   let data: { ok?: boolean; error?: string } = {}
   try {
-    data = JSON.parse(bodyText) as { ok?: boolean; error?: string }
+    // Native client bisa menyisipkan komentar petunjuk di depan HTML.
+    const jsonText = bodyText.replace(/^\/\*[\s\S]*?\*\/\s*/, "").trim()
+    data = JSON.parse(jsonText) as { ok?: boolean; error?: string }
   } catch {
     if (!bodyText.trim()) {
       return {
         ok: false,
         message: `GAS HTTP ${httpStatus} (respons kosong — cek deploy Web App: Anyone + Execute as Me)`,
+      }
+    }
+    const hintMatch = bodyText.match(/^\/\*\s*([\s\S]*?)\s*\*\//)
+    if (hintMatch?.[1]) {
+      return { ok: false, message: `GAS HTTP ${httpStatus}: ${hintMatch[1].trim()}` }
+    }
+    const lower = bodyText.toLowerCase()
+    if (httpStatus === 404 || lower.includes("does not exist")) {
+      return {
+        ok: false,
+        message: `GAS HTTP ${httpStatus}: URL deployment tidak valid/usang — Deploy → New deployment → salin URL /exec baru`,
+      }
+    }
+    if (lower.includes("accounts.google.com") || lower.includes("signin")) {
+      return {
+        ok: false,
+        message: `GAS HTTP ${httpStatus}: halaman login Google — Who has access harus Anyone (anonymous), bukan "Anyone with Google account"`,
       }
     }
     return {
