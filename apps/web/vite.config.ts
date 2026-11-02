@@ -1,3 +1,4 @@
+import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import tailwindcss from '@tailwindcss/vite'
@@ -13,8 +14,15 @@ const licenseCoreSrc = path.resolve(monorepoRoot, 'packages/license-core/src')
 const reactPkg = path.resolve(rootDir, 'node_modules/react')
 const reactDomPkg = path.resolve(rootDir, 'node_modules/react-dom')
 
+const appVersion = JSON.parse(
+  fs.readFileSync(path.join(rootDir, 'package.json'), 'utf8'),
+).version as string
+
 // https://vite.dev/config/
 export default defineConfig({
+  define: {
+    __APP_VERSION__: JSON.stringify(appVersion),
+  },
   plugins: [react(), tailwindcss()],
   resolve: {
     // Force a single React instance across the app, @starter/ui source, and

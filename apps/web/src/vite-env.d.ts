@@ -1,5 +1,8 @@
 /// <reference types="vite/client" />
 
+/** Versi dari apps/web/package.json (di-inject Vite). */
+declare const __APP_VERSION__: string
+
 interface ImportMetaEnv {
   readonly VITE_ELECTRIC_URL?: string
 }

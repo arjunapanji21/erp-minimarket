@@ -318,6 +318,14 @@ pub fn run() {
                     .max_file_size(2_000_000)
                     .build(),
             )?;
+            // Title bar: nama produk + versi terpasang (dari tauri.conf / Cargo).
+            let version = app.package_info().version.to_string();
+            let title = format!("LUNAKERAS ERP - POS & Back Office · v{version}");
+            if let Some(win) = app.get_webview_window("main") {
+                if let Err(err) = win.set_title(&title) {
+                    log::warn!("Gagal set judul jendela: {err}");
+                }
+            }
             let resource_dir = app.path().resource_dir().ok();
             let child = spawn_api_sidecar(resource_dir.clone());
             app.handle().manage(SidecarProcess {
