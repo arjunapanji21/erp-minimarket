@@ -161,6 +161,10 @@ async function main() {
   check("redaksi: token/PIN/email/telepon/lisensi disensor", !/864213|budi@toko\.id|081234567890|LIC1\.eyJ|ZZZZZZZZZZ/.test(red), red);
   const rv = JSON.stringify(redactValue({ pinHash: "aa", nested: { licenseKey: "LIC1.x.y", phone: "0812", name: "Budi" } }));
   check("redaksi objek: kunci rahasia & data pribadi", !rv.includes('"aa"') && !rv.includes("LIC1.x.y") && !rv.includes("0812") && rv.includes("Budi"), rv);
+  const backupName = "backup_pre-upgrade_20261103-140818-060_v1.0.15.db";
+  check("redaksi: nama backup tidak jadi [TOKEN?]", redactText(backupName) === backupName, redactText(backupName));
+  const needsPinObj = JSON.stringify(redactValue({ needsPin: true, fix: { action: "reconcile", needsPin: false } }));
+  check("redaksi: needsPin boolean tetap boolean", needsPinObj.includes('"needsPin":true') && needsPinObj.includes('"needsPin":false'), needsPinObj);
   const z = readZip(buildZip([{ name: "a.txt", data: "halo" }, { name: "log/b.jsonl", data: "x".repeat(5000) }]));
   check("zip: entri terbaca & CRC valid", z.get("a.txt") === "halo" && z.get("log/b.jsonl")?.length === 5000);
 
@@ -265,9 +269,27 @@ async function main() {
     await call("POST", "/collections/inventory", master, { id: "itm-b", sku: "B-1", name: "Barang B", quantity: 10, unit: "pcs", price: 500 });
     await call("POST", "/collections/inventory", master, { id: "itm-c", sku: "C-1", name: "Barang C", quantity: 5, unit: "pcs", price: 500 });
     {
-      // Simulasi data lama: qty berubah di luar kartu stok.
+      // Isi kartu stok (ledger) = qty awal, lalu ubah qty di luar kartu → selisih vs riwayat.
       const raw = new DatabaseSync(dbFile);
       raw.exec("PRAGMA busy_timeout = 5000");
+      const now = new Date().toISOString();
+      raw.prepare("DELETE FROM entities WHERE collection='_stock_ledger' AND json_extract(data,'$.itemId') IN ('itm-b','itm-c')").run();
+      for (const [id, q0] of [["itm-b", 10], ["itm-c", 5]] as const) {
+        const lid = `led-${id}`;
+        const payload = JSON.stringify({
+          id: lid,
+          itemId: id,
+          delta: q0,
+          status: "opening-balance",
+          createdAt: now,
+          updatedAt: now,
+          version: 1,
+          deletedAt: null,
+        });
+        raw.prepare(
+          "INSERT INTO entities(collection, id, data, version, updated_at, deleted_at) VALUES('_stock_ledger', ?, ?, 1, ?, NULL)",
+        ).run(lid, payload, now);
+      }
       for (const [id, q] of [["itm-b", 13], ["itm-c", 105]] as const) {
         const row = raw.prepare("SELECT data FROM entities WHERE collection='inventory' AND id=?").get(id) as { data: string };
         const data = JSON.parse(row.data);
@@ -279,7 +301,7 @@ async function main() {
     const plan1 = await call("POST", "/system/reconcile", master, {}, sys3);
     const diffs = Object.fromEntries((plan1.body.lines ?? []).map((l: any) => [l.itemId, l.diff]));
     check("selisih terdeteksi (B +3, C +100)", diffs["itm-b"] === 3 && diffs["itm-c"] === 100, plan1.body);
-    check("selisih > ambang → wajib PIN", plan1.body.needsPin === true);
+    check("selisih vs riwayat kartu → wajib PIN", plan1.body.needsPin === true, plan1.body);
     const noPin = await call("POST", "/system/reconcile", master, { apply: true }, sys3);
     check("terapkan tanpa PIN konfirmasi → 403 PIN_REQUIRED", noPin.status === 403 && JSON.stringify(noPin.body).includes("PIN_REQUIRED"), noPin);
     const applied = await call("POST", "/system/reconcile", master, { apply: true, ownerPin: OWNER_PIN }, sys3);

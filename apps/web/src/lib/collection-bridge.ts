@@ -486,8 +486,10 @@ export async function syncCollectionSnapshot(
         detail: error instanceof Error ? error.message : String(error),
       })
     }
-    // 403 kebijakan: jangan retry (akan gagal terus dan mengganggu kasir).
-    return isForbiddenSyncError(error) ? "skipped" : "failed"
+    // 403 kebijakan / 413 payload: jangan retry tanpa perubahan (spam log setiap 15 dtk).
+    // 413 sudah dipecah di executeOps; bila tetap gagal → one-click "Perbaiki sync GRN".
+    if (isForbiddenSyncError(error) || isPayloadTooLargeError(error)) return "skipped"
+    return "failed"
   }
 }
 

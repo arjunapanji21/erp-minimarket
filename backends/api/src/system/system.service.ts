@@ -368,7 +368,13 @@ export class SystemService implements OnModuleInit, OnModuleDestroy {
 
   /* ── rekonsiliasi stok vs kartu stok ── */
 
-  async reconcilePlan(): Promise<{ lines: ReconcileLine[]; checked: number; needsPin: boolean; totalAbs: number }> {
+  async reconcilePlan(): Promise<{
+    lines: ReconcileLine[];
+    checked: number;
+    needsPin: boolean;
+    totalAbs: number;
+    onlyEmptyLedgers: boolean;
+  }> {
     const items = await this.db.find("inventory", {});
     const ledger = await this.db.all(STOCK_LEDGER);
     const sums = new Map<string, number>();
@@ -389,8 +395,14 @@ export class SystemService implements OnModuleInit, OnModuleDestroy {
       }
     }
     const totalAbs = lines.reduce((s, l) => s + Math.abs(l.diff), 0);
-    const needsPin = lines.length > RECONCILE_PIN_THRESHOLD.items || lines.some((l) => Math.abs(l.diff) > RECONCILE_PIN_THRESHOLD.absQuantity);
-    return { lines, checked: items.length, needsPin, totalAbs };
+    // Kartu stok kosong total (ledgerSum=0) = data migrasi/lama — aman diisi massal
+    // tanpa PIN (qty barang tidak diubah). Selisih vs riwayat yang sudah ada tetap butuh PIN.
+    const onlyEmptyLedgers = lines.length > 0 && lines.every((l) => l.ledgerSum === 0);
+    const needsPin = onlyEmptyLedgers
+      ? false
+      : lines.length > RECONCILE_PIN_THRESHOLD.items ||
+        lines.some((l) => Math.abs(l.diff) > RECONCILE_PIN_THRESHOLD.absQuantity);
+    return { lines, checked: items.length, needsPin, totalAbs, onlyEmptyLedgers };
   }
 
   /**
