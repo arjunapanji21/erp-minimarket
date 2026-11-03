@@ -122,6 +122,14 @@ export class SystemApi {
   clockAck() {
     return this.request<{ ok: boolean }>("POST", "/clock/ack", {})
   }
+  repairCosting() {
+    return this.request<{
+      hppFilled: number
+      saleLinesFilled: number
+      salesTouched: number
+      shiftsFixed: string[]
+    }>("POST", "/repair-costing", {})
+  }
   settings() {
     return this.request<{ extraBackupDir: string | null }>("GET", "/settings")
   }

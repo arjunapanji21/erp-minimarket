@@ -36,6 +36,7 @@ import { logEvent, logsDir } from "./logger";
 import { redactText, redactValue } from "./redact";
 import { appVersion } from "./version";
 import { buildZip, type ZipEntry } from "./zip";
+import { applyCostingRepair, planCostingRepair } from "./costing-repair";
 
 /** Role yang boleh menjalankan "Cek & Perbaiki Sistem". */
 export const SYSTEM_OWNER_ROLES = new Set(["owner", "superadmin", "admin"]);
@@ -473,6 +474,25 @@ export class SystemService implements OnModuleInit, OnModuleDestroy {
     return { ok: true };
   }
 
+  /** Rencana perbaikan HPP / unitCost nota / shift −modal palsu (one-click). */
+  async costingPlan() {
+    return planCostingRepair(this.db);
+  }
+
+  async costingApply(actor: { username: string; role: string }) {
+    if (!storeHealthy(this.db)) {
+      throw new ServiceUnavailableException("Database tidak sehat — perbaiki/pulihkan dulu");
+    }
+    const out = await applyCostingRepair(this.db);
+    await this.audit(
+      actor,
+      "system-costing-repair",
+      `HPP diisi ${out.hppFilled}, baris jual ${out.saleLinesFilled} (${out.salesTouched} nota), shift ${out.shiftsFixed.length}`,
+      out,
+    );
+    return out;
+  }
+
   /* ── diagnostik & cek ── */
 
   private disk(): { freeBytes: number; totalBytes: number } | null {
@@ -496,7 +516,7 @@ export class SystemService implements OnModuleInit, OnModuleDestroy {
     const client = Date.parse(String(clientTime ?? ""));
     const counts: Record<string, number | null> = {};
     if (health.ok) {
-      for (const c of ["inventory", "pos_sales", "pos_users", "stock_movements", "audit_logs"]) {
+      for (const c of ["inventory", "pos_sales", "pos_users", "stock_movements", "audit_logs", "goods_receipts"]) {
         counts[c] = await this.db.count(c).catch(() => null);
       }
       counts.openShifts = await this.db.count("pos_shifts", { status: "open" }).catch(() => null);
@@ -674,6 +694,67 @@ export class SystemService implements OnModuleInit, OnModuleDestroy {
           ? { id: "invariants", title: "Kerapian data", status: "warn", message: problems.join("; ") + ".", data: { orphanSales: orphanSales.slice(0, 20).map((s) => s.saleNo) } }
           : { id: "invariants", title: "Kerapian data", status: "ok", message: "Tidak ada data yatim / catatan yang tertunda." },
       );
+
+      // 8) HPP / unitCost / shift −modal (satu klik, tanpa skrip di PC).
+      const costing = await planCostingRepair(this.db);
+      const costingIssues =
+        costing.fillableHpp + costing.saleLinesFillable + costing.bogusShifts.length > 0;
+      results.push(
+        costingIssues
+          ? {
+              id: "costing",
+              title: "HPP & laba kotor",
+              status: "warn",
+              message:
+                [
+                  costing.fillableHpp
+                    ? `${costing.fillableHpp} barang bisa diisi HPP dari saldo awal`
+                    : costing.missingHpp
+                      ? `${costing.missingHpp} barang masih tanpa HPP (tidak ada sumber di catatan saldo awal)`
+                      : null,
+                  costing.saleLinesFillable
+                    ? `${costing.saleLinesFillable} baris nota bisa diisi HPP (laba kotor tidak lagi = omzet)`
+                    : costing.salesWithZeroCost
+                      ? `${costing.salesWithZeroCost} nota masih punya baris HPP 0`
+                      : null,
+                  costing.bogusShifts.length
+                    ? `${costing.bogusShifts.length} tutup shift tanpa penjualan masih selisih −modal`
+                    : null,
+                ]
+                  .filter(Boolean)
+                  .join(". ") + ".",
+              fix: { action: "repair-costing", label: "Isi HPP & perbaiki laba/shift", needsPin: false },
+              data: costing,
+            }
+          : {
+              id: "costing",
+              title: "HPP & laba kotor",
+              status: "ok",
+              message: "HPP master dan unitCost nota tampak lengkap; tidak ada shift −modal palsu.",
+            },
+      );
+
+      // 9) Batch sync GRN besar → HTTP 413 di build lama; one-click memecah ulang sync.
+      const grCount = Number(diag.counts.goods_receipts ?? 0);
+      if (Number.isFinite(grCount) && grCount >= 80) {
+        results.push({
+          id: "sync_batch",
+          title: "Sync penerimaan barang",
+          status: "warn",
+          message: `${grCount.toLocaleString("id-ID")} penerimaan barang di master — sync batch besar bisa gagal HTTP 413. Perbaikan aman: jalankan ulang layanan + kirim ulang GRN dalam potongan kecil.`,
+          fix: { action: "repair-sync-batch", label: "Perbaiki sync GRN (batch)", needsPin: false },
+          data: { goodsReceipts: grCount },
+        });
+      } else {
+        results.push({
+          id: "sync_batch",
+          title: "Sync penerimaan barang",
+          status: "ok",
+          message: grCount
+            ? `${grCount.toLocaleString("id-ID")} penerimaan barang — ukuran sync masih wajar.`
+            : "Belum ada penerimaan barang di master.",
+        });
+      }
     }
     return { results, diagnostics: diag };
   }

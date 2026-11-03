@@ -67,6 +67,13 @@ export class SystemController {
     return this.system.acknowledgeClock(this.system.resolveToken(token));
   }
 
+  /** One-click: isi HPP kosong, unitCost nota 0, shift −modal palsu. */
+  @Post("repair-costing")
+  @HttpCode(200)
+  repairCosting(@Headers("x-system-token") token: string) {
+    return this.system.costingApply(this.system.resolveToken(token));
+  }
+
   @Post("report")
   @HttpCode(200)
   report(@Headers("x-system-token") token: string, @Body() body: { report?: unknown }) {
@@ -192,6 +199,13 @@ export class SystemEmergencyController {
   clockAck(@Req() req: unknown, @Headers("x-system-token") token: string) {
     assertLoopback(req);
     return this.system.acknowledgeClock(this.system.resolveToken(token));
+  }
+
+  @Post("repair-costing")
+  @HttpCode(200)
+  repairCosting(@Req() req: unknown, @Headers("x-system-token") token: string) {
+    assertLoopback(req);
+    return this.system.costingApply(this.system.resolveToken(token));
   }
 
   @Get("settings")

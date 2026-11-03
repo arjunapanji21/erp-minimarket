@@ -164,6 +164,19 @@ export function SystemCheckPanel({
         const { invoke } = await import("@tauri-apps/api/core")
         await invoke("restart_sidecar")
         notify("Layanan dijalankan ulang")
+      } else if (fix.action === "repair-costing") {
+        const out = await api.repairCosting()
+        notify(
+          `HPP ${out.hppFilled} · baris jual ${out.saleLinesFilled} (${out.salesTouched} nota) · shift ${out.shiftsFixed.length}`,
+        )
+      } else if (fix.action === "repair-sync-batch") {
+        const { repairOversizedCollectionSync } = await import("@/lib/repair-sync-batch")
+        const out = await repairOversizedCollectionSync()
+        notify(
+          out.restarted
+            ? `Layanan dijalankan ulang · sync ulang ${out.queued.join(", ") || "koleksi besar"}`
+            : `Sync ulang diantrekan: ${out.queued.join(", ") || "—"}`,
+        )
       }
     },
     [api, restoreName, refreshDiagnostics],

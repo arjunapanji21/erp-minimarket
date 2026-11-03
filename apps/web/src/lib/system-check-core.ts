@@ -66,6 +66,8 @@ export const STEP_TITLES: Record<string, string> = {
   stock: "Stok vs kartu stok",
   shifts: "Shift kasir",
   invariants: "Kerapian data",
+  costing: "HPP & laba kotor",
+  sync_batch: "Sync penerimaan barang",
   queue: "Antrean kirim ke master",
   licence: "Lisensi",
 }
