@@ -28,8 +28,15 @@ import {
   mayPushCollectionToMaster,
 } from "@/lib/collection-write-policy"
 
-/** Ukuran batch mutasi per koleksi (selaras maxSyncBatchSize kontrak). */
+/** Maks. op per batch (selaras maxSyncBatchSize kontrak / server). */
 export const COLLECTION_SYNC_BATCH_SIZE = 100
+
+/**
+ * Batas byte JSON body per batch — di bawah default Nest ~100kb agar master lama
+ * (belum naikkan KIT_HTTP_BODY_LIMIT) tidak 413 saat sync GRN/PO gemuk.
+ * Setelah server 25mb, tetap berguna agar round-trip tidak membengkak.
+ */
+export const COLLECTION_SYNC_BATCH_MAX_BYTES = 80_000
 
 function unwrapResult<T>(result: Result<T>, label: string): T {
   if (result.ok) return result.value
@@ -105,13 +112,6 @@ function domainFingerprint(row: Record<string, unknown>): string {
   const normalized: Record<string, unknown> = {}
   for (const key of keys) normalized[key] = rest[key]
   return JSON.stringify(normalized)
-}
-
-function chunk<T>(items: T[], size: number): T[][] {
-  if (size <= 0 || items.length === 0) return items.length ? [items] : []
-  const out: T[][] = []
-  for (let i = 0; i < items.length; i += size) out.push(items.slice(i, i + size))
-  return out
 }
 
 const HYDRATE_PAGE_SIZE = 1000
@@ -192,6 +192,39 @@ function toBatchPayload(op: SyncOp):
   return { kind: "remove", id: op.id }
 }
 
+/** Pecah ops agar tiap POST /batch ≤ maxBytes (estimasi JSON) dan ≤ maxCount. */
+export function chunkSyncOpsByPayloadSize(
+  ops: SyncOp[],
+  maxCount: number = COLLECTION_SYNC_BATCH_SIZE,
+  maxBytes: number = COLLECTION_SYNC_BATCH_MAX_BYTES,
+): SyncOp[][] {
+  if (ops.length === 0) return []
+  const out: SyncOp[][] = []
+  let current: SyncOp[] = []
+  let currentBytes = 11 // {"ops":[]}
+  for (const op of ops) {
+    const piece = JSON.stringify(toBatchPayload(op))
+    const add = piece.length + (current.length > 0 ? 1 : 0)
+    if (
+      current.length > 0 &&
+      (current.length >= maxCount || currentBytes + add > maxBytes)
+    ) {
+      out.push(current)
+      current = []
+      currentBytes = 11
+    }
+    current.push(op)
+    currentBytes += add
+  }
+  if (current.length) out.push(current)
+  return out
+}
+
+function isPayloadTooLargeError(error: unknown): boolean {
+  const msg = error instanceof Error ? error.message : String(error ?? "")
+  return /\b413\b/.test(msg) || /payload too large/i.test(msg)
+}
+
 async function executeOpsSequential(
   name: string,
   repo: CollectionRepo,
@@ -238,26 +271,46 @@ async function executeOps(
         ).applyBatch.bind(repo)
       : null
 
-  const batches = chunk(ops, COLLECTION_SYNC_BATCH_SIZE)
+  const batches = chunkSyncOpsByPayloadSize(ops)
   let done = 0
-  for (const batch of batches) {
-    if (applyBatch) {
-      const payload = batch.map(toBatchPayload)
+
+  const runBatch = async (batch: SyncOp[]): Promise<void> => {
+    if (!applyBatch) {
+      await executeOpsSequential(name, repo, batch, base)
+      return
+    }
+    const payload = batch.map(toBatchPayload)
+    try {
       const batchResult = await applyBatch(payload)
       if (batchResult === null) {
         // Server lama tanpa endpoint batch → fallback.
         await executeOpsSequential(name, repo, batch, base)
-      } else {
-        const outcome = unwrapResult(batchResult, `batch ${name}`)
-        const failed = outcome.results.find((row) => !row.ok)
-        if (failed) {
-          throw new Error(`batch ${name}: ${failed.error ?? "op gagal"}`)
-        }
-        for (const op of batch) applyOpToBase(base, op)
+        return
       }
-    } else {
-      await executeOpsSequential(name, repo, batch, base)
+      const outcome = unwrapResult(batchResult, `batch ${name}`)
+      const failed = outcome.results.find((row) => !row.ok)
+      if (failed) {
+        throw new Error(`batch ${name}: ${failed.error ?? "op gagal"}`)
+      }
+      for (const op of batch) applyOpToBase(base, op)
+    } catch (error) {
+      // 413: belah dua (atau fallback 1-per-1) — master lama dengan limit 100kb.
+      if (isPayloadTooLargeError(error) && batch.length > 1) {
+        const mid = Math.ceil(batch.length / 2)
+        await runBatch(batch.slice(0, mid))
+        await runBatch(batch.slice(mid))
+        return
+      }
+      if (isPayloadTooLargeError(error) && batch.length === 1) {
+        await executeOpsSequential(name, repo, batch, base)
+        return
+      }
+      throw error
     }
+  }
+
+  for (const batch of batches) {
+    await runBatch(batch)
     done += batch.length
     opts?.onProgress?.(done, ops.length)
     await yieldToUi()

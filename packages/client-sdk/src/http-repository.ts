@@ -116,7 +116,13 @@ export class HttpRepository<T extends BaseEntity>
       body: JSON.stringify({ ops }),
     })
     if (res.status === 404) return null
-    if (!res.ok) return err("http", `Batch gagal: HTTP ${res.status}`)
+    if (!res.ok) {
+      const hint =
+        res.status === 413
+          ? " (payload terlalu besar — batch akan dipecah / naikkan limit body Nest)"
+          : ""
+      return err("http", `Batch gagal: HTTP ${res.status}${hint}`)
+    }
     return ok(
       (await res.json()) as {
         results: Array<{ ok: boolean; kind: string; id?: string; error?: string }>

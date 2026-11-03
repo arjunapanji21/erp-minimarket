@@ -1,8 +1,12 @@
 import "reflect-metadata";
 import { NestFactory } from "@nestjs/core";
+import type { NestExpressApplication } from "@nestjs/platform-express";
 import { AppModule } from "./app.module";
 import { registerShutdown, requestShutdown, startParentWatchdog } from "./lifecycle";
 import { logEvent } from "./system/logger";
+
+/** Default Express ~100kb; batch GRN/PO dengan banyak baris mudah 413. LAN toko → 25mb aman. */
+const BODY_LIMIT = process.env.KIT_HTTP_BODY_LIMIT?.trim() || "25mb";
 
 /** Origin WebView Tauri + Vite / loopback LAN untuk preflight browser. */
 function isAllowedOrigin(origin: string | undefined): boolean {
@@ -32,7 +36,12 @@ function isAllowedOrigin(origin: string | undefined): boolean {
 }
 
 async function bootstrap() {
-  const app = await NestFactory.create(AppModule);
+  // Matikan bodyParser bawaan lalu pasang ulang dengan limit lebih besar (hindari HTTP 413).
+  const app = await NestFactory.create<NestExpressApplication>(AppModule, {
+    bodyParser: false,
+  });
+  app.useBodyParser("json", { limit: BODY_LIMIT });
+  app.useBodyParser("urlencoded", { limit: BODY_LIMIT, extended: true });
   app.enableCors({
     origin: (
       origin: string | undefined,
