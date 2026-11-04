@@ -8,7 +8,7 @@
   "solutionProfile": "erp",
   "deploymentMode": "lan",
   "backend": "nest-sqlite",
-  "publicSite": { "enabled": true, "templateId": "template-2" },
+  "publicSite": { "enabled": true, "templateId": "template-1" },
   "modules": ["inventory", "pos", "sales-crm", "procurement", "finance", "reports-analytics"],
   "branding": { "primaryColor": "#7c4a21", "logoPath": "branding/logo.png" },
   "seedProfile": "blank"

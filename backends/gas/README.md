@@ -21,12 +21,14 @@ operasional; master tetap satu-satunya penulis data operasional.
    - menyiapkan tab `public_site` / `leads` / `commands` / `publish_log`
    - mengisi `PUBLISH_SECRET` bila belum ada  
    Lihat hasil di **View → Logs** (URL Spreadsheet, folder backup, secret).
-5. (Opsional) **Project Settings → Script Properties** →
-   `OWNER_DASHBOARD_TOKEN` untuk mengunci dashboard.
-6. **Deploy → New deployment → Web app**: *Execute as: Me*, *Who has access: Anyone*.  
+5. **Deploy → New deployment → Web app**: *Execute as: Me*, *Who has access: Anyone*.  
    Salin URL Web App.
-7. Di PC master: **Pengaturan → Relay Cloud** → tempel URL + `PUBLISH_SECRET`
-   (dari Logs / Script Properties) → **Publikasi & Backup**.
+6. Di PC master: **Pengaturan → Relay Cloud** → tempel URL + `PUBLISH_SECRET`
+   (dari Logs / Script Properties) → **Publikasi & Backup** (ikut mengirim
+   hash akun owner/admin untuk login website — tidak perlu menulis username/
+   password di Script Properties).
+7. Vercel landing: cukup `PUBLIC_GAS_URL` + `PUBLIC_PUBLISH_SECRET`
+   (action `site` / `owner-summary` / `owner-auth` diturunkan di logic).
 
 ### Disaster recovery
 
@@ -43,16 +45,17 @@ itu (bukan dari hard disk toko).
 |----------|------------|
 | `GET <url>?action=site` | Proyeksi publik (katalog) |
 | `GET <url>?action=owner-summary` | JSON ringkasan owner |
-| `GET <url>?action=dashboard` | **Dashboard Owner** (UI mirip shell ERP) |
-| `GET <url>?action=dashboard&token=…` | Dashboard bila `OWNER_DASHBOARD_TOKEN` dipasang |
+| `GET <url>?action=owner-auth&secret=…` | Snapshot akun login (butuh `PUBLISH_SECRET`) |
+| `GET <url>?action=dashboard` | Dashboard HTML legacy (opsional; produksi pakai Vercel `/owner`) |
 | `POST <url>?signature=<hmac>` | `publish` / `backup` / `lead` / `command` |
 
 Master menerbitkan dengan `POST` bertanda tangan HMAC-SHA256 atas body JSON
 (`PUBLISH_SECRET`) dari **Pengaturan → Relay Cloud → Publikasi & Backup**.
 
 Catatan platform: Apps Script tidak membaca header HTTP pada Web App, sehingga
-tanda tangan dikirim sebagai query `signature`. Endpoint baca bersifat publik
-secara sengaja (proyeksi whitelist); dashboard owner boleh dikunci token.
+tanda tangan dikirim sebagai query `signature`. Endpoint baca katalog/summary
+bersifat publik secara sengaja; `owner-auth` dikunci `PUBLISH_SECRET`. Kredensial
+login owner ada di sheet `owner_auth` (hasil publish ERP), bukan Script Properties.
 
 **Redirect 302:** Google menjawab POST `/exec` dengan 302 ke
 `script.googleusercontent.com`. Hop kedua harus **GET** (bukan POST ulang) —

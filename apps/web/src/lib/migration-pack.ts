@@ -701,7 +701,7 @@ export async function applyMigrationPack(
       warnings.push(
         `Gagal publikasi arsip penjualan ke Nest: ${
           error instanceof Error ? error.message : String(error)
-        } — gunakan Pengaturan → Peran LAN → Publikasikan data toko.`,
+        } — gunakan Pengaturan → Peran LAN → Sync sekarang.`,
       )
     }
   }

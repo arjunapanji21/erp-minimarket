@@ -14,7 +14,9 @@
  *      - menyiapkan tab public_site / leads / commands / publish_log
  *      - mengisi PUBLISH_SECRET bila belum ada
  *    Cek hasil di View → Logs (URL Spreadsheet, folder backup, secret)
- * 4) (Opsional) Script Properties → OWNER_DASHBOARD_TOKEN
+ * 4) Login owner website: akun ERP ikut publish (sheet owner_auth) —
+ *    jangan tulis username/password di Script Properties.
+ *    (Opsional legacy HTML dashboard: OWNER_DASHBOARD_TOKEN)
  * 5) Deploy → New deployment → Web app
  *      Execute as: Me · Who has access: Anyone
  * 6) Salin URL Web App + PUBLISH_SECRET ke Settings ERP → Relay Cloud
@@ -26,11 +28,15 @@
  * URL:
  *   GET  ?action=site              → JSON proyeksi publik (katalog)
  *   GET  ?action=owner-summary     → JSON ringkasan owner
+ *   GET  ?action=owner-auth        → JSON akun login owner (wajib x-publish-secret / ?secret=)
  *   GET  ?action=dashboard[&token=]→ HTML dashboard owner
  *   POST ?signature=<hmac>         → publish | backup | lead | command
+ *
+ * ownerAuth (salt+hash PBKDF2) disimpan terpisah dari public_site — jangan digabung ke action=site.
  */
 
 var SHEET_PUBLIC = "public_site";
+var SHEET_OWNER_AUTH = "owner_auth";
 var SHEET_LEADS = "leads";
 var SHEET_COMMANDS = "commands";
 var SHEET_LOG = "publish_log";
@@ -105,7 +111,13 @@ function sheet(name) {
 }
 
 function ensureTabs_(ss) {
-  var names = [SHEET_PUBLIC, SHEET_LEADS, SHEET_COMMANDS, SHEET_LOG];
+  var names = [
+    SHEET_PUBLIC,
+    SHEET_OWNER_AUTH,
+    SHEET_LEADS,
+    SHEET_COMMANDS,
+    SHEET_LOG,
+  ];
   for (var i = 0; i < names.length; i++) {
     if (!ss.getSheetByName(names[i])) ss.insertSheet(names[i]);
   }
@@ -204,7 +216,7 @@ function setupInitial() {
     nextSteps: [
       "Deploy → New deployment → Web app (Execute as: Me, Anyone)",
       "Salin URL Web App + PUBLISH_SECRET ke Settings ERP → Relay Cloud",
-      "Opsional: set OWNER_DASHBOARD_TOKEN di Script Properties",
+      "Login website: publish akun dari ERP (sheet owner_auth). Vercel: PUBLIC_GAS_URL + PUBLIC_PUBLISH_SECRET",
       "Di master: Publikasi & Backup — file masuk folder LUNAKERAS Backups",
     ],
   };
@@ -325,6 +337,7 @@ function parseSignedPost_(e) {
 
 function buildOwnerSummary_(site) {
   var products = (site && site.products) || [];
+  var promos = (site && site.promos) || [];
   var metrics = (site && site.ownerMetrics) || {};
   var available = 0;
   var low = 0;
@@ -344,6 +357,7 @@ function buildOwnerSummary_(site) {
     availableCount: available,
     lowCount: low,
     outCount: out,
+    promoCount: promos.length,
     revenueToday: Number(metrics.revenueToday || 0),
     transactionsToday: Number(metrics.transactionsToday || 0),
     voidCountToday: Number(metrics.voidCountToday || 0),
@@ -361,6 +375,7 @@ function emptySummary_() {
     availableCount: 0,
     lowCount: 0,
     outCount: 0,
+    promoCount: 0,
     revenueToday: 0,
     transactionsToday: 0,
     voidCountToday: 0,
@@ -376,6 +391,20 @@ function authorizeDashboard_(e) {
   var got =
     (e && e.parameter && (e.parameter.token || e.parameter.key)) || "";
   return String(got) === expected;
+}
+
+/** Baca secret publish dari header (via query fallback — Apps Script jarang meneruskan custom header). */
+function requestPublishSecret_(e) {
+  var fromQuery =
+    (e && e.parameter && (e.parameter.secret || e.parameter.publishSecret)) ||
+    "";
+  return String(fromQuery || "").trim();
+}
+
+function authorizePublishSecret_(e) {
+  var expected = secret_();
+  if (!expected) return false;
+  return requestPublishSecret_(e) === expected;
 }
 
 /* ── HTTP ── */
@@ -443,12 +472,27 @@ function doGet_(e) {
     if (!siteJson) return jsonOut(emptySummary_());
     return jsonOut(buildOwnerSummary_(siteJson));
   }
+  if (action === "owner-auth") {
+    if (!authorizePublishSecret_(e)) {
+      return jsonOut({ error: "unauthorized" });
+    }
+    var auth = readOwnerAuth_();
+    if (!auth) {
+      return jsonOut({
+        version: 0,
+        publishedAt: null,
+        algo: "pbkdf2-sha256-100k",
+        accounts: [],
+      });
+    }
+    return jsonOut(auth);
+  }
   return jsonOut({ error: "unknown-action" });
 }
 
 /**
  * Endpoint tulis (?signature=<hex HMAC-SHA256 body>):
- * POST {action:"publish", site:{...}}
+ * POST {action:"publish", site:{...}, ownerAuth?:{accounts:[...]}}
  * POST {action:"backup", name, contentBase64}
  * POST {action:"lead", lead:{...}}
  * POST {action:"command", command:{...}}
@@ -511,6 +555,23 @@ function readSite_() {
   }
 }
 
+/** Simpan verifier login owner (terpisah dari katalog publik). */
+function saveOwnerAuth_(ownerAuth) {
+  var json = JSON.stringify(ownerAuth || { accounts: [] });
+  sheet(SHEET_OWNER_AUTH).getRange("A1").setValue(json);
+  return { bytes: json.length };
+}
+
+function readOwnerAuth_() {
+  try {
+    var cell = sheet(SHEET_OWNER_AUTH).getRange("A1").getValue();
+    if (!cell) return null;
+    return JSON.parse(String(cell));
+  } catch (err) {
+    return null;
+  }
+}
+
 function doPost_(e) {
   var parsed = parseSignedPost_(e);
   var bodyText = parsed.bodyText;
@@ -555,6 +616,10 @@ function doPost_(e) {
     }
     if (body.action === "publish") {
       var saved = savePublicSite_(body.site || {});
+      var authSaved = null;
+      if (body.ownerAuth) {
+        authSaved = saveOwnerAuth_(body.ownerAuth);
+      }
       sheet(SHEET_LOG).appendRow([
         new Date().toISOString(),
         "publish",
@@ -562,7 +627,12 @@ function doPost_(e) {
         saved.storage || "",
         saved.bytes || "",
       ]);
-      return jsonOut({ ok: true, storage: saved.storage, bytes: saved.bytes });
+      return jsonOut({
+        ok: true,
+        storage: saved.storage,
+        bytes: saved.bytes,
+        ownerAuthBytes: authSaved ? authSaved.bytes : 0,
+      });
     }
     if (body.action === "backup") {
       // Snapshot dari PC master (JSON penjualan/metrik). Disimpan di folder Drive

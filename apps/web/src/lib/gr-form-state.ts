@@ -1,5 +1,5 @@
 import { businessDate } from "@/lib/business-day"
-import type { GrInvoiceStatus, GrStatus } from "@/lib/gr-store"
+import type { GrInvoiceStatus, GrPurchaseTaxMode, GrStatus } from "@/lib/gr-store"
 import { findVendorByIdOrName } from "@/lib/vendor-store"
 import type { PurchaseOrder } from "@/lib/po-store"
 
@@ -35,6 +35,9 @@ export type GrFormState = {
   invoiceStatus: GrInvoiceStatus
   invoiceAmount: string
   invoiceAmountPaid: string
+  /** Default none — PPN pembelian hanya di form GR. */
+  purchaseTaxMode: GrPurchaseTaxMode
+  purchaseTaxPercent: string
   notes: string
   lines: GrLineFormState[]
 }
@@ -50,6 +53,8 @@ export function emptyGrForm(number = ""): GrFormState {
     invoiceStatus: "none",
     invoiceAmount: "",
     invoiceAmountPaid: "",
+    purchaseTaxMode: "none",
+    purchaseTaxPercent: "11",
     notes: "",
     lines: [],
   }

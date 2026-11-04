@@ -20,7 +20,7 @@ const validErp = {
   solutionProfile: "erp",
   deploymentMode: "lan",
   backend: "nest-sqlite",
-  publicSite: { enabled: true, templateId: "template-2" },
+  publicSite: { enabled: true, templateId: "template-1" },
   modules: ["inventory", "pos", "sales-crm"],
   branding: {},
   seedProfile: "blank",

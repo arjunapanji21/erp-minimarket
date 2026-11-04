@@ -494,18 +494,42 @@ export async function fetchOpenShiftIds(): Promise<Set<string> | null> {
   }
 }
 
-export async function flushPosOutbox(): Promise<number> {
+export type FlushPosOutboxOptions = {
+  /**
+   * Batas item diproses per panggilan (sisanya dijadwalkan ulang).
+   * Default 20 — mencegah UI freeze saat dead-letter besar.
+   */
+  maxItems?: number
+  /**
+   * Tunda hydrate penjualan + live-refresh ke background (default true).
+   * Itulah penyebab utama freeze setelah "Kirim ulang dead letter".
+   */
+  deferPostSync?: boolean
+}
+
+export async function flushPosOutbox(
+  opts?: FlushPosOutboxOptions,
+): Promise<number> {
   if (!posMasterEnabled() || flushing) return loadOutbox().length
   flushing = true
   let networkFailed = false
   let inventoryTouched = false
+  const maxItems = Math.max(1, opts?.maxItems ?? 20)
+  const deferPostSync = opts?.deferPostSync !== false
   try {
+    const { yieldToUi, scheduleBackgroundTask } = await import("@/lib/heavy-work")
     await ensureLanDeviceToken()
     const queue = loadOutbox()
     const remaining: OutboxItem[] = []
     const remaps: Array<{ from: string; to: MasterShiftSnapshot }> = []
     let blocked = false
-    for (const item of queue) {
+    let processed = 0
+    for (let qi = 0; qi < queue.length; qi++) {
+      if (processed >= maxItems) {
+        remaining.push(...queue.slice(qi))
+        break
+      }
+      const item = queue[qi]
       if (blocked) {
         remaining.push(item)
         continue
@@ -537,12 +561,14 @@ export async function flushPosOutbox(): Promise<number> {
             if (!active) throw error
             if (sameUser(active.cashierUsername, item.shift.cashierUsername)) {
               // Laci & kasir yang sama: lanjutkan shift master, jangan buat shift yatim.
-              const pendingIndex = queue.indexOf(item)
+              const pendingIndex = qi
               remapOutboxShiftId(queue.slice(pendingIndex + 1), item.shift.id, active.id)
               remapOutboxShiftId(remaining, item.shift.id, active.id)
               queue.push(...reviveDeadLettersForShift(item.shift.id, active.id))
               saveShiftConflict(null)
               remaps.push({ from: item.shift.id, to: active })
+              processed += 1
+              await yieldToUi()
               continue
             }
             // Shift kasir lain masih terbuka di master: tahan antrean (jangan dead-letter)
@@ -551,6 +577,8 @@ export async function flushPosOutbox(): Promise<number> {
             blocked = true
             remaining.push(item)
             emitOutboxChanged()
+            processed += 1
+            await yieldToUi()
             continue
           }
         } else {
@@ -578,35 +606,66 @@ export async function flushPosOutbox(): Promise<number> {
           } catch {
             /* ignore */
           }
+          processed += 1
+          await yieldToUi()
           continue
         }
         if (isPermanentFailure(error)) {
           pushDeadLetter(item, error instanceof Error ? error.message : String(error))
           // Skip item bermasalah — jangan blok seluruh antrean.
+          processed += 1
+          await yieldToUi()
           continue
         }
         blocked = true
         networkFailed = true
         remaining.push(item)
       }
+      processed += 1
+      // Lepas main thread antar item — JSON besar + fetch beruntun membekukan WebView.
+      await yieldToUi()
     }
     saveOutbox(remaining)
     for (const remap of remaps) {
       await adoptRemappedShiftLocally(remap.from, remap.to)
       emitShiftRemap(remap.from, remap.to)
+      await yieldToUi()
     }
     if (queue.length > 0) setLanStatus(networkFailed ? "offline" : "online")
-    // SoT stok di Nest — tarik ulang inventory agar qty master menang (hindari drift multi-kasir).
+    // Sisanya diproses tick berikutnya agar React sempat paint.
+    if (remaining.length > 0 && !blocked && !networkFailed) {
+      scheduleAutoFlush(0)
+    }
+    // SoT stok + hydrate penjualan: background — jangan await di jalur klik UI.
     if (inventoryTouched && !networkFailed) {
-      try {
-        // Inkremental: hanya baris stok yang berubah (bukan unduh ulang seluruh katalog).
-        const { refreshLiveCollections } = await import("@/lib/live-refresh")
-        await refreshLiveCollections()
-      } catch {
-        /* best-effort */
+      const runLive = async () => {
+        try {
+          const { refreshLiveCollections } = await import("@/lib/live-refresh")
+          await refreshLiveCollections()
+        } catch {
+          /* best-effort */
+        }
+      }
+      if (deferPostSync) {
+        scheduleBackgroundTask("pos-outbox-live-refresh", runLive)
+      } else {
+        await runLive()
       }
     }
-    if (!networkFailed) await hydratePosSalesFromMaster()
+    if (!networkFailed) {
+      const runHydrate = async () => {
+        try {
+          await hydratePosSalesFromMaster()
+        } catch {
+          /* best-effort */
+        }
+      }
+      if (deferPostSync) {
+        scheduleBackgroundTask("pos-outbox-hydrate-sales", runHydrate)
+      } else {
+        await runHydrate()
+      }
+    }
     return remaining.length
   } finally {
     flushing = false
@@ -627,6 +686,14 @@ async function autoFlushTick(): Promise<void> {
     scheduleAutoFlush(30_000)
     return
   }
+  // Auto: dead letter ikut diantre ulang tanpa tombol terpisah.
+  if (loadDeadLetters().length > 0 && getLanStatus() !== "offline") {
+    try {
+      await requeuePosDeadLetters({ quiet: true, flush: true })
+    } catch {
+      /* lanjut flush biasa */
+    }
+  }
   const pending = loadOutbox().length
   if (pending === 0) {
     // Tetap pantau status master agar banner offline hilang saat master kembali;
@@ -636,7 +703,7 @@ async function autoFlushTick(): Promise<void> {
     scheduleAutoFlush(getLanStatus() === "offline" ? 10_000 : 30_000)
     return
   }
-  const remaining = await flushPosOutbox()
+  const remaining = await flushPosOutbox({ maxItems: 20, deferPostSync: true })
   // Backoff eksponensial saat master tak terjangkau (B28), cepat lagi saat berhasil.
   autoFlushDelay = remaining === 0 ? 5_000 : Math.min(autoFlushDelay * 2, 60_000)
   scheduleAutoFlush(autoFlushDelay)
@@ -733,8 +800,10 @@ export const POS_SALES_HYDRATE_LIMIT = 5000
 async function reconcileHydratedSalesToFinance(sales: PosSaleRecord[]): Promise<void> {
   if (sales.length === 0 || typeof window === "undefined" || isLanSlaveDevice()) return
   try {
-    const { reconcileMasterPosSalesToFinance } = await import("@/lib/pos-finance-bridge")
-    reconcileMasterPosSalesToFinance(sales)
+    const { reconcileMasterPosSalesToFinanceAsync } = await import(
+      "@/lib/pos-finance-bridge"
+    )
+    await reconcileMasterPosSalesToFinanceAsync(sales, { chunkSize: 40 })
   } catch {
     // finance bridge optional — jangan gagalkan hydrate penjualan
   }
@@ -854,7 +923,8 @@ export function listLocalArchiveSalesForPublish(): PosSaleRecord[] {
 function enqueue(item: OutboxItem): void {
   if (!posMasterEnabled()) return
   saveOutbox([...loadOutbox(), item])
-  void flushPosOutbox()
+  // Batch kecil + hydrate deferred — jangan bekukan UI kasir setelah tiap nota.
+  void flushPosOutbox({ maxItems: 5, deferPostSync: true })
 }
 
 export type MasterApprovalResult =
@@ -1035,17 +1105,61 @@ export function clearPosOutboxDeadLetters(): void {
 }
 
 export function retryPosOutboxFlush(): void {
-  void flushPosOutbox()
+  void flushPosOutbox({ maxItems: 20, deferPostSync: true })
 }
 
-/** Masukkan kembali item dead-letter ke antrean (mis. setelah pairing ulang / koreksi di master). */
-export function requeuePosDeadLetters(): number {
+/**
+ * Masukkan kembali item dead-letter ke antrean lalu flush bertahap di background.
+ * Mengembalikan jumlah item yang di-requeue (bukan yang sudah selesai terkirim).
+ */
+export async function requeuePosDeadLetters(opts?: {
+  /** Jangan tampilkan heavy-work toast (dipakai unified Sync). */
+  quiet?: boolean
+  /** Default true — flush setelah requeue. */
+  flush?: boolean
+}): Promise<number> {
   const dead = loadDeadLetters()
   if (dead.length === 0) return 0
-  const items: OutboxItem[] = dead.map(({ failedAt: _f, error: _e, attempts: _a, ...item }) => item as OutboxItem)
+  const items: OutboxItem[] = dead.map(
+    ({ failedAt: _f, error: _e, attempts: _a, ...item }) => item as OutboxItem,
+  )
   saveOutbox([...loadOutbox(), ...items.reverse()])
   saveDeadLetters([])
-  void flushPosOutbox()
+  emitOutboxChanged()
+  const shouldFlush = opts?.flush !== false
+  if (!shouldFlush) return items.length
+
+  const quiet = opts?.quiet === true
+  const { startHeavyWork, endHeavyWork, yieldToUi } = await import(
+    "@/lib/heavy-work"
+  )
+  const workId = quiet
+    ? ""
+    : startHeavyWork({
+        title: "Kirim ulang outbox POS",
+        detail: `${items.length} item — proses di latar belakang`,
+        percent: 0,
+      })
+  try {
+    await yieldToUi()
+    // Batch kecil + post-sync deferred → UI tetap bisa diklik.
+    await flushPosOutbox({ maxItems: 8, deferPostSync: true })
+    if (!quiet && workId) {
+      endHeavyWork(workId, {
+        ok: true,
+        title: "Outbox diproses",
+        detail: "Sisa antrean dilanjutkan otomatis di background.",
+      })
+    }
+  } catch (error) {
+    if (!quiet && workId) {
+      endHeavyWork(workId, {
+        ok: false,
+        title: "Flush outbox gagal",
+        detail: error instanceof Error ? error.message : String(error),
+      })
+    }
+  }
   return items.length
 }
 

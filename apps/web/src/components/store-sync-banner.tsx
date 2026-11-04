@@ -8,14 +8,14 @@ import { Button } from "@starter/ui/button"
 import { isLanSlaveDevice } from "@/lib/lan-role-store"
 import {
   checkStoreSyncHealth,
-  forceFullResyncFromMaster,
   type StoreSyncHealth,
 } from "@/lib/live-refresh"
+import { runUnifiedStoreSync } from "@/lib/store-sync-now"
 import { useTx } from "@/lib/i18n"
 
 /**
- * Slave: peringatan bila dasbor/GR/penjualan jauh di bawah Nest
- * (SKU bisa sudah sync sementara laporan masih kosong).
+ * Slave: peringatan bila dasbor/GR/penjualan jauh di bawah Nest.
+ * Satu tombol Sync (sama dengan Pengaturan → Peran LAN).
  */
 export function StoreSyncBanner() {
   const tx = useTx()
@@ -46,18 +46,18 @@ export function StoreSyncBanner() {
 
   if (!isLanSlaveDevice() || !health?.reportStale) return null
 
-  async function onResync() {
+  async function onSync() {
     setBusy(true)
     try {
-      const result = await forceFullResyncFromMaster()
+      const result = await runUnifiedStoreSync({ quiet: false })
       if (result.ok) {
-        toast.success(tx("Re-sync done", "Ulang sync selesai"), {
-          description: `SKU ${result.inventoryLocal}/${result.inventoryRemote ?? "?"}`,
+        toast.success(tx("Sync done", "Sync selesai"), {
+          description: result.detail,
         })
       } else {
         toast.error(
           result.error ??
-            tx("Re-sync failed — check LAN and master", "Ulang sync gagal — cek LAN dan master"),
+            tx("Sync failed — check LAN and master", "Sync gagal — cek LAN dan master"),
         )
       }
       setHealth(await checkStoreSyncHealth())
@@ -65,7 +65,7 @@ export function StoreSyncBanner() {
       toast.error(
         error instanceof Error
           ? error.message
-          : tx("Re-sync failed", "Ulang sync gagal"),
+          : tx("Sync failed", "Sync gagal"),
       )
     } finally {
       setBusy(false)
@@ -91,8 +91,8 @@ export function StoreSyncBanner() {
           {health.goodsReceiptsRemote ?? "?"} ·{" "}
           {tx("Sales", "Jual")} {health.salesLocal}/{health.salesRemote ?? "?"}.{" "}
           {tx(
-            "On master: Settings → LAN Role → Publish store data. Then here: Re-sync.",
-            "Di master: Pengaturan → Peran LAN → Publikasikan data toko. Lalu di sini: Ulang sync.",
+            "Press Sync now, or wait for auto-sync. On master, ensure Sync now was run at least once.",
+            "Tekan Sync sekarang, atau tunggu auto-sync. Di master, pastikan Sync sekarang sudah dijalankan minimal sekali.",
           )}{" "}
           <Link to="/settings" className="underline underline-offset-2">
             {tx("Open settings", "Buka pengaturan")}
@@ -105,13 +105,13 @@ export function StoreSyncBanner() {
         variant="outline"
         className="shrink-0 border-amber-600/50 bg-background/60"
         disabled={busy}
-        onClick={() => void onResync()}
+        onClick={() => void onSync()}
         data-testid="store-sync-banner-resync"
       >
         <RefreshCwIcon className={busy ? "size-3.5 animate-spin" : "size-3.5"} />
         {busy
           ? tx("Syncing…", "Menyinkronkan…")
-          : tx("Re-sync now", "Ulang sync sekarang")}
+          : tx("Sync now", "Sync sekarang")}
       </Button>
     </div>
   )

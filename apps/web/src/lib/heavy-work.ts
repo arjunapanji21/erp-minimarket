@@ -153,6 +153,19 @@ export function yieldToUi(): Promise<void> {
       resolve()
       return
     }
+    // Prefer idle callback agar paint/input didahulukan saat antrian sync panjang.
+    const ric = (
+      window as Window & {
+        requestIdleCallback?: (
+          cb: () => void,
+          opts?: { timeout: number },
+        ) => number
+      }
+    ).requestIdleCallback
+    if (typeof ric === "function") {
+      ric(() => resolve(), { timeout: 32 })
+      return
+    }
     window.setTimeout(resolve, 0)
   })
 }
@@ -160,6 +173,47 @@ export function yieldToUi(): Promise<void> {
 /** Yield tiap `every` item dalam loop panjang. */
 export async function yieldEvery(index: number, every = 50): Promise<void> {
   if (index > 0 && index % every === 0) await yieldToUi()
+}
+
+type BgTask = { id: string; run: () => Promise<void> }
+const bgQueue: BgTask[] = []
+let bgPumping = false
+
+/**
+ * Antre tugas berat di background (coalesce by id).
+ * Dipakai outbox flush, hydrate penjualan, live-refresh — UI tetap responsif.
+ */
+export function scheduleBackgroundTask(
+  id: string,
+  run: () => Promise<void>,
+  opts?: { coalesce?: boolean },
+): void {
+  const coalesce = opts?.coalesce !== false
+  if (coalesce) {
+    const idx = bgQueue.findIndex((t) => t.id === id)
+    if (idx >= 0) bgQueue.splice(idx, 1)
+  }
+  bgQueue.push({ id, run })
+  void pumpBackgroundTasks()
+}
+
+async function pumpBackgroundTasks(): Promise<void> {
+  if (bgPumping) return
+  bgPumping = true
+  try {
+    while (bgQueue.length > 0) {
+      const task = bgQueue.shift()
+      if (!task) break
+      try {
+        await task.run()
+      } catch (error) {
+        console.warn(`[background-task] ${task.id}`, error)
+      }
+      await yieldToUi()
+    }
+  } finally {
+    bgPumping = false
+  }
 }
 
 let unloadHooked = false

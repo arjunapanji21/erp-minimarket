@@ -1,0 +1,223 @@
+/**
+ * Satu aksi "Sync" untuk klien: dorong antrean lokal + tarik/publish SoT.
+ * Master → Nest (agar slave bisa unduh); Slave → push outbox + pull dari master.
+ * Auto-sync memanggil jalur yang sama di background.
+ */
+
+import { isLanSlaveDevice, resolveLanDeviceRole } from "@/lib/lan-role-store"
+import {
+  endHeavyWork,
+  scheduleBackgroundTask,
+  startHeavyWork,
+  updateHeavyWork,
+  yieldToUi,
+} from "@/lib/heavy-work"
+
+export type UnifiedSyncResult = {
+  ok: boolean
+  role: "master" | "slave" | "unset"
+  requeued: number
+  outboxRemaining: number
+  detail: string
+  error?: string
+}
+
+let syncRunning = false
+
+/**
+ * Sync sekarang (satu tombol). Aman dipanggil berulang — bentrok digabung.
+ */
+export async function runUnifiedStoreSync(opts?: {
+  /** true = tanpa toast berat berlebihan (auto background). */
+  quiet?: boolean
+}): Promise<UnifiedSyncResult> {
+  if (syncRunning) {
+    return {
+      ok: true,
+      role: resolveLanDeviceRole(),
+      requeued: 0,
+      outboxRemaining: 0,
+      detail: "Sync masih berjalan",
+    }
+  }
+  syncRunning = true
+  const quiet = opts?.quiet === true
+  const role = resolveLanDeviceRole()
+  const workId = quiet
+    ? ""
+    : startHeavyWork({
+        title: "Sinkronisasi data",
+        detail:
+          role === "slave"
+            ? "Mengirim penjualan ke master & mengunduh data toko…"
+            : "Mengirim antrean & mempublikasikan data toko ke server lokal…",
+        percent: 0,
+      })
+
+  try {
+    const {
+      posOutboxDeadCount,
+      posOutboxPendingCount,
+      requeuePosDeadLetters,
+      flushPosOutbox,
+    } = await import("@/lib/pos-master-sync")
+
+    let requeued = 0
+    if (posOutboxDeadCount() > 0) {
+      if (!quiet) {
+        updateHeavyWork(workId, {
+          detail: "Menyiapkan ulang item gagal…",
+          percent: 8,
+        })
+      }
+      requeued = await requeuePosDeadLetters({ quiet: true, flush: true })
+      await yieldToUi()
+    } else if (posOutboxPendingCount() > 0) {
+      if (!quiet) {
+        updateHeavyWork(workId, {
+          detail: "Mengirim antrean POS…",
+          percent: 15,
+        })
+      }
+      await flushPosOutbox({ maxItems: 25, deferPostSync: true })
+      await yieldToUi()
+    }
+
+    if (role === "slave" || isLanSlaveDevice()) {
+      if (!quiet) {
+        updateHeavyWork(workId, {
+          detail: "Mengunduh data dari master…",
+          percent: 35,
+        })
+      }
+      const { forceFullResyncFromMaster } = await import("@/lib/live-refresh")
+      const pull = await forceFullResyncFromMaster()
+      const remaining = posOutboxPendingCount()
+      if (!pull.ok) {
+        const err = pull.error ?? "Unduh dari master gagal"
+        if (!quiet) {
+          endHeavyWork(workId, { ok: false, title: "Sync gagal", detail: err })
+        }
+        return {
+          ok: false,
+          role: "slave",
+          requeued,
+          outboxRemaining: remaining,
+          detail: err,
+          error: err,
+        }
+      }
+      const detail = `Slave sync OK · antrean tersisa ${remaining} · SKU ${pull.inventoryLocal}`
+      if (!quiet) {
+        endHeavyWork(workId, { ok: true, title: "Sync selesai", detail })
+      }
+      return {
+        ok: true,
+        role: "slave",
+        requeued,
+        outboxRemaining: remaining,
+        detail,
+      }
+    }
+
+    // Master: publikasikan SoT ke Nest agar slave bisa pull.
+    if (!quiet) {
+      updateHeavyWork(workId, {
+        detail: "Mempublikasikan katalog & dokumen ke server lokal…",
+        percent: 40,
+      })
+    }
+    const { publishMasterStoreToNest } = await import("@/lib/master-publish")
+    const pub = await publishMasterStoreToNest({ includeArchiveSales: true })
+    // Pastikan live cursor tetap segar.
+    try {
+      const { refreshLiveCollections } = await import("@/lib/live-refresh")
+      await refreshLiveCollections()
+    } catch {
+      /* best-effort */
+    }
+    const remaining = posOutboxPendingCount()
+    const detail = `Master sync OK · ${pub.collectionsQueued} koleksi · arsip ${pub.archiveOk} · antrean ${remaining}`
+    if (!quiet) {
+      endHeavyWork(workId, { ok: true, title: "Sync selesai", detail })
+    }
+    return {
+      ok: true,
+      role: "master",
+      requeued,
+      outboxRemaining: remaining,
+      detail,
+    }
+  } catch (error) {
+    const msg = error instanceof Error ? error.message : String(error)
+    if (!quiet && workId) {
+      endHeavyWork(workId, { ok: false, title: "Sync gagal", detail: msg })
+    }
+    return {
+      ok: false,
+      role,
+      requeued: 0,
+      outboxRemaining: 0,
+      detail: msg,
+      error: msg,
+    }
+  } finally {
+    syncRunning = false
+  }
+}
+
+/** Jadwalkan sync penuh di background (auto / setelah offline). */
+export function scheduleUnifiedStoreSync(reason = "auto"): void {
+  scheduleBackgroundTask(`unified-store-sync:${reason}`, async () => {
+    await runUnifiedStoreSync({ quiet: true })
+  })
+}
+
+let autoStarted = false
+const AUTO_SYNC_MS = 120_000
+
+/**
+ * Auto-sync latar belakang: outbox/dead-letter, unduh slave bila stale,
+ * publikasi master bila Nest belum lengkap — tanpa tombol.
+ */
+export function startAutoStoreSync(): void {
+  if (autoStarted || typeof window === "undefined") return
+  autoStarted = true
+
+  const tick = () => {
+    if (document.visibilityState === "hidden") return
+    void (async () => {
+      try {
+        const { getLanStatus } = await import("@/lib/lan-status")
+        if (getLanStatus() === "offline") return
+        const {
+          posOutboxDeadCount,
+          posOutboxPendingCount,
+        } = await import("@/lib/pos-master-sync")
+        if (posOutboxDeadCount() > 0 || posOutboxPendingCount() > 0) {
+          scheduleUnifiedStoreSync("outbox")
+          return
+        }
+        const { checkStoreSyncHealth } = await import("@/lib/live-refresh")
+        const health = await checkStoreSyncHealth()
+        if (health.reportStale) {
+          scheduleUnifiedStoreSync(
+            isLanSlaveDevice() ? "stale-slave" : "stale-master",
+          )
+        }
+      } catch {
+        /* quiet */
+      }
+    })()
+  }
+
+  window.setInterval(tick, AUTO_SYNC_MS)
+  window.addEventListener("online", () => scheduleUnifiedStoreSync("online"))
+  void import("@/lib/lan-status").then(({ LAN_RECONNECTED_EVENT }) => {
+    window.addEventListener(LAN_RECONNECTED_EVENT, () =>
+      scheduleUnifiedStoreSync("reconnect"),
+    )
+  })
+  // Sedikit jeda setelah boot agar tidak bentrok hydrate awal.
+  window.setTimeout(tick, 45_000)
+}

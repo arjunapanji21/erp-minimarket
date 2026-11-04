@@ -72,6 +72,12 @@ import {
   parseMoneyInput,
   sellFromCostAndMargin,
 } from "@/lib/gr-pricing"
+import {
+  computeGrPurchaseTaxTotals,
+  GR_PURCHASE_TAX_MODES,
+  type GrPurchaseTaxMode,
+} from "@/lib/gr-purchase-tax"
+import { loadTaxSettings } from "@/lib/tax-settings"
 import { factorToBase, priceForUnit } from "@/lib/inventory-store"
 import {
   loadValuationStore,
@@ -223,6 +229,10 @@ export function GoodsReceiptFormPage() {
         receipt.invoiceAmountPaid != null && receipt.invoiceAmountPaid > 0
           ? String(receipt.invoiceAmountPaid)
           : "",
+      purchaseTaxMode: receipt.purchaseTaxMode ?? "none",
+      purchaseTaxPercent: String(
+        receipt.purchaseTaxPercent ?? loadTaxSettings().ratePercent ?? 11,
+      ),
       notes: receipt.notes ?? "",
       lines: receipt.lines.map((line) => {
         const posted = already.get(line.poLineId) ?? 0
@@ -295,6 +305,19 @@ export function GoodsReceiptFormPage() {
   const totalReceived = useMemo(
     () => form.lines.reduce((sum, l) => sum + (Number(l.receivedQty) || 0), 0),
     [form.lines],
+  )
+
+  const purchaseTaxTotals = useMemo(
+    () =>
+      computeGrPurchaseTaxTotals({
+        lines: form.lines.map((line) => ({
+          receivedQty: Number(line.receivedQty) || 0,
+          unitCost: parseMoneyInput(line.unitCost),
+        })),
+        mode: form.purchaseTaxMode,
+        ratePercent: Number(form.purchaseTaxPercent) || 0,
+      }),
+    [form.lines, form.purchaseTaxMode, form.purchaseTaxPercent],
   )
 
   const poSelectOptions = useMemo(() => {
@@ -559,6 +582,9 @@ export function GoodsReceiptFormPage() {
       return null
     }
 
+    const purchaseTaxMode = form.purchaseTaxMode
+    const purchaseTaxPercent = Number(form.purchaseTaxPercent) || 11
+
     if (editingId) {
       const result = updateGoodsReceipt(store, editingId, {
         number: form.number,
@@ -570,6 +596,8 @@ export function GoodsReceiptFormPage() {
         invoiceStatus: form.invoiceStatus,
         invoiceAmount,
         invoiceAmountPaid,
+        purchaseTaxMode,
+        purchaseTaxPercent,
         lines,
         notes: form.notes,
       })
@@ -593,6 +621,8 @@ export function GoodsReceiptFormPage() {
       invoiceStatus: form.invoiceStatus,
       invoiceAmount,
       invoiceAmountPaid,
+      purchaseTaxMode,
+      purchaseTaxPercent,
       lines,
       notes: form.notes,
     })
@@ -779,8 +809,8 @@ export function GoodsReceiptFormPage() {
             </div>
           </div>
 
-          {/* Nota card */}
-          <Card className="overflow-hidden border-2">
+          {/* Nota card — tanpa border luar (paritas dokumen penawaran) */}
+          <Card className="overflow-hidden border-0 shadow-none ring-0">
             <div className="border-b bg-muted/30 px-4 py-3 md:px-6">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
@@ -840,7 +870,7 @@ export function GoodsReceiptFormPage() {
                 </div>
               </div>
 
-              <div className="grid gap-3 sm:grid-cols-2">
+              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
                 <div className="grid gap-1.5">
                   <Label>{tx("Vendor", "Vendor")}</Label>
                   <VendorCombobox
@@ -887,7 +917,66 @@ export function GoodsReceiptFormPage() {
                     </SelectContent>
                   </Select>
                 </div>
+                <div className="grid gap-1.5">
+                  <Label>{tx("Purchase VAT type", "Jenis PPN pembelian")}</Label>
+                  <Select
+                    value={form.purchaseTaxMode}
+                    onValueChange={(v) => {
+                      const mode = v as GrPurchaseTaxMode
+                      setForm((p) => ({
+                        ...p,
+                        purchaseTaxMode: mode,
+                        purchaseTaxPercent:
+                          mode === "none"
+                            ? p.purchaseTaxPercent
+                            : p.purchaseTaxPercent ||
+                              String(loadTaxSettings().ratePercent || 11),
+                      }))
+                    }}
+                    disabled={formReadOnly}
+                  >
+                    <SelectTrigger>
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {GR_PURCHASE_TAX_MODES.map((m) => (
+                        <SelectItem key={m.value} value={m.value}>
+                          {m.label}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                  <p className="text-xs text-muted-foreground">
+                    {GR_PURCHASE_TAX_MODES.find((m) => m.value === form.purchaseTaxMode)?.hint}
+                  </p>
+                </div>
               </div>
+
+              {form.purchaseTaxMode !== "none" ? (
+                <div className="grid max-w-xs gap-1.5">
+                  <Label htmlFor="gr-purchase-tax-rate">
+                    {tx("Purchase VAT rate (%)", "Tarif PPN pembelian (%)")}
+                  </Label>
+                  <Input
+                    id="gr-purchase-tax-rate"
+                    type="number"
+                    min={0}
+                    max={100}
+                    step={0.01}
+                    value={form.purchaseTaxPercent}
+                    onChange={(e) =>
+                      setForm((p) => ({ ...p, purchaseTaxPercent: e.target.value }))
+                    }
+                    disabled={formReadOnly}
+                  />
+                  <p className="text-xs text-muted-foreground">
+                    {tx(
+                      "Purchase VAT is set on this receipt. Sales VAT (POS) is configured in Settings → Tax.",
+                      "PPN pembelian diatur di form ini. PPN penjualan (POS) diatur di Pengaturan → Pajak.",
+                    )}
+                  </p>
+                </div>
+              ) : null}
 
               {linksToAp ? (
                 <div className="grid gap-3 sm:grid-cols-2">
@@ -980,6 +1069,54 @@ export function GoodsReceiptFormPage() {
                   onAddBlankLine={isDirectReceipt && !formReadOnly ? addManualLine : undefined}
                   onRemoveLine={isDirectReceipt && !formReadOnly ? removeLine : undefined}
                 />
+              </div>
+
+              <div className="ms-auto grid w-full max-w-sm gap-1.5 rounded-lg bg-muted/40 px-4 py-3 text-sm">
+                <div className="flex justify-between gap-4">
+                  <span className="text-muted-foreground">
+                    {tx("Line total (cost × qty)", "Jumlah harga modal")}
+                  </span>
+                  <span className="tabular-nums font-medium">
+                    {formatMoney(purchaseTaxTotals.lineGross, loadCurrencySettings())}
+                  </span>
+                </div>
+                {purchaseTaxTotals.mode !== "none" ? (
+                  <>
+                    <div className="flex justify-between gap-4">
+                      <span className="text-muted-foreground">
+                        {tx("Tax base (DPP)", "DPP")}
+                      </span>
+                      <span className="tabular-nums">
+                        {formatMoney(purchaseTaxTotals.dpp, loadCurrencySettings())}
+                      </span>
+                    </div>
+                    <div className="flex justify-between gap-4">
+                      <span className="text-muted-foreground">
+                        {tx(
+                          `Purchase VAT (${purchaseTaxTotals.ratePercent}%)`,
+                          `PPN pembelian (${purchaseTaxTotals.ratePercent}%)`,
+                        )}
+                      </span>
+                      <span className="tabular-nums">
+                        {formatMoney(purchaseTaxTotals.taxAmount, loadCurrencySettings())}
+                      </span>
+                    </div>
+                  </>
+                ) : null}
+                <div className="flex justify-between gap-4 border-t pt-2 text-base font-semibold">
+                  <span>{tx("Document total", "Nilai akhir")}</span>
+                  <span className="tabular-nums">
+                    {formatMoney(purchaseTaxTotals.total, loadCurrencySettings())}
+                  </span>
+                </div>
+                {linksToAp && purchaseTaxTotals.total > 0 && !form.invoiceAmount ? (
+                  <p className="text-xs text-muted-foreground">
+                    {tx(
+                      "Used as AP amount when invoice amount is empty.",
+                      "Dipakai sebagai nilai utang bila nilai invoice kosong.",
+                    )}
+                  </p>
+                ) : null}
               </div>
             </CardContent>
           </Card>

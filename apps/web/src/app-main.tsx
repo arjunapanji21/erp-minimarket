@@ -101,6 +101,10 @@ async function boot() {
       window.dispatchEvent(new Event('starter:hydrated'))
       const { startPosAutoFlush } = await import('@/lib/pos-master-sync')
       startPosAutoFlush()
+      const { startAutoStoreSync, scheduleUnifiedStoreSync } = await import(
+        '@/lib/store-sync-now'
+      )
+      startAutoStoreSync()
       if (canHydrate) {
         const live = await import('@/lib/live-refresh')
         // Slave: bila katalog lokal jauh lebih sedikit dari Nest, unduh ulang sekali otomatis.
@@ -111,7 +115,7 @@ async function boot() {
               console.warn(
                 `[boot] store slave stale SKU ${health.local}/${health.remote} GR ${health.goodsReceiptsLocal}/${health.goodsReceiptsRemote} sales ${health.salesLocal}/${health.salesRemote} — force full resync`,
               )
-              await live.forceFullResyncFromMaster()
+              scheduleUnifiedStoreSync('boot-stale')
             }
           } catch (error) {
             console.warn('[boot] store health/resync gagal:', error)

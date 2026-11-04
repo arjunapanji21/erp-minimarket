@@ -201,6 +201,22 @@ export function getStoredThemeColorId(): ThemeColorId {
   return 'blue'
 }
 
+export function getThemeColorById(id: string): ThemeColor {
+  return THEME_COLORS.find((c) => c.id === id) ?? THEME_COLORS[0]
+}
+
+/** Token warna aman untuk proyeksi publik / cloud publish. */
+export function resolvePublicThemeTokens(id = getStoredThemeColorId()) {
+  const theme = getThemeColorById(id)
+  return {
+    themeColorId: theme.id,
+    accentColor: theme.primary,
+    accentColorDark: theme.root,
+    accentForeground: theme.primaryForeground,
+    chromeDark: theme.rootDark,
+  }
+}
+
 export function resolveThemeMode(
   resolvedTheme: string | undefined,
 ): ThemeMode {

@@ -35,12 +35,12 @@ import {
   buildDeps,
   clientInfo,
   isDesktopRuntime,
-  requeuePosDeadLetters,
   saveBlob,
   SystemApi,
   SystemApiError,
   type BackupFile,
 } from "@/lib/system-check"
+import { runUnifiedStoreSync } from "@/lib/store-sync-now"
 import { formatTanggal } from "@/lib/format-date"
 import { cn } from "@/lib/utils"
 
@@ -158,8 +158,12 @@ export function SystemCheckPanel({
         )
         void refreshDiagnostics()
       } else if (fix.action === "requeue") {
-        const n = requeuePosDeadLetters()
-        notify(`${n} transaksi dimasukkan lagi ke antrean kirim`)
+        const result = await runUnifiedStoreSync({ quiet: false })
+        notify(
+          result.ok
+            ? result.detail || "Sync selesai"
+            : result.error || "Sync gagal — cek jaringan LAN",
+        )
       } else if (fix.action === "restart-service" && isDesktopRuntime()) {
         const { invoke } = await import("@tauri-apps/api/core")
         await invoke("restart_sidecar")

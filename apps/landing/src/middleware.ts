@@ -9,7 +9,7 @@ import { OWNER_LOGIN_PATH } from "@/lib/site"
 
 /**
  * Lindungi /owner dengan sesi cookie dari /login.
- * Produksi: set OWNER_DASHBOARD_PASSWORD (dan opsional OWNER_DASHBOARD_USER).
+ * Login: akun ERP yang dipublish ke GAS (owner-auth).
  */
 export async function middleware(request: NextRequest) {
   const { pathname } = request.nextUrl

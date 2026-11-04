@@ -1,4 +1,8 @@
-import type { OwnerSalesMetrics, PublicSiteData } from "@starter/contracts"
+import type {
+  OwnerSalesMetrics,
+  PublicOwnerAuthSnapshot,
+  PublicSiteData,
+} from "@starter/contracts"
 import { buildPublicProjection } from "@starter/core"
 import { loadCompanyInfo } from "@/lib/company-info"
 import { loadCurrencySettings } from "@/lib/currency-settings"
@@ -8,6 +12,11 @@ import {
   loadOutlets,
 } from "@/lib/outlets-store"
 import { loadPosSales } from "@/lib/pos-sales-store"
+import { loadPromos } from "@/lib/promo-store"
+import { resolvePublicThemeTokens } from "@/lib/theme-color"
+import { buildOwnerAuthProjection } from "@/lib/owner-auth-publish"
+import { buildOwnerDashboardProjection } from "@/lib/owner-dashboard-publish"
+import { buildPublishedOwnerNav } from "@/lib/owner-nav-publish"
 import {
   loadCloudRelaySettings,
   normalizeCloudRelayBaseUrl,
@@ -98,6 +107,8 @@ export function buildOwnerSalesMetrics(now = new Date()): OwnerSalesMetrics {
 export function buildSiteSnapshot(): PublicSiteData {
   const company = loadCompanyInfo()
   const items = listPublishedItems()
+  const promos = loadPromos()
+  const theme = resolvePublicThemeTokens()
   const base = buildPublicProjection({
     config: {
       storeName: company.name || "LUNAKERAS ERP - POS & Back Office",
@@ -108,6 +119,7 @@ export function buildSiteSnapshot(): PublicSiteData {
       email: company.email || undefined,
       address: company.address || undefined,
       website: company.website || undefined,
+      theme,
     },
     items: items.map((item) => ({
       id: item.id,
@@ -120,8 +132,38 @@ export function buildSiteSnapshot(): PublicSiteData {
       showOnPublic: item.showOnPublic,
       archived: item.status === "archived",
     })),
+    promos: promos.map((p) => ({
+      id: p.id,
+      code: p.code,
+      name: p.name,
+      kind: p.kind,
+      value: p.value,
+      scope: p.scope,
+      scopeValue: p.scopeValue,
+      minSubtotal: p.minSubtotal,
+      maxDiscount: p.maxDiscount,
+      startsAt: p.startsAt,
+      endsAt: p.endsAt,
+      usageLimit: p.usageLimit,
+      usedCount: p.usedCount,
+      memberOnly: p.memberOnly,
+      buyQty: p.buyQty,
+      getQty: p.getQty,
+      groupQty: p.groupQty,
+      groupPrice: p.groupPrice,
+      minQty: p.minQty,
+      scheduleDays: p.scheduleDays,
+      scheduleStartTime: p.scheduleStartTime,
+      scheduleEndTime: p.scheduleEndTime,
+      active: p.active,
+    })),
   })
-  return { ...base, ownerMetrics: buildOwnerSalesMetrics() }
+  return {
+    ...base,
+    ownerMetrics: buildOwnerSalesMetrics(),
+    ownerNav: buildPublishedOwnerNav(),
+    ownerDashboard: buildOwnerDashboardProjection(),
+  }
 }
 
 /**
@@ -322,7 +364,8 @@ async function publishToGas(settings: CloudRelaySettings, site: PublicSiteData):
   if (!settings.baseUrl || !settings.publishSecret?.trim()) {
     return { ok: false, message: "URL Web App GAS dan PUBLISH_SECRET wajib diisi" }
   }
-  const payload = JSON.stringify({ action: "publish", site })
+  const ownerAuth = buildOwnerAuthProjection(site.publishedAt)
+  const payload = JSON.stringify({ action: "publish", site, ownerAuth })
   const { status, bodyText } = await postToGasWebApp(
     settings.baseUrl,
     settings.publishSecret,
@@ -365,13 +408,14 @@ async function publishToNest(settings: CloudRelaySettings, site: PublicSiteData)
   if (!settings.baseUrl) {
     return { ok: false, message: "Basis URL Nest (/public) wajib diisi" }
   }
+  const ownerAuth: PublicOwnerAuthSnapshot = buildOwnerAuthProjection(site.publishedAt)
   const res = await fetch(`${settings.baseUrl.replace(/\/$/, "")}/public/publish`, {
     method: "POST",
     headers: {
       "content-type": "application/json",
       ...(settings.publishSecret ? { "x-publish-secret": settings.publishSecret } : {}),
     },
-    body: JSON.stringify(site),
+    body: JSON.stringify({ site, ownerAuth }),
   })
   if (!res.ok) return { ok: false, message: `Nest HTTP ${res.status}` }
   return { ok: true, publishedAt: site.publishedAt }

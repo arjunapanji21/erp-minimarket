@@ -3,12 +3,16 @@
  * Bentuk datanya mengikuti @starter/contracts PublicSiteData (disalin sebagai
  * tipe lokal agar app ini tidak bergantung pada package fondasi).
  *
- * Env (server-only, JANGAN pakai NEXT_PUBLIC_):
- *   PUBLIC_SITE_URL        alamat GET proyeksi, mis. https://relay/.../exec?action=site
- *                          atau http://127.0.0.1:8787/public/site
- *   PUBLIC_OWNER_URL       alamat ringkasan owner (…?action=owner-summary atau /public/owner-summary)
- *   PUBLIC_PUBLISH_SECRET  rahasia untuk ringkasan owner (Nest); GAS owner-summary publik dari snapshot
+ * Env (server-only, JANGAN pakai NEXT_PUBLIC_) — cukup 2:
+ *   PUBLIC_GAS_URL         URL Web App GAS (…/exec) — action diturunkan di logic
+ *   PUBLIC_PUBLISH_SECRET  sama dengan Script Properties PUBLISH_SECRET / ERP
  */
+
+import {
+  getPublishSecret,
+  resolveGasActionUrl,
+  withPublishSecret,
+} from "@/lib/gas-relay"
 
 export type PublicStockStatus = "available" | "low" | "out"
 
@@ -19,6 +23,51 @@ export interface PublicProduct {
   price?: number
   imageUrl?: string
   stockStatus: PublicStockStatus
+}
+
+export type PublicPromoKind =
+  | "percent"
+  | "fixed"
+  | "special-price"
+  | "buy-x-get-y"
+  | "multi-buy"
+  | "bundle"
+  | "redeem-cheap"
+  | "free-gift"
+
+export type PublicPromoScope = "all" | "category" | "item"
+
+export interface PublicPromo {
+  id: string
+  name: string
+  code?: string
+  kind: PublicPromoKind
+  value: number
+  scope: PublicPromoScope
+  scopeValue?: string
+  minSubtotal?: number
+  maxDiscount?: number
+  startsAt?: string
+  endsAt?: string
+  memberOnly?: boolean
+  buyQty?: number
+  getQty?: number
+  groupQty?: number
+  groupPrice?: number
+  minQty?: number
+  scheduleDays?: number[]
+  scheduleStartTime?: string
+  scheduleEndTime?: string
+  status: "active" | "scheduled"
+  headline: string
+}
+
+export interface PublicSiteTheme {
+  themeColorId: string
+  accentColor: string
+  accentColorDark: string
+  accentForeground?: string
+  chromeDark?: string
 }
 
 export interface PublicSiteData {
@@ -33,8 +82,12 @@ export interface PublicSiteData {
     email?: string
     address?: string
     website?: string
+    theme?: PublicSiteTheme
   }
   products: PublicProduct[]
+  promos?: PublicPromo[]
+  ownerNav?: PublicOwnerNavGroup[]
+  ownerDashboard?: PublicOwnerDashboard
   ownerMetrics?: {
     revenueToday: number
     transactionsToday: number
@@ -44,12 +97,110 @@ export interface PublicSiteData {
   }
 }
 
+/** Titik deret harian — mirror contracts; jendela publish hingga ~366 hari. */
+export interface PublicOwnerDailyPoint {
+  date: string
+  revenue: number
+  transactions: number
+  voidCount?: number
+  refundCount?: number
+  itemsSold?: number
+}
+
+export interface PublicOwnerStockAttention {
+  id: string
+  name: string
+  category?: string
+  stockStatus: PublicStockStatus
+  price?: number
+}
+
+export interface PublicOwnerRecentSale {
+  number: string
+  completedAt: string
+  total: number
+  itemCount: number
+}
+
+export interface PublicOwnerShiftRow {
+  closedOn: string
+  transactionCount: number
+  cashSalesTotal: number
+  variance: number | null
+}
+
+export interface PublicOwnerDashboard {
+  currency: string
+  today: {
+    revenue: number
+    transactions: number
+    voidCount: number
+    refundCount: number
+  }
+  mtd: {
+    revenue: number
+    transactions: number
+    avgTicket: number
+    itemsSold: number
+  }
+  dailySeries: PublicOwnerDailyPoint[]
+  inventory: {
+    productCount: number
+    availableCount: number
+    lowCount: number
+    outCount: number
+    attention: PublicOwnerStockAttention[]
+  }
+  sales: {
+    promoActiveCount: number
+    promoScheduledCount: number
+    customerCount: number
+    recentSales: PublicOwnerRecentSale[]
+  }
+  shifts: {
+    openShift: boolean
+    closedLast7Days: number
+    recent: PublicOwnerShiftRow[]
+  }
+  procurement: {
+    poOpenCount: number
+    poAwaitingReceiptCount: number
+    grDraftCount: number
+    grPostedThisMonthCount: number
+    vendorCount: number
+  }
+  finance: {
+    cashAccounts: number
+    cashTotal: number
+    bankTotal: number
+    liquidityTotal: number
+    apOpenCount: number
+    apOutstanding: number
+    arOpenCount: number
+    arOutstanding: number
+  }
+}
+
+export interface PublicOwnerNavItem {
+  id: string
+  title: string
+  slug: string
+  icon?: string
+}
+
+export interface PublicOwnerNavGroup {
+  id: string
+  label: string
+  items: PublicOwnerNavItem[]
+}
+
 export interface OwnerSummary {
   publishedAt: string | null
   productCount: number
   availableCount: number
   lowCount: number
   outCount: number
+  promoCount?: number
   serverTime: string
   revenueToday?: number
   transactionsToday?: number
@@ -63,31 +214,49 @@ export const FALLBACK_SITE: PublicSiteData = {
   publishedAt: "",
   config: { storeName: "LUNAKERAS ERP - POS & Back Office", templateId: "template-1" },
   products: [],
+  promos: [],
 }
 
 export async function getPublicSite(): Promise<PublicSiteData> {
-  const url = process.env.PUBLIC_SITE_URL
+  const url = resolveGasActionUrl("site")
   if (!url) return FALLBACK_SITE
   try {
     const res = await fetch(url, { next: { revalidate: 300 } })
     if (!res.ok) return FALLBACK_SITE
     const data = (await res.json()) as PublicSiteData
     if (!data || typeof data !== "object" || !data.config) return FALLBACK_SITE
-    return { ...FALLBACK_SITE, ...data, products: data.products ?? [] }
+    return {
+      ...FALLBACK_SITE,
+      ...data,
+      products: data.products ?? [],
+      promos: data.promos ?? [],
+      ownerNav: data.ownerNav ?? [],
+      ownerDashboard: data.ownerDashboard,
+    }
   } catch {
     return FALLBACK_SITE
   }
 }
 
+export async function getPublicProduct(
+  id: string,
+): Promise<{ site: PublicSiteData; product: PublicProduct } | null> {
+  const site = await getPublicSite()
+  const needle = decodeURIComponent(id).trim()
+  const product = site.products.find((p) => p.id === needle) ?? null
+  if (!product) return null
+  return { site, product }
+}
+
 export async function getOwnerSummary(): Promise<OwnerSummary | null> {
-  const url = process.env.PUBLIC_OWNER_URL
-  if (!url) return null
+  const base = resolveGasActionUrl("owner-summary")
+  if (!base) return null
+  const secret = getPublishSecret()
+  const url = secret ? withPublishSecret(base, secret) : base
   try {
     const res = await fetch(url, {
       cache: "no-store",
-      headers: process.env.PUBLIC_PUBLISH_SECRET
-        ? { "x-publish-secret": process.env.PUBLIC_PUBLISH_SECRET }
-        : undefined,
+      headers: secret ? { "x-publish-secret": secret } : undefined,
     })
     if (!res.ok) return null
     return (await res.json()) as OwnerSummary

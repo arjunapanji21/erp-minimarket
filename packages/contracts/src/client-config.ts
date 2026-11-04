@@ -42,7 +42,7 @@ export interface ClientConfigFile {
 }
 
 /** Whitelist template publik (selaras registry di apps/landing/src/app/page.tsx). */
-export const PUBLIC_TEMPLATE_IDS = ["template-1", "template-2"] as const
+export const PUBLIC_TEMPLATE_IDS = ["template-1"] as const
 export type PublicTemplateId = (typeof PUBLIC_TEMPLATE_IDS)[number]
 
 /** Modul platform: selalu ada di setiap solusi, tidak bisa dimatikan. */

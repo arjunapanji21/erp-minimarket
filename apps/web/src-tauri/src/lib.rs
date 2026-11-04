@@ -1,4 +1,5 @@
 mod db_backup;
+mod desktop_prefs;
 mod html_print;
 mod http_client;
 mod lan_role;
@@ -12,7 +13,10 @@ mod watchdog;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
-use tauri::Manager;
+use tauri::menu::{Menu, MenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{Manager, WindowEvent};
+use tauri_plugin_autostart::MacosLauncher;
 
 /// Proses sidecar Nest milik aplikasi ini + resource dir untuk spawn ulang
 /// (dipakai restore DB: hentikan → salin → jalankan lagi, B32).
@@ -292,6 +296,9 @@ pub fn run() {
             pairing::get_pairing_code,
             lan_role::get_lan_device_role,
             lan_role::set_lan_device_role,
+            desktop_prefs::get_desktop_prefs,
+            desktop_prefs::set_desktop_prefs,
+            desktop_prefs::configure_autorun,
             sidecar::get_sidecar_health,
             restart_sidecar,
             save_download,
@@ -310,6 +317,11 @@ pub fn run() {
             local_store::local_store_status,
             local_store::local_store_mark_migrated
         ])
+        .plugin(tauri_plugin_autostart::Builder::new()
+            // Autorun OS → buka ke tray agar API master hidup tanpa jendela di depan.
+            .args(["--background"])
+            .macos_launcher(MacosLauncher::LaunchAgent)
+            .build())
         .setup(|app| {
             // Log juga di build rilis (file di folder log aplikasi) — B33.
             app.handle().plugin(
@@ -326,6 +338,68 @@ pub fn run() {
                     log::warn!("Gagal set judul jendela: {err}");
                 }
             }
+
+            // Autorun + tray: sinkron registry/LaunchAgent dengan preferensi.
+            desktop_prefs::sync_autostart_on_boot(app.handle());
+
+            // System tray — tutup jendela ≠ keluar proses (sidecar Nest tetap melayani slave).
+            let show_i = MenuItem::with_id(app, "show", "Tampilkan jendela", true, None::<&str>)?;
+            let quit_i = MenuItem::with_id(app, "quit", "Keluar (hentikan layanan)", true, None::<&str>)?;
+            let menu = Menu::with_items(app, &[&show_i, &quit_i])?;
+            let tray_icon = app
+                .default_window_icon()
+                .cloned()
+                .ok_or_else(|| "ikon aplikasi tidak tersedia untuk tray".to_string())?;
+            let _tray = TrayIconBuilder::new()
+                .icon(tray_icon)
+                .menu(&menu)
+                .tooltip("LUNAKERAS ERP — layanan berjalan")
+                .on_menu_event(|app, event| match event.id.as_ref() {
+                    "show" => desktop_prefs::show_main_window(app),
+                    "quit" => {
+                        // Keluar penuh: sidecar ikut berhenti di RunEvent::Exit.
+                        app.exit(0);
+                    }
+                    _ => {}
+                })
+                .on_tray_icon_event(|tray, event| {
+                    if let TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        ..
+                    } = event
+                    {
+                        desktop_prefs::show_main_window(tray.app_handle());
+                    }
+                })
+                .build(app)?;
+
+            // Tutup (X) → hide ke tray bila preferensi aktif (default true).
+            if let Some(win) = app.get_webview_window("main") {
+                let handle = app.handle().clone();
+                win.on_window_event(move |event| {
+                    if let WindowEvent::CloseRequested { api, .. } = event {
+                        if desktop_prefs::load_prefs().close_to_tray {
+                            api.prevent_close();
+                            if let Some(w) = handle.get_webview_window("main") {
+                                let _ = w.hide();
+                            }
+                            log::info!(
+                                "Jendela ditutup ke tray — sidecar API tetap berjalan untuk sinkron slave"
+                            );
+                        }
+                    }
+                });
+            }
+
+            // Autorun / `--background`: mulai tersembunyi (user buka dari tray).
+            if desktop_prefs::launched_in_background() {
+                if let Some(win) = app.get_webview_window("main") {
+                    let _ = win.hide();
+                    log::info!("Diluncurkan --background (autorun) — jendela disembunyikan ke tray");
+                }
+            }
+
             let resource_dir = app.path().resource_dir().ok();
             let child = spawn_api_sidecar(resource_dir.clone());
             app.handle().manage(SidecarProcess {
@@ -333,6 +407,7 @@ pub fn run() {
                 resource_dir,
             });
             // R10: watchdog — sidecar mati/macet dijalankan ulang tanpa teknisi.
+            // Sidecar master tidak membutuhkan login UI; cukup proses app + peran master.
             let handle = app.handle().clone();
             std::thread::spawn(move || {
                 let mut wd = watchdog::State::default();

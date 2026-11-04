@@ -32,6 +32,11 @@ import {
 import { normalizeUnitCode } from "@/lib/unit-master-store"
 import { syncStorageKeyToNest } from "@/lib/business-collections"
 import { businessDate } from "@/lib/business-day"
+import {
+  clampPurchaseTaxRate,
+  isGrPurchaseTaxMode,
+  type GrPurchaseTaxMode,
+} from "@/lib/gr-purchase-tax"
 
 export const GR_STORAGE_KEY = "starter.procurement.gr"
 
@@ -39,6 +44,8 @@ export type GrStatus = "draft" | "posted" | "cancelled"
 
 /** Status invoice pembelian terkait GR — menggerakkan posting ke Utang Usaha. */
 export type GrInvoiceStatus = "none" | "unpaid" | "partial" | "paid"
+
+export type { GrPurchaseTaxMode }
 
 export type GrLine = {
   id: string
@@ -80,6 +87,13 @@ export type GoodsReceipt = {
   invoiceAmount?: number
   /** Sudah dibayar (untuk status partial/paid). */
   invoiceAmountPaid?: number
+  /**
+   * PPN pembelian pada dokumen ini (bukan PPN penjualan POS).
+   * Default `none`. Include/exclude menghitung DPP + PPN dari harga modal × qty.
+   */
+  purchaseTaxMode?: GrPurchaseTaxMode
+  /** Tarif PPN pembelian % (dipakai bila mode ≠ none). */
+  purchaseTaxPercent?: number
   lines: GrLine[]
   notes?: string
   updatedAt: string
@@ -420,6 +434,10 @@ function normalizeReceipt(
 
   const invoiceAmount = Number(raw.invoiceAmount)
   const invoiceAmountPaid = Number(raw.invoiceAmountPaid)
+  const purchaseTaxMode = isGrPurchaseTaxMode(raw.purchaseTaxMode)
+    ? raw.purchaseTaxMode
+    : "none"
+  const purchaseTaxPercent = clampPurchaseTaxRate(Number(raw.purchaseTaxPercent) || 11)
   return {
     id: raw.id,
     number: String(raw.number).trim(),
@@ -436,6 +454,8 @@ function normalizeReceipt(
       Number.isFinite(invoiceAmountPaid) && invoiceAmountPaid > 0
         ? invoiceAmountPaid
         : undefined,
+    purchaseTaxMode,
+    purchaseTaxPercent: purchaseTaxMode === "none" ? undefined : purchaseTaxPercent,
     lines,
     notes: raw.notes ? String(raw.notes).trim() : undefined,
     updatedAt: String(raw.updatedAt || nowIso()),
@@ -565,6 +585,8 @@ export function createGoodsReceipt(input: {
   invoiceStatus?: GrInvoiceStatus
   invoiceAmount?: number
   invoiceAmountPaid?: number
+  purchaseTaxMode?: GrPurchaseTaxMode
+  purchaseTaxPercent?: number
   lines: Array<{
     poLineId: string
     description: string
@@ -606,6 +628,10 @@ export function createGoodsReceipt(input: {
 
   const invoiceAmount = Math.max(0, Number(input.invoiceAmount) || 0)
   const invoiceAmountPaid = Math.max(0, Number(input.invoiceAmountPaid) || 0)
+  const purchaseTaxMode = isGrPurchaseTaxMode(input.purchaseTaxMode)
+    ? input.purchaseTaxMode
+    : "none"
+  const purchaseTaxPercent = clampPurchaseTaxRate(Number(input.purchaseTaxPercent) || 11)
   return {
     id: createGrId(),
     number,
@@ -618,6 +644,8 @@ export function createGoodsReceipt(input: {
     invoiceStatus: isGrInvoiceStatus(input.invoiceStatus) ? input.invoiceStatus : "none",
     invoiceAmount: invoiceAmount > 0 ? invoiceAmount : undefined,
     invoiceAmountPaid: invoiceAmountPaid > 0 ? invoiceAmountPaid : undefined,
+    purchaseTaxMode,
+    purchaseTaxPercent: purchaseTaxMode === "none" ? undefined : purchaseTaxPercent,
     lines,
     notes: input.notes?.trim() || undefined,
     updatedAt: nowIso(),
@@ -637,6 +665,8 @@ export function updateGoodsReceipt(
     invoiceStatus?: GrInvoiceStatus
     invoiceAmount?: number
     invoiceAmountPaid?: number
+    purchaseTaxMode?: GrPurchaseTaxMode
+    purchaseTaxPercent?: number
     lines: Array<{
       id?: string
       poLineId: string
@@ -692,6 +722,10 @@ export function updateGoodsReceipt(
 
   const invoiceAmount = Math.max(0, Number(input.invoiceAmount) || 0)
   const invoiceAmountPaid = Math.max(0, Number(input.invoiceAmountPaid) || 0)
+  const purchaseTaxMode = isGrPurchaseTaxMode(input.purchaseTaxMode)
+    ? input.purchaseTaxMode
+    : "none"
+  const purchaseTaxPercent = clampPurchaseTaxRate(Number(input.purchaseTaxPercent) || 11)
   return {
     receipts: store.receipts.map((item) =>
       item.id === id
@@ -708,6 +742,9 @@ export function updateGoodsReceipt(
               : item.invoiceStatus ?? "none",
             invoiceAmount: invoiceAmount > 0 ? invoiceAmount : undefined,
             invoiceAmountPaid: invoiceAmountPaid > 0 ? invoiceAmountPaid : undefined,
+            purchaseTaxMode,
+            purchaseTaxPercent:
+              purchaseTaxMode === "none" ? undefined : purchaseTaxPercent,
             lines,
             notes: input.notes?.trim() || undefined,
             updatedAt: nowIso(),

@@ -213,7 +213,7 @@ export async function runSystemCheck(deps: SystemCheckDeps, onUpdate: (steps: Ch
   set(
     q,
     dead > 0
-      ? { status: "warn", message: `${dead} transaksi ditolak master dan perlu dicek supervisor (Pengaturan → Peran LAN → antrean gagal).${pending ? ` ${pending} masih menunggu dikirim.` : ""}`, fix: { action: "requeue", label: "Kirim ulang antrean gagal", needsPin: false } }
+      ? { status: "warn", message: `${dead} transaksi ditolak master dan perlu dicek supervisor (Pengaturan → Peran LAN → Sync sekarang).${pending ? ` ${pending} masih menunggu dikirim.` : ""} Auto-sync juga akan mencoba lagi di latar belakang.`, fix: { action: "requeue", label: "Sync sekarang", needsPin: false } }
       : pending > 0
         ? { status: serverUp ? "warn" : "ok", message: `${pending} transaksi menunggu dikirim ke master — aman tersimpan di PC ini dan terkirim otomatis saat terhubung.` }
         : { status: "ok", message: "Tidak ada transaksi tertunda." },

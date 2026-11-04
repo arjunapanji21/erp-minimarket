@@ -219,6 +219,7 @@ export function refreshLiveCollections(): Promise<number> {
         return 0
       }
       let applied = 0
+      const { yieldToUi } = await import("@/lib/heavy-work")
       for (let page = 0; page < MAX_PAGES; page++) {
         const url: string = `${api}/sync/pull?sinceCursor=${encodeURIComponent(cursor)}&limit=${PAGE_LIMIT}&entities=${LIVE_COLLECTIONS.join(",")}`
         const body: PullResponse = await getJson<PullResponse>(url)
@@ -233,10 +234,12 @@ export function refreshLiveCollections(): Promise<number> {
         for (const [collection, changes] of byCollection) {
           if (!applyRemoteCollectionChanges(collection, changes)) await hydrateBusinessCollection(collection)
           applied += changes.length
+          await yieldToUi()
         }
         cursor = String(body.nextCursor ?? cursor)
         saveCursor(api, cursor)
         if (!body.hasMore) return applied
+        await yieldToUi()
       }
       // Tertinggal sangat jauh → hydrate penuh lebih murah dari ratusan halaman.
       await fullResync(api)
@@ -515,7 +518,7 @@ export async function forceFullResyncFromMaster(): Promise<ForceFullResyncResult
   const error = ok
     ? undefined
     : health.reportStale
-      ? `Data belum lengkap — SKU ${health.local}/${health.remote ?? "?"} · GR ${health.goodsReceiptsLocal}/${health.goodsReceiptsRemote ?? "?"} · jual ${health.salesLocal}/${health.salesRemote ?? "?"}. Di master: Publikasikan data toko ke Nest, lalu ulang sync di slave.`
+      ? `Data belum lengkap — SKU ${health.local}/${health.remote ?? "?"} · GR ${health.goodsReceiptsLocal}/${health.goodsReceiptsRemote ?? "?"} · jual ${health.salesLocal}/${health.salesRemote ?? "?"}. Di master dan slave: tekan Sync sekarang (atau tunggu auto-sync).`
       : failed.length
         ? `Gagal menulis koleksi: ${failed.join(", ")}`
         : "Sync tidak lengkap"

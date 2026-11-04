@@ -2,10 +2,10 @@ import { NextResponse } from "next/server"
 import {
   OWNER_SESSION_COOKIE,
   OWNER_SESSION_DAYS,
+  authenticateOwnerLogin,
   createOwnerSessionToken,
   ownerAuthConfigured,
   sessionCookieOptions,
-  verifyOwnerCredentials,
 } from "@/lib/owner-auth"
 
 export async function POST(request: Request) {
@@ -14,7 +14,7 @@ export async function POST(request: Request) {
       {
         ok: false,
         error:
-          "OWNER_DASHBOARD_PASSWORD belum diset di Vercel / .env — hubungi admin website.",
+          "Login owner belum dikonfigurasi. Set PUBLIC_GAS_URL + PUBLIC_PUBLISH_SECRET, lalu Publikasi Cloud dari ERP master agar akun ikut terkirim.",
       },
       { status: 503 },
     )
@@ -36,15 +36,24 @@ export async function POST(request: Request) {
     )
   }
 
-  if (!verifyOwnerCredentials(login, password)) {
+  const result = await authenticateOwnerLogin(login, password)
+  if (!result.ok) {
     return NextResponse.json(
-      { ok: false, error: "Username/email atau kata sandi salah" },
+      {
+        ok: false,
+        error:
+          "Username/email atau kata sandi salah. Gunakan akun ERP (owner/admin/manager) yang sudah dipublish ke cloud.",
+      },
       { status: 401 },
     )
   }
 
-  const token = await createOwnerSessionToken(login.trim().toLowerCase())
-  const res = NextResponse.json({ ok: true })
+  const token = await createOwnerSessionToken(result.sub, result.role)
+  const res = NextResponse.json({
+    ok: true,
+    source: result.source,
+    role: result.role,
+  })
   res.cookies.set(
     OWNER_SESSION_COOKIE,
     token,

@@ -7,6 +7,7 @@ import { Button } from "@starter/ui/button"
 import { Input } from "@starter/ui/input"
 import { Label } from "@starter/ui/label"
 import { OWNER_DASHBOARD_PATH } from "@/lib/site"
+import { OwnerPasswordInput } from "./owner-password-input"
 
 export function OwnerLoginForm({
   nextPath = OWNER_DASHBOARD_PATH,
@@ -16,10 +17,12 @@ export function OwnerLoginForm({
   const router = useRouter()
   const [isLoading, setIsLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [forgotHint, setForgotHint] = useState(false)
 
   async function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     setError(null)
+    setForgotHint(false)
     const form = new FormData(event.currentTarget)
     const login = String(form.get("login") || "").trim()
     const password = String(form.get("password") || "")
@@ -68,7 +71,7 @@ export function OwnerLoginForm({
           name="login"
           type="text"
           inputMode="email"
-          placeholder="owner atau nama@toko.com"
+          placeholder="username atau nama@toko.com"
           autoComplete="username"
           disabled={isLoading}
           required
@@ -76,14 +79,22 @@ export function OwnerLoginForm({
         />
       </div>
 
-      <div className="grid gap-2">
-        <Label htmlFor="password" className="text-primary-foreground">
-          Kata sandi
-        </Label>
-        <Input
+      <div className="relative grid gap-2">
+        <div className="flex items-center justify-between gap-2">
+          <Label htmlFor="password" className="text-primary-foreground">
+            Kata Sandi
+          </Label>
+          <button
+            type="button"
+            className="text-sm font-medium text-primary-foreground/70 hover:opacity-75"
+            onClick={() => setForgotHint(true)}
+          >
+            Lupa kata sandi?
+          </button>
+        </div>
+        <OwnerPasswordInput
           id="password"
           name="password"
-          type="password"
           placeholder="********"
           autoComplete="current-password"
           disabled={isLoading}
@@ -91,6 +102,13 @@ export function OwnerLoginForm({
           className={chromeField}
         />
       </div>
+
+      {forgotHint ? (
+        <p className="rounded-md border border-white/20 bg-white/10 px-3 py-2 text-sm text-primary-foreground/90">
+          Reset kata sandi di ERP (PC master), lalu Publikasi Cloud ulang agar
+          kredensial terbaru masuk ke website.
+        </p>
+      ) : null}
 
       {error ? (
         <p className="rounded-md border border-rose-400/40 bg-rose-500/15 px-3 py-2 text-sm text-rose-100">

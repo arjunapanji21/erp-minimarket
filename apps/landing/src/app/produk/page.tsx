@@ -1,64 +1,63 @@
-import { getPublicSite, type PublicStockStatus } from "@/lib/public-site"
+import Link from "next/link"
+import { ProductCard } from "@/components/templates/template-1"
+import { StorefrontShell } from "@/components/templates/template-1/storefront-shell"
+import { getPublicSite } from "@/lib/public-site"
 
 export const metadata = { title: "Produk" }
 
-const STOCK_LABEL: Record<PublicStockStatus, string> = {
-  available: "Tersedia",
-  low: "Stok menipis",
-  out: "Habis",
-}
-
-function formatPrice(value?: number): string {
-  if (typeof value !== "number") return ""
-  return `Rp ${Math.round(value).toLocaleString("id-ID")}`
-}
-
-export default async function ProdukPage() {
+export default async function ProdukPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ q?: string }>
+}) {
   const site = await getPublicSite()
-  return (
-    <main style={{ maxWidth: 960, margin: "0 auto", padding: "48px 20px", fontFamily: "system-ui, sans-serif" }}>
-      <p style={{ color: "#666", fontSize: 13, margin: 0 }}>{site.config.storeName}</p>
-      <h1 style={{ fontSize: 32, margin: "8px 0 4px" }}>Produk</h1>
-      {site.publishedAt ? (
-        <p style={{ color: "#888", fontSize: 12 }}>
-          Terakhir diperbarui {new Date(site.publishedAt).toLocaleString("id-ID")}
-        </p>
-      ) : null}
+  const { q } = await searchParams
+  const query = (q ?? "").trim().toLowerCase()
 
-      {site.products.length === 0 ? (
-        <p style={{ color: "#666", marginTop: 32 }}>
-          Belum ada produk yang dipublikasikan. Produk tampil di sini setelah pemilik
-          menerbitkannya dari aplikasi operasional.
-        </p>
-      ) : (
-        <div
-          style={{
-            display: "grid",
-            gridTemplateColumns: "repeat(auto-fill, minmax(200px, 1fr))",
-            gap: 16,
-            marginTop: 24,
-          }}
-        >
-          {site.products.map((product) => (
-            <article key={product.id} style={{ border: "1px solid #e5e5e5", borderRadius: 12, overflow: "hidden" }}>
-              {product.imageUrl ? (
-                // eslint-disable-next-line @next/next/no-img-element
-                <img src={product.imageUrl} alt={product.name} style={{ width: "100%", height: 140, objectFit: "cover" }} />
-              ) : null}
-              <div style={{ padding: 12 }}>
-                <h2 style={{ fontSize: 15, margin: "0 0 4px" }}>{product.name}</h2>
-                {product.category ? (
-                  <p style={{ color: "#888", fontSize: 12, margin: "0 0 8px" }}>{product.category}</p>
-                ) : null}
-                <p style={{ fontWeight: 600, margin: "0 0 4px" }}>{formatPrice(product.price)}</p>
-                <p style={{ fontSize: 12, color: product.stockStatus === "out" ? "#c00" : "#0a7", margin: 0 }}>
-                  {STOCK_LABEL[product.stockStatus]}
-                </p>
-              </div>
-            </article>
-          ))}
+  const products = query
+    ? site.products.filter(
+        (p) =>
+          p.name.toLowerCase().includes(query) ||
+          (p.category ?? "").toLowerCase().includes(query),
+      )
+    : site.products
+
+  return (
+    <StorefrontShell site={site}>
+      <main className="mx-auto max-w-6xl px-4 py-6 md:px-6">
+        <div className="mb-4 flex flex-wrap items-end justify-between gap-3">
+          <div>
+            <p className="text-xs text-neutral-500">{site.config.storeName}</p>
+            <h1 className="text-2xl font-bold tracking-tight">
+              {query ? `Hasil: “${q}”` : "Semua Produk"}
+            </h1>
+            <p className="text-sm text-neutral-500">
+              {products.length} produk
+              {site.publishedAt
+                ? ` · diperbarui ${new Date(site.publishedAt).toLocaleString("id-ID")}`
+                : ""}
+            </p>
+          </div>
+          <Link
+            href="/"
+            className="text-sm font-medium text-[var(--store-accent)] hover:underline"
+          >
+            ← Beranda
+          </Link>
         </div>
-      )}
-    </main>
+
+        {products.length === 0 ? (
+          <p className="rounded-xl border border-dashed border-neutral-200 bg-white px-4 py-12 text-center text-sm text-neutral-500">
+            Tidak ada produk yang cocok.
+          </p>
+        ) : (
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6">
+            {products.map((p) => (
+              <ProductCard key={p.id} product={p} />
+            ))}
+          </div>
+        )}
+      </main>
+    </StorefrontShell>
   )
 }

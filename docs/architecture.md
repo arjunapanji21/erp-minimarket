@@ -44,7 +44,7 @@ Dokumen ini adalah **arsitektur target**. Kondisi kode hari ini:
 | `apps/web` | UI ERP React+Vite lengkap (banyak modul "real"), data dari ±30 `*-store.ts` di `localStorage` per browser | Shell operasional (Tauri/browser) yang berbicara lewat `client-sdk` |
 | `apps/web/src-tauri` | Tauri 2, baru berisi command HWID lisensi | Lapisan native tipis (HWID, print, sidecar) |
 | `apps/mobile` | Expo, fondasi lisensi | Slave/pendamping mobile lewat API yang sama |
-| `apps/landing` | Next.js, Template 1 & 2, konten statis lokal, ada template-switcher demo | Website publik + CMS + dashboard owner, data dari cloud |
+| `apps/landing` | Next.js, Template 1 (grocery storefront), dashboard owner `/login`→`/owner` | Website publik + CMS + dashboard owner, data dari cloud |
 | `packages/ui`, `packages/license-core` | Sudah berupa package bersama | Tetap |
 | `packages/shared` | Tipe demo + skema SQLite + stub ElectricSQL (`documents`) | Berevolusi menjadi `contracts` (lihat §6) |
 | Backend GAS / NestJS | **Belum ada** | `backends/gas`, `backends/api` (lihat §7) |
@@ -441,7 +441,7 @@ Vendor Ops **tidak** termasuk roadmap ini.
 > jangkar resmi (nama package, judul web, `productName`/`identifier` Tauri,
 > fallback & `templateId` landing), menulis `client.config.json` +
 > `DEPLOYMENT.md`, dan opsional menginisialisasi git baru; skrip **gagal keras**
-> bila config tidak valid atau jangkar hilang. Duplikasi uji ("Kopi Jaya", template-2,
+> bila config tidak valid atau jangkar hilang. Duplikasi uji ("Kopi Jaya", template-1,
 > nest-sqlite) terverifikasi: identitas teraplikasi, `pnpm install` 16 detik,
 > seluruh self-check hijau di dalam salinan — **tanpa satu pun edit
 > arsitektur**. Gerbang Fase H terpenuhi. Tersisa dari roadmap: Fase G (uji

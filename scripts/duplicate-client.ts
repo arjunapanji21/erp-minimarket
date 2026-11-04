@@ -248,7 +248,7 @@ async function promptClientConfig(rl: LineReader): Promise<ClientConfigFile> {
     const publicEnabled = await askYesNo(rl, "Website publik (Next.js landing) aktif?", true)
     let templateId: PublicTemplateId = "template-1"
     if (publicEnabled) {
-      templateId = await askChoice(rl, "Template publik (ADR-007, terkunci vendor)", PUBLIC_TEMPLATE_IDS, "template-2")
+      templateId = await askChoice(rl, "Template publik (ADR-007, terkunci vendor)", PUBLIC_TEMPLATE_IDS, "template-1")
     }
 
     const modules = await askModules(rl, solutionProfile)

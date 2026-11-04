@@ -58,6 +58,8 @@ export function SetupWizardPage() {
   const [password2, setPassword2] = useState("")
   const [outletName, setOutletName] = useState("")
   const [seedStandardCoa, setSeedStandardCoa] = useState(true)
+  /** Default true: buka aplikasi otomatis saat PC menyala / user login OS. */
+  const [autorun, setAutorun] = useState(true)
 
   const [masterHost, setMasterHost] = useState(() => loadLanMasterHost())
   const [pairingCode, setPairingCode] = useState("")
@@ -120,6 +122,7 @@ export function SetupWizardPage() {
         password,
         outletName: outletName.trim() || companyName,
         seedStandardCoa,
+        autorun,
       })
       toast.success(tx("Setup complete. Welcome!", "Setup selesai. Selamat datang!"))
       navigate("/dashboard", { replace: true })
@@ -150,7 +153,7 @@ export function SetupWizardPage() {
       }
       await pairWithMaster({ code, name: deviceName.trim() || "Kasir" })
       await refreshAuthAccountsFromMaster()
-      markSlaveSetupCompleted()
+      markSlaveSetupCompleted(autorun)
       toast.success(
         tx(
           "Paired with master. Sign in with a master account.",
@@ -274,6 +277,28 @@ export function SetupWizardPage() {
                 placeholder="Kasir 2"
               />
             </div>
+            <label
+              className="mt-2 flex cursor-pointer items-start gap-3 rounded-lg border border-white/20 bg-white/10 px-3 py-3"
+              data-testid="setup-autorun-slave"
+            >
+              <input
+                type="checkbox"
+                className="mt-1 size-4 accent-white"
+                checked={autorun}
+                onChange={(e) => setAutorun(e.target.checked)}
+              />
+              <span className="grid gap-0.5 text-sm">
+                <span className="font-medium text-primary-foreground">
+                  {tx("Start app when PC starts", "Jalankan aplikasi saat PC menyala")}
+                </span>
+                <span className="text-xs text-primary-foreground/70">
+                  {tx(
+                    "Recommended. Opens LUNAKERAS automatically after Windows/macOS login (can run in tray).",
+                    "Disarankan. Membuka LUNAKERAS otomatis setelah login Windows/macOS (bisa di tray).",
+                  )}
+                </span>
+              </span>
+            </label>
             <div className="mt-4 flex gap-2">
               <Button
                 type="button"
@@ -488,6 +513,31 @@ export function SetupWizardPage() {
                         {tx(
                           "Recommended. Creates Kas, Bank, Persediaan, Penjualan, HPP, Utang, Modal, etc. so POS sales and purchases can post to the ledger automatically.",
                           "Disarankan. Membuat Kas, Bank, Persediaan, Penjualan, HPP, Utang, Modal, dll. agar penjualan POS dan pembelian langsung terhubung ke buku besar.",
+                        )}
+                      </span>
+                    </span>
+                  </label>
+                  <label
+                    className="flex cursor-pointer items-start gap-3 rounded-lg border border-white/20 bg-white/10 px-3 py-3"
+                    data-testid="setup-autorun"
+                  >
+                    <input
+                      type="checkbox"
+                      className="mt-1 size-4 accent-white"
+                      checked={autorun}
+                      onChange={(e) => setAutorun(e.target.checked)}
+                    />
+                    <span className="grid gap-0.5 text-sm">
+                      <span className="font-medium text-primary-foreground">
+                        {tx(
+                          "Start app when PC starts (autorun)",
+                          "Jalankan aplikasi saat PC menyala (autorun)",
+                        )}
+                      </span>
+                      <span className="text-xs text-primary-foreground/70">
+                        {tx(
+                          "Recommended for the master PC. Starts in the tray so cashier PCs can sync even if nobody is logged into the ERP UI. Closing the window keeps the LAN service running; use tray → Quit to stop.",
+                          "Disarankan untuk PC master. Mulai di tray agar PC kasir tetap bisa sync meskipun tidak ada yang login ke UI ERP. Menutup jendela tetap menjalankan layanan LAN; hentikan lewat tray → Keluar.",
                         )}
                       </span>
                     </span>

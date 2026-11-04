@@ -13,6 +13,7 @@ import { ensureTrialStarted } from "@/lib/licensing/entitlements"
 import { isLanSlaveDevice, loadLanDeviceToken } from "@/lib/lan-role-store"
 import { businessDate } from "@/lib/business-day"
 import { seedAndPersistStandardChartOfAccounts } from "@/lib/gl-standard-coa"
+import { configureAutorun } from "@/lib/desktop-prefs"
 
 export const SETUP_COMPLETED_KEY = "starter.setup.completed"
 export const TEAM_STORAGE_KEY = "starter.team"
@@ -27,6 +28,11 @@ export type SetupWizardInput = {
   outletName?: string
   /** Default true: siapkan bagan akun standard minimarket agar POS/pembelian bisa jurnal otomatis. */
   seedStandardCoa?: boolean
+  /**
+   * Default true (desktop): jalankan aplikasi saat login Windows/macOS.
+   * Master → sidecar API hidup di background/tray agar slave bisa sync tanpa login UI.
+   */
+  autorun?: boolean
 }
 
 export function isSetupCompleted(): boolean {
@@ -51,8 +57,9 @@ export function needsSetup(): boolean {
 }
 
 /** Tandai instalasi slave selesai tanpa membuat akun owner lokal. */
-export function markSlaveSetupCompleted(): void {
+export function markSlaveSetupCompleted(autorun = true): void {
   localStorage.setItem(SETUP_COMPLETED_KEY, "1")
+  void configureAutorun(autorun !== false)
 }
 
 function writeOwnerTeamMember(input: {
@@ -156,11 +163,14 @@ export async function completeSetup(input: SetupWizardInput): Promise<void> {
     seedAndPersistStandardChartOfAccounts("if-empty")
   }
 
+  const autorun = input.autorun !== false
+  await configureAutorun(autorun)
+
   setSession({ email: account.email, name: account.name, role: account.role })
   recordAudit({
     action: "activate",
     module: "Setup",
     entity: `Owner ${account.email}`,
-    details: `First-run setup completed for ${companyName}${seedCoa ? " · COA standard seeded" : ""}.`,
+    details: `First-run setup completed for ${companyName}${seedCoa ? " · COA standard seeded" : ""}${autorun ? " · autorun on" : " · autorun off"}.`,
   })
 }

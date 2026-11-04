@@ -21,18 +21,21 @@ import {
   createSlavePairingCode,
 } from "@/lib/lan-role-store"
 import {
-  clearPosOutboxDeadLetters,
   POS_OUTBOX_EVENT,
   posOutboxDeadCount,
   posOutboxPendingCount,
-  requeuePosDeadLetters,
-  retryPosOutboxFlush,
 } from "@/lib/pos-master-sync"
 import {
   checkStoreSyncHealth,
-  forceFullResyncFromMaster,
   type StoreSyncHealth,
 } from "@/lib/live-refresh"
+import { runUnifiedStoreSync } from "@/lib/store-sync-now"
+import { isDesktopRuntime } from "@/lib/save-blob"
+import {
+  loadDesktopPrefs,
+  saveDesktopPrefs,
+  type DesktopPrefs,
+} from "@/lib/desktop-prefs"
 
 export function LanRoleSettingsPanel() {
   const tx = useTx()
@@ -45,13 +48,18 @@ export function LanRoleSettingsPanel() {
   const [slaveName, setSlaveName] = useState("Kasir")
   const [paired, setPaired] = useState(() => Boolean(loadLanDeviceToken()))
   const [busy, setBusy] = useState(false)
-  const [resyncBusy, setResyncBusy] = useState(false)
-  const [publishBusy, setPublishBusy] = useState(false)
+  const [syncBusy, setSyncBusy] = useState(false)
   const [sidecarHealth, setSidecarHealth] = useState<string | null>(null)
   const [masterAddresses, setMasterAddresses] = useState<string[]>([])
   const [outboxPending, setOutboxPending] = useState(() => posOutboxPendingCount())
   const [outboxDead, setOutboxDead] = useState(() => posOutboxDeadCount())
   const [storeHealth, setStoreHealth] = useState<StoreSyncHealth | null>(null)
+  const [desktopPrefs, setDesktopPrefs] = useState<DesktopPrefs>({
+    autorun: true,
+    closeToTray: true,
+  })
+  const [desktopPrefsBusy, setDesktopPrefsBusy] = useState(false)
+  const desktop = isDesktopRuntime()
 
   useEffect(() => {
     const refresh = () => {
@@ -73,6 +81,11 @@ export function LanRoleSettingsPanel() {
   }, [])
 
   useEffect(() => {
+    if (!desktop) return
+    void loadDesktopPrefs().then(setDesktopPrefs)
+  }, [desktop])
+
+  useEffect(() => {
     if (role !== "master") {
       setPairingCode("")
       setPairingExpiresAt(null)
@@ -82,6 +95,26 @@ export function LanRoleSettingsPanel() {
     void checkSidecarHealth(true)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [role])
+
+  async function patchDesktopPrefs(patch: Partial<DesktopPrefs>) {
+    if (!desktop || desktopPrefsBusy) return
+    setDesktopPrefsBusy(true)
+    try {
+      const next = await saveDesktopPrefs(patch)
+      setDesktopPrefs(next)
+      toast.success(
+        tx("Desktop preference saved", "Preferensi desktop disimpan"),
+      )
+    } catch (error) {
+      toast.error(
+        error instanceof Error
+          ? error.message
+          : tx("Could not save preference", "Gagal menyimpan preferensi"),
+      )
+    } finally {
+      setDesktopPrefsBusy(false)
+    }
+  }
 
   useEffect(() => {
     if (!paired && role === "slave") {
@@ -207,21 +240,22 @@ export function LanRoleSettingsPanel() {
         tx("Paired with master", "Berhasil dipasangkan ke master") +
           (loadLanDeviceId() ? ` · ${loadLanDeviceId()}` : ""),
       )
-      // Unduh penuh dari master (sama seperti tombol ulang sync).
-      const result = await forceFullResyncFromMaster()
-      const health = await checkStoreSyncHealth()
-      setStoreHealth(health)
+      // Sync penuh lewat jalur tunggal (sama tombol Sync sekarang / auto-sync).
+      const result = await runUnifiedStoreSync({ quiet: false })
+      setOutboxPending(posOutboxPendingCount())
+      setOutboxDead(posOutboxDeadCount())
+      setStoreHealth(await checkStoreSyncHealth())
       if (result.ok) {
-        toast.success(
-          tx(
-            `Synced: ${result.inventoryLocal} SKUs`,
-            `Tersinkron: ${result.inventoryLocal} SKU`,
-          ),
-        )
+        toast.success(tx("Sync done", "Sync selesai"), {
+          description: result.detail,
+        })
       } else {
         toast.error(
           result.error ??
-            tx("Sync incomplete — use Re-sync", "Sync belum lengkap — gunakan Ulang sync"),
+            tx(
+              "Sync incomplete — press Sync now or wait for auto-sync",
+              "Sync belum lengkap — tekan Sync sekarang atau tunggu auto-sync",
+            ),
         )
       }
     } catch (error) {
@@ -231,55 +265,34 @@ export function LanRoleSettingsPanel() {
     }
   }
 
-  async function resyncFromMaster() {
-    if (!paired) {
+  async function syncNow() {
+    if (role === "slave" && !paired) {
       toast.error(tx("Pair with master first", "Pasangkan ke master terlebih dahulu"))
       return
     }
-    setResyncBusy(true)
+    if (syncBusy) return
+    setSyncBusy(true)
     try {
-      toast.message(
-        tx("Downloading store data from master…", "Mengunduh data toko dari master…"),
-      )
-      const result = await forceFullResyncFromMaster()
+      const result = await runUnifiedStoreSync({ quiet: false })
+      setOutboxPending(posOutboxPendingCount())
+      setOutboxDead(posOutboxDeadCount())
       setStoreHealth(await checkStoreSyncHealth())
       if (result.ok) {
-        toast.success(tx("Re-sync done", "Ulang sync selesai"), {
-          description: result.error,
+        toast.success(tx("Sync done", "Sync selesai"), {
+          description: result.detail,
         })
       } else {
         toast.error(
           result.error ??
-            tx("Re-sync failed — check LAN and master", "Ulang sync gagal — cek LAN dan master"),
+            tx("Sync failed — check LAN", "Sync gagal — cek jaringan LAN"),
         )
       }
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : tx("Re-sync failed", "Ulang sync gagal"))
-    } finally {
-      setResyncBusy(false)
-    }
-  }
-
-  async function publishMasterStore() {
-    setPublishBusy(true)
-    try {
-      const { publishMasterStoreToNest } = await import("@/lib/master-publish")
-      const result = await publishMasterStoreToNest()
-      setStoreHealth(await checkStoreSyncHealth())
-      toast.success(tx("Published to Nest", "Dipublikasikan ke Nest"), {
-        description: tx(
-          `${result.collectionsQueued} collections · ${result.archiveOk} archive sales`,
-          `${result.collectionsQueued} koleksi · ${result.archiveOk} nota arsip`,
-        ),
-      })
-    } catch (error) {
       toast.error(
-        error instanceof Error
-          ? error.message
-          : tx("Publish failed", "Publikasi gagal"),
+        error instanceof Error ? error.message : tx("Sync failed", "Sync gagal"),
       )
     } finally {
-      setPublishBusy(false)
+      setSyncBusy(false)
     }
   }
 
@@ -296,6 +309,64 @@ export function LanRoleSettingsPanel() {
           )}
         </p>
       </div>
+
+      {desktop ? (
+        <div className="space-y-3 rounded-lg border p-4">
+          <div className="space-y-1">
+            <h4 className="text-sm font-semibold">
+              {tx("Desktop background", "Latar belakang desktop")}
+            </h4>
+            <p className="text-xs text-muted-foreground">
+              {tx(
+                "Master LAN API uses the device token — no ERP UI login required. Keep the app running (tray is enough) so cashiers can sync.",
+                "API LAN master memakai token perangkat — tidak perlu login UI ERP. Biarkan aplikasi berjalan (cukup di tray) agar kasir bisa sync.",
+              )}
+            </p>
+          </div>
+          <label className="flex cursor-pointer items-start gap-3">
+            <input
+              type="checkbox"
+              className="mt-1 size-4"
+              checked={desktopPrefs.autorun}
+              disabled={desktopPrefsBusy}
+              onChange={(e) => void patchDesktopPrefs({ autorun: e.target.checked })}
+            />
+            <span className="grid gap-0.5 text-sm">
+              <span className="font-medium">
+                {tx("Start when PC starts (autorun)", "Jalankan saat PC menyala (autorun)")}
+              </span>
+              <span className="text-xs text-muted-foreground">
+                {tx(
+                  "Registers with Windows/macOS login. Starts minimized to tray (--background).",
+                  "Mendaftar ke login Windows/macOS. Mulai diminimalkan ke tray (--background).",
+                )}
+              </span>
+            </span>
+          </label>
+          <label className="flex cursor-pointer items-start gap-3">
+            <input
+              type="checkbox"
+              className="mt-1 size-4"
+              checked={desktopPrefs.closeToTray}
+              disabled={desktopPrefsBusy}
+              onChange={(e) =>
+                void patchDesktopPrefs({ closeToTray: e.target.checked })
+              }
+            />
+            <span className="grid gap-0.5 text-sm">
+              <span className="font-medium">
+                {tx("Close window to tray", "Tutup jendela ke tray")}
+              </span>
+              <span className="text-xs text-muted-foreground">
+                {tx(
+                  "Keeps Nest/SQLite running for slave sync. Quit from the tray menu to stop the service.",
+                  "Menjaga Nest/SQLite tetap jalan untuk sync slave. Hentikan layanan lewat menu tray → Keluar.",
+                )}
+              </span>
+            </span>
+          </label>
+        </div>
+      ) : null}
 
       <div className="flex flex-wrap items-center gap-2">
         <span className="text-sm text-muted-foreground">{tx("Current role", "Peran saat ini")}</span>
@@ -343,106 +414,66 @@ export function LanRoleSettingsPanel() {
         </Button>
       </div>
 
-      <div className="grid gap-2 rounded-lg border p-3">
-        <Label>{tx("POS sync outbox", "Outbox sync POS")}</Label>
+      <div className="grid gap-3 rounded-lg border p-3">
+        <div className="space-y-1">
+          <Label>{tx("Data sync", "Sinkronisasi data")}</Label>
+          <p className="text-xs text-muted-foreground">
+            {role === "slave"
+              ? tx(
+                  "One button: send local sales to master and download store data. Auto-sync also runs in the background.",
+                  "Satu tombol: kirim penjualan lokal ke master dan unduh data toko. Auto-sync juga berjalan di latar belakang.",
+                )
+              : tx(
+                  "One button: send pending POS queue and publish store data so cashier PCs stay up to date. Auto-sync also runs in the background.",
+                  "Satu tombol: kirim antrean POS dan publikasikan data toko agar PC kasir tetap mutakhir. Auto-sync juga berjalan di latar belakang.",
+                )}
+          </p>
+        </div>
         <div className="flex flex-wrap items-center gap-2 text-sm">
           <Badge variant={outboxPending > 0 ? "secondary" : "outline"}>
-            {tx("Pending", "Menunggu")}: {outboxPending}
+            {tx("Queue", "Antrean")}: {outboxPending}
           </Badge>
-          <Badge variant={outboxDead > 0 ? "destructive" : "outline"}>
-            {tx("Dead letter", "Gagal permanen")}: {outboxDead}
+          {outboxDead > 0 ? (
+            <Badge variant="destructive">
+              {tx("Needs retry", "Perlu diulang")}: {outboxDead}
+            </Badge>
+          ) : null}
+          <Badge variant="outline">
+            SKU {storeHealth?.local ?? "…"}
+            {storeHealth?.remote != null ? ` / ${storeHealth.remote}` : ""}
           </Badge>
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            onClick={() => {
-              retryPosOutboxFlush()
-              setOutboxPending(posOutboxPendingCount())
-              setOutboxDead(posOutboxDeadCount())
-              toast.message(tx("Flush requested", "Flush outbox diminta"))
-            }}
-          >
-            {tx("Retry flush", "Coba sync lagi")}
-          </Button>
-          {outboxDead > 0 ? (
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              onClick={() => {
-                const n = requeuePosDeadLetters()
-                setOutboxDead(0)
-                toast.message(tx(`${n} item(s) re-queued`, `${n} item dikirim ulang`))
-              }}
-            >
-              {tx("Re-send dead letters", "Kirim ulang dead letter")}
-            </Button>
-          ) : null}
-          {outboxDead > 0 ? (
-            <Button
-              type="button"
-              size="sm"
-              variant="ghost"
-              onClick={() => {
-                if (!window.confirm(tx("Delete failed items permanently?", "Hapus item gagal secara permanen? Data penjualan ini tidak akan sampai ke master."))) return
-                clearPosOutboxDeadLetters()
-                setOutboxDead(0)
-                toast.message(tx("Dead letters cleared", "Dead letter dibersihkan"))
-              }}
-            >
-              {tx("Clear dead letters", "Hapus dead letter")}
-            </Button>
-          ) : null}
-        </div>
-        <p className="text-xs text-muted-foreground">
-          {tx(
-            "Failed permanent items (4xx) are skipped so later sales can sync. Retry after fixing the cause.",
-            "Item gagal permanen (4xx) dilewati agar penjualan berikutnya tetap sync. Retry setelah penyebab diperbaiki.",
+          <Badge variant="outline">
+            GR {storeHealth?.goodsReceiptsLocal ?? "…"}
+            {storeHealth?.goodsReceiptsRemote != null
+              ? ` / ${storeHealth.goodsReceiptsRemote}`
+              : ""}
+          </Badge>
+          <Badge variant="outline">
+            {tx("Sales", "Jual")} {storeHealth?.salesLocal ?? "…"}
+            {storeHealth?.salesRemote != null ? ` / ${storeHealth.salesRemote}` : ""}
+          </Badge>
+          {storeHealth?.reportStale ? (
+            <Badge variant="destructive">
+              {tx("Incomplete", "Belum lengkap")}
+            </Badge>
+          ) : (
+            <Badge variant="outline">{tx("Auto-sync on", "Auto-sync aktif")}</Badge>
           )}
-        </p>
+        </div>
+        <Button
+          type="button"
+          disabled={busy || syncBusy || (role === "slave" && !paired)}
+          onClick={() => void syncNow()}
+          data-testid="lan-sync-now"
+        >
+          {syncBusy
+            ? tx("Syncing…", "Menyinkronkan…")
+            : tx("Sync now", "Sync sekarang")}
+        </Button>
       </div>
 
       {role === "master" ? (
         <div className="grid gap-3">
-          <div className="grid gap-2 rounded-lg border p-3">
-            <Label>{tx("Publish store data to Nest", "Publikasikan data toko ke Nest")}</Label>
-            <div className="flex flex-wrap items-center gap-2 text-sm">
-              <Badge variant="outline">
-                SKU {storeHealth?.local ?? "…"}
-                {storeHealth?.remote != null ? ` / Nest ${storeHealth.remote}` : ""}
-              </Badge>
-              <Badge variant="outline">
-                GR {storeHealth?.goodsReceiptsLocal ?? "…"}
-                {storeHealth?.goodsReceiptsRemote != null
-                  ? ` / Nest ${storeHealth.goodsReceiptsRemote}`
-                  : ""}
-              </Badge>
-              <Badge variant="outline">
-                {tx("Sales", "Jual")} {storeHealth?.salesLocal ?? "…"}
-                {storeHealth?.salesRemote != null ? ` / Nest ${storeHealth.salesRemote}` : ""}
-              </Badge>
-              {storeHealth?.reportStale ? (
-                <Badge variant="destructive">{tx("Nest incomplete", "Nest belum lengkap")}</Badge>
-              ) : null}
-            </div>
-            <Button
-              type="button"
-              size="sm"
-              disabled={busy || publishBusy}
-              onClick={() => void publishMasterStore()}
-            >
-              {publishBusy
-                ? tx("Publishing…", "Mempublikasikan…")
-                : tx("Publish catalog, GR & archive sales", "Publikasikan katalog, GR & arsip penjualan")}
-            </Button>
-            <p className="text-xs text-muted-foreground">
-              {tx(
-                "Required once after migration so every slave sees the same dashboard, GR list, and sales reports. Archive sales do not cut stock again.",
-                "Wajib sekali setelah migrasi agar setiap slave melihat dasbor, daftar GR, dan laporan penjualan yang sama. Arsip penjualan tidak memotong stok lagi.",
-              )}
-            </p>
-          </div>
           <div className="grid gap-2 rounded-lg border p-3">
             <Label>{tx("Master local server", "Server lokal master")}</Label>
             <div className="flex flex-wrap items-center gap-2">
@@ -513,64 +544,6 @@ export function LanRoleSettingsPanel() {
         </div>
       ) : (
         <div className="grid gap-3">
-          {paired ? (
-            <div className="grid gap-2 rounded-lg border p-3">
-              <Label>{tx("Store data from master", "Data toko dari master")}</Label>
-              <div className="flex flex-wrap items-center gap-2 text-sm">
-                <Badge variant={storeHealth?.stale ? "destructive" : "outline"}>
-                  SKU {storeHealth?.local ?? "…"}
-                  {storeHealth?.remote != null ? ` / ${storeHealth.remote}` : ""}
-                </Badge>
-                <Badge
-                  variant={
-                    storeHealth &&
-                    storeHealth.goodsReceiptsRemote != null &&
-                    storeHealth.goodsReceiptsLocal < Math.floor(storeHealth.goodsReceiptsRemote * 0.9)
-                      ? "destructive"
-                      : "outline"
-                  }
-                >
-                  GR {storeHealth?.goodsReceiptsLocal ?? "…"}
-                  {storeHealth?.goodsReceiptsRemote != null
-                    ? ` / ${storeHealth.goodsReceiptsRemote}`
-                    : ""}
-                </Badge>
-                <Badge
-                  variant={
-                    storeHealth &&
-                    storeHealth.salesRemote != null &&
-                    storeHealth.salesLocal < Math.floor(storeHealth.salesRemote * 0.9)
-                      ? "destructive"
-                      : "outline"
-                  }
-                >
-                  {tx("Sales", "Jual")} {storeHealth?.salesLocal ?? "…"}
-                  {storeHealth?.salesRemote != null ? ` / ${storeHealth.salesRemote}` : ""}
-                </Badge>
-                {storeHealth?.reportStale ? (
-                  <Badge variant="destructive">
-                    {tx("Incomplete sync", "Sync belum lengkap")}
-                  </Badge>
-                ) : null}
-              </div>
-              <Button
-                type="button"
-                size="sm"
-                disabled={busy || resyncBusy}
-                onClick={() => void resyncFromMaster()}
-              >
-                {resyncBusy
-                  ? tx("Re-syncing…", "Mengunduh ulang…")
-                  : tx("Re-sync all data from master", "Ulang sync semua data dari master")}
-              </Button>
-              <p className="text-xs text-muted-foreground">
-                {tx(
-                  "Downloads catalog, GR, purchase docs, finance mirrors, and POS sales from Nest. If sales/GR stay low, ask the master PC to Publish store data first.",
-                  "Mengunduh katalog, GR, dokumen pembelian, mirror keuangan, dan penjualan POS dari Nest. Jika jual/GR tetap rendah, minta PC master menekan Publikasikan data toko dulu.",
-                )}
-              </p>
-            </div>
-          ) : null}
           <div className="grid gap-3 rounded-lg border p-3">
             <div className="grid gap-2">
               <Label htmlFor="lan-slave-name">{tx("This device name", "Nama perangkat ini")}</Label>
@@ -592,13 +565,19 @@ export function LanRoleSettingsPanel() {
                 autoComplete="off"
               />
             </div>
-            <Button type="button" disabled={busy || resyncBusy} onClick={() => void pairSlave()}>
+            <Button type="button" disabled={busy || syncBusy} onClick={() => void pairSlave()}>
               {busy
                 ? tx("Pairing…", "Memasangkan…")
                 : paired
                   ? tx("Re-pair with master", "Pair ulang ke master")
                   : tx("Pair with master", "Pasangkan ke master")}
             </Button>
+            <p className="text-xs text-muted-foreground">
+              {tx(
+                "After pairing, use Sync now above (or wait for auto-sync) to download store data.",
+                "Setelah pairing, gunakan Sync sekarang di atas (atau tunggu auto-sync) untuk mengunduh data toko.",
+              )}
+            </p>
           </div>
         </div>
       )}

@@ -1578,7 +1578,8 @@ export function SettingsPage() {
               <div className="space-y-1">
                 <h3 className="text-lg font-medium">Pajak &amp; Mata Uang</h3>
                 <p className="text-muted-foreground text-sm">
-                  Pajak penjualan dan format uang untuk Kasir (POS) dan seluruh aplikasi.
+                  PPN penjualan (POS) dan format uang. PPN pembelian diatur per dokumen
+                  di Penerimaan Barang.
                 </p>
               </div>
               <Separator />
@@ -1591,7 +1592,9 @@ export function SettingsPage() {
                   <div className="space-y-6">
                     <div className="space-y-1">
                       <p className="text-muted-foreground text-sm">
-                        Atur pajak penjualan yang diterapkan di keranjang dan pembayaran POS.
+                        Atur PPN penjualan untuk keranjang dan pembayaran POS. Jenis
+                        include/exclude/none untuk pembelian ada di form Penerimaan
+                        Barang.
                       </p>
                     </div>
 

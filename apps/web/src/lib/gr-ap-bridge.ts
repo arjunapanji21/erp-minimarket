@@ -15,6 +15,7 @@ import {
 } from "@/lib/ap-store"
 import { loadCurrencySettings, roundMoney } from "@/lib/currency-settings"
 import type { GoodsReceipt, GrInvoiceStatus } from "@/lib/gr-store"
+import { computeGrPurchaseTaxTotals } from "@/lib/gr-purchase-tax"
 import { loadPoStore } from "@/lib/po-store"
 import { businessDate } from "@/lib/business-day"
 import { postGrInventoryApToGl } from "@/lib/ops-gl-bridge"
@@ -118,6 +119,12 @@ export function estimateGrBillAmount(receipt: GoodsReceipt): number {
 export function resolveGrInvoiceAmount(receipt: GoodsReceipt): number {
   const explicit = money(Number(receipt.invoiceAmount) || 0)
   if (explicit > 0) return explicit
+  const fromLines = computeGrPurchaseTaxTotals({
+    lines: receipt.lines,
+    mode: receipt.purchaseTaxMode,
+    ratePercent: receipt.purchaseTaxPercent,
+  })
+  if (fromLines.total > 0) return money(fromLines.total)
   return estimateGrBillAmount(receipt)
 }
 

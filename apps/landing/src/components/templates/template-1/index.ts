@@ -1,1 +1,6 @@
 export { Template1Landing } from "./landing-page"
+export { ProductCard } from "./product-card"
+export { ProductDetail } from "./product-detail"
+export { StorefrontHeader } from "./storefront-header"
+export { StorefrontFooter } from "./storefront-footer"
+export { StorefrontShell } from "./storefront-shell"

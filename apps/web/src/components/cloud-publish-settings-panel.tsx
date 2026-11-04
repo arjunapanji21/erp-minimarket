@@ -220,8 +220,8 @@ export function CloudPublishSettingsPanel() {
             GAS: buat project Apps Script → jalankan <code>setupInitial</code> (otomatis
             Spreadsheet + folder <code>LUNAKERAS Backups</code> di Drive) → Deploy Web App.
             Setelah update <code>Code.gs</code>: New deployment lalu salin URL /exec baru.
-            Vercel: <code>PUBLIC_SITE_URL</code> = URL?action=site,{" "}
-            <code>PUBLIC_OWNER_URL</code> = URL?action=owner-summary (DEPLOYMENT.md).
+            Vercel: <code>PUBLIC_GAS_URL</code> = URL Web App +{" "}
+            <code>PUBLIC_PUBLISH_SECRET</code> (DEPLOYMENT.md).
           </p>
 
           <div className="flex flex-wrap gap-2">

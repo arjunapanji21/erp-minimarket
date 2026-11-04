@@ -51,20 +51,19 @@ Env sidecar (master):
 3. Deploy → Web app (*Execute as: Me*, *Anyone*). Salin URL Web App.
 4. Di master (Settings → Relay Cloud): tempel URL + `PUBLISH_SECRET` yang sama.
    **Publikasi & Backup** menyimpan file ke folder Drive tersebut (disaster recovery).
-5. Website Vercel membaca:
-   - `PUBLIC_SITE_URL` = `<webapp>?action=site`
-   - `PUBLIC_OWNER_URL` = `<webapp>?action=owner-summary`
-   - `PUBLIC_PUBLISH_SECRET` = secret yang sama (server-only, bukan `NEXT_PUBLIC_`)
+5. Website Vercel cukup 2 env (server-only, bukan `NEXT_PUBLIC_`):
+   - `PUBLIC_GAS_URL` = URL Web App (`…/exec`) — action `site` / `owner-summary` /
+     `owner-auth` diturunkan otomatis di logic landing
+   - `PUBLIC_PUBLISH_SECRET` = `PUBLISH_SECRET` yang sama dengan GAS / ERP
+   Login `/owner` memakai akun ERP yang ikut terpublish (tidak perlu kredensial
+   akun di env Vercel maupun Script Properties).
 
 ## Vercel (`apps/landing`)
 
 ```bash
 cd apps/landing
 # Link project Vercel, lalu set env server di dashboard:
-# PUBLIC_SITE_URL, PUBLIC_OWNER_URL, PUBLIC_PUBLISH_SECRET
-# OWNER_DASHBOARD_PASSWORD (wajib produksi) — login di /login → /owner
-# OWNER_DASHBOARD_USER=owner (opsional)
-# OWNER_SESSION_SECRET (opsional, acak panjang)
+# PUBLIC_GAS_URL, PUBLIC_PUBLISH_SECRET
 vercel --prod
 ```
 
@@ -149,7 +148,7 @@ atau lokal: `pnpm --filter @starter/web tauri:build` di mesin Windows.
 - [ ] Master: sidecar Nest jalan (`pnpm prepare:desktop` / installer dengan `resources/api` + Node); IP kosong; `/health` OK
 - [ ] HWID master dikirim ke Lunakeras → tempel kunci `LIC1.…` di Settings → Lisensi
 - [ ] Cloud publish: set `PUBLISH_SECRET` di sidecar + UI/Vercel (wajib di produksi)
-- [ ] Vercel `/owner`: set `OWNER_DASHBOARD_PASSWORD` (wajib di production)
+- [ ] Vercel: `PUBLIC_GAS_URL` + `PUBLIC_PUBLISH_SECRET`; publish ERP agar akun owner masuk GAS
 - [ ] Master: Settings → Peran LAN → salin **kode pairing** (8 digit)
 - [ ] Slave kasir: isi IP master → Simpan → masukkan kode pairing → **Pasangkan ke master**
 - [ ] Slave: login dengan akun yang dibuat di master (auth sync `auth_accounts`)

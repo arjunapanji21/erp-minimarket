@@ -382,3 +382,31 @@ export function reconcileMasterPosSalesToFinance(sales: PosSaleRecord[]): {
   }
   return { processed: sales.length, posted, errors }
 }
+
+/**
+ * Sama seperti reconcileMasterPosSalesToFinance, tetapi yield tiap chunk
+ * agar UI tidak freeze saat ratusan/ribuan nota di-hydrate.
+ */
+export async function reconcileMasterPosSalesToFinanceAsync(
+  sales: PosSaleRecord[],
+  opts?: { chunkSize?: number },
+): Promise<{ processed: number; posted: number; errors: string[] }> {
+  if (isLanSlaveDevice()) return { processed: 0, posted: 0, errors: [] }
+  const { yieldEvery } = await import("@/lib/heavy-work")
+  const chunk = Math.max(10, opts?.chunkSize ?? 40)
+  let posted = 0
+  const errors: string[] = []
+  let i = 0
+  for (const sale of sales) {
+    if (!sale?.saleNo) continue
+    const result = reconcilePosSaleToLedger(sale)
+    if (!result.ok) {
+      errors.push(`${sale.saleNo}: ${result.error}`)
+    } else if (result.salePosted || result.refundPosted) {
+      posted += 1
+    }
+    i += 1
+    await yieldEvery(i, chunk)
+  }
+  return { processed: sales.length, posted, errors }
+}
