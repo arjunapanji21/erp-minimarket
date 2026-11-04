@@ -122,8 +122,9 @@ export function CartPage({ storeName, phone }: Props) {
         <div className="space-y-1 leading-relaxed">
           <p>
             Gunakan keranjang ini untuk menyusun daftar belanja dan melihat
-            perkiraan total. Harga yang tampil mengikuti katalog terkini; total
-            akhir akan disesuaikan saat transaksi di toko.
+            perkiraan total. Angka di sini mengikuti harga katalog website —
+            harga yang berlaku adalah yang tercatat di kasir saat transaksi,
+            karena katalog daring bisa belum sempat diperbarui.
           </p>
           <p className="text-neutral-600">
             Setelah daftar siap, kirim lewat WhatsApp agar tim kami bisa
@@ -252,7 +253,7 @@ export function CartPage({ storeName, phone }: Props) {
                   Perkiraan total
                 </p>
                 <p className="text-xs text-neutral-500">
-                  Berdasarkan harga katalog — dapat disesuaikan di toko
+                  Acuan katalog website · harga berlaku mengikuti kasir
                 </p>
               </div>
               <p className="text-right text-lg font-bold tabular-nums text-neutral-900">
