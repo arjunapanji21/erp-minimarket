@@ -33,3 +33,6 @@ tools/license-generator/*.private*
 *.db-shm
 *.sqlite
 *.sqlite3
+
+# Scratch / local diagnostics — jangan commit
+tmp/
