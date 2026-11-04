@@ -124,6 +124,17 @@ export function buildSiteSnapshot(): PublicSiteData {
   return { ...base, ownerMetrics: buildOwnerSalesMetrics() }
 }
 
+/**
+ * Peringatan UX saja: secret setupInitial biasanya hex, tapi secret kustom
+ * (termasuk string mirip ID Drive) sah asal sama persis dengan Script Properties.
+ * Jangan dipakai untuk menolak publish.
+ */
+export function looksLikeNonHexPublishSecret(secret: string): boolean {
+  const s = secret.trim()
+  if (s.length < 20) return false
+  return !/^[0-9a-f]+$/i.test(s)
+}
+
 async function hmacSha256Hex(secret: string, body: string): Promise<string> {
   const enc = new TextEncoder()
   const key = await crypto.subtle.importKey(
@@ -152,20 +163,16 @@ type GasPostResult = { status: number; bodyText: string }
 
 /**
  * POST ke Web App GAS.
- * - Desktop (Tauri): HTTP native — bypass CORS + ikuti redirect dengan POST ulang.
- * - Browser: text/plain (hindari preflight); application/json sering "Failed to fetch".
+ * - Desktop (Tauri): HTTP native — bypass CORS; setelah 302 ikuti dengan GET.
+ * - Browser: text/plain (hindari preflight).
+ * - Body = envelope `{ payload, signature }` agar HMAC tidak hilang jika query
+ *   `?signature=` terpotong/diabaikan Google (gejala: secret benar tapi bad-signature).
  */
-async function postToGasWebApp(
-  baseUrl: string,
-  publishSecret: string,
-  body: string,
-): Promise<GasPostResult> {
-  const base = normalizeCloudRelayBaseUrl(baseUrl, "gas")
-  if (!base) throw new Error("URL Web App GAS wajib diisi")
-  const signature = await hmacSha256Hex(publishSecret, body)
-  const url = `${base}?signature=${encodeURIComponent(signature)}`
-  const contentType = "text/plain;charset=utf-8"
-
+async function postGasOnce(url: string, body: string): Promise<GasPostResult> {
+  // Desktop: application/json — GAS mengisi e.postData.contents andal.
+  // Browser: text/plain tanpa charset — hindari preflight CORS; charset=utf-8
+  // kadang membuat postData kosong di Web App GAS → bad-signature palsu.
+  const contentType = isDesktopRuntime() ? "application/json" : "text/plain"
   if (isDesktopRuntime()) {
     const { invoke } = await import("@tauri-apps/api/core")
     const result = await invoke<{ status: number; body: string; finalUrl?: string }>(
@@ -174,7 +181,6 @@ async function postToGasWebApp(
     )
     return { status: result.status, bodyText: result.body }
   }
-
   const res = await fetch(url, {
     method: "POST",
     headers: { "content-type": contentType, accept: "application/json, text/plain, */*" },
@@ -184,12 +190,58 @@ async function postToGasWebApp(
   return { status: res.status, bodyText: await res.text() }
 }
 
+function peekGasError(bodyText: string): string | undefined {
+  try {
+    const jsonText = bodyText.replace(/^\/\*[\s\S]*?\*\/\s*/, "").trim()
+    const data = JSON.parse(jsonText) as { error?: string; ok?: boolean }
+    if (data.ok) return undefined
+    return typeof data.error === "string" ? data.error : undefined
+  } catch {
+    return undefined
+  }
+}
+
+async function postToGasWebApp(
+  baseUrl: string,
+  publishSecret: string,
+  payload: string,
+): Promise<GasPostResult> {
+  const base = normalizeCloudRelayBaseUrl(baseUrl, "gas")
+  if (!base) throw new Error("URL Web App GAS wajib diisi")
+  const secret = publishSecret.trim()
+  if (!secret) throw new Error("PUBLISH_SECRET wajib diisi")
+  const signature = await hmacSha256Hex(secret, payload)
+  // Query + envelope: tahan bila Google mengabaikan ?signature=; fallback body mentah untuk Code.gs lama.
+  const url = `${base}?signature=${encodeURIComponent(signature)}`
+  const envelope = JSON.stringify({ payload, signature })
+
+  const first = await postGasOnce(url, envelope)
+  if (first.status >= 200 && first.status < 300 && !peekGasError(first.bodyText)) {
+    return first
+  }
+  const err = peekGasError(first.bodyText)
+  // Code.gs lama memverifikasi HMAC atas seluruh body → envelope gagal; kirim payload mentah.
+  if (err === "bad-signature" || err === "bad-json" || err === "unknown-action") {
+    return postGasOnce(url, payload)
+  }
+  return first
+}
+
 function interpretGasJson(bodyText: string, httpStatus: number): { ok: true } | { ok: false; message: string } {
-  let data: { ok?: boolean; error?: string } = {}
+  let data: {
+    ok?: boolean
+    error?: string
+    bodyLength?: number
+    payloadLength?: number
+    signatureLength?: number
+    secretLength?: number
+    contentType?: string
+    secretConfigured?: boolean
+  } = {}
   try {
     // Native client bisa menyisipkan komentar petunjuk di depan HTML.
     const jsonText = bodyText.replace(/^\/\*[\s\S]*?\*\/\s*/, "").trim()
-    data = JSON.parse(jsonText) as { ok?: boolean; error?: string }
+    data = JSON.parse(jsonText) as typeof data
   } catch {
     if (!bodyText.trim()) {
       return {
@@ -221,11 +273,44 @@ function interpretGasJson(bodyText: string, httpStatus: number): { ok: true } | 
   }
   if (data.error) {
     const map: Record<string, string> = {
-      "bad-signature": "PUBLISH_SECRET tidak cocok (bad-signature)",
+      "bad-signature":
+        "Tanda tangan HMAC ditolak. Pastikan PUBLISH_SECRET di ERP sama persis dengan Script Properties GAS, lalu deploy ulang Code.gs (New deployment).",
+      "empty-body": "GAS menerima body kosong — coba lagi; pastikan URL berakhiran /exec",
+      "secret-not-configured":
+        "PUBLISH_SECRET belum diisi di Script Properties GAS — jalankan setupInitial() di editor Apps Script",
       "bad-json": "Body publish tidak valid (bad-json)",
-      "unknown-action": "Aksi tidak dikenal di Code.gs",
+      "unknown-action": "Aksi tidak dikenal di Code.gs — deploy ulang Code.gs terbaru",
+      "code-outdated":
+        "Code.gs di GAS masih versi lama (belum mendukung envelope). Deploy ulang backends/gas/Code.gs lalu New deployment.",
     }
-    return { ok: false, message: map[data.error] || data.error }
+    let message = map[data.error] || data.error
+    if (data.error === "bad-signature" && data.bodyLength === 0) {
+      message =
+        "GAS menerima body kosong (bukan salah secret). Deploy ulang Code.gs terbaru + pastikan URL /exec; desktop memakai Content-Type application/json."
+    }
+    if (data.error === "bad-signature" && data.secretConfigured === false) {
+      message =
+        "PUBLISH_SECRET belum ada di Script Properties GAS — jalankan setupInitial() lalu salin secret ke ERP."
+    }
+    if (
+      data.error === "bad-signature" &&
+      typeof data.signatureLength === "number" &&
+      data.signatureLength === 0
+    ) {
+      message =
+        "GAS tidak menerima signature (query/body). Deploy ulang Code.gs yang mendukung envelope {payload,signature}."
+    }
+    if (
+      data.error === "bad-signature" &&
+      typeof data.secretLength === "number" &&
+      typeof data.bodyLength === "number" &&
+      data.bodyLength > 0 &&
+      data.signatureLength &&
+      data.signatureLength > 0
+    ) {
+      message = `${message} (body ${data.bodyLength} B, sig ${data.signatureLength}, secret GAS ${data.secretLength} karakter)`
+    }
+    return { ok: false, message }
   }
   if (httpStatus < 200 || httpStatus >= 300) {
     return { ok: false, message: `GAS HTTP ${httpStatus}` }
@@ -234,18 +319,46 @@ function interpretGasJson(bodyText: string, httpStatus: number): { ok: true } | 
 }
 
 async function publishToGas(settings: CloudRelaySettings, site: PublicSiteData): Promise<PublishResult> {
-  if (!settings.baseUrl || !settings.publishSecret) {
+  if (!settings.baseUrl || !settings.publishSecret?.trim()) {
     return { ok: false, message: "URL Web App GAS dan PUBLISH_SECRET wajib diisi" }
   }
-  const body = JSON.stringify({ action: "publish", site })
+  const payload = JSON.stringify({ action: "publish", site })
   const { status, bodyText } = await postToGasWebApp(
     settings.baseUrl,
     settings.publishSecret,
-    body,
+    payload,
   )
   const interpreted = interpretGasJson(bodyText, status)
   if (!interpreted.ok) return interpreted
   return { ok: true, publishedAt: site.publishedAt }
+}
+
+/** Uji HMAC + deploy tanpa mengunggah katalog (body kecil). */
+export async function testGasRelayConnection(
+  settings: CloudRelaySettings = loadCloudRelaySettings(),
+): Promise<PublishResult> {
+  if (settings.kind !== "gas") {
+    return { ok: false, message: "Uji koneksi hanya untuk relay Google Apps Script" }
+  }
+  if (!settings.baseUrl || !settings.publishSecret?.trim()) {
+    return { ok: false, message: "URL Web App GAS dan PUBLISH_SECRET wajib diisi" }
+  }
+  const payload = JSON.stringify({ action: "ping", at: new Date().toISOString() })
+  try {
+    const { status, bodyText } = await postToGasWebApp(
+      settings.baseUrl,
+      settings.publishSecret,
+      payload,
+    )
+    const interpreted = interpretGasJson(bodyText, status)
+    if (!interpreted.ok) return interpreted
+    return { ok: true, publishedAt: new Date().toISOString() }
+  } catch (error) {
+    return {
+      ok: false,
+      message: error instanceof Error ? error.message : "Uji koneksi gagal",
+    }
+  }
 }
 
 async function publishToNest(settings: CloudRelaySettings, site: PublicSiteData): Promise<PublishResult> {
@@ -294,20 +407,20 @@ export async function backupToCloud(
       ? { ok: true, publishedAt: published.publishedAt }
       : published
   }
-  if (!settings.baseUrl || !settings.publishSecret) {
+  if (!settings.baseUrl || !settings.publishSecret?.trim()) {
     return { ok: false, message: "URL Web App GAS dan PUBLISH_SECRET wajib diisi" }
   }
   const now = new Date()
   const outletName = resolveBackupOutletName()
-  const payload = {
+  const snapshot = {
     exportedAt: now.toISOString(),
     storeName: outletName,
     metrics: buildOwnerSalesMetrics(),
     sales: loadPosSales().slice(0, 200),
   }
-  const json = JSON.stringify(payload)
+  const json = JSON.stringify(snapshot)
   const contentBase64 = bytesToBase64(new TextEncoder().encode(json))
-  const body = JSON.stringify({
+  const payload = JSON.stringify({
     action: "backup",
     name: buildBackupFileName(now, outletName),
     contentBase64,
@@ -316,7 +429,7 @@ export async function backupToCloud(
     const { status, bodyText } = await postToGasWebApp(
       settings.baseUrl,
       settings.publishSecret,
-      body,
+      payload,
     )
     const interpreted = interpretGasJson(bodyText, status)
     if (!interpreted.ok) {
@@ -325,7 +438,7 @@ export async function backupToCloud(
         message: interpreted.message.replace(/^GAS /, "Backup GAS "),
       }
     }
-    return { ok: true, publishedAt: payload.exportedAt }
+    return { ok: true, publishedAt: snapshot.exportedAt }
   } catch (error) {
     return {
       ok: false,

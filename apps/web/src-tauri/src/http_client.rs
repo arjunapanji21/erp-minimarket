@@ -49,7 +49,9 @@ pub fn http_post_text(
     body: String,
     content_type: Option<String>,
 ) -> Result<HttpPostResult, String> {
-    let ct = content_type.unwrap_or_else(|| "text/plain;charset=utf-8".to_string());
+    // Default tanpa charset: Web App GAS kadang mengosongkan postData bila
+    // Content-Type = "…;charset=utf-8" → gejala secret benar tapi bad-signature.
+    let ct = content_type.unwrap_or_else(|| "application/json".to_string());
     let agent = ureq::AgentBuilder::new()
         .timeout_connect(std::time::Duration::from_secs(15))
         .timeout_read(std::time::Duration::from_secs(120))

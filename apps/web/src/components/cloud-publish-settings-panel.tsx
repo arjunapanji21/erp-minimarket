@@ -1,5 +1,5 @@
 import { useState } from "react"
-import { CloudUploadIcon, Loader2Icon } from "lucide-react"
+import { CloudUploadIcon, Loader2Icon, ShieldCheckIcon } from "lucide-react"
 import { toast } from "sonner"
 import { Button } from "@starter/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@starter/ui/card"
@@ -12,7 +12,11 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@starter/ui/select"
-import { publishAndBackup } from "@/lib/cloud-publish"
+import {
+  looksLikeNonHexPublishSecret,
+  publishAndBackup,
+  testGasRelayConnection,
+} from "@/lib/cloud-publish"
 import {
   loadCloudRelaySettings,
   saveCloudRelaySettings,
@@ -28,15 +32,19 @@ const CLOUD_SECRET_ROLES = new Set(["superadmin", "owner", "admin"])
 export function CloudPublishSettingsPanel() {
   const [settings, setSettings] = useState<CloudRelaySettings>(() => loadCloudRelaySettings())
   const [busy, setBusy] = useState(false)
+  const [testing, setTesting] = useState(false)
+  const [showSecret, setShowSecret] = useState(false)
   const isMaster = resolveLanDeviceRole() === "master"
   const role = resolveCurrentRole(getSession())
   const canEditSecret = CLOUD_SECRET_ROLES.has((role ?? "").toLowerCase())
+  const nonHexSecretHint =
+    settings.kind === "gas" && looksLikeNonHexPublishSecret(settings.publishSecret)
 
   function update(patch: Partial<CloudRelaySettings>) {
     setSettings((prev) => {
       const next = { ...prev, ...patch }
       saveCloudRelaySettings(next)
-      return next
+      return loadCloudRelaySettings()
     })
   }
 
@@ -57,6 +65,22 @@ export function CloudPublishSettingsPanel() {
       toast.error(error instanceof Error ? error.message : "Publish gagal")
     } finally {
       setBusy(false)
+    }
+  }
+
+  async function onTestConnection() {
+    setTesting(true)
+    try {
+      const result = await testGasRelayConnection(settings)
+      if (result.ok) {
+        toast.success("Koneksi GAS & PUBLISH_SECRET OK")
+      } else {
+        toast.error(result.message)
+      }
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Uji koneksi gagal")
+    } finally {
+      setTesting(false)
     }
   }
 
@@ -130,16 +154,47 @@ export function CloudPublishSettingsPanel() {
               ) : null}
             </div>
             <div className="space-y-1.5 sm:col-span-2">
-              <Label htmlFor="cloud-secret">PUBLISH_SECRET</Label>
-              <Input
-                id="cloud-secret"
-                type="password"
-                autoComplete="off"
-                placeholder="Rahasia yang sama dengan Script Properties / Nest PUBLISH_SECRET"
-                value={settings.publishSecret}
-                disabled={!canEditSecret}
-                onChange={(event) => update({ publishSecret: event.target.value })}
-              />
+              <Label htmlFor="cloud-publish-secret">PUBLISH_SECRET</Label>
+              <div className="flex gap-2">
+                <Input
+                  id="cloud-publish-secret"
+                  name="lunakeras-publish-secret"
+                  // Hindari autofill password browser (sering menempelkan sandi Google /
+                  // Spreadsheet ID → bad-signature padahal secret GAS sudah benar).
+                  type={showSecret ? "text" : "password"}
+                  autoComplete="off"
+                  autoCorrect="off"
+                  autoCapitalize="off"
+                  spellCheck={false}
+                  data-1p-ignore="true"
+                  data-lpignore="true"
+                  data-form-type="other"
+                  placeholder="Samakan persis dengan Script Properties → PUBLISH_SECRET"
+                  value={settings.publishSecret}
+                  disabled={!canEditSecret}
+                  onChange={(event) => update({ publishSecret: event.target.value })}
+                  onFocus={(event) => {
+                    // Blokir autofill agresif: baca ulang dari storage saat fokus.
+                    if (!canEditSecret) return
+                    event.currentTarget.removeAttribute("readonly")
+                  }}
+                  readOnly={canEditSecret}
+                  onClick={(event) => {
+                    if (canEditSecret) event.currentTarget.removeAttribute("readonly")
+                  }}
+                  className="min-w-0 flex-1"
+                />
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="shrink-0"
+                  disabled={!settings.publishSecret}
+                  onClick={() => setShowSecret((v) => !v)}
+                >
+                  {showSecret ? "Sembunyi" : "Lihat"}
+                </Button>
+              </div>
               {!canEditSecret ? (
                 <p className="text-muted-foreground text-xs">
                   Hanya owner/admin yang boleh mengubah PUBLISH_SECRET (tersimpan di PC master
@@ -147,27 +202,47 @@ export function CloudPublishSettingsPanel() {
                 </p>
               ) : (
                 <p className="text-muted-foreground text-xs">
-                  Disimpan di localStorage PC master. Amankan fisik perangkat; batasi role yang
-                  mengakses tab ini.
+                  Disimpan di localStorage PC master. Harus sama persis dengan properti{" "}
+                  <code>PUBLISH_SECRET</code> di GAS (bukan <code>SPREADSHEET_ID</code> /{" "}
+                  <code>BACKUP_FOLDER_ID</code>).
                 </p>
               )}
+              {nonHexSecretHint ? (
+                <p className="text-muted-foreground text-xs">
+                  Format non-hex (boleh). Pastikan tidak tertukar dengan ID Spreadsheet/folder di
+                  baris Script Properties yang lain.
+                </p>
+              ) : null}
             </div>
           </div>
 
           <p className="text-muted-foreground text-xs">
             GAS: buat project Apps Script → jalankan <code>setupInitial</code> (otomatis
             Spreadsheet + folder <code>LUNAKERAS Backups</code> di Drive) → Deploy Web App.
+            Setelah update <code>Code.gs</code>: New deployment lalu salin URL /exec baru.
             Vercel: <code>PUBLIC_SITE_URL</code> = URL?action=site,{" "}
             <code>PUBLIC_OWNER_URL</code> = URL?action=owner-summary (DEPLOYMENT.md).
           </p>
 
-          <Button type="button" disabled={busy || !isMaster} onClick={() => void onPublish()}>
-            {busy ? <Loader2Icon className="animate-spin" /> : <CloudUploadIcon />}
-            Publikasi &amp; Backup (snapshot GAS)
-          </Button>
+          <div className="flex flex-wrap gap-2">
+            {settings.kind === "gas" ? (
+              <Button
+                type="button"
+                variant="outline"
+                disabled={testing || busy || !isMaster}
+                onClick={() => void onTestConnection()}
+              >
+                {testing ? <Loader2Icon className="animate-spin" /> : <ShieldCheckIcon />}
+                Uji koneksi &amp; secret
+              </Button>
+            ) : null}
+            <Button type="button" disabled={busy || testing || !isMaster} onClick={() => void onPublish()}>
+              {busy ? <Loader2Icon className="animate-spin" /> : <CloudUploadIcon />}
+              Publikasi &amp; Backup (snapshot GAS)
+            </Button>
+          </div>
         </CardContent>
       </Card>
-
     </div>
   )
 }

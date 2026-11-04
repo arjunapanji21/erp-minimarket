@@ -1,48 +1,41 @@
 import { NextResponse, type NextRequest } from "next/server"
+import {
+  OWNER_SESSION_COOKIE,
+  ownerAuthConfigured,
+  ownerAuthRequired,
+  verifyOwnerSessionToken,
+} from "@/lib/owner-auth"
+import { OWNER_LOGIN_PATH } from "@/lib/site"
 
 /**
- * Lindungi /owner dengan HTTP Basic Auth bila OWNER_DASHBOARD_PASSWORD diset.
- * Produksi: WAJIB set password (atau OWNER_DASHBOARD_REQUIRE_AUTH=true → 401 tanpa password).
+ * Lindungi /owner dengan sesi cookie dari /login.
+ * Produksi: set OWNER_DASHBOARD_PASSWORD (dan opsional OWNER_DASHBOARD_USER).
  */
-export function middleware(request: NextRequest) {
-  if (!request.nextUrl.pathname.startsWith("/owner")) {
+export async function middleware(request: NextRequest) {
+  const { pathname } = request.nextUrl
+  if (!pathname.startsWith("/owner")) {
     return NextResponse.next()
   }
 
-  const password = (process.env.OWNER_DASHBOARD_PASSWORD ?? "").trim()
-  const vercelProd = (process.env.VERCEL_ENV ?? "").trim() === "production"
-  const requireAuth =
-    password.length > 0 ||
-    vercelProd ||
-    (process.env.OWNER_DASHBOARD_REQUIRE_AUTH ?? "").trim().toLowerCase() === "true"
-
-  if (!requireAuth) {
+  if (!ownerAuthRequired()) {
     return NextResponse.next()
   }
 
-  if (!password) {
-    return new NextResponse(
-      "Owner dashboard locked. Set OWNER_DASHBOARD_PASSWORD on the Vercel project.",
-      { status: 401 },
-    )
+  if (!ownerAuthConfigured()) {
+    const login = new URL(OWNER_LOGIN_PATH, request.url)
+    login.searchParams.set("error", "not-configured")
+    return NextResponse.redirect(login)
   }
 
-  const header = request.headers.get("authorization")
-  if (header?.startsWith("Basic ")) {
-    try {
-      const decoded = atob(header.slice(6))
-      const sep = decoded.indexOf(":")
-      const pass = sep >= 0 ? decoded.slice(sep + 1) : decoded
-      if (pass === password) return NextResponse.next()
-    } catch {
-      /* fall through */
-    }
+  const token = request.cookies.get(OWNER_SESSION_COOKIE)?.value
+  const session = await verifyOwnerSessionToken(token)
+  if (session.ok) {
+    return NextResponse.next()
   }
 
-  return new NextResponse("Authentication required", {
-    status: 401,
-    headers: { "WWW-Authenticate": 'Basic realm="Owner Dashboard", charset="UTF-8"' },
-  })
+  const login = new URL(OWNER_LOGIN_PATH, request.url)
+  login.searchParams.set("next", pathname)
+  return NextResponse.redirect(login)
 }
 
 export const config = {

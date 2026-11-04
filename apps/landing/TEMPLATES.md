@@ -26,7 +26,8 @@ Then open:
 - Template 1: http://localhost:3001/
 - Template 2: http://localhost:3001/template-2
 
-Dashboard CTA uses `NEXT_PUBLIC_DASHBOARD_URL` (default `http://localhost:5173`) + `/login`.
+Dashboard CTA mengarah ke `/login` lalu `/owner` di website yang sama (bukan localhost ERP).
+Set `OWNER_DASHBOARD_PASSWORD` di Vercel untuk login owner.
 
 ## File structure
 

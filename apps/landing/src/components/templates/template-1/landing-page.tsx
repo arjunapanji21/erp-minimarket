@@ -125,7 +125,7 @@ export function Template1Landing() {
             href={DASHBOARD_LOGIN_URL}
             className="hidden items-center gap-1.5 text-foreground/80 transition-colors hover:text-primary sm:inline-flex"
           >
-            Open the dashboard
+            Masuk owner
             <ArrowUpRight className="size-3.5" aria-hidden />
           </Link>
         </div>
@@ -165,7 +165,7 @@ export function Template1Landing() {
           <div className="flex items-center gap-2">
             <Button asChild size="sm" className="hidden sm:inline-flex">
               <Link href={DASHBOARD_LOGIN_URL}>
-                Open dashboard
+                Masuk owner
                 <ArrowUpRight data-icon="inline-end" />
               </Link>
             </Button>
@@ -200,7 +200,7 @@ export function Template1Landing() {
                 </a>
               ))}
               <Button asChild size="sm" className="mt-2 w-full">
-                <Link href={DASHBOARD_LOGIN_URL}>Open dashboard</Link>
+                <Link href={DASHBOARD_LOGIN_URL}>Masuk owner</Link>
               </Button>
             </nav>
           </div>
@@ -237,7 +237,7 @@ export function Template1Landing() {
               >
                 <Button asChild size="lg" className="h-11 px-5 text-base">
                   <Link href={DASHBOARD_LOGIN_URL}>
-                    Open dashboard
+                    Masuk owner
                     <ArrowUpRight data-icon="inline-end" />
                   </Link>
                 </Button>
@@ -591,7 +591,7 @@ export function Template1Landing() {
           >
             <Button asChild size="lg" className="h-11 px-6 text-base">
               <Link href={DASHBOARD_LOGIN_URL}>
-                Go to login
+                Masuk owner
                 <ArrowUpRight data-icon="inline-end" />
               </Link>
             </Button>

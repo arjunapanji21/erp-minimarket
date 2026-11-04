@@ -62,9 +62,14 @@ Env sidecar (master):
 cd apps/landing
 # Link project Vercel, lalu set env server di dashboard:
 # PUBLIC_SITE_URL, PUBLIC_OWNER_URL, PUBLIC_PUBLISH_SECRET
-# NEXT_PUBLIC_DASHBOARD_URL (opsional, URL ERP bila full-online)
+# OWNER_DASHBOARD_PASSWORD (wajib produksi) — login di /login → /owner
+# OWNER_DASHBOARD_USER=owner (opsional)
+# OWNER_SESSION_SECRET (opsional, acak panjang)
 vercel --prod
 ```
+
+CTA publik (Masuk / Dashboard) mengarah ke **`/login`** di website yang sama,
+bukan ke localhost ERP. Setelah login, owner membuka **`/owner`**.
 
 Domain klien (`alfarizqimart.com`) diarahkan ke deployment Vercel. Template
 dipilih dari proyeksi (`templateId`), bukan dari query/cookie.

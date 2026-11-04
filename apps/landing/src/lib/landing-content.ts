@@ -278,7 +278,7 @@ export const faqs = [
   {
     question: "How do I open the dashboard?",
     answer:
-      "Use the Open dashboard CTA. Point NEXT_PUBLIC_DASHBOARD_URL at your Vite app; login is at /login with any email and password in local demo mode.",
+      "Gunakan tombol Masuk/Dashboard di website — mengarah ke /login lalu /owner. Set OWNER_DASHBOARD_PASSWORD di Vercel.",
   },
   {
     question: "Is the UI shared across apps?",

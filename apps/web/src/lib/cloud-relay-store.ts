@@ -29,7 +29,7 @@ export function loadCloudRelaySettings(): CloudRelaySettings {
     return {
       kind,
       baseUrl: normalizeCloudRelayBaseUrl(String(parsed.baseUrl ?? ""), kind),
-      publishSecret: String(parsed.publishSecret ?? ""),
+      publishSecret: String(parsed.publishSecret ?? "").trim(),
     }
   } catch {
     return { ...DEFAULT_CLOUD_RELAY }
@@ -58,7 +58,7 @@ export function saveCloudRelaySettings(settings: CloudRelaySettings): CloudRelay
   const next: CloudRelaySettings = {
     kind,
     baseUrl: normalizeCloudRelayBaseUrl(settings.baseUrl, kind),
-    publishSecret: settings.publishSecret,
+    publishSecret: String(settings.publishSecret ?? "").trim(),
   }
   try {
     localStorage.setItem(CLOUD_RELAY_KEY, JSON.stringify(next))

@@ -58,7 +58,10 @@ function setProp_(key, value) {
 }
 
 function secret_() {
-  return prop_("PUBLISH_SECRET");
+  // Trim wajib: Script Properties sering kebawa spasi/newline saat paste →
+  // EXE v1.0.18 (tanpa trim di klien lama) menandatangani secret "bersih"
+  // sementara GAS memverifikasi secret berkotoran → bad-signature palsu.
+  return String(prop_("PUBLISH_SECRET") || "").trim();
 }
 
 function ownerToken_() {
@@ -77,13 +80,23 @@ function scriptParentFolder_() {
  * Wajib jalankan setupInitial() sekali sebelum publish/backup.
  */
 function openSpreadsheet_() {
-  var id = prop_(PROP_SPREADSHEET_ID);
+  var id = String(prop_(PROP_SPREADSHEET_ID) || "").trim();
   if (!id) {
     throw new Error(
-      "SPREADSHEET_ID belum ada. Jalankan fungsi setupInitial() dulu di editor Apps Script.",
+      "SPREADSHEET_ID belum ada. Jalankan setupInitial() di editor Apps Script, lalu Deploy versi baru.",
     );
   }
-  return SpreadsheetApp.openById(id);
+  try {
+    return SpreadsheetApp.openById(id);
+  } catch (err) {
+    throw new Error(
+      "Gagal buka Spreadsheet (" +
+        id +
+        "): " +
+        String((err && err.message) || err) +
+        " — jalankan setupInitial() ulang.",
+    );
+  }
 }
 
 function sheet(name) {
@@ -152,12 +165,17 @@ function ensureSpreadsheet_() {
   return ss;
 }
 
+function generateHexSecret_() {
+  return (
+    Utilities.getUuid().replace(/-/g, "") +
+    Utilities.getUuid().replace(/-/g, "")
+  );
+}
+
 function ensurePublishSecret_() {
   var current = secret_();
   if (current) return current;
-  var generated =
-    Utilities.getUuid().replace(/-/g, "") +
-    Utilities.getUuid().replace(/-/g, "");
+  var generated = generateHexSecret_();
   setProp_("PUBLISH_SECRET", generated);
   return generated;
 }
@@ -196,27 +214,113 @@ function setupInitial() {
   return result;
 }
 
-function verifyHmac(bodyText, signatureHex) {
-  var secret = secret_();
-  if (!secret) return false;
-  var digest = Utilities.computeHmacSha256Signature(bodyText, secret);
-  var hex = digest
+/**
+ * Untuk EXE yang sudah terpasang (v1.0.18) — TANPA build/install ulang.
+ * 1) Tempel Code.gs terbaru → Deploy → Manage deployments → Edit → Version: New → Deploy
+ *    (atau New deployment bila belum pernah).
+ * 2) Jalankan fungsi ini (Run) → View → Logs → salin publishSecret.
+ * 3) Di ERP: Pengaturan → Publikasi Cloud → tempel PUBLISH_SECRET (sama persis).
+ * 4) Klik Publikasi & Backup.
+ *
+ * Secret baru = 64 hex (cocok HMAC WebCrypto EXE ↔ Utilities.Charset.UTF_8).
+ */
+function installSecretForExeV118() {
+  var secret = generateHexSecret_();
+  setProp_("PUBLISH_SECRET", secret);
+  var result = {
+    ok: true,
+    publishSecret: secret,
+    secretLength: secret.length,
+    pasteIntoErp: "Pengaturan → Publikasi Cloud → PUBLISH_SECRET",
+    exeCompat: "v1.0.18 menandatangani body JSON mentah + query ?signature=HMAC-SHA256",
+    nextSteps: [
+      "Pastikan Code.gs ini sudah di-deploy (versi baru).",
+      "Tempel publishSecret di atas ke field PUBLISH_SECRET di EXE (tanpa spasi).",
+      "Publikasi & Backup dari PC master.",
+    ],
+  };
+  Logger.log("=== installSecretForExeV118 OK ===");
+  Logger.log(JSON.stringify(result, null, 2));
+  return result;
+}
+
+function hmacHex_(bodyText, secret) {
+  // 2-arg = perilaku lama (kompatibel EXE v1.0.18). 3-arg UTF_8 dicoba dulu
+  // bila runtime mendukung — fallback jika Charset tidak ada / error.
+  var digest;
+  try {
+    digest = Utilities.computeHmacSha256Signature(
+      bodyText,
+      secret,
+      Utilities.Charset.UTF_8,
+    );
+  } catch (err) {
+    digest = Utilities.computeHmacSha256Signature(bodyText, secret);
+  }
+  return digest
     .map(function (b) {
       var v = b < 0 ? b + 256 : b;
       return ("0" + v.toString(16)).slice(-2);
     })
     .join("");
-  return hex === String(signatureHex || "").toLowerCase();
 }
 
-function readSite_() {
-  var cell = sheet(SHEET_PUBLIC).getRange("A1").getValue();
-  if (!cell) return null;
+function verifyHmac(bodyText, signatureHex) {
+  var secret = secret_();
+  if (!secret) return false;
+  if (!bodyText) return false;
+  var hex = hmacHex_(bodyText, secret);
+  var got = String(signatureHex || "")
+    .trim()
+    .toLowerCase()
+    .replace(/^sha256=/i, "");
+  return hex === got;
+}
+
+/** Baca body POST — beberapa Content-Type membuat postData.contents kosong. */
+function readPostRaw_(e) {
+  if (!e) return "";
   try {
-    return JSON.parse(String(cell));
+    if (e.postData && e.postData.contents != null && e.postData.contents !== "") {
+      return String(e.postData.contents);
+    }
   } catch (err) {
-    return null;
+    /* ignore */
   }
+  // Fallback jarang: beberapa klien mengirim payload sebagai parameter form.
+  if (e.parameter) {
+    if (e.parameter.payload) return String(e.parameter.payload);
+    if (e.parameter.body) return String(e.parameter.body);
+  }
+  return "";
+}
+
+/**
+ * Body bisa:
+ * - legacy: JSON aksi langsung + ?signature=HMAC(body)
+ * - envelope: {"payload":"<json aksi>","signature":"<hmac>"} (+ query opsional)
+ * Envelope tahan bila query signature terpotong oleh infrastruktur Google.
+ */
+function parseSignedPost_(e) {
+  var raw = readPostRaw_(e);
+  var signature =
+    (e && e.parameter && (e.parameter.signature || e.parameter.sig)) || "";
+  var bodyText = raw;
+  try {
+    var outer = JSON.parse(raw);
+    if (outer && typeof outer.payload === "string") {
+      bodyText = outer.payload;
+      if (outer.signature) signature = String(outer.signature);
+    }
+  } catch (err) {
+    /* legacy: raw = payload */
+  }
+  return {
+    raw: raw,
+    bodyText: bodyText,
+    signature: String(signature || "").trim(),
+    contentType: (e && e.postData && e.postData.type) || "",
+  };
 }
 
 function buildOwnerSummary_(site) {
@@ -278,12 +382,40 @@ function authorizeDashboard_(e) {
 
 /**
  * Endpoint baca:
+ *   ?action=health            → JSON tanpa Drive (uji Anyone / URL)
  *   ?action=site
  *   ?action=owner-summary | owner
  *   ?action=dashboard[&token=]
+ *
+ * Semua error diubah ke JSON — HTML error Google sering terdeteksi palsu
+ * sebagai "halaman login" di EXE desktop.
  */
 function doGet(e) {
+  try {
+    return doGet_(e);
+  } catch (err) {
+    var msg = String((err && err.message) || err);
+    // EXE v1.0.18 hanya menampilkan field error — sisipkan detail di sini.
+    return jsonOut({
+      error: "doGet-exception: " + msg,
+      message: msg,
+    });
+  }
+}
+
+function doGet_(e) {
   var action = (e && e.parameter && e.parameter.action) || "site";
+
+  // Tanpa Spreadsheet/Drive — untuk uji akses anonim di Incognito.
+  if (action === "health" || action === "ping") {
+    return jsonOut({
+      ok: true,
+      health: true,
+      secretConfigured: !!secret_(),
+      spreadsheetConfigured: !!prop_(PROP_SPREADSHEET_ID),
+      at: new Date().toISOString(),
+    });
+  }
 
   if (action === "dashboard" || action === "owner-dashboard") {
     if (!authorizeDashboard_(e)) {
@@ -322,10 +454,91 @@ function doGet(e) {
  * POST {action:"command", command:{...}}
  */
 function doPost(e) {
-  var bodyText = (e && e.postData && e.postData.contents) || "";
-  var signature = (e && e.parameter && e.parameter.signature) || "";
+  try {
+    return doPost_(e);
+  } catch (err) {
+    var msg = String((err && err.message) || err);
+    // EXE v1.0.18 hanya menampilkan field error — sisipkan detail di sini.
+    return jsonOut({
+      error: "doPost-exception: " + msg,
+      message: msg,
+    });
+  }
+}
+
+/** Simpan snapshot site; sel Spreadsheet max ~50k karakter. */
+function savePublicSite_(site) {
+  var json = JSON.stringify(site || {});
+  var cellLimit = 49000;
+  if (json.length <= cellLimit) {
+    sheet(SHEET_PUBLIC).getRange("A1").setValue(json);
+    return { storage: "sheet", bytes: json.length };
+  }
+  // Payload gemuk (katalog besar) → file Drive, sel hanya pointer.
+  var folder = ensureBackupFolder_();
+  var name = "public_site_latest.json";
+  var blob = Utilities.newBlob(json, "application/json", name);
+  var existing = folder.getFilesByName(name);
+  while (existing.hasNext()) {
+    existing.next().setTrashed(true);
+  }
+  var file = folder.createFile(blob);
+  sheet(SHEET_PUBLIC)
+    .getRange("A1")
+    .setValue(
+      JSON.stringify({
+        _storage: "drive",
+        fileId: file.getId(),
+        bytes: json.length,
+        publishedAt: (site && site.publishedAt) || null,
+      }),
+    );
+  return { storage: "drive", fileId: file.getId(), bytes: json.length };
+}
+
+function readSite_() {
+  var cell = sheet(SHEET_PUBLIC).getRange("A1").getValue();
+  if (!cell) return null;
+  try {
+    var parsed = JSON.parse(String(cell));
+    if (parsed && parsed._storage === "drive" && parsed.fileId) {
+      var file = DriveApp.getFileById(parsed.fileId);
+      return JSON.parse(file.getBlob().getDataAsString());
+    }
+    return parsed;
+  } catch (err) {
+    return null;
+  }
+}
+
+function doPost_(e) {
+  var parsed = parseSignedPost_(e);
+  var bodyText = parsed.bodyText;
+  var signature = parsed.signature;
+  if (!secret_()) {
+    return jsonOut({
+      error: "secret-not-configured",
+      bodyLength: parsed.raw.length,
+      secretConfigured: false,
+    });
+  }
+  if (!parsed.raw) {
+    return jsonOut({
+      error: "empty-body",
+      bodyLength: 0,
+      secretConfigured: true,
+    });
+  }
   if (!verifyHmac(bodyText, signature)) {
-    return jsonOut({ error: "bad-signature" });
+    return jsonOut({
+      error: "bad-signature",
+      bodyLength: parsed.raw.length,
+      payloadLength: bodyText.length,
+      signatureLength: String(signature || "").length,
+      contentType: parsed.contentType || "",
+      secretConfigured: true,
+      secretLength: secret_().length,
+    });
   }
   var body;
   try {
@@ -337,14 +550,19 @@ function doPost(e) {
   var lock = LockService.getScriptLock();
   lock.waitLock(10000);
   try {
+    if (body.action === "ping") {
+      return jsonOut({ ok: true, pong: true, at: new Date().toISOString() });
+    }
     if (body.action === "publish") {
-      sheet(SHEET_PUBLIC).getRange("A1").setValue(JSON.stringify(body.site || {}));
+      var saved = savePublicSite_(body.site || {});
       sheet(SHEET_LOG).appendRow([
         new Date().toISOString(),
         "publish",
         (body.site && body.site.version) || "",
+        saved.storage || "",
+        saved.bytes || "",
       ]);
-      return jsonOut({ ok: true });
+      return jsonOut({ ok: true, storage: saved.storage, bytes: saved.bytes });
     }
     if (body.action === "backup") {
       // Snapshot dari PC master (JSON penjualan/metrik). Disimpan di folder Drive
