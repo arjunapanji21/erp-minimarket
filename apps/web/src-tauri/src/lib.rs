@@ -16,6 +16,7 @@ use std::sync::Mutex;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{Manager, WindowEvent};
+#[cfg(target_os = "macos")]
 use tauri_plugin_autostart::MacosLauncher;
 
 /// Proses sidecar Nest milik aplikasi ini + resource dir untuk spawn ulang
@@ -287,6 +288,15 @@ fn save_download(file_name: String, bytes: Vec<u8>) -> Result<String, String> {
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
+fn autostart_plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
+    let builder = tauri_plugin_autostart::Builder::new()
+        // Autorun OS → buka ke tray agar API master hidup tanpa jendela di depan.
+        .args(["--background"]);
+    #[cfg(target_os = "macos")]
+    let builder = builder.macos_launcher(MacosLauncher::LaunchAgent);
+    builder.build()
+}
+
 pub fn run() {
     let app = tauri::Builder::default()
         .manage(local_store::LocalStore::new())
@@ -317,11 +327,7 @@ pub fn run() {
             local_store::local_store_status,
             local_store::local_store_mark_migrated
         ])
-        .plugin(tauri_plugin_autostart::Builder::new()
-            // Autorun OS → buka ke tray agar API master hidup tanpa jendela di depan.
-            .args(["--background"])
-            .macos_launcher(MacosLauncher::LaunchAgent)
-            .build())
+        .plugin(autostart_plugin())
         .setup(|app| {
             // Log juga di build rilis (file di folder log aplikasi) — B33.
             app.handle().plugin(
