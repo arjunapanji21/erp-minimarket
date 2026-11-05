@@ -188,7 +188,7 @@ export function buildOwnerDashboardProjection(): PublicOwnerDashboard {
     )
     .slice(0, RECENT_SALES_MAX)
     .map((s) => ({
-      number: s.number || s.id.slice(0, 10),
+      number: s.saleNo || s.id.slice(0, 10),
       completedAt: s.completedAt,
       total: money(netSaleTotal(s)),
       itemCount: Math.max(0, Math.round(Number(s.itemCount) || 0)),

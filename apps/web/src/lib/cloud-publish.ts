@@ -269,7 +269,7 @@ async function postToGasWebApp(
   return first
 }
 
-function interpretGasJson(bodyText: string, httpStatus: number): { ok: true } | { ok: false; message: string } {
+function interpretGasJson(bodyText: string, httpStatus: number): { ok: true; ownerAuthBytes?: number } | { ok: false; message: string } {
   let data: {
     ok?: boolean
     error?: string
@@ -279,6 +279,7 @@ function interpretGasJson(bodyText: string, httpStatus: number): { ok: true } | 
     secretLength?: number
     contentType?: string
     secretConfigured?: boolean
+    ownerAuthBytes?: number
   } = {}
   try {
     // Native client bisa menyisipkan komentar petunjuk di depan HTML.
@@ -357,7 +358,7 @@ function interpretGasJson(bodyText: string, httpStatus: number): { ok: true } | 
   if (httpStatus < 200 || httpStatus >= 300) {
     return { ok: false, message: `GAS HTTP ${httpStatus}` }
   }
-  return { ok: true }
+  return { ok: true, ownerAuthBytes: data.ownerAuthBytes }
 }
 
 async function publishToGas(settings: CloudRelaySettings, site: PublicSiteData): Promise<PublishResult> {
@@ -365,6 +366,12 @@ async function publishToGas(settings: CloudRelaySettings, site: PublicSiteData):
     return { ok: false, message: "URL Web App GAS dan PUBLISH_SECRET wajib diisi" }
   }
   const ownerAuth = buildOwnerAuthProjection(site.publishedAt)
+  if (ownerAuth.accounts.length === 0) {
+    return {
+      ok: false,
+      message: "Tidak ada akun owner/admin/manager dengan hash PBKDF2 yang dapat dipublish. Buka Pengguna & Peran di PC master, pastikan akun aktif lalu simpan ulang kata sandinya.",
+    }
+  }
   const payload = JSON.stringify({ action: "publish", site, ownerAuth })
   const { status, bodyText } = await postToGasWebApp(
     settings.baseUrl,
@@ -373,6 +380,12 @@ async function publishToGas(settings: CloudRelaySettings, site: PublicSiteData):
   )
   const interpreted = interpretGasJson(bodyText, status)
   if (!interpreted.ok) return interpreted
+  if (!interpreted.ownerAuthBytes || interpreted.ownerAuthBytes <= 0) {
+    return {
+      ok: false,
+      message: "Katalog mungkin tersimpan, tetapi GAS tidak mengonfirmasi penyimpanan akun (ownerAuthBytes = 0). Deploy ulang Code.gs terbaru sebagai versi Web App baru, lalu publish ulang.",
+    }
+  }
   return { ok: true, publishedAt: site.publishedAt }
 }
 
