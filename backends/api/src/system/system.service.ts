@@ -9,9 +9,9 @@ import {
   UnauthorizedException,
 } from "@nestjs/common";
 import { randomBytes, randomUUID, scryptSync, timingSafeEqual } from "node:crypto";
-import { copyFileSync, existsSync, openSync, readSync, closeSync, readdirSync, statSync, statfsSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, openSync, readFileSync, readSync, closeSync, readdirSync, statSync, statfsSync, writeFileSync } from "node:fs";
 import { arch, platform, release } from "node:os";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { businessDate } from "../business-day";
 import { DATA_STORE, putAndLog, storeHealthy, type DataStore, type EntityRow } from "../database";
@@ -119,6 +119,7 @@ export class SystemService implements OnModuleInit, OnModuleDestroy {
   ) {}
 
   onModuleInit(): void {
+    this.loadSessions();
     const health = this.db.health?.();
     logEvent(health && !health.ok ? "error" : "info", "server.start", {
       version: appVersion(),
@@ -229,6 +230,7 @@ export class SystemService implements OnModuleInit, OnModuleDestroy {
     const expiresAt = Date.now() + TOKEN_TTL_MS;
     this.tokens.set(token, { ...who, expiresAt });
     for (const [k, v] of this.tokens) if (v.expiresAt < Date.now()) this.tokens.delete(k);
+    this.saveSessions();
     logEvent("info", "system.auth", { username: who.username, role: who.role });
     return { token, expiresAt: new Date(expiresAt).toISOString(), ...who };
   }
@@ -236,9 +238,56 @@ export class SystemService implements OnModuleInit, OnModuleDestroy {
   resolveToken(token: unknown): { username: string; role: string } {
     const row = typeof token === "string" ? this.tokens.get(token) : undefined;
     if (!row || row.expiresAt < Date.now()) {
+      if (row) {
+        this.tokens.delete(String(token));
+        this.saveSessions();
+      }
       throw new UnauthorizedException("Sesi Cek & Perbaiki Sistem berakhir — masukkan PIN pemilik lagi");
     }
     return { username: row.username, role: row.role };
+  }
+
+  /**
+   * Sesi PIN disimpan di disk (bukan hanya RAM). Perbaikan aman yang menjalankan
+   * ulang Nest (mis. sync GRN) tidak boleh menggugurkan sesi yang baru dibuat.
+   */
+  private sessionsPath(): string | null {
+    const dir = dataDirOf(this.db);
+    return dir ? join(dir, "system-sessions.json") : null;
+  }
+
+  private loadSessions(): void {
+    const file = this.sessionsPath();
+    if (!file || !existsSync(file)) return;
+    try {
+      const parsed = JSON.parse(readFileSync(file, "utf8")) as Record<string, { username?: string; role?: string; expiresAt?: number }>;
+      const now = Date.now();
+      for (const [token, row] of Object.entries(parsed ?? {})) {
+        if (!token || !row) continue;
+        const role = String(row.role ?? "");
+        const expiresAt = Number(row.expiresAt);
+        if (!row.username || !SYSTEM_OWNER_ROLES.has(role) || !Number.isFinite(expiresAt) || expiresAt < now) continue;
+        this.tokens.set(token, { username: String(row.username), role, expiresAt });
+      }
+    } catch (error) {
+      logEvent("warn", "system.session_load_failed", { detail: error instanceof Error ? error.message : String(error) });
+    }
+  }
+
+  private saveSessions(): void {
+    const file = this.sessionsPath();
+    if (!file) return;
+    const now = Date.now();
+    const out: Record<string, { username: string; role: string; expiresAt: number }> = {};
+    for (const [token, row] of this.tokens) {
+      if (row.expiresAt >= now) out[token] = row;
+    }
+    try {
+      mkdirSync(dirname(file), { recursive: true });
+      writeFileSync(file, JSON.stringify(out), { mode: 0o600 });
+    } catch (error) {
+      logEvent("warn", "system.session_persist_failed", { detail: error instanceof Error ? error.message : String(error) });
+    }
   }
 
   /* ── audit (append-only) ── */

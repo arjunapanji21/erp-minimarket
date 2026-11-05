@@ -168,7 +168,21 @@ export async function runSystemCheck(deps: SystemCheckDeps, onUpdate: (steps: Ch
       const b = await deps.backup()
       set(bstep, { status: "ok", message: `Backup dibuat & diverifikasi: ${b.name}` })
     } catch (error) {
-      set(bstep, { status: "error", message: `Backup gagal: ${errText(error)}. Jangan lanjut perbaikan sebelum backup berhasil.` })
+      const msg = errText(error)
+      const sessionLost = /sesi cek & perbaiki sistem berakhir/i.test(msg)
+      set(
+        bstep,
+        sessionLost
+          ? {
+              status: "warn",
+              message:
+                "Sesi perbaikan terputus karena layanan sempat dijalankan ulang. Data toko tidak rusak — masukkan PIN lagi lalu tekan Cek ulang.",
+            }
+          : {
+              status: "error",
+              message: `Backup gagal: ${msg}. Jangan lanjut perbaikan sebelum backup berhasil.`,
+            },
+      )
     }
   }
 

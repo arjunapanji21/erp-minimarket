@@ -149,7 +149,24 @@ export class SystemApi {
       headers: await this.headers(),
       body: JSON.stringify({ client }),
     })
-    if (!res.ok) throw new SystemApiError(`Gagal membuat paket support (HTTP ${res.status})`, res.status, null)
+    if (!res.ok) {
+      const text = await res.text().catch(() => "")
+      let message = `Gagal membuat paket support (HTTP ${res.status})`
+      try {
+        const parsed = text ? (JSON.parse(text) as { message?: unknown }) : null
+        const raw = parsed?.message
+        const detail =
+          typeof raw === "string"
+            ? raw
+            : raw && typeof raw === "object" && typeof (raw as { message?: unknown }).message === "string"
+              ? String((raw as { message: string }).message)
+              : ""
+        if (detail) message = detail
+      } catch {
+        if (text.trim()) message = text.trim().slice(0, 240)
+      }
+      throw new SystemApiError(message, res.status, text)
+    }
     const disposition = res.headers.get("content-disposition") ?? ""
     const fileName = /filename="([^"]+)"/.exec(disposition)?.[1] ?? "paket-support.zip"
     const entries = (res.headers.get("x-bundle-entries") ?? "").split(",").filter(Boolean)

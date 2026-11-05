@@ -30,6 +30,8 @@ import { remapOutboxShiftId } from "@/lib/pos-shift-recovery"
 
 const OUTBOX_KEY = "starter.pos.master-outbox"
 const OUTBOX_DEAD_KEY = "starter.pos.master-outbox-dead"
+/** Id nota yang sudah diterima master (replay lokal tidak diantre ulang). */
+const OUTBOX_ACK_KEY = "starter.pos.master-sale-acks"
 export const POS_OUTBOX_EVENT = "starter:pos-outbox"
 
 export type OfflineApproval = { approverUsername: string; reason: string; approvedAt: string }
@@ -114,6 +116,100 @@ function saveOutbox(items: OutboxItem[]): void {
   }
 }
 
+function loadAckedSaleIds(): Set<string> {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(OUTBOX_ACK_KEY) ?? "[]") as unknown
+    return new Set(Array.isArray(parsed) ? parsed.filter((id) => typeof id === "string") : [])
+  } catch {
+    return new Set()
+  }
+}
+
+function rememberAckedSale(id: string): void {
+  if (!id) return
+  const ids = loadAckedSaleIds()
+  if (ids.has(id)) return
+  ids.add(id)
+  try {
+    localStorage.setItem(OUTBOX_ACK_KEY, JSON.stringify([...ids].slice(-8000)))
+  } catch {
+    /* ignore */
+  }
+}
+
+function shiftIdOf(item: OutboxItem): string {
+  if (item.kind === "sale") return item.sale.shiftId ?? ""
+  if (item.kind === "cash-movement") return item.movement.shiftId
+  if (item.kind === "shift-open") return item.shift.id
+  if (item.kind === "shift-close") return item.shiftId
+  return ""
+}
+
+/**
+ * Tutup shift tidak boleh mendahului nota shift yang sama.
+ * Kalau close terkirim dulu, master menolak sisa nota kemarin.
+ */
+function orderOutboxForReplay(items: OutboxItem[]): OutboxItem[] {
+  const closes = new Map<string, Extract<OutboxItem, { kind: "shift-close" }>>()
+  const body: OutboxItem[] = []
+  for (const item of items) {
+    if (item.kind === "shift-close") {
+      closes.set(item.shiftId, item)
+      continue
+    }
+    body.push(item)
+  }
+  const result: OutboxItem[] = []
+  const inserted = new Set<string>()
+  for (let i = 0; i < body.length; i++) {
+    const item = body[i]
+    result.push(item)
+    const shiftId = shiftIdOf(item)
+    if (!shiftId || !closes.has(shiftId) || inserted.has(shiftId)) continue
+    const more = body.slice(i + 1).some((next) => shiftIdOf(next) === shiftId)
+    if (!more) {
+      result.push(closes.get(shiftId)!)
+      inserted.add(shiftId)
+    }
+  }
+  for (const [id, close] of closes) {
+    if (!inserted.has(id)) result.push(close)
+  }
+  return result
+}
+
+const REPLAY_WINDOW_MS = 14 * 24 * 60 * 60 * 1000
+
+/**
+ * Nota lokal yang belum di-ack master dimasukkan lagi ke antrean.
+ * Menutup kasus mati lampu: nota ada di kasir, outbox kosong / dead-letter, master baru hidup.
+ */
+export function reconcileLocalSalesToOutbox(): number {
+  if (!posMasterEnabled()) return 0
+  const queued = new Set<string>()
+  for (const item of loadOutbox()) {
+    if (item.kind === "sale") queued.add(item.sale.id)
+  }
+  for (const item of loadDeadLetters()) {
+    if (item.kind === "sale") queued.add(item.sale.id)
+  }
+  const acked = loadAckedSaleIds()
+  const cutoff = Date.now() - REPLAY_WINDOW_MS
+  const missing = loadPosSales().filter((sale) => {
+    if (!sale?.id || sale.status !== "completed") return false
+    if (acked.has(sale.id) || queued.has(sale.id)) return false
+    const at = Date.parse(sale.completedAt ?? "")
+    return !Number.isFinite(at) || at >= cutoff
+  })
+  if (missing.length === 0) return 0
+  const next = orderOutboxForReplay([
+    ...loadOutbox(),
+    ...missing.map((sale) => ({ kind: "sale" as const, sale })),
+  ])
+  saveOutbox(next)
+  return missing.length
+}
+
 function loadDeadLetters(): DeadLetterItem[] {
   try {
     const parsed = JSON.parse(localStorage.getItem(OUTBOX_DEAD_KEY) ?? "[]") as DeadLetterItem[]
@@ -143,9 +239,14 @@ function pushDeadLetter(item: OutboxItem, error: string): void {
   saveDeadLetters([entry, ...loadDeadLetters()])
 }
 
-/** Konflik permanen (4xx selain 401/408/429) → dead-letter; 401 = re-pair (B18). */
+/**
+ * Konflik permanen (4xx selain 401/408/429) → dead-letter; 401 = re-pair (B18).
+ * 409 shift tertutup / belum ada BUKAN permanen: nota offline harus dicoba lagi
+ * (master baru hidup, atau shift-close terkirim lebih dulu).
+ */
 function isPermanentFailure(error: unknown): boolean {
   const msg = error instanceof Error ? error.message : String(error)
+  if (/shift sudah tertutup|shift penjualan tidak ditemukan|buka shift dulu/i.test(msg)) return false
   const match = /HTTP (\d{3})/.exec(msg)
   if (!match) return false
   const code = Number(match[1])
@@ -191,7 +292,15 @@ async function post(path: string, body: unknown): Promise<void> {
     } catch {
       /* body bukan JSON */
     }
-    throw new MasterHttpError(`Master menolak ${path}: HTTP ${res.status}`, res.status, parsed)
+    const detail =
+      parsed && typeof parsed === "object" && typeof (parsed as { message?: unknown }).message === "string"
+        ? (parsed as { message: string }).message
+        : ""
+    throw new MasterHttpError(
+      detail ? `HTTP ${res.status} ${detail}` : `Master menolak ${path}: HTTP ${res.status}`,
+      res.status,
+      parsed,
+    )
   }
 }
 
@@ -519,7 +628,7 @@ export async function flushPosOutbox(
   try {
     const { yieldToUi, scheduleBackgroundTask } = await import("@/lib/heavy-work")
     await ensureLanDeviceToken()
-    const queue = loadOutbox()
+    const queue = orderOutboxForReplay(loadOutbox())
     const remaining: OutboxItem[] = []
     const remaps: Array<{ from: string; to: MasterShiftSnapshot }> = []
     let blocked = false
@@ -537,6 +646,7 @@ export async function flushPosOutbox(
       try {
         if (item.kind === "sale") {
           await post("/pos/sales", item.sale)
+          rememberAckedSale(item.sale.id)
           inventoryTouched = true
         } else if (item.kind === "sale-status") {
           await post(`/pos/sales/${encodeURIComponent(item.saleId)}/status`, {
@@ -631,6 +741,8 @@ export async function flushPosOutbox(
       emitShiftRemap(remap.from, remap.to)
       await yieldToUi()
     }
+    lastFlushNetworkFailed = networkFailed
+    lastFlushHeld = blocked && !networkFailed
     if (queue.length > 0) setLanStatus(networkFailed ? "offline" : "online")
     // Sisanya diproses tick berikutnya agar React sempat paint.
     if (remaining.length > 0 && !blocked && !networkFailed) {
@@ -675,6 +787,9 @@ export async function flushPosOutbox(
 let autoFlushStarted = false
 let autoFlushTimer: ReturnType<typeof setTimeout> | null = null
 let autoFlushDelay = 5_000
+let lastFlushNetworkFailed = false
+let lastFlushHeld = false
+let lastReconcileAt = 0
 
 function scheduleAutoFlush(ms: number): void {
   if (autoFlushTimer) clearTimeout(autoFlushTimer)
@@ -686,10 +801,23 @@ async function autoFlushTick(): Promise<void> {
     scheduleAutoFlush(30_000)
     return
   }
+  if (isLanSlaveDevice() && getLanStatus() !== "online") {
+    await probeMaster(2_000)
+  }
+  const nowMs = Date.now()
+  if (nowMs - lastReconcileAt > 15_000) {
+    lastReconcileAt = nowMs
+    try {
+      reconcileLocalSalesToOutbox()
+    } catch {
+      /* ledger lokal tetap aman */
+    }
+  }
   // Auto: dead letter ikut diantre ulang tanpa tombol terpisah.
+  // Termasuk saat status masih "offline" tetapi master baru saja menjawab probe.
   if (loadDeadLetters().length > 0 && getLanStatus() !== "offline") {
     try {
-      await requeuePosDeadLetters({ quiet: true, flush: true })
+      await requeuePosDeadLetters({ quiet: true, flush: false })
     } catch {
       /* lanjut flush biasa */
     }
@@ -698,14 +826,22 @@ async function autoFlushTick(): Promise<void> {
   if (pending === 0) {
     // Tetap pantau status master agar banner offline hilang saat master kembali;
     // R10: probe berkala juga mengukur selisih jam kasir vs master.
-    if (isLanSlaveDevice()) await probeMaster(2_000)
+    if (isLanSlaveDevice() && getLanStatus() !== "online") await probeMaster(2_000)
     autoFlushDelay = 5_000
     scheduleAutoFlush(getLanStatus() === "offline" ? 10_000 : 30_000)
     return
   }
   const remaining = await flushPosOutbox({ maxItems: 20, deferPostSync: true })
-  // Backoff eksponensial saat master tak terjangkau (B28), cepat lagi saat berhasil.
-  autoFlushDelay = remaining === 0 ? 5_000 : Math.min(autoFlushDelay * 2, 60_000)
+  // Backoff hanya saat master tak terjangkau. Antrean besar (seharian offline) dikuras segera.
+  if (lastFlushNetworkFailed) {
+    autoFlushDelay = Math.min(Math.max(autoFlushDelay, 5_000) * 2, 60_000)
+  } else if (remaining === 0) {
+    autoFlushDelay = 5_000
+  } else if (lastFlushHeld) {
+    autoFlushDelay = 15_000
+  } else {
+    autoFlushDelay = 0
+  }
   scheduleAutoFlush(autoFlushDelay)
 }
 
@@ -718,6 +854,7 @@ export function startPosAutoFlush(): void {
   autoFlushStarted = true
   const now = () => {
     autoFlushDelay = 5_000
+    lastReconcileAt = 0
     scheduleAutoFlush(0)
   }
   window.addEventListener("online", now)

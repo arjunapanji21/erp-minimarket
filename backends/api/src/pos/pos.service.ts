@@ -929,25 +929,57 @@ export class PosService {
     return null;
   }
 
-  private async assertOpenShiftForSale(device: AuthedDevice, sale: EntityRow): Promise<EntityRow> {
+  /**
+   * Shift untuk nota, termasuk replay offline (master mati seharian).
+   * Nota yang sudah dibayar tidak ditolak hanya karena shift sudah ditutup
+   * atau belum sempat terkirim — itu yang membuat transaksi kemarin hilang.
+   */
+  private async resolveShiftForSale(
+    device: AuthedDevice,
+    sale: EntityRow,
+  ): Promise<{ shift: EntityRow; lateOffline: boolean }> {
     const shiftId = typeof sale.shiftId === "string" ? sale.shiftId.trim() : "";
     const registerCode = String(sale.registerCode ?? "").trim();
     if (!shiftId) throw new BadRequestException("Penjualan wajib terikat shift (shiftId)");
-    const shift = await this.db.get(SHIFTS, shiftId);
+    if (!registerCode) throw new BadRequestException("registerCode wajib");
+    await this.assertRegisterForDevice(device, registerCode);
+    const completedAt = Date.parse(String(sale.completedAt ?? ""));
+    let shift = await this.db.get(SHIFTS, shiftId);
     if (!shift || shift.deletedAt) {
-      throw new ConflictException("Shift penjualan tidak ditemukan di master — buka shift dulu");
-    }
-    if (shift.status !== "open") {
-      throw new ConflictException("Shift sudah tertutup — penjualan ditolak");
+      const openedAt = Number.isFinite(completedAt) ? new Date(completedAt).toISOString() : new Date().toISOString();
+      const now = new Date().toISOString();
+      shift = {
+        ...baseFields(device.id),
+        id: shiftId,
+        registerCode,
+        deviceId: device.id,
+        cashierUsername: norm(sale.cashierUsername) || "kasir",
+        cashierName: String(sale.cashierName ?? sale.cashierUsername ?? "Kasir"),
+        openingCash: 0,
+        status: "closed",
+        openedAt,
+        closedAt: now,
+        closedByDeviceId: device.id,
+        closedByUsername: norm(sale.cashierUsername) || "kasir",
+        offlineReplay: true,
+        note: "Dibuat otomatis dari nota offline — shift belum ada di master saat sinkron",
+      };
+      await this.save(SHIFTS, shift, "insert", device.id);
+      return { shift, lateOffline: true };
     }
     if (String(shift.registerCode ?? "") !== registerCode) {
       throw new BadRequestException("registerCode tidak cocok dengan shift");
     }
-    await this.assertRegisterForDevice(device, registerCode);
     if (device.role !== "master" && shift.deviceId && shift.deviceId !== device.id) {
       throw new ForbiddenException("Shift ini milik perangkat lain");
     }
-    return shift;
+    if (shift.status === "open") return { shift, lateOffline: false };
+    const closedAt = Date.parse(String(shift.closedAt ?? ""));
+    const beforeClose = !Number.isFinite(closedAt) || !Number.isFinite(completedAt) || completedAt <= closedAt + 10 * 60_000;
+    if (!beforeClose) {
+      throw new ConflictException("Shift sudah tertutup — penjualan ditolak");
+    }
+    return { shift, lateOffline: true };
   }
 
   /**
@@ -1090,7 +1122,8 @@ export class PosService {
       for (let n = 2; await isTaken(candidate); n += 1) candidate = `${duplicateOf}-D${tag}${n}`;
       sale = { ...sale, saleNo: candidate, originalSaleNo: duplicateOf };
     }
-    const shift = await this.assertOpenShiftForSale(device, sale);
+    const resolvedShift = await this.resolveShiftForSale(device, sale);
+    const shift = resolvedShift.shift;
     const settings = await this.settings();
     const digits = settings.currencyFractionDigits;
     const rawLines = Array.isArray(sale.lines) ? (sale.lines as SaleLine[]) : [];
@@ -1101,6 +1134,20 @@ export class PosService {
     const delayed = Number.isFinite(completedAt) && now - completedAt > OFFLINE_GRACE_MS;
     const reviewReasons: string[] = [];
     const exceptions: EntityRow[] = [];
+    if (resolvedShift.lateOffline) {
+      reviewReasons.push("nota-offline-shift-sudah-tutup");
+      exceptions.push(
+        this.exception(device, "offline-sale-after-shift-close", {
+          saleId: id,
+          saleNo: sale.saleNo,
+          shiftId: shift.id,
+          registerCode: sale.registerCode ?? null,
+          completedAt: String(sale.completedAt ?? ""),
+          message:
+            "Nota ini terjadi saat PC master mati dan baru masuk setelah shift ditutup. Penjualan tetap dicatat.",
+        }),
+      );
+    }
     // R10: jam kasir jauh di depan master → tanggal bisnis transaksi bisa salah; tandai untuk ditinjau.
     const aheadMs = Number.isFinite(completedAt) ? completedAt - now : 0;
     if (aheadMs > CLOCK_AHEAD_REVIEW_MS) {
