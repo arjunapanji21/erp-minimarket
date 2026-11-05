@@ -753,8 +753,10 @@ async function main() {
     const apprAfter = await call("POST", "/pos/approvals/verify", slave2, { action: "refundSale", targetId: "sale-0111", approverUsername: "spv", pin: "9999", requestedByUsername: "kasir2" });
     const refundAfterClose = await call("POST", "/pos/sales/sale-0111/status", slave2, { status: "refunded", approvalId: apprAfter.body?.approvalId, refundShiftId: "shift-2" });
     check("setelah shift asal ditutup, refund nota register lain diizinkan; uang dari laci register pembayar", refundAfterClose.status === 201 && refundAfterClose.body?.refundedInShiftId === "shift-2", refundAfterClose);
-    const afterClose = await call("POST", "/pos/sales", slave1, sale({ register: reg1, shiftId: "shift-1", no: "3001", lines: [line("mie", 1, 3500)] }));
+    const afterClose = await call("POST", "/pos/sales", slave1, sale({ register: reg1, shiftId: "shift-1", no: "3001", completedAt: new Date(Date.parse(closed.body.closedAt) + 11 * 60_000).toISOString(), lines: [line("mie", 1, 3500)] }));
     check("penjualan ke shift tertutup ditolak", afterClose.status === 409, afterClose);
+    const offlineBeforeClose = await call("POST", "/pos/sales", slave1, sale({ register: reg1, shiftId: "shift-1", no: "3002", completedAt: new Date(Date.parse(closed.body.closedAt) - 60_000).toISOString(), lines: [line("mie", 1, 3500)] }));
+    check("nota offline yang selesai sebelum tutup shift tetap tersimpan", offlineBeforeClose.status === 201 && offlineBeforeClose.body?.reviewRequired === true, offlineBeforeClose);
 
     console.log("Hapus Item Master hanya dari master (B06)");
     const slaveDel = await call("DELETE", "/collections/inventory/teh", slave1);
