@@ -1,9 +1,11 @@
 /**
  * Desktop (Tauri, Retest 6): SEMUA kunci `starter.*` (kecuali branding/tema yang
  * dibaca skrip boot) disimpan di SQLite lokal `client-store.db` lewat perintah
- * Rust bertipe (`local_store_*`, WAL + synchronous=FULL). Kunci POS (outbox,
- * nota, shift, nomor struk) ditulis seketika, bukan di-debounce. Migrasi sekali
- * jalan memindahkan data lama dari IndexedDB + localStorage tanpa kehilangan.
+ * Rust bertipe (`local_store_*`, WAL + synchronous=FULL). Ledger kasir (nota,
+ * outbox, dead-letter, nomor struk) menulis shadow localStorage dulu lalu
+ * commit SQLite; shadow dihapus setelah fsync dan diserap lagi bila proses mati
+ * di antaranya. Migrasi sekali jalan memindahkan data lama dari IndexedDB +
+ * localStorage tanpa kehilangan.
  * Browser (build web): tetap IndexedDB untuk kunci besar (fallback).
  *
  * Penyimpanan data besar di IndexedDB via antarmuka PersistentKvBackend (B31 — kuota localStorage WebView2 ±5 jt karakter).
@@ -21,6 +23,9 @@
  *     digabung (debounce singkat) + di-flush saat jendela disembunyikan/ditutup.
  * Bila IndexedDB tidak tersedia, tidak ada yang ditambal (perilaku lama).
  */
+
+import { isCashierMidSale } from "@/lib/cashier-presence"
+import { isPosLedgerKey, ledgerShadowPlan, POS_LEDGER_KEYS } from "@/lib/pos-ledger-audit"
 
 const DB_NAME = "lunakeras-store"
 const STORE = "kv"
@@ -113,6 +118,10 @@ export class TauriSqliteKvBackend implements PersistentKvBackend {
 }
 
 let mode: "sqlite" | "indexeddb" | "none" = "none"
+
+/** Salinan asli Storage, diisi saat patch dipasang. Dipakai shadow ledger sebelum fsync. */
+let rawSetItem: (this: Storage, key: string, value: string) => void = Storage.prototype.setItem
+let rawRemoveItem: (this: Storage, key: string) => void = Storage.prototype.removeItem
 
 export function storageBackendName(): string {
   return mode
@@ -209,21 +218,43 @@ async function writeEntries(entries: Array<[string, string | null]>): Promise<vo
   await backend.writeBatch(entries)
 }
 
-/** Tulis semua perubahan tertunda ke IndexedDB sekarang. */
-export function flushBigStorage(): Promise<void> {
-  if (flushTimer) {
+function takeDirty(include: (key: string) => boolean): Array<[string, string | null]> {
+  const entries: Array<[string, string | null]> = []
+  for (const [key, value] of dirty) {
+    if (!include(key)) continue
+    entries.push([key, value])
+    dirty.delete(key)
+  }
+  return entries
+}
+
+function hasDirty(include: (key: string) => boolean): boolean {
+  for (const key of dirty.keys()) if (include(key)) return true
+  return false
+}
+
+/**
+ * `critical` = hanya outbox/nota/shift. Tulisan itu tidak boleh menunggu
+ * fsync dokumen besar (katalog/GR) yang sedang antri di sync.
+ */
+function flushScoped(scope: "critical" | "all"): Promise<void> {
+  if (scope === "all" && flushTimer) {
     clearTimeout(flushTimer)
     flushTimer = null
   }
-  if (flushing) return flushing.then(() => (dirty.size ? flushBigStorage() : undefined))
-  if (dirty.size === 0) return Promise.resolve()
-  const entries = [...dirty.entries()]
-  dirty.clear()
+  const include = scope === "critical" ? isCritical : () => true
+  if (flushing) {
+    return flushing.then(() => (hasDirty(include) ? flushScoped(scope) : undefined))
+  }
+  const entries = takeDirty(include)
+  if (entries.length === 0) return Promise.resolve()
   flushing = writeEntries(entries)
+    .then(() => {
+      if (mode === "sqlite") clearCommittedLedgerShadows(entries)
+    })
     .catch((error) => {
-      // Kembalikan ke antrian agar dicoba lagi (mis. disk sibuk).
       for (const [k, v] of entries) if (!dirty.has(k)) dirty.set(k, v)
-      console.warn("[big-storage] tulis IndexedDB gagal:", error)
+      console.warn("[big-storage] tulis gagal:", error)
       scheduleFlush(1000)
     })
     .finally(() => {
@@ -232,10 +263,35 @@ export function flushBigStorage(): Promise<void> {
   return flushing
 }
 
+/** Hapus shadow localStorage setelah commit SQLite, kecuali ada tulisan lebih baru. */
+function clearCommittedLedgerShadows(entries: Array<[string, string | null]>): void {
+  for (const [key] of entries) {
+    if (!isPosLedgerKey(key) || dirty.has(key)) continue
+    try {
+      rawRemoveItem.call(localStorage, key)
+    } catch {
+      /* shadow tersisa akan diserap boot berikutnya */
+    }
+  }
+}
+
+/** Tulis perubahan tertunda. `force` mengabaikan tunda transaksi kasir (tutup jendela). */
+export function flushBigStorage(force = false): Promise<void> {
+  if (!force && isCashierMidSale()) {
+    scheduleFlush(FLUSH_DELAY_MS)
+    return flushScoped("critical")
+  }
+  return flushScoped("all")
+}
+
 function scheduleFlush(delay = FLUSH_DELAY_MS) {
   if (flushTimer) return
   flushTimer = setTimeout(() => {
     flushTimer = null
+    if (isCashierMidSale()) {
+      void flushScoped("critical").finally(() => scheduleFlush(FLUSH_DELAY_MS))
+      return
+    }
     void flushBigStorage()
   }, delay)
 }
@@ -243,13 +299,14 @@ function scheduleFlush(delay = FLUSH_DELAY_MS) {
 function markDirty(key: string, value: string | null) {
   dirty.set(key, value)
   if (mode === "sqlite" && isCritical(key)) {
-    // Outbox/nota/shift: commit ke SQLite di tick berikutnya (tulisan sinkron
-    // dalam satu handler tetap tergabung dalam satu transaksi).
+    // Outbox/nota/shift: commit sendiri, jangan ikutkan blob katalog/GR.
     if (!criticalScheduled) {
       criticalScheduled = true
       queueMicrotask(() => {
         criticalScheduled = false
-        void flushBigStorage()
+        void flushScoped("critical").catch(() => {
+          /* penolak dibaca oleh flushCriticalStorage; antrean dicoba lagi */
+        })
       })
     }
     return
@@ -264,8 +321,11 @@ let criticalScheduled = false
  */
 export async function flushCriticalStorage(): Promise<void> {
   if (!active) return
-  await flushBigStorage()
-  if (flushing) await flushing
+  await flushScoped("critical")
+  if (hasDirty(isCritical)) await flushScoped("critical")
+  if (hasDirty(isCritical)) {
+    throw new Error("penyimpanan SQLite lokal gagal")
+  }
 }
 
 let initPromise: Promise<boolean> | null = null
@@ -313,6 +373,9 @@ async function initSqlite(invoke: TauriInvoke): Promise<boolean> {
     const missing = [...source.keys()].filter((k) => !verify.has(k))
     if (missing.length) throw new Error(`migrasi SQLite tidak lengkap (${missing.length} kunci)`)
     await sqlite.markMigrated(source.size ? "indexeddb+localstorage" : "fresh")
+    for (const [k, v] of verify) mem.set(k, v)
+    // Ledger: shadow localStorage menang bila beda (tulisan terputus / data lama).
+    await absorbLedgerShadows(sqlite)
     // Baru hapus salinan lama setelah SQLite terverifikasi.
     for (const k of lsKeys) localStorage.removeItem(k)
     if (legacyIdb && source.size) {
@@ -322,7 +385,6 @@ async function initSqlite(invoke: TauriInvoke): Promise<boolean> {
         /* salinan lama tidak mengganggu: SQLite sudah sumber data */
       }
     }
-    for (const [k, v] of verify) mem.set(k, v)
     if (source.size) console.info(`[storage] migrasi ${source.size} kunci → SQLite lokal`)
   } else {
     for (const [k, v] of stored) mem.set(k, v)
@@ -341,6 +403,7 @@ async function initSqlite(invoke: TauriInvoke): Promise<boolean> {
         localStorage.removeItem(k)
       }
     }
+    await absorbLedgerShadows(sqlite)
   }
   backend = sqlite
   mode = "sqlite"
@@ -400,12 +463,32 @@ async function doInit(custom?: PersistentKvBackend): Promise<boolean> {
   return true
 }
 
+/**
+ * localStorage ledger yang belum sama dengan SQLite diserap sekali (migrasi
+ * atau tulis yang terputus sebelum fsync), lalu shadow dihapus.
+ */
+async function absorbLedgerShadows(sqlite: TauriSqliteKvBackend): Promise<void> {
+  const shadow = new Map<string, string>()
+  for (const key of POS_LEDGER_KEYS) {
+    const value = localStorage.getItem(key)
+    if (value != null) shadow.set(key, value)
+  }
+  const plan = ledgerShadowPlan(mem, shadow)
+  if (plan.write.length) {
+    await sqlite.writeBatch(plan.write)
+    for (const [key, value] of plan.write) mem.set(key, value)
+  }
+  for (const key of plan.drop) localStorage.removeItem(key)
+}
+
 function installStoragePatch() {
   if (!backend) return
   const proto = Storage.prototype
   const origGet = proto.getItem
   const origSet = proto.setItem
   const origRemove = proto.removeItem
+  rawSetItem = origSet
+  rawRemoveItem = origRemove
   const isLocal = (s: Storage) => {
     try {
       return s === window.localStorage
@@ -420,6 +503,17 @@ function installStoragePatch() {
   proto.setItem = function (this: Storage, key: string, value: string) {
     const k = String(key)
     const v = String(value)
+    if (isLocal(this) && mode === "sqlite" && isPosLedgerKey(k)) {
+      // Shadow dulu (selamat bila proses mati sebelum fsync), baru antrean SQLite.
+      mem.set(k, v)
+      try {
+        rawSetItem.call(this, k, v)
+      } catch {
+        /* kuota WebView penuh — SQLite tetap sumber setelah commit */
+      }
+      markDirty(k, v)
+      return
+    }
     if (isLocal(this) && (mode === "sqlite" ? isManagedSqliteKey(k) : !NEVER_MOVE.has(k) && (isBigKey(k) || v.length >= AUTO_MOVE_CHARS))) {
       mem.set(k, v)
       markDirty(k, v)
@@ -438,7 +532,7 @@ function installStoragePatch() {
     origRemove.call(this, key)
   }
 
-  const flushNow = () => void flushBigStorage()
+  const flushNow = () => void flushBigStorage(true)
   window.addEventListener("pagehide", flushNow)
   window.addEventListener("beforeunload", flushNow)
   document.addEventListener("visibilitychange", () => {

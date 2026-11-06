@@ -2,11 +2,13 @@
  * R10 "Cek & Perbaiki Sistem" — inti orkestrasi (tanpa import browser, dites di
  * scripts/system-check-self-check.ts). Urutan: layanan/jaringan → BACKUP DULU →
  * cek server (database, backup, disk, jam, stok, shift, kerapian data) → antrean
- * kirim → lisensi → laporan. Perbaikan otomatis hanya yang aman & bisa dibalik:
+ * kirim → ledger kasir → lisensi → laporan. Perbaikan otomatis hanya yang aman & bisa dibalik:
  * jalankan ulang layanan milik aplikasi, kirim ulang antrean, lengkapi kartu stok
  * di bawah ambang. Aksi berisiko (pulihkan database, rekonsiliasi besar) menunggu
  * konfirmasi PIN pemilik dari pengguna.
  */
+
+import { describePosLedger, type PosLedgerReport } from "./pos-ledger-audit.ts"
 
 export type StepStatus = "pending" | "running" | "ok" | "warn" | "error" | "skipped"
 
@@ -50,8 +52,18 @@ export type SystemCheckDeps = {
   reconcileApply(): Promise<{ applied: number }>
   outbox(): { pending: number; dead: number }
   flushOutbox(): Promise<number>
+  /** Rekonsiliasi ledger kasir (opsional — dilewati bila tidak diisi). */
+  posLedger?: () => Promise<PosLedgerReport>
   licence(): { status: "ok" | "warn" | "error"; message: string }
   now(): Date
+}
+
+/** Satu backup cek per 30 menit di sesi aplikasi ini. Salinan lebih baru tetap lewat tombol "Backup sekarang". */
+const CHECK_BACKUP_REUSE_MS = 30 * 60 * 1000
+let recentCheckBackup: { at: number; name: string } | null = null
+
+export function resetCheckBackupMemory(): void {
+  recentCheckBackup = null
 }
 
 export const STEP_TITLES: Record<string, string> = {
@@ -69,6 +81,7 @@ export const STEP_TITLES: Record<string, string> = {
   costing: "HPP & laba kotor",
   sync_batch: "Sync penerimaan barang",
   queue: "Antrean kirim ke master",
+  pos_ledger: "Nota kasir vs master",
   licence: "Lisensi",
 }
 
@@ -165,8 +178,17 @@ export async function runSystemCheck(deps: SystemCheckDeps, onUpdate: (steps: Ch
   else if (!dbHealthy) set(bstep, { status: "skipped", message: "Database rusak — backup baru tidak dibuat agar backup sehat terakhir tidak tertimpa." })
   else {
     try {
-      const b = await deps.backup()
-      set(bstep, { status: "ok", message: `Backup dibuat & diverifikasi: ${b.name}` })
+      const fresh = recentCheckBackup && deps.now().getTime() - recentCheckBackup.at < CHECK_BACKUP_REUSE_MS
+      if (fresh && recentCheckBackup) {
+        set(bstep, {
+          status: "ok",
+          message: `Backup terbaru masih baru (kurang dari 30 menit), dipakai lagi: ${recentCheckBackup.name}`,
+        })
+      } else {
+        const b = await deps.backup()
+        recentCheckBackup = { at: deps.now().getTime(), name: b.name }
+        set(bstep, { status: "ok", message: `Backup dibuat & diverifikasi: ${b.name}` })
+      }
     } catch (error) {
       const msg = errText(error)
       const sessionLost = /sesi cek & perbaiki sistem berakhir/i.test(msg)
@@ -232,6 +254,17 @@ export async function runSystemCheck(deps: SystemCheckDeps, onUpdate: (steps: Ch
         ? { status: serverUp ? "warn" : "ok", message: `${pending} transaksi menunggu dikirim ke master — aman tersimpan di PC ini dan terkirim otomatis saat terhubung.` }
         : { status: "ok", message: "Tidak ada transaksi tertunda." },
   )
+
+  // 4b) Nomor struk, antrean basi, selisih jumlah/nominal dengan master.
+  if (deps.posLedger) {
+    const ledger = add("pos_ledger")
+    try {
+      const view = describePosLedger(await deps.posLedger())
+      set(ledger, { status: view.status, message: view.message, fix: view.fix })
+    } catch (error) {
+      set(ledger, { status: "warn", message: `Pemeriksaan nota kasir gagal: ${errText(error)}` })
+    }
+  }
 
   // 5) Lisensi.
   const lic = deps.licence()

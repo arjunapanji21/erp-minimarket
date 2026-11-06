@@ -127,6 +127,13 @@ export function appendPosSale(sale: PosSaleRecord): PosSaleRecord[] {
   return next
 }
 
+/** Ganti seluruh ledger (void/retur). Di desktop ini masuk SQLite, bukan localStorage. */
+export function savePosSales(rows: PosSaleRecord[]): PosSaleRecord[] {
+  const next = rows.slice(0, POS_SALES_RETENTION)
+  writeList(POS_SALES_KEY, next)
+  return next
+}
+
 /** Merge/upsert banyak nota (migrasi historis) — satu tulis ke storage. */
 export function upsertPosSales(sales: PosSaleRecord[]): PosSaleRecord[] {
   const byId = new Map<string, PosSaleRecord>()

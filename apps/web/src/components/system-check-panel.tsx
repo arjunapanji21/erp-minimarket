@@ -78,7 +78,8 @@ const SUMMARY_STYLE = {
 } as const
 
 function isSafeFix(fix: StepFix): boolean {
-  return !fix.needsPin && fix.action !== "restore"
+  // repair-sync-batch hanya diklik manual: jangan restart/antre ulang tiap cek.
+  return !fix.needsPin && fix.action !== "restore" && fix.action !== "repair-sync-batch"
 }
 
 function formatDbSize(bytes: number): string {
@@ -157,6 +158,15 @@ export function SystemCheckPanel({
             : `Backup dibuat: ${b.name}`,
         )
         void refreshDiagnostics()
+      } else if (fix.action === "replay-ledger") {
+        const { reconcileLocalSalesToOutbox } = await import("@/lib/pos-master-sync")
+        const found = reconcileLocalSalesToOutbox()
+        const result = await runUnifiedStoreSync({ quiet: false })
+        notify(
+          result.ok
+            ? `${found} nota lokal dimasukkan antrean. ${result.detail}`
+            : result.error || "Sync gagal — cek jaringan LAN",
+        )
       } else if (fix.action === "requeue") {
         const result = await runUnifiedStoreSync({ quiet: false })
         notify(
@@ -168,6 +178,9 @@ export function SystemCheckPanel({
         const { invoke } = await import("@tauri-apps/api/core")
         await invoke("restart_sidecar")
         notify("Layanan dijalankan ulang")
+      } else if (fix.action === "repair-orphan-shifts") {
+        const out = await api.repairOrphanShifts()
+        notify(`Shift penanda ${out.shiftsCreated} untuk ${out.salesLinked} nota`)
       } else if (fix.action === "repair-costing") {
         const out = await api.repairCosting()
         notify(

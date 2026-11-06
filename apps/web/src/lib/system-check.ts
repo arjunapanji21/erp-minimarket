@@ -11,7 +11,9 @@ import {
   resolveLanDeviceRole,
 } from "@/lib/lan-role-store"
 import { lanUserSessionHeaders } from "@/lib/lan-user-session"
-import { posOutboxDeadCount, posOutboxPendingCount, flushPosOutbox, requeuePosDeadLetters } from "@/lib/pos-master-sync"
+import { posOutboxDeadCount, posOutboxPendingCount, flushPosOutbox, requeuePosDeadLetters, fetchSalesDigest, posOutboxTiming } from "@/lib/pos-master-sync"
+import { auditSaleNumbers, ledgerTotals, staleOutboxCount, type PosLedgerReport } from "@/lib/pos-ledger-audit"
+import { getRegisterCode, loadPosSales } from "@/lib/pos-sales-store"
 import type { CheckStep, ProbeResult, ServerCheckResult, SystemCheckDeps } from "@/lib/system-check-core"
 
 export { isDesktopRuntime, saveBlob } from "@/lib/save-blob"
@@ -122,6 +124,9 @@ export class SystemApi {
   clockAck() {
     return this.request<{ ok: boolean }>("POST", "/clock/ack", {})
   }
+  repairOrphanShifts() {
+    return this.request<{ shiftsCreated: number; salesLinked: number }>("POST", "/repair-orphan-shifts", {})
+  }
   repairCosting() {
     return this.request<{
       hppFilled: number
@@ -203,6 +208,32 @@ export function clientInfo(extra: Record<string, unknown> = {}): Record<string, 
   }
 }
 
+export async function collectPosLedgerReport(): Promise<PosLedgerReport> {
+  const sales = loadPosSales()
+  const register = getRegisterCode()
+  const audit = auditSaleNumbers(sales)
+  const totals = ledgerTotals(sales, register)
+  const timing = posOutboxTiming()
+  const digest = await fetchSalesDigest(register)
+  return {
+    duplicates: audit.duplicates.length,
+    gaps: audit.gaps.length,
+    duplicateSample: audit.duplicates.slice(0, 3).map((row) => `${row.saleNo}×${row.count}`).join(", "),
+    gapSample: audit.gaps
+      .slice(0, 2)
+      .map((gap) => `${gap.registerCode} ${gap.day} kurang ${gap.missing.length}`)
+      .join(", "),
+    stalePending: staleOutboxCount(timing.enqueuedTimes, Date.now()),
+    dead: timing.dead,
+    pending: timing.pending,
+    localCount: totals.count,
+    localNominal: totals.nominal,
+    masterCount: digest && !digest.partial ? digest.count : null,
+    masterNominal: digest && !digest.partial ? digest.nominal : null,
+    masterPartial: Boolean(digest?.partial),
+  }
+}
+
 export function buildDeps(api: SystemApi, licence: SystemCheckDeps["licence"]): SystemCheckDeps {
   const role = resolveLanDeviceRole()
   const desktop = isDesktopRuntime()
@@ -231,6 +262,7 @@ export function buildDeps(api: SystemApi, licence: SystemCheckDeps["licence"]): 
     reconcileApply: async () => ({ applied: Number((await api.reconcile(true)).applied ?? 0) }),
     outbox: () => ({ pending: posOutboxPendingCount(), dead: posOutboxDeadCount() }),
     flushOutbox: () => flushPosOutbox(),
+    posLedger: () => collectPosLedgerReport(),
     licence,
     now: () => new Date(),
   }

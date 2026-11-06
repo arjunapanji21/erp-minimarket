@@ -1,6 +1,6 @@
 // R10: inti "Cek & Perbaiki Sistem" + selisih jam kasir. Jalankan: node scripts/system-check-self-check.ts
 import assert from "node:assert/strict"
-import { lanCauses, runSystemCheck, summaryText, worstStatus, type SystemCheckDeps } from "../src/lib/system-check-core.ts"
+import { lanCauses, resetCheckBackupMemory, runSystemCheck, summaryText, worstStatus, type SystemCheckDeps } from "../src/lib/system-check-core.ts"
 import { clockSkewMessage, computeClockSkew } from "../src/lib/clock-skew.ts"
 
 let pass = 0
@@ -120,7 +120,42 @@ function deps(over: Partial<SystemCheckDeps> = {}): SystemCheckDeps & { calls: s
   ok(q?.autoFixed === "Antrean dikirim ulang ke master" && q.status === "warn" && q.fix?.action === "requeue", "antrean dikirim ulang; dead-letter perlu tombol")
 }
 
-// 7) Selisih jam kasir vs master.
+// 6b) Ledger kasir: selisih jumlah vs master memunculkan langkah + tombol kirim ulang.
+{
+  const d = deps({
+    posLedger: async () => ({
+      duplicates: 0,
+      gaps: 0,
+      duplicateSample: "",
+      gapSample: "",
+      stalePending: 1,
+      dead: 0,
+      pending: 2,
+      localCount: 4,
+      localNominal: 40000,
+      masterCount: 2,
+      masterNominal: 20000,
+      masterPartial: false,
+    }),
+  })
+  const steps = await runSystemCheck(d, () => {})
+  const ledger = steps.find((s) => s.id === "pos_ledger")
+  ok(ledger?.status === "warn" && ledger.fix?.action === "replay-ledger" && /belum ke master/.test(ledger.message ?? ""), "cek sistem menampilkan nota yang belum ke master")
+}
+
+// 7) Backup kurang dari 30 menit tidak ditulis ulang. Tombol "Backup sekarang" tidak lewat jalur ini.
+{
+  resetCheckBackupMemory()
+  const first = deps()
+  const created = await runSystemCheck(first, () => {})
+  ok(first.calls.includes("backup") && /Backup dibuat/.test(created.find((s) => s.id === "backup_now")?.message ?? ""), "cek pertama membuat backup")
+  const second = deps()
+  const reused = await runSystemCheck(second, () => {})
+  ok(!second.calls.includes("backup") && /dipakai lagi: backup_pre-repair_x/.test(reused.find((s) => s.id === "backup_now")?.message ?? ""), "cek berikut dalam 30 menit tidak membuat salinan baru")
+  resetCheckBackupMemory()
+}
+
+// 8) Selisih jam kasir vs master.
 ok(computeClockSkew("2026-10-29T08:10:00.000Z", Date.parse("2026-10-29T08:00:00.000Z"), Date.parse("2026-10-29T08:00:00.200Z")) === 599_900, "skew dihitung dengan koreksi waktu tempuh")
 ok(computeClockSkew("bukan", 0, 0) === null, "waktu server tidak valid → null")
 ok(clockSkewMessage(60_000) === null, "selisih 1 menit → tidak diperingatkan")
