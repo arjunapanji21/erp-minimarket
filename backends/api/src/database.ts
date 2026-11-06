@@ -105,8 +105,10 @@ export interface DataStore {
   integrityCheck?(full?: boolean): Promise<{ ok: boolean; detail: string[] }>;
   /** R10: ganti isi database dengan file backup. `ok: false` = file hidup tidak diganti. */
   restoreFrom?(file: string): Promise<RestoreOutcome>;
-  /** Epoch naik setiap pemulihan berhasil. 0 = tidak didukung. */
+  /** Epoch naik setiap pemulihan / impor master berhasil. 0 = tidak didukung. */
   dbEpoch?(): Promise<number>;
+  /** Naikkan epoch agar klien membuang snapshot lokal yang basi. */
+  bumpDbEpoch?(): Promise<number>;
   /** Path file database (null = memori / Postgres). */
   filePath?(): string | null;
   /** Byte JSON terbesar satu dokumen di koleksi (0 bila kosong / tidak didukung). */
@@ -261,6 +263,13 @@ class SqliteStore implements DataStore {
          ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
       )
       .run(String(epoch));
+  }
+
+  async bumpDbEpoch(): Promise<number> {
+    const current = await this.dbEpoch();
+    const next = Math.max(1, current) + 1;
+    this.writeEpoch(next);
+    return next;
   }
 
   private reopen(): void {

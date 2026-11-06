@@ -194,9 +194,19 @@ export function LegacyImportPanel({
       })
       const job = await waitJob(api, started.jobId)
       if (job.error || !job.result || !("itemsCreated" in job.result)) throw new Error(job.error || tx("Import failed", "Impor gagal"))
-      setResult(job.result as ApplyResult)
-      toast.message(tx("Import finished. Reload to see the catalog.", "Impor selesai. Muat ulang untuk melihat katalog."))
-      window.setTimeout(() => window.location.reload(), 1800)
+      const applied = job.result as ApplyResult
+      setResult(applied)
+      toast.message(
+        tx(
+          `Import finished (${applied.itemsCreated} new, ${applied.itemsUpdated} updated). Reloading catalog…`,
+          `Impor selesai (${applied.itemsCreated} baru, ${applied.itemsUpdated} diperbarui). Memuat ulang katalog…`,
+        ),
+      )
+      // Buang cache/cursor lokal dulu — reload biasa bisa meninggalkan katalog kosong.
+      const { reloadAppAfterRestore } = await import("@/lib/db-epoch-client")
+      window.setTimeout(() => {
+        void reloadAppAfterRestore()
+      }, 1200)
     } catch (error) {
       toast.error(error instanceof Error ? error.message : tx("Import failed", "Impor gagal"))
     } finally {

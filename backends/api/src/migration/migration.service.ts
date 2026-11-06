@@ -142,6 +142,18 @@ export class LegacyMigrationService {
       );
       job.done = true;
       const result = job.result;
+      // Naikkan epoch supaya UI membuang cache lokal kosong/basi setelah reload.
+      let epoch: number | null = null;
+      if (this.db.bumpDbEpoch) {
+        try {
+          epoch = await this.db.bumpDbEpoch();
+        } catch (error) {
+          logEvent("warn", "migration.epoch_bump_failed", {
+            source,
+            detail: error instanceof Error ? error.message : String(error),
+          });
+        }
+      }
       logEvent("info", "migration.apply", {
         source,
         itemsCreated: result.itemsCreated,
@@ -149,6 +161,7 @@ export class LegacyMigrationService {
         salesArchived: result.salesArchived,
         purchasesArchived: result.purchasesArchived,
         fileHash: result.fileHash.slice(0, 12),
+        epoch,
         ms: Date.now() - started,
       });
       await this.system.audit(input.actor, "legacy-import", `Impor aplikasi lama (${source}) selesai`, {
@@ -159,6 +172,7 @@ export class LegacyMigrationService {
         itemsCreated: result.itemsCreated,
         salesArchived: result.salesArchived,
         purchasesArchived: result.purchasesArchived,
+        epoch,
       });
     } catch (error) {
       job.done = true;

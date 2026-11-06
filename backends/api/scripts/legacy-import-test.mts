@@ -56,6 +56,9 @@ async function main() {
   );
   check("sm created", applied.itemsCreated === 2 && applied.salesArchived === 1 && applied.purchasesArchived === 1, applied);
   check("hpp set", applied.hppUpdated === 1, applied.hppUpdated);
+  const epochBefore = await db.dbEpoch();
+  const epochAfter = await db.bumpDbEpoch();
+  check("epoch bumps after import", epochAfter === Math.max(1, epochBefore) + 1, { epochBefore, epochAfter });
   const items = await db.all("inventory");
   const sku1 = items.find((row) => row.sku === "SKU1");
   check("qty toko+gudang", sku1 && Number(sku1.quantity) === 10, sku1?.quantity);

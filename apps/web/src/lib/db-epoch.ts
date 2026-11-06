@@ -1,6 +1,6 @@
 /**
- * Epoch database master. Naik setiap pemulihan berhasil.
- * Cache dengan epoch lebih tua harus dibuang supaya tidak menimpa hasil restore.
+ * Epoch database master. Naik setiap pemulihan atau impor aplikasi lama berhasil.
+ * Cache dengan epoch lebih tua harus dibuang supaya tidak menimpa hasil restore/impor.
  * Nota belum terkirim (outbox) tidak ikut terhapus.
  */
 
