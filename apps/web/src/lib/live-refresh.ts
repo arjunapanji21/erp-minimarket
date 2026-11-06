@@ -12,6 +12,7 @@ import {
   applyRemoteCollectionChanges,
   hasHydrationBase,
   hydrateBusinessCollection,
+  localCollectionRowCount,
   type HydrateCollectionReport,
 } from "@/lib/business-collections"
 import type { RemoteChange } from "@/lib/collection-sync-plan"
@@ -24,9 +25,11 @@ import { subscribeCashierPresence } from "@/lib/cashier-presence"
 import { limitsSyncToCashierData } from "@/lib/sync-scope"
 import {
   CASHIER_LIVE_COLLECTIONS,
+  CRITICAL_CATCHUP_COLLECTIONS,
   SALES_LOCAL_CAP,
   isCashierLiveCollection,
   isCountGap,
+  isCriticalCatchupCollection,
 } from "@/lib/store-sync-policy"
 
 /**
@@ -219,8 +222,8 @@ function saveStoreChunk(api: string, index: number): void {
  * Dua koleksi per panggilan. Cursor live baru disimpan setelah satu putaran,
  * memakai cursor di awal putaran supaya perubahan selama unduh tidak terlewat.
  *
- * Jangan majukan indeks bila inventory gagal diunduh — kalau tidak, cursor
- * tersimpan di ujung log sementara katalog lokal tetap kosong (impor SQL).
+ * Jangan majukan indeks / kunci cursor bila koleksi kritis gagal diunduh —
+ * kalau tidak Nest penuh + UI kosong bisa terkunci selamanya.
  */
 async function hydrateStoreChunk(api: string): Promise<void> {
   if (limitsSyncToCashierData()) return
@@ -235,36 +238,32 @@ async function hydrateStoreChunk(api: string): Promise<void> {
   }
   const { yieldToUi } = await import("@/lib/heavy-work")
   const slice = LIVE_COLLECTIONS.slice(start, start + STORE_CHUNK_SIZE)
-  let inventoryFailed = false
+  let criticalFailed = false
   for (const name of slice) {
     if (limitsSyncToCashierData()) return
     const ok = await hydrateBusinessCollection(name)
-    if (name === "inventory" && !ok) {
-      const health = await checkCatalogSyncHealth()
-      // Hanya tahan chunk bila Nest memang punya katalog yang belum masuk lokal.
-      if (health.stale) {
-        inventoryFailed = true
+    if (!ok && isCriticalCatchupCollection(name)) {
+      const gap = await collectionCountGap(name)
+      if (gap.stale) {
+        criticalFailed = true
         console.warn(
-          `[live-refresh] hydrate inventory gagal (SKU ${health.local}/${health.remote}) — chunk tidak dimajukan`,
+          `[live-refresh] hydrate ${name} gagal (${gap.local}/${gap.remote}) — chunk tidak dimajukan`,
         )
         break
       }
     }
     await yieldToUi()
   }
-  if (inventoryFailed) {
+  if (criticalFailed) {
     saveStoreChunk(api, 0)
     return
   }
   const next = start + slice.length >= LIVE_COLLECTIONS.length ? 0 : start + slice.length
   saveStoreChunk(api, next)
   if (next !== 0 || loadCursor(api)) return
-  // Jangan kunci cursor di ujung log jika katalog lokal masih jauh di bawah Nest.
-  const health = await checkCatalogSyncHealth()
-  if (health.stale) {
-    console.warn(
-      `[live-refresh] katalog stale SKU ${health.local}/${health.remote} — cursor belum dikunci`,
-    )
+  const catchup = await listStaleCriticalCollections()
+  if (catchup.length > 0) {
+    console.warn(`[live-refresh] kritis stale [${catchup.join(",")}] — cursor belum dikunci`)
     saveStoreChunk(api, 0)
     return
   }
@@ -285,14 +284,19 @@ async function hydrateStoreChunk(api: string): Promise<void> {
 async function fullResync(api: string): Promise<void> {
   if (limitsSyncToCashierData()) {
     await hydrateNamed(api, CASHIER_LIVE_COLLECTIONS, CASHIER_CURSOR_KEY)
+    const catalog = await checkCatalogSyncHealth()
+    if (catalog.stale) {
+      console.warn("[live-refresh] fullResync kasir: inventory belum lengkap")
+      invalidateLiveSyncState()
+    }
     return
   }
-  // Impor/restore: unduh katalog dulu sampai lokal mendekati Nest, baru chunk lain.
-  const catalog = await checkCatalogSyncHealth()
-  if (catalog.stale || catalog.local === 0) {
-    const ok = await hydrateBusinessCollection("inventory")
-    if (!ok || (await checkCatalogSyncHealth()).stale) {
-      console.warn("[live-refresh] fullResync: inventory belum lengkap — chunk ditunda")
+  const stale = await listStaleCriticalCollections()
+  if (stale.length > 0) {
+    for (const name of stale) await hydrateBusinessCollection(name)
+    const still = await listStaleCriticalCollections()
+    if (still.length > 0) {
+      console.warn(`[live-refresh] fullResync: masih stale [${still.join(",")}] — chunk ditunda`)
       saveStoreChunk(api, 0)
       return
     }
@@ -398,10 +402,21 @@ export function refreshLiveCollections(): Promise<number> {
           list.push({ entityId: String(change.entityId ?? ""), operation: String(change.operation ?? ""), payload: change.payload ?? null })
           byCollection.set(entity, list)
         }
+        let criticalHydrateFailed = false
         for (const [collection, changes] of byCollection) {
-          if (!applyRemoteCollectionChanges(collection, changes)) await hydrateBusinessCollection(collection)
+          let ok = applyRemoteCollectionChanges(collection, changes)
+          if (!ok) ok = await hydrateBusinessCollection(collection)
+          if (!ok && isCriticalCatchupCollection(collection)) {
+            const gap = await collectionCountGap(collection)
+            if (gap.stale) criticalHydrateFailed = true
+          }
           applied += changes.length
           await yieldToUi()
+        }
+        // Jangan majukan cursor bila koleksi kritis gagal di-hydrate — data Nest terlewat.
+        if (criticalHydrateFailed) {
+          console.warn("[live-refresh] pull: hydrate kritis gagal — cursor tidak dimajukan")
+          return applied
         }
         cursor = String(body.nextCursor ?? cursor)
         saveCursor(api, cursor, cursorKey)
@@ -434,9 +449,17 @@ let timer: ReturnType<typeof setInterval> | null = null
 export function startLiveRefresh(): void {
   if (started || typeof window === "undefined") return
   started = true
+  let ticks = 0
   const tick = () => {
     if (document.visibilityState === "hidden") return
     if (getLanStatus() === "offline") return
+    ticks += 1
+    // Tiap ~2 menit (4×30s): cek selisih count Nest vs cache, hydrate bila stale.
+    if (ticks === 1 || ticks % 4 === 0) {
+      void ensureCollectionsCaughtUp().then((result) => {
+        if (!result.ok) console.warn("[live-refresh] catch-up belum lengkap:", result.failed)
+      })
+    }
     void refreshLiveCollections()
   }
   timer = setInterval(tick, INTERVAL_MS)
@@ -632,29 +655,24 @@ export async function forceFullResyncFromMaster(): Promise<ForceFullResyncResult
   }
 
   invalidateLiveSyncState()
-  // Paksa unduh katalog dulu (master setelah impor SQL sering punya Nest penuh + lokal kosong).
-  let inventoryOk = await hydrateBusinessCollection("inventory")
-  let catalog = await checkCatalogSyncHealth()
-  if (!inventoryOk || catalog.stale) {
-    inventoryOk = await hydrateBusinessCollection("inventory")
-    catalog = await checkCatalogSyncHealth()
-  }
+  const catchup = await ensureCollectionsCaughtUp()
+  const catalog = await checkCatalogSyncHealth()
   const applied = await refreshLiveCollections()
   if (applied < 0 && catalog.local === 0) {
     return {
       ok: false,
       inventoryLocal: 0,
       inventoryRemote: catalog.remote,
-      failed: inventoryOk ? [] : ["inventory"],
+      failed: catchup.failed,
       reports: [],
       error: "Master tidak terjangkau",
     }
   }
   const health = await checkStoreSyncHealth()
-  const ok = !health.reportStale && !catalog.stale
+  const ok = !health.reportStale && catchup.ok
   if (typeof window !== "undefined") {
     try {
-      window.dispatchEvent(new CustomEvent("starter:catalog-resync", { detail: { ...health, ok, failed: [] } }))
+      window.dispatchEvent(new CustomEvent("starter:catalog-resync", { detail: { ...health, ok, failed: catchup.failed } }))
       window.dispatchEvent(new Event("starter:inventory-updated"))
       window.dispatchEvent(new Event("starter:hydrated"))
     } catch {
@@ -665,32 +683,95 @@ export async function forceFullResyncFromMaster(): Promise<ForceFullResyncResult
     ok,
     inventoryLocal: health.local,
     inventoryRemote: health.remote,
-    failed: catalog.stale ? ["inventory"] : [],
+    failed: catchup.failed,
     reports: [],
-    error: catalog.stale
-      ? `Katalog belum lengkap — SKU ${health.local}/${health.remote ?? "?"}. Coba Sync lagi.`
-      : undefined,
+    error: catchup.ok
+      ? undefined
+      : `Data lokal belum lengkap (${catchup.failed.join(", ") || "kritis"}). Coba Sync lagi.`,
   }
 }
 
-/** Master/slave: bila Nest punya katalog jauh lebih banyak, unduh inventory sekali. */
-export async function ensureCatalogCaughtUp(): Promise<CatalogSyncHealth> {
-  let health = await checkCatalogSyncHealth()
-  if (!health.stale) return health
-  console.warn(`[live-refresh] katalog stale SKU ${health.local}/${health.remote} — unduh ulang`)
-  invalidateLiveSyncState()
-  await hydrateBusinessCollection("inventory")
-  health = await checkCatalogSyncHealth()
-  if (health.stale) {
-    await hydrateBusinessCollection("inventory")
-    health = await checkCatalogSyncHealth()
+export type CollectionCountGap = {
+  collection: string
+  local: number
+  remote: number | null
+  stale: boolean
+}
+
+export type CatchupResult = {
+  ok: boolean
+  failed: string[]
+  gaps: CollectionCountGap[]
+}
+
+async function collectionCountGap(collection: string): Promise<CollectionCountGap> {
+  const local = localCollectionRowCount(collection)
+  const remote = await fetchCollectionTotal(collection)
+  return { collection, local, remote, stale: gapStale(local, remote) }
+}
+
+async function listStaleCriticalCollections(): Promise<string[]> {
+  const names = limitsSyncToCashierData()
+    ? CRITICAL_CATCHUP_COLLECTIONS.filter((name) => isCashierLiveCollection(name))
+    : [...CRITICAL_CATCHUP_COLLECTIONS]
+  const stale: string[] = []
+  for (const name of names) {
+    const gap = await collectionCountGap(name)
+    if (gap.stale) stale.push(name)
   }
+  return stale
+}
+
+/**
+ * Bila Nest punya jauh lebih banyak baris daripada cache lokal untuk koleksi
+ * kritis, unduh ulang sampai selisih hilang (atau 2 percobaan).
+ */
+export async function ensureCollectionsCaughtUp(
+  collections: readonly string[] = CRITICAL_CATCHUP_COLLECTIONS,
+): Promise<CatchupResult> {
+  const wanted = limitsSyncToCashierData()
+    ? collections.filter((name) => isCashierLiveCollection(name))
+    : [...collections]
+  let gaps: CollectionCountGap[] = []
+  for (const name of wanted) gaps.push(await collectionCountGap(name))
+  let stale = gaps.filter((gap) => gap.stale)
+  if (stale.length === 0) return { ok: true, failed: [], gaps }
+
+  console.warn(
+    `[live-refresh] catch-up stale: ${stale.map((g) => `${g.collection} ${g.local}/${g.remote}`).join(", ")}`,
+  )
+  invalidateLiveSyncState()
+  for (let attempt = 0; attempt < 2 && stale.length > 0; attempt++) {
+    for (const gap of stale) {
+      await hydrateBusinessCollection(gap.collection)
+    }
+    gaps = []
+    for (const name of wanted) gaps.push(await collectionCountGap(name))
+    stale = gaps.filter((gap) => gap.stale)
+  }
+
   if (typeof window !== "undefined") {
     try {
       window.dispatchEvent(new Event("starter:inventory-updated"))
+      window.dispatchEvent(new Event("starter:hydrated"))
     } catch {
       /* ignore */
     }
+  }
+
+  return {
+    ok: stale.length === 0,
+    failed: stale.map((gap) => gap.collection),
+    gaps,
+  }
+}
+
+/** Master/slave: selaraskan inventory (+ alias ke catch-up kritis). */
+export async function ensureCatalogCaughtUp(): Promise<CatalogSyncHealth> {
+  const catchup = await ensureCollectionsCaughtUp(["inventory", "promos", "members", "unit_master"])
+  const health = await checkCatalogSyncHealth()
+  if (!catchup.ok && !health.stale) {
+    /* inventory OK tapi koleksi lain gagal — tetap laporkan health inventory */
   }
   return health
 }

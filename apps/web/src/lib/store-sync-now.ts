@@ -148,21 +148,21 @@ export async function runUnifiedStoreSync(opts?: {
       }
     }
 
-    // Master: bila Nest sudah punya katalog (impor SQL) tapi lokal kosong — unduh dulu.
+    // Master: Nest penuh + cache kosong (impor/restore) → unduh koleksi kritis dulu.
     if (!quiet) {
       updateHeavyWork(workId, {
-        detail: "Menyelaraskan katalog dengan database master…",
+        detail: "Menyelaraskan data dengan database master…",
         percent: 35,
       })
     }
     try {
-      const { ensureCatalogCaughtUp } = await import("@/lib/live-refresh")
-      const catalog = await ensureCatalogCaughtUp()
-      if (catalog.stale) {
+      const { ensureCollectionsCaughtUp } = await import("@/lib/live-refresh")
+      const catchup = await ensureCollectionsCaughtUp()
+      if (!catchup.ok) {
         const remaining = posOutboxPendingCount()
-        const detail = `Katalog lokal masih kurang (SKU ${catalog.local}/${catalog.remote ?? "?"}). Coba Sync lagi.`
+        const detail = `Data lokal masih kurang (${catchup.failed.join(", ") || "kritis"}). Coba Sync lagi.`
         if (!quiet) {
-          endHeavyWork(workId, { ok: false, title: "Katalog belum lengkap", detail })
+          endHeavyWork(workId, { ok: false, title: "Data belum lengkap", detail })
         }
         return {
           ok: false,

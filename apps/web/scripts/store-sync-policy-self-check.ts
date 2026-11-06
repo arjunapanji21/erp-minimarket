@@ -6,9 +6,11 @@
 import assert from "node:assert/strict"
 import {
   CASHIER_LIVE_COLLECTIONS,
+  CRITICAL_CATCHUP_COLLECTIONS,
   SALES_LOCAL_CAP,
   isCashierLiveCollection,
   isCountGap,
+  isCriticalCatchupCollection,
   slaveAutoSyncKind,
   syncScopeForRole,
 } from "../src/lib/store-sync-policy.ts"
@@ -54,6 +56,16 @@ ok("penerimaan barang dan keuangan tidak masuk tarikan kasir", () => {
   assert.equal(isCashierLiveCollection("stock_movements"), false)
   assert.equal(isCashierLiveCollection("gl"), false)
   assert.equal(CASHIER_LIVE_COLLECTIONS.length > 0, true)
+})
+
+ok("koleksi kritis catch-up mencakup impor SQL + GR", () => {
+  assert.equal(isCriticalCatchupCollection("inventory"), true)
+  assert.equal(isCriticalCatchupCollection("vendors"), true)
+  assert.equal(isCriticalCatchupCollection("customers"), true)
+  assert.equal(isCriticalCatchupCollection("goods_receipts"), true)
+  assert.equal(isCriticalCatchupCollection("gl"), false)
+  assert.ok(CRITICAL_CATCHUP_COLLECTIONS.includes("inventory"))
+  assert.ok(CRITICAL_CATCHUP_COLLECTIONS.length >= 6)
 })
 
 console.log(`store-sync-policy self-check: ${n} lulus`)

@@ -28,6 +28,28 @@ export function isCashierLiveCollection(collection: string): boolean {
 }
 
 /**
+ * Koleksi yang wajib selaras Nest↔cache lokal.
+ * Bila lokal ≪ Nest, hydrate segera — jangan andalkan cursor inkremental saja
+ * (impor SQL / restore sering menulis Nest tanpa mengisi cache UI).
+ */
+export const CRITICAL_CATCHUP_COLLECTIONS = [
+  "inventory",
+  "vendors",
+  "customers",
+  "members",
+  "goods_receipts",
+  "unit_master",
+  "valuations",
+  "promos",
+] as const
+
+export type CriticalCatchupCollection = (typeof CRITICAL_CATCHUP_COLLECTIONS)[number]
+
+export function isCriticalCatchupCollection(collection: string): boolean {
+  return (CRITICAL_CATCHUP_COLLECTIONS as readonly string[]).includes(collection)
+}
+
+/**
  * `true` bila lokal jauh di bawah target.
  * `cap` = batas cache lokal yang memang tidak menyimpan seluruh riwayat master.
  */
