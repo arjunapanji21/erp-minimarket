@@ -218,6 +218,9 @@ function saveStoreChunk(api: string, index: number): void {
 /**
  * Dua koleksi per panggilan. Cursor live baru disimpan setelah satu putaran,
  * memakai cursor di awal putaran supaya perubahan selama unduh tidak terlewat.
+ *
+ * Jangan majukan indeks bila inventory gagal diunduh — kalau tidak, cursor
+ * tersimpan di ujung log sementara katalog lokal tetap kosong (impor SQL).
  */
 async function hydrateStoreChunk(api: string): Promise<void> {
   if (limitsSyncToCashierData()) return
@@ -232,14 +235,39 @@ async function hydrateStoreChunk(api: string): Promise<void> {
   }
   const { yieldToUi } = await import("@/lib/heavy-work")
   const slice = LIVE_COLLECTIONS.slice(start, start + STORE_CHUNK_SIZE)
+  let inventoryFailed = false
   for (const name of slice) {
     if (limitsSyncToCashierData()) return
-    await hydrateBusinessCollection(name)
+    const ok = await hydrateBusinessCollection(name)
+    if (name === "inventory" && !ok) {
+      const health = await checkCatalogSyncHealth()
+      // Hanya tahan chunk bila Nest memang punya katalog yang belum masuk lokal.
+      if (health.stale) {
+        inventoryFailed = true
+        console.warn(
+          `[live-refresh] hydrate inventory gagal (SKU ${health.local}/${health.remote}) — chunk tidak dimajukan`,
+        )
+        break
+      }
+    }
     await yieldToUi()
+  }
+  if (inventoryFailed) {
+    saveStoreChunk(api, 0)
+    return
   }
   const next = start + slice.length >= LIVE_COLLECTIONS.length ? 0 : start + slice.length
   saveStoreChunk(api, next)
   if (next !== 0 || loadCursor(api)) return
+  // Jangan kunci cursor di ujung log jika katalog lokal masih jauh di bawah Nest.
+  const health = await checkCatalogSyncHealth()
+  if (health.stale) {
+    console.warn(
+      `[live-refresh] katalog stale SKU ${health.local}/${health.remote} — cursor belum dikunci`,
+    )
+    saveStoreChunk(api, 0)
+    return
+  }
   try {
     const raw = localStorage.getItem(STORE_CHUNK_CURSOR_KEY)
     const pending = raw ? (JSON.parse(raw) as { api?: string; cursor?: string }) : null
@@ -258,6 +286,16 @@ async function fullResync(api: string): Promise<void> {
   if (limitsSyncToCashierData()) {
     await hydrateNamed(api, CASHIER_LIVE_COLLECTIONS, CASHIER_CURSOR_KEY)
     return
+  }
+  // Impor/restore: unduh katalog dulu sampai lokal mendekati Nest, baru chunk lain.
+  const catalog = await checkCatalogSyncHealth()
+  if (catalog.stale || catalog.local === 0) {
+    const ok = await hydrateBusinessCollection("inventory")
+    if (!ok || (await checkCatalogSyncHealth()).stale) {
+      console.warn("[live-refresh] fullResync: inventory belum lengkap — chunk ditunda")
+      saveStoreChunk(api, 0)
+      return
+    }
   }
   await hydrateStoreChunk(api)
 }
@@ -593,19 +631,27 @@ export async function forceFullResyncFromMaster(): Promise<ForceFullResyncResult
     }
   }
 
+  invalidateLiveSyncState()
+  // Paksa unduh katalog dulu (master setelah impor SQL sering punya Nest penuh + lokal kosong).
+  let inventoryOk = await hydrateBusinessCollection("inventory")
+  let catalog = await checkCatalogSyncHealth()
+  if (!inventoryOk || catalog.stale) {
+    inventoryOk = await hydrateBusinessCollection("inventory")
+    catalog = await checkCatalogSyncHealth()
+  }
   const applied = await refreshLiveCollections()
-  if (applied < 0) {
+  if (applied < 0 && catalog.local === 0) {
     return {
       ok: false,
       inventoryLocal: 0,
-      inventoryRemote: null,
-      failed: [],
+      inventoryRemote: catalog.remote,
+      failed: inventoryOk ? [] : ["inventory"],
       reports: [],
       error: "Master tidak terjangkau",
     }
   }
   const health = await checkStoreSyncHealth()
-  const ok = !health.reportStale
+  const ok = !health.reportStale && !catalog.stale
   if (typeof window !== "undefined") {
     try {
       window.dispatchEvent(new CustomEvent("starter:catalog-resync", { detail: { ...health, ok, failed: [] } }))
@@ -616,11 +662,35 @@ export async function forceFullResyncFromMaster(): Promise<ForceFullResyncResult
     }
   }
   return {
-    ok: true,
+    ok,
     inventoryLocal: health.local,
     inventoryRemote: health.remote,
-    failed: [],
+    failed: catalog.stale ? ["inventory"] : [],
     reports: [],
-    error: undefined,
+    error: catalog.stale
+      ? `Katalog belum lengkap — SKU ${health.local}/${health.remote ?? "?"}. Coba Sync lagi.`
+      : undefined,
   }
+}
+
+/** Master/slave: bila Nest punya katalog jauh lebih banyak, unduh inventory sekali. */
+export async function ensureCatalogCaughtUp(): Promise<CatalogSyncHealth> {
+  let health = await checkCatalogSyncHealth()
+  if (!health.stale) return health
+  console.warn(`[live-refresh] katalog stale SKU ${health.local}/${health.remote} — unduh ulang`)
+  invalidateLiveSyncState()
+  await hydrateBusinessCollection("inventory")
+  health = await checkCatalogSyncHealth()
+  if (health.stale) {
+    await hydrateBusinessCollection("inventory")
+    health = await checkCatalogSyncHealth()
+  }
+  if (typeof window !== "undefined") {
+    try {
+      window.dispatchEvent(new Event("starter:inventory-updated"))
+    } catch {
+      /* ignore */
+    }
+  }
+  return health
 }

@@ -197,15 +197,13 @@ export function LegacyImportPanel({
       setResult(applied)
       toast.message(
         tx(
-          `Import finished (${applied.itemsCreated} new, ${applied.itemsUpdated} updated). Reloading catalog…`,
-          `Impor selesai (${applied.itemsCreated} baru, ${applied.itemsUpdated} diperbarui). Memuat ulang katalog…`,
+          `Import finished (${applied.itemsCreated} new, ${applied.itemsUpdated} updated). Downloading catalog to this PC…`,
+          `Impor selesai (${applied.itemsCreated} baru, ${applied.itemsUpdated} diperbarui). Mengunduh katalog ke PC ini…`,
         ),
       )
-      // Hanya buang cache katalog — jangan jalur restore penuh (itu menghapus auth → onboarding).
+      // Hydrate katalog dari Nest dulu, baru reload — jangan biarkan dashboard kosong.
       const { reloadAppAfterLegacyImport } = await import("@/lib/db-epoch-client")
-      window.setTimeout(() => {
-        void reloadAppAfterLegacyImport()
-      }, 1200)
+      void reloadAppAfterLegacyImport()
     } catch (error) {
       toast.error(error instanceof Error ? error.message : tx("Import failed", "Impor gagal"))
     } finally {

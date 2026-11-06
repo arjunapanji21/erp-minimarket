@@ -175,7 +175,8 @@ export async function reloadAppAfterRestore(): Promise<void> {
 
 /**
  * Setelah impor SQL legacy sukses: buang cache katalog, catat epoch baru,
- * lalu reload — tanpa menghapus auth/setup.
+ * unduh ulang katalog dari Nest (bukan hanya reload kosong), lalu muat ulang UI.
+ * Tanpa langkah hydrate, dashboard tetap "Belum ada SKU" walau Nest sudah penuh.
  */
 export async function reloadAppAfterLegacyImport(): Promise<void> {
   blockSnapshotPush()
@@ -201,6 +202,36 @@ export async function reloadAppAfterLegacyImport(): Promise<void> {
   } catch {
     /* epoch ditulis ulang saat boot */
   }
+
+  // Tarik katalog (+ master terkait) SEBELUM reload agar UI tidak menampilkan kosong.
+  try {
+    const { hydrateBusinessCollection } = await import("@/lib/business-collections")
+    const { invalidateLiveSyncState, checkCatalogSyncHealth } = await import("@/lib/live-refresh")
+    invalidateLiveSyncState()
+    const targets = ["inventory", "vendors", "customers", "members", "valuations", "unit_master"] as const
+    for (const collection of targets) {
+      await hydrateBusinessCollection(collection)
+    }
+    let health = await checkCatalogSyncHealth()
+    if (health.stale) {
+      await hydrateBusinessCollection("inventory")
+      health = await checkCatalogSyncHealth()
+    }
+    try {
+      const { flushBigStorage } = await import("@/lib/big-storage")
+      await flushBigStorage(true)
+    } catch {
+      /* best-effort */
+    }
+    if (health.stale) {
+      console.warn(
+        `[legacy-import] katalog masih stale SKU ${health.local}/${health.remote} setelah hydrate`,
+      )
+    }
+  } catch (error) {
+    console.warn("[legacy-import] hydrate katalog gagal — boot akan mencoba lagi:", error)
+  }
+
   openSnapshotPush()
   if (typeof window !== "undefined") window.location.reload()
 }

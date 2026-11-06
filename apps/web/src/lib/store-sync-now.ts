@@ -148,11 +148,40 @@ export async function runUnifiedStoreSync(opts?: {
       }
     }
 
+    // Master: bila Nest sudah punya katalog (impor SQL) tapi lokal kosong — unduh dulu.
+    if (!quiet) {
+      updateHeavyWork(workId, {
+        detail: "Menyelaraskan katalog dengan database master…",
+        percent: 35,
+      })
+    }
+    try {
+      const { ensureCatalogCaughtUp } = await import("@/lib/live-refresh")
+      const catalog = await ensureCatalogCaughtUp()
+      if (catalog.stale) {
+        const remaining = posOutboxPendingCount()
+        const detail = `Katalog lokal masih kurang (SKU ${catalog.local}/${catalog.remote ?? "?"}). Coba Sync lagi.`
+        if (!quiet) {
+          endHeavyWork(workId, { ok: false, title: "Katalog belum lengkap", detail })
+        }
+        return {
+          ok: false,
+          role: "master",
+          requeued,
+          outboxRemaining: remaining,
+          detail,
+          error: detail,
+        }
+      }
+    } catch {
+      /* lanjut publikasi — Nest tetap sumber kebenaran */
+    }
+
     // Master: publikasikan SoT ke Nest agar slave bisa pull.
     if (!quiet) {
       updateHeavyWork(workId, {
         detail: "Mempublikasikan katalog & dokumen ke server lokal…",
-        percent: 40,
+        percent: 55,
       })
     }
     if (!epoch.ok || !snapshotsMayPush()) {
