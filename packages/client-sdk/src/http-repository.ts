@@ -42,6 +42,25 @@ export class HttpRepository<T extends BaseEntity>
     return `${this.baseUrl.replace(/\/+$/, "")}/collections/${encodeURIComponent(this.collection)}${path}`
   }
 
+  private async errorText(res: Response, fallback: string): Promise<string> {
+    let detail = ""
+    try {
+      const text = await res.text()
+      if (text) {
+        try {
+          const parsed = JSON.parse(text) as { message?: unknown }
+          if (typeof parsed.message === "string") detail = parsed.message
+          else detail = text.slice(0, 240)
+        } catch {
+          detail = text.slice(0, 240)
+        }
+      }
+    } catch {
+      detail = ""
+    }
+    return detail ? `${fallback}: ${detail}` : fallback
+  }
+
   private async request(path: string, init?: RequestInit): Promise<Response> {
     return this.fetchFn(this.url(path), {
       ...init,
@@ -77,7 +96,7 @@ export class HttpRepository<T extends BaseEntity>
 
   async create(input: EntityInput<T>): Promise<Result<T>> {
     const res = await this.request("", { method: "POST", body: JSON.stringify(input) })
-    if (!res.ok) return err("http", `Create gagal: HTTP ${res.status}`)
+    if (!res.ok) return err("http", await this.errorText(res, `Create gagal: HTTP ${res.status}`))
     return ok((await res.json()) as T)
   }
 
@@ -87,14 +106,14 @@ export class HttpRepository<T extends BaseEntity>
       body: JSON.stringify(input),
     })
     if (res.status === 404) return err("not-found", "Entity not found")
-    if (!res.ok) return err("http", `Update gagal: HTTP ${res.status}`)
+    if (!res.ok) return err("http", await this.errorText(res, `Update gagal: HTTP ${res.status}`))
     return ok((await res.json()) as T)
   }
 
   async remove(id: string): Promise<Result<T>> {
     const res = await this.request(`/${encodeURIComponent(id)}`, { method: "DELETE" })
     if (res.status === 404) return err("not-found", "Entity not found")
-    if (!res.ok) return err("http", `Remove gagal: HTTP ${res.status}`)
+    if (!res.ok) return err("http", await this.errorText(res, `Remove gagal: HTTP ${res.status}`))
     return ok((await res.json()) as T)
   }
 
@@ -121,7 +140,7 @@ export class HttpRepository<T extends BaseEntity>
         res.status === 413
           ? " (payload terlalu besar — batch akan dipecah / naikkan limit body Nest)"
           : ""
-      return err("http", `Batch gagal: HTTP ${res.status}${hint}`)
+      return err("http", await this.errorText(res, `Batch gagal: HTTP ${res.status}${hint}`))
     }
     return ok(
       (await res.json()) as {

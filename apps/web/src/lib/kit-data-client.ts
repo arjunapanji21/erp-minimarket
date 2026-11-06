@@ -9,7 +9,7 @@ import {
   loadLanDeviceToken,
   resolveLanApiBaseUrl,
 } from "@/lib/lan-role-store"
-import { lanUserSessionHeaders } from "@/lib/lan-user-session"
+import { kitRequestHeaders } from "@/lib/db-epoch-client"
 
 declare global {
   interface Window {
@@ -48,7 +48,7 @@ export function getKitDataClient(): ErpClient {
         apiBaseUrl: baseUrl,
         deviceToken,
         // E14: sesi pengguna (role) dibaca saat request — ikut berganti saat login/logout.
-        extraHeaders: lanUserSessionHeaders,
+        extraHeaders: kitRequestHeaders,
       })
     : createErpClient({ backend: "memory" })
   return cached

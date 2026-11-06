@@ -5,6 +5,7 @@ import { DATA_STORE, putAndLog, type DataStore } from "../database";
 import { withPriceHistory } from "../pos/pos-rules";
 import { PosService } from "../pos/pos.service";
 import { STOCK_MOVEMENTS } from "../inventory/stock-ledger";
+import { clientEpochIsStale, STALE_EPOCH_MESSAGE } from "../system/db-epoch";
 
 /** R10: entitas + log sinkron dalam satu transaksi SQLite (tahan mati listrik). */
 async function saveWithChange(
@@ -50,6 +51,12 @@ export class EntitiesService {
     @Inject(DATA_STORE) private readonly db: DataStore,
     private readonly pos: PosService,
   ) {}
+
+  /** Tolak tulis cache yang epoch-nya lebih tua dari pemulihan terakhir. */
+  async assertClientEpoch(header: string | string[] | undefined): Promise<void> {
+    const master = this.db.dbEpoch ? await this.db.dbEpoch() : 0;
+    if (clientEpochIsStale(master, header)) throw new ConflictException(STALE_EPOCH_MESSAGE);
+  }
 
   /** originDeviceId = perangkat terautentikasi (bukan klaim klien). */
   private deviceOf(input: Record<string, unknown>, deviceId?: string): string {

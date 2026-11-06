@@ -1,10 +1,19 @@
 import { DatabaseSync } from "node:sqlite";
-import { copyFileSync, existsSync, mkdirSync, renameSync, rmSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, rmSync } from "node:fs";
 import { dirname } from "node:path";
 import { Pool } from "pg";
 import { LEGACY_ARCHIVE_DDL } from "./migration/schema";
 import { preUpgradeBackup } from "./system/backups";
 import { recordClockSeen } from "./system/clock";
+import {
+  checkIntegrity,
+  compareDbManifests,
+  discardRetiredDatabase,
+  readDbManifest,
+  rollbackSwappedDatabase,
+  swapDatabaseFile,
+  type RestoreOutcome,
+} from "./system/db-restore";
 import { logEvent } from "./system/logger";
 import { appVersion } from "./system/version";
 
@@ -94,8 +103,10 @@ export interface DataStore {
   health?(): StoreHealth;
   /** R10: `PRAGMA quick_check` (cepat) atau `integrity_check` (lengkap). */
   integrityCheck?(full?: boolean): Promise<{ ok: boolean; detail: string[] }>;
-  /** R10: ganti isi database dengan file backup (sudah diverifikasi pemanggil). */
-  restoreFrom?(file: string): Promise<void>;
+  /** R10: ganti isi database dengan file backup. `ok: false` = file hidup tidak diganti. */
+  restoreFrom?(file: string): Promise<RestoreOutcome>;
+  /** Epoch naik setiap pemulihan berhasil. 0 = tidak didukung. */
+  dbEpoch?(): Promise<number>;
   /** Path file database (null = memori / Postgres). */
   filePath?(): string | null;
   /** Byte JSON terbesar satu dokumen di koleksi (0 bila kosong / tidak didukung). */
@@ -106,6 +117,8 @@ export interface DataStore {
   runInTransaction?(steps: Array<{ sql: string; params?: Array<string | number | null> }>): Promise<void>;
   putMany?(rows: Array<{ collection: string; entity: EntityRow; change: ChangeInput }>): Promise<number>;
 }
+
+export type { RestoreOutcome } from "./system/db-restore";
 
 export type StoreHealth = {
   ok: boolean;
@@ -231,22 +244,168 @@ class SqliteStore implements DataStore {
     }
   }
 
-  async restoreFrom(source: string): Promise<void> {
-    if (this.file === ":memory:") throw new Error("Database memori tidak bisa dipulihkan dari file");
-    // Sinkron dari awal sampai akhir: tidak ada request lain yang menyelip di tengah.
+  async dbEpoch(): Promise<number> {
+    try {
+      const row = this.db.prepare("SELECT value FROM store_meta WHERE key = 'db_epoch'").get() as { value: string } | undefined;
+      const epoch = Number(row?.value ?? 0);
+      return Number.isFinite(epoch) && epoch > 0 ? epoch : 0;
+    } catch {
+      return 0;
+    }
+  }
+
+  private writeEpoch(epoch: number): void {
+    this.db
+      .prepare(
+        `INSERT INTO store_meta (key, value) VALUES ('db_epoch', ?)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+      )
+      .run(String(epoch));
+  }
+
+  private reopen(): void {
+    this.db = new DatabaseSync(this.file);
+  }
+
+  /**
+   * Salin backup ke file sementara, `integrity_check`, tutup koneksi, ganti file
+   * (hapus/pindah dulu — Windows menolak rename menimpa file yang ada), buka lagi,
+   * lalu cocokkan jumlah baris dengan backup. Gagal → file lama dikembalikan.
+   */
+  async restoreFrom(source: string): Promise<RestoreOutcome> {
+    if (this.file === ":memory:") return { ok: false, error: "Database memori tidak bisa dipulihkan dari file" };
+    if (!existsSync(source)) return { ok: false, error: "File backup tidak ditemukan" };
     const tmp = `${this.file}.restore-tmp`;
-    copyFileSync(source, tmp);
+    rmSync(tmp, { force: true });
+    try {
+      copyFileSync(source, tmp);
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : String(error) };
+    }
+
+    let backupManifest: ReturnType<typeof readDbManifest> | null = null;
+    let probe: DatabaseSync | null = null;
+    try {
+      probe = new DatabaseSync(tmp, { readOnly: true });
+      const integrity = checkIntegrity(probe);
+      if (!integrity.ok) {
+        try {
+          probe.close();
+        } catch {
+          /* tutup dulu agar file sementara bisa dihapus (Windows) */
+        }
+        probe = null;
+        rmSync(tmp, { force: true });
+        return { ok: false, error: `Salinan backup gagal integrity_check: ${integrity.detail}` };
+      }
+      backupManifest = readDbManifest(probe);
+    } catch (error) {
+      try {
+        probe?.close();
+      } catch {
+        /* ignore */
+      }
+      probe = null;
+      rmSync(tmp, { force: true });
+      return { ok: false, error: error instanceof Error ? error.message : String(error) };
+    } finally {
+      try {
+        probe?.close();
+      } catch {
+        /* probe read-only */
+      }
+    }
+    if (!backupManifest) {
+      rmSync(tmp, { force: true });
+      return { ok: false, error: "Manifest backup tidak terbaca" };
+    }
+
+    let previousEpoch = 1;
+    try {
+      const current = await this.dbEpoch();
+      if (current >= 1) previousEpoch = current;
+    } catch {
+      previousEpoch = 1;
+    }
+
+    const healthyBefore = this.state.ok;
+    let checkpointError: string | null = null;
+    try {
+      this.db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+    } catch (error) {
+      checkpointError = error instanceof Error ? error.message : String(error);
+    }
     try {
       this.db.close();
     } catch {
       /* koneksi rusak — tetap lanjut */
     }
-    for (const suffix of ["-wal", "-shm", "-journal"]) {
-      if (existsSync(this.file + suffix)) rmSync(this.file + suffix, { force: true });
+    if (healthyBefore && checkpointError) {
+      this.reopen();
+      await this.init();
+      rmSync(tmp, { force: true });
+      return { ok: false, error: `Database tidak bisa ditutup dengan aman: ${checkpointError}` };
     }
-    renameSync(tmp, this.file);
-    this.db = new DatabaseSync(this.file);
+    for (const suffix of ["-wal", "-shm", "-journal"]) {
+      rmSync(this.file + suffix, { force: true });
+    }
+
+    try {
+      swapDatabaseFile(tmp, this.file);
+    } catch (error) {
+      this.reopen();
+      await this.init();
+      return { ok: false, error: error instanceof Error ? error.message : String(error) };
+    }
+
+    const failAndRollback = async (error: string, manifest?: RestoreOutcome["manifest"]): Promise<RestoreOutcome> => {
+      try {
+        this.db.close();
+      } catch {
+        /* belum terbuka / sudah tertutup */
+      }
+      try {
+        rollbackSwappedDatabase(this.file);
+      } catch (rollbackError) {
+        const detail = rollbackError instanceof Error ? rollbackError.message : String(rollbackError);
+        this.reopen();
+        await this.init();
+        return { ok: false, error: `${error} Pemulihan file lama juga gagal: ${detail}`, manifest };
+      }
+      for (const suffix of ["-wal", "-shm", "-journal"]) rmSync(this.file + suffix, { force: true });
+      this.reopen();
+      await this.init();
+      return { ok: false, error, manifest };
+    };
+
+    this.reopen();
     await this.init();
+    if (!this.state.ok) {
+      return failAndRollback(`Database setelah dipasang tidak sehat: ${this.state.detail.join("; ") || this.state.state}`);
+    }
+
+    let restoredManifest;
+    try {
+      restoredManifest = readDbManifest(this.db);
+    } catch (error) {
+      return failAndRollback(error instanceof Error ? error.message : String(error));
+    }
+    const manifest = compareDbManifests(backupManifest, restoredManifest);
+    if (!manifest.ok) {
+      return failAndRollback(`Isi database setelah pulih tidak sama dengan backup (${manifest.mismatches.join("; ")})`, manifest);
+    }
+
+    let epoch = previousEpoch + 1;
+    try {
+      const restoredEpoch = await this.dbEpoch();
+      epoch = Math.max(previousEpoch, restoredEpoch) + 1;
+      this.writeEpoch(epoch);
+    } catch (error) {
+      return failAndRollback(error instanceof Error ? error.message : String(error), manifest);
+    }
+    discardRetiredDatabase(this.file);
+    rmSync(tmp, { force: true });
+    return { ok: true, epoch, manifest };
   }
 
   async snapshotTo(file: string): Promise<void> {
@@ -280,6 +439,10 @@ class SqliteStore implements DataStore {
         this.db.exec(`CREATE INDEX IF NOT EXISTS ${name} ON entities(collection, ${cols})`);
       }
       this.db.exec("CREATE INDEX IF NOT EXISTS idx_sync_origin ON sync_log(origin_device_id, seq)");
+      this.db.exec("CREATE TABLE IF NOT EXISTS store_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)");
+      this.db.exec(
+        "INSERT INTO store_meta (key, value) SELECT 'db_epoch', '1' WHERE NOT EXISTS (SELECT 1 FROM store_meta WHERE key = 'db_epoch')",
+      );
       this.db.exec(LEGACY_ARCHIVE_DDL);
     } catch (error) {
       this.state = {

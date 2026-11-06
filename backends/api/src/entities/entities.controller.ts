@@ -58,6 +58,7 @@ export class EntitiesController {
     if (raw.length > 100) {
       throw new BadRequestException("Maks. 100 op per batch");
     }
+    await this.entities.assertClientEpoch(request.headers["x-db-epoch"]);
     // ACL kasar: bila ada remove → butuh delete; bila ada create/update → write.
     const kinds = new Set(raw.map((op) => String(op.kind ?? "")));
     if (kinds.has("remove")) assertCollectionDeletable(name, device, user);
@@ -92,6 +93,7 @@ export class EntitiesController {
     @Param("name") name: string,
     @Body() body: Record<string, unknown>,
   ) {
+    await this.entities.assertClientEpoch(request.headers["x-db-epoch"]);
     const device = requestDevice(request);
     const user = requestUser(request);
     const clientId = typeof body?.id === "string" ? body.id.trim() : "";
@@ -157,6 +159,7 @@ export class EntitiesController {
     @Param("id") id: string,
     @Body() body: Record<string, unknown>,
   ) {
+    await this.entities.assertClientEpoch(request.headers["x-db-epoch"]);
     const device = requestDevice(request);
     const user = requestUser(request);
     // Log append-only (audit) dari slave: isi lama tidak boleh berubah, tetapi
@@ -181,6 +184,7 @@ export class EntitiesController {
     @Param("name") name: string,
     @Param("id") id: string,
   ) {
+    await this.entities.assertClientEpoch(request.headers["x-db-epoch"]);
     const device = requestDevice(request);
     assertCollectionDeletable(name, device, requestUser(request));
     const result = await this.entities.remove(name, id, device.id);

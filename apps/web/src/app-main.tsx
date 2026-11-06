@@ -58,6 +58,8 @@ async function boot() {
     if (slave) setLanStatus('connecting')
     const reachable = await probeMaster(1500)
     if (reachable) {
+      const epoch = await import('@/lib/db-epoch-client')
+      await epoch.reconcileDbEpochFromMaster()
       const live = await import('@/lib/live-refresh')
       const plan = await live.planBootSync()
       if (plan.mode === 'incremental') {

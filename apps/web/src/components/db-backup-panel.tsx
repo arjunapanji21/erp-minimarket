@@ -8,6 +8,7 @@ import {
   RotateCcwIcon,
 } from "lucide-react"
 import { toast } from "sonner"
+import { formatRestoreFailure } from "@/lib/db-epoch"
 import { Button } from "@starter/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@starter/ui/card"
 import { Input } from "@starter/ui/input"
@@ -115,10 +116,15 @@ export function DbBackupPanel() {
       if (api) {
         const authed = await ensureApiAuthed()
         const out = await authed.restore(name, ownerPin.trim())
+        if (out.ok !== true) {
+          toast.error(formatRestoreFailure(out))
+          return
+        }
+        const rows = out.manifest?.restored?.entities
         toast.success(
           tx(
-            `Restored from ${out.restoredFrom}. Previous copy: ${out.preRestore}`,
-            `Dipulihkan dari ${out.restoredFrom}. Cadangan sebelumnya: ${out.preRestore}`,
+            `Restored from ${out.restoredFrom}. Previous copy: ${out.preRestore}${rows != null ? ` · ${rows} rows match the backup` : ""}`,
+            `Dipulihkan dari ${out.restoredFrom}. Cadangan sebelumnya: ${out.preRestore}${rows != null ? ` · ${rows} baris cocok dengan backup` : ""}`,
           ),
         )
       } else if (isTauri()) {
@@ -130,7 +136,9 @@ export function DbBackupPanel() {
         throw new Error("Pemulihan hanya di PC master desktop")
       }
       setOwnerPin("")
-      window.setTimeout(() => window.location.reload(), 1200)
+      const { reloadAppAfterRestore } = await import("@/lib/db-epoch-client")
+      await reloadAppAfterRestore()
+      return
     } catch (error) {
       toast.error(error instanceof Error ? error.message : String(error))
     } finally {

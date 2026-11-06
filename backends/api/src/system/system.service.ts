@@ -409,16 +409,71 @@ export class SystemService implements OnModuleInit, OnModuleDestroy {
       if (existsSync(`${dbFile}-wal`)) copyFileSync(`${dbFile}-wal`, `${pre}-wal`);
     }
     const before = this.db.health?.();
-    await this.db.restoreFrom(source);
+    let result;
+    try {
+      result = await this.db.restoreFrom(source);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      logEvent("error", "system.restore_failed", { from: file, preRestore: preName, detail: message, by: actor.username });
+      return {
+        ok: false,
+        error: message,
+        restoredFrom: file,
+        preRestore: preName,
+        health: this.db.health?.() ?? null,
+        epoch: null,
+        manifest: null,
+      };
+    }
     const after = this.db.health?.();
-    logEvent("warn", "system.restore", { from: file, preRestore: preName, before: before?.state, after: after?.state, by: actor.username });
+    if (!result.ok) {
+      logEvent("error", "system.restore_failed", {
+        from: file,
+        preRestore: preName,
+        detail: result.error,
+        mismatches: result.manifest?.mismatches ?? [],
+        by: actor.username,
+      });
+      return {
+        ok: false,
+        error: result.error ?? "Pemulihan gagal",
+        restoredFrom: file,
+        preRestore: preName,
+        health: after ?? null,
+        epoch: result.epoch ?? null,
+        manifest: result.manifest ?? null,
+      };
+    }
+    logEvent("warn", "system.restore", {
+      from: file,
+      preRestore: preName,
+      before: before?.state,
+      after: after?.state,
+      epoch: result.epoch,
+      entities: result.manifest?.restored.entities,
+      by: actor.username,
+    });
     await this.audit(
       actor,
       "system-restore",
-      `Database dipulihkan dari backup ${file} (cadangan kondisi sebelumnya: ${preName}). Transaksi setelah waktu backup perlu dicek ulang.`,
-      { from: file, preRestore: preName, entities: check.entities, previousState: before?.state ?? null },
+      `Database dipulihkan dari backup ${file} (cadangan kondisi sebelumnya: ${preName}, epoch ${result.epoch ?? "-"}, ${result.manifest?.restored.entities ?? "?"} baris cocok dengan backup). Transaksi setelah waktu backup perlu dicek ulang.`,
+      {
+        from: file,
+        preRestore: preName,
+        entities: check.entities,
+        previousState: before?.state ?? null,
+        epoch: result.epoch ?? null,
+        manifest: result.manifest ?? null,
+      },
     );
-    return { ok: Boolean(after?.ok ?? true), restoredFrom: file, preRestore: preName, health: after ?? null };
+    return {
+      ok: true,
+      restoredFrom: file,
+      preRestore: preName,
+      health: after ?? null,
+      epoch: result.epoch ?? null,
+      manifest: result.manifest ?? null,
+    };
   }
 
   /* ── rekonsiliasi stok vs kartu stok ── */

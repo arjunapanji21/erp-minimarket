@@ -16,6 +16,7 @@ import type { AuthedDevice } from "../devices/device-auth.guard";
 import { isManagerUser, type AuthedUser } from "../auth/user-sessions.service";
 import { DEVICE_META, DevicesService } from "../devices/devices.service";
 import { STOCK_LEDGER, STOCK_MOVEMENTS, stockDeltaOf } from "../inventory/stock-ledger";
+import { decideIncomingNote } from "./sale-conflict";
 import {
   ALL_POS_ROLES,
   isApproverRole,
@@ -1115,15 +1116,19 @@ export class PosService {
     }
     const id = typeof sale.id === "string" && sale.id.trim() ? sale.id.trim() : randomUUID();
     const existingById = await this.db.get(SALES, id);
-    if (existingById) {
-      // Idempoten untuk retry outbox dengan id yang sama.
-      const sameNo =
-        existingById.saleNo === sale.saleNo || existingById.originalSaleNo === sale.saleNo;
-      if (sameNo && existingById.registerCode === sale.registerCode) {
-        return existingById;
-      }
-      throw new ConflictException(`Id penjualan ${id} sudah dipakai`);
-    }
+    const registerOf = String(sale.registerCode);
+    const existingByNo = existingById
+      ? null
+      : ((
+          await this.db.find(
+            SALES,
+            { registerCode: registerOf, saleNo: String(sale.saleNo) },
+            { includeDeleted: true, limit: 1 },
+          )
+        )[0] ?? null);
+    // Id atau struk yang sama sudah di master → jangan timpa (konflik). Nota baru tetap masuk.
+    const decision = decideIncomingNote(existingById, existingByNo, sale);
+    if (decision === "keep-existing") return (existingById ?? existingByNo) as EntityRow;
     const status = (sale.status as string) || "completed";
     if (status !== "completed") {
       throw new BadRequestException(
@@ -1133,11 +1138,10 @@ export class PosService {
     // Nomor struk ganda (mis. urutan lokal ter-reset setelah reinstall) TIDAK boleh
     // membuat transaksi yang sudah dibayar hilang ke dead-letter (B18): terima dengan
     // nomor bersufiks, simpan nomor asli, dan tandai untuk ditinjau.
-    const registerOf = String(sale.registerCode);
     const isTaken = async (saleNo: string) =>
       (await this.db.count(SALES, { registerCode: registerOf, saleNo }, { includeDeleted: true })) > 0;
     let duplicateOf: string | null = null;
-    if (await isTaken(String(sale.saleNo))) {
+    if (decision === "accept-renumbered") {
       duplicateOf = String(sale.saleNo);
       const tag = id.replace(/[^A-Za-z0-9]/g, "").slice(-4).toUpperCase() || "X";
       let candidate = `${duplicateOf}-D${tag}`;

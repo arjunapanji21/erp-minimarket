@@ -16,6 +16,7 @@ import {
   XCircleIcon,
 } from "lucide-react"
 import { toast } from "sonner"
+import { formatRestoreFailure } from "@/lib/db-epoch"
 import { Badge } from "@starter/ui/badge"
 import { Button } from "@starter/ui/button"
 import { Input } from "@starter/ui/input"
@@ -142,7 +143,14 @@ export function SystemCheckPanel({
       if (fix.action === "restore") {
         if (!restoreName) throw new Error("Pilih file backup dulu")
         const out = await api.restore(restoreName, ownerPin ?? "")
-        notify(`Database dipulihkan dari ${out.restoredFrom}. Kondisi sebelumnya disimpan sebagai ${out.preRestore}.`)
+        if (out.ok !== true) throw new Error(formatRestoreFailure(out))
+        const rows = out.manifest?.restored?.entities
+        notify(
+          `Database dipulihkan dari ${out.restoredFrom}. Kondisi sebelumnya disimpan sebagai ${out.preRestore}${rows != null ? `. ${rows} baris cocok dengan backup` : ""}. Memuat ulang…`,
+        )
+        const { reloadAppAfterRestore } = await import("@/lib/db-epoch-client")
+        await reloadAppAfterRestore()
+        return
       } else if (fix.action === "reconcile") {
         const out = await api.reconcile(true, ownerPin)
         notify(`Kartu stok ${Number(out.applied ?? 0)} barang dilengkapi`)
@@ -318,6 +326,7 @@ export function SystemCheckPanel({
     setPhase("repairing")
     try {
       await applyFixAction(fix, ownerPin)
+      if (fix.action === "restore") return
       setPendingFix(null)
       setBusy(false)
       await run({ applySafe: true })
