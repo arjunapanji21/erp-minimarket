@@ -20,7 +20,7 @@ ok("master epoch 1 dan klien belum punya epoch → jangan buang cache", () => {
   assert.equal(shouldDropForEpoch(null, 1), false)
 })
 
-ok("setelah restore (epoch naik) cache lama dibuang", () => {
+ok("setelah restore/impor (epoch naik) cache lama dibuang", () => {
   assert.equal(shouldDropForEpoch(1, 2), true)
   assert.equal(shouldDropForEpoch(null, 2), true)
   assert.equal(shouldDropForEpoch(2, 2), false)
