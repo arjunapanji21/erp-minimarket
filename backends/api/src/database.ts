@@ -97,6 +97,8 @@ export interface DataStore {
   restoreFrom?(file: string): Promise<void>;
   /** Path file database (null = memori / Postgres). */
   filePath?(): string | null;
+  /** Byte JSON terbesar satu dokumen di koleksi (0 bila kosong / tidak didukung). */
+  maxEntityBytes?(collection: string): Promise<number>;
 }
 
 export type StoreHealth = {
@@ -355,6 +357,13 @@ class SqliteStore implements DataStore {
     return Number(row.n);
   }
 
+  async maxEntityBytes(collection: string): Promise<number> {
+    const row = this.db
+      .prepare("SELECT COALESCE(MAX(length(data)), 0) AS n FROM entities WHERE collection = ? AND deleted_at IS NULL")
+      .get(collection) as { n: number };
+    return Number(row?.n ?? 0);
+  }
+
   async all(collection: string): Promise<EntityRow[]> {
     const rows = this.db
       .prepare("SELECT data FROM entities WHERE collection = ? ORDER BY updated_at ASC")
@@ -526,6 +535,14 @@ class PostgresStore implements DataStore {
 
   async count(collection: string, where: WhereClause = {}, opts: Pick<FindOptions, "includeDeleted" | "search"> = {}): Promise<number> {
     return filterRowsInMemory(await this.all(collection), where, opts).length;
+  }
+
+  async maxEntityBytes(collection: string): Promise<number> {
+    const { rows } = await this.pool.query(
+      "SELECT COALESCE(MAX(octet_length(data)), 0) AS n FROM entities WHERE collection = $1 AND deleted_at IS NULL",
+      [collection],
+    );
+    return Number(rows[0]?.n ?? 0);
   }
 
   async get(collection: string, id: string): Promise<EntityRow | null> {

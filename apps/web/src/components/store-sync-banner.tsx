@@ -12,6 +12,7 @@ import {
 } from "@/lib/live-refresh"
 import { runUnifiedStoreSync } from "@/lib/store-sync-now"
 import { useTx } from "@/lib/i18n"
+import { isCashierOnPos, subscribeCashierPresence } from "@/lib/cashier-presence"
 
 /**
  * Slave: peringatan bila dasbor/GR/penjualan jauh di bawah Nest.
@@ -19,6 +20,7 @@ import { useTx } from "@/lib/i18n"
  */
 export function StoreSyncBanner() {
   const tx = useTx()
+  const onPos = React.useSyncExternalStore(subscribeCashierPresence, isCashierOnPos, () => false)
   const [health, setHealth] = React.useState<StoreSyncHealth | null>(null)
   const [busy, setBusy] = React.useState(false)
 
@@ -45,6 +47,7 @@ export function StoreSyncBanner() {
   }, [])
 
   if (!isLanSlaveDevice() || !health?.reportStale) return null
+  if (onPos && !health.stale) return null
 
   async function onSync() {
     setBusy(true)

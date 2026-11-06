@@ -1,0 +1,59 @@
+/**
+ * Kebijakan sync slave: layar POS tidak mengunduh ulang toko,
+ * dan batas nota lokal tidak dianggap data hilang.
+ * Jalankan: node scripts/store-sync-policy-self-check.ts
+ */
+import assert from "node:assert/strict"
+import {
+  CASHIER_LIVE_COLLECTIONS,
+  SALES_LOCAL_CAP,
+  isCashierLiveCollection,
+  isCountGap,
+  slaveAutoSyncKind,
+  syncScopeForRole,
+} from "../src/lib/store-sync-policy.ts"
+
+let n = 0
+const ok = (name: string, fn: () => void) => {
+  fn()
+  n += 1
+  console.log("  ✓", name)
+}
+
+ok("nota di batas cache bukan gap walau master jauh lebih banyak", () => {
+  assert.equal(isCountGap(SALES_LOCAL_CAP, 20_000, SALES_LOCAL_CAP), false)
+  assert.equal(isCountGap(4_000, 20_000, SALES_LOCAL_CAP), true)
+})
+
+ok("katalog tanpa batas tetap gap bila lokal < 90%", () => {
+  assert.equal(isCountGap(100, 1_000), true)
+  assert.equal(isCountGap(950, 1_000), false)
+  assert.equal(isCountGap(0, null), false)
+  assert.equal(isCountGap(0, 0), false)
+})
+
+ok("kasir hanya data jual; owner/admin/manager seluruh toko per batch", () => {
+  assert.equal(syncScopeForRole("cashier"), "cashier")
+  assert.equal(syncScopeForRole("kasir"), "cashier")
+  assert.equal(syncScopeForRole(null), "cashier")
+  assert.equal(syncScopeForRole("admin"), "store")
+  assert.equal(syncScopeForRole("superadmin"), "store")
+  assert.equal(syncScopeForRole("super-admin"), "store")
+  assert.equal(syncScopeForRole("manager"), "store")
+  assert.equal(syncScopeForRole("Manajer"), "store")
+  assert.equal(syncScopeForRole("owner"), "store")
+  assert.equal(syncScopeForRole("pemilik"), "store")
+  assert.equal(slaveAutoSyncKind(true), "cashier")
+  assert.equal(slaveAutoSyncKind(false), "store")
+})
+
+ok("penerimaan barang dan keuangan tidak masuk tarikan kasir", () => {
+  assert.equal(isCashierLiveCollection("inventory"), true)
+  assert.equal(isCashierLiveCollection("promos"), true)
+  assert.equal(isCashierLiveCollection("goods_receipts"), false)
+  assert.equal(isCashierLiveCollection("stock_movements"), false)
+  assert.equal(isCashierLiveCollection("gl"), false)
+  assert.equal(CASHIER_LIVE_COLLECTIONS.length > 0, true)
+})
+
+console.log(`store-sync-policy self-check: ${n} lulus`)

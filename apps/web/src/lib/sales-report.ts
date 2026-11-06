@@ -2,6 +2,7 @@
  * Laporan Penjualan — agregasi lokal dari POS (+ opsional Pesanan Penjualan).
  */
 
+import { businessDate } from "@/lib/business-day"
 import { isWithinPeriod, type PeriodRange } from "@/lib/period-range"
 import { loadPosSales, type PosSaleRecord } from "@/lib/pos-sales-store"
 import {
@@ -66,9 +67,9 @@ export type SalesReportSummary = {
 }
 
 function saleBusinessDate(sale: PosSaleRecord): string {
-  // completedAt ISO → business date YYYY-MM-DD
-  const raw = sale.completedAt?.slice(0, 10)
-  return raw || sale.completedAt
+  // Hari toko = Asia/Jakarta, bukan potongan UTC dari ISO (00.00–06.59 WIB
+  // tadinya jatuh ke tanggal sebelumnya sehingga laporan master kosong).
+  return businessDate(sale.completedAt) || sale.completedAt?.slice(0, 10) || ""
 }
 
 function inRange(dateIso: string, period: PeriodRange | null): boolean {

@@ -67,6 +67,13 @@ export class SystemController {
     return this.system.acknowledgeClock(this.system.resolveToken(token));
   }
 
+  /** Shift tertutup penanda untuk nota yang menunjuk shift yang tidak ada. */
+  @Post("repair-orphan-shifts")
+  @HttpCode(200)
+  repairOrphanShifts(@Headers("x-system-token") token: string) {
+    return this.system.repairOrphanShifts(this.system.resolveToken(token));
+  }
+
   /** One-click: isi HPP kosong, unitCost nota 0, shift −modal palsu. */
   @Post("repair-costing")
   @HttpCode(200)
@@ -199,6 +206,13 @@ export class SystemEmergencyController {
   clockAck(@Req() req: unknown, @Headers("x-system-token") token: string) {
     assertLoopback(req);
     return this.system.acknowledgeClock(this.system.resolveToken(token));
+  }
+
+  @Post("repair-orphan-shifts")
+  @HttpCode(200)
+  repairOrphanShifts(@Req() req: unknown, @Headers("x-system-token") token: string) {
+    assertLoopback(req);
+    return this.system.repairOrphanShifts(this.system.resolveToken(token));
   }
 
   @Post("repair-costing")

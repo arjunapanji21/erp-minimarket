@@ -1,4 +1,4 @@
-import { appendFileSync, existsSync, mkdirSync, renameSync, rmSync, statSync } from "node:fs";
+import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readSync, renameSync, rmSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 /**
@@ -37,6 +37,49 @@ export function rotateIfNeeded(file: string, maxBytes = MAX_BYTES, keep = KEEP):
   }
   renameSync(file, `${file}.1`);
   return true;
+}
+
+function tailText(file: string, maxBytes: number): string {
+  const size = statSync(file).size;
+  const start = Math.max(0, size - maxBytes);
+  const fd = openSync(file, "r");
+  try {
+    const buf = Buffer.alloc(size - start);
+    readSync(fd, buf, 0, buf.length, start);
+    const text = buf.toString("utf8");
+    return start > 0 ? text.slice(text.indexOf("\n") + 1) : text;
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/** Jumlah kejadian `event` di log terstruktur dalam jendela waktu (file aktif + satu rotasi). */
+export function countRecentEvents(event: string, withinMs: number, now = Date.now()): number {
+  const file = logFilePath();
+  if (!file || withinMs <= 0) return 0;
+  const cutoff = now - withinMs;
+  let count = 0;
+  for (const path of [file, `${file}.1`]) {
+    if (!existsSync(path)) continue;
+    let text = "";
+    try {
+      text = tailText(path, 512 * 1024);
+    } catch {
+      continue;
+    }
+    for (const line of text.split("\n")) {
+      if (!line.includes(`"event":"${event}"`)) continue;
+      try {
+        const row = JSON.parse(line) as { event?: string; at?: string };
+        if (row.event !== event) continue;
+        const at = Date.parse(String(row.at ?? ""));
+        if (Number.isFinite(at) && at >= cutoff) count += 1;
+      } catch {
+        /* baris rusak */
+      }
+    }
+  }
+  return count;
 }
 
 export function logEvent(level: LogLevel, event: string, data: Record<string, unknown> = {}): void {

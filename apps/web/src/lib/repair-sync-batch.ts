@@ -1,15 +1,12 @@
 /**
- * One-click: atasi sync GRN/PO gagal HTTP 413 (payload terlalu besar).
- * - Hapus basis sync lokal agar delta dihitung ulang
- * - Restart sidecar Nest di PC master (limit body 25mb pada build baru)
- * - Antre ulang push koleksi gemuk dengan batch berukuran aman
+ * Kirim ulang koleksi gemuk dalam potongan kecil setelah HTTP 413.
+ * Tidak menjalankan ulang sidecar: batas body sudah 25mb, dan restart
+ * bersamaan dengan watchdog membuat dua proses berebut port 8787.
  */
 import {
   ALL_COLLECTION_BINDINGS,
   scheduleBindingSync,
 } from "@/lib/business-collections"
-import { isDesktopRuntime } from "@/lib/save-blob"
-import { resolveLanDeviceRole } from "@/lib/lan-role-store"
 
 const HEAVY_COLLECTIONS = [
   "goods_receipts",
@@ -42,19 +39,6 @@ export async function repairOversizedCollectionSync(): Promise<{
   const queued: string[] = []
   for (const name of HEAVY_COLLECTIONS) clearBridgeBase(name)
 
-  let restarted = false
-  if (isDesktopRuntime() && resolveLanDeviceRole() === "master") {
-    try {
-      const { invoke } = await import("@tauri-apps/api/core")
-      await invoke("restart_sidecar")
-      restarted = true
-      // Tunggu Nest siap menerima batch.
-      await new Promise((r) => setTimeout(r, 2500))
-    } catch {
-      restarted = false
-    }
-  }
-
   for (const name of HEAVY_COLLECTIONS) {
     const binding = ALL_COLLECTION_BINDINGS.find((b) => b.collection === name)
     if (!binding) continue
@@ -64,5 +48,5 @@ export async function repairOversizedCollectionSync(): Promise<{
     queued.push(name)
   }
 
-  return { queued, restarted }
+  return { queued, restarted: false }
 }

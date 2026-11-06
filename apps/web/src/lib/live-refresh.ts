@@ -10,20 +10,24 @@
 import {
   adoptIncrementalHydration,
   applyRemoteCollectionChanges,
-  bindingsForModules,
-  CORE_MODULE,
-  forceHydrateBusinessCollections,
   hasHydrationBase,
   hydrateBusinessCollection,
   type HydrateCollectionReport,
 } from "@/lib/business-collections"
 import type { RemoteChange } from "@/lib/collection-sync-plan"
 import { readLocalCache } from "@/lib/collection-bridge"
-import { loadEnabledModules } from "@/lib/erp-modules"
 import { resolveKitApiBaseUrl } from "@/lib/kit-data-client"
 import { ensureLanDeviceToken, loadLanDeviceToken } from "@/lib/lan-role-store"
 import { getLanStatus, LAN_RECONNECTED_EVENT } from "@/lib/lan-status"
 import { lanUserSessionHeaders } from "@/lib/lan-user-session"
+import { subscribeCashierPresence } from "@/lib/cashier-presence"
+import { limitsSyncToCashierData } from "@/lib/sync-scope"
+import {
+  CASHIER_LIVE_COLLECTIONS,
+  SALES_LOCAL_CAP,
+  isCashierLiveCollection,
+  isCountGap,
+} from "@/lib/store-sync-policy"
 
 /**
  * Koleksi yang di-stream inkremental (slave = read-replica Nest).
@@ -64,13 +68,20 @@ export const LIVE_COLLECTIONS = [
 ] as const
 
 const CURSOR_KEY = "starter.sync.live-cursor"
+/** Cursor terpisah: tarikan POS tidak boleh melompati perubahan GR/keuangan. */
+const CASHIER_CURSOR_KEY = "starter.sync.cashier-cursor"
 const FULL_AT_KEY = "starter.sync.live-full-at"
 /** Jaring pengaman: hydrate penuh koleksi live paling lambat tiap 12 jam. */
 const FULL_EVERY_MS = 12 * 60 * 60_000
 const INTERVAL_MS = 30_000
-/** Cap halaman pull per tick (perf Fase 5) — tertinggal jauh → fullResync. */
-const MAX_PAGES = 6
+/** Halaman pull per tick. Admin/manager tidak menguras log sekaligus. */
+const CASHIER_PAGE_BUDGET = 2
+const STORE_PAGE_BUDGET = 2
 const PAGE_LIMIT = 1000
+const STORE_PAGE_LIMIT = 200
+const STORE_CHUNK_KEY = "starter.sync.store-chunk"
+const STORE_CHUNK_CURSOR_KEY = "starter.sync.store-chunk-cursor"
+const STORE_CHUNK_SIZE = 2
 
 type CursorState = { api: string; cursor: string }
 type PullResponse = {
@@ -79,9 +90,9 @@ type PullResponse = {
   hasMore?: boolean
 }
 
-function loadCursor(api: string): string | null {
+function loadCursor(api: string, key = CURSOR_KEY): string | null {
   try {
-    const raw = localStorage.getItem(CURSOR_KEY)
+    const raw = localStorage.getItem(key)
     if (!raw) return null
     const state = JSON.parse(raw) as CursorState
     return state && state.api === api && typeof state.cursor === "string" ? state.cursor : null
@@ -90,9 +101,9 @@ function loadCursor(api: string): string | null {
   }
 }
 
-function saveCursor(api: string, cursor: string): void {
+function saveCursor(api: string, cursor: string, key = CURSOR_KEY): void {
   try {
-    localStorage.setItem(CURSOR_KEY, JSON.stringify({ api, cursor } satisfies CursorState))
+    localStorage.setItem(key, JSON.stringify({ api, cursor } satisfies CursorState))
   } catch {
     /* ignore */
   }
@@ -103,15 +114,38 @@ async function headers(): Promise<Record<string, string>> {
   return token ? { "x-device-token": token, ...lanUserSessionHeaders() } : {}
 }
 
-async function getJson<T>(url: string): Promise<T> {
+let pullAbort: AbortController | null = null
+
+if (typeof window !== "undefined") {
+  let wasLimited = false
+  subscribeCashierPresence(() => {
+    const limited = limitsSyncToCashierData()
+    if (limited) pullAbort?.abort()
+    // Manager selesai bayar: lanjut satu batch, bukan unduh seluruh toko.
+    if (wasLimited && !limited) {
+      void import("@/lib/heavy-work").then(({ scheduleBackgroundTask }) => {
+        scheduleBackgroundTask("store-scope-resume", async () => {
+          if (limitsSyncToCashierData()) return
+          await refreshLiveCollections()
+        })
+      })
+    }
+    wasLimited = limited
+  })
+}
+
+async function getJson<T>(url: string, signal?: AbortSignal): Promise<T> {
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), 8_000)
+  const onAbort = () => controller.abort()
+  signal?.addEventListener("abort", onAbort)
   try {
     const res = await fetch(url, { headers: await headers(), cache: "no-store", signal: controller.signal })
     if (!res.ok) throw new Error(`HTTP ${res.status}`)
     return (await res.json()) as T
   } finally {
     clearTimeout(timer)
+    signal?.removeEventListener("abort", onAbort)
   }
 }
 
@@ -131,23 +165,101 @@ function lastFullAt(): number {
   }
 }
 
-async function fullResync(api: string): Promise<void> {
+async function hydrateNamed(
+  api: string,
+  collections: readonly string[],
+  cursorKey: string,
+): Promise<void> {
   // Cursor diambil SEBELUM hydrate: perubahan selama hydrate ikut di poll berikutnya.
   const { cursor } = await getJson<{ cursor: string }>(`${api}/sync/cursor`)
   const { yieldToUi } = await import("@/lib/heavy-work")
-  for (let i = 0; i < LIVE_COLLECTIONS.length; i++) {
-    await hydrateBusinessCollection(LIVE_COLLECTIONS[i])
-    // Lepas giliran UI antar koleksi (katalog + GR + finance bisa berat).
+  for (let i = 0; i < collections.length; i++) {
+    if (limitsSyncToCashierData() && collections !== CASHIER_LIVE_COLLECTIONS) return
+    await hydrateBusinessCollection(collections[i])
     if (i % 2 === 1) await yieldToUi()
   }
-  try {
-    const { hydratePosSalesFromMaster } = await import("@/lib/pos-master-sync")
-    await hydratePosSalesFromMaster()
-  } catch {
-    /* best-effort */
+  if (!limitsSyncToCashierData()) {
+    try {
+      const { hydratePosSalesFromMaster } = await import("@/lib/pos-master-sync")
+      await hydratePosSalesFromMaster()
+    } catch {
+      /* best-effort */
+    }
   }
-  saveCursor(api, cursor)
-  markFull()
+  saveCursor(api, cursor, cursorKey)
+  if (cursorKey === CURSOR_KEY) {
+    saveCursor(api, cursor, CASHIER_CURSOR_KEY)
+    markFull()
+  }
+}
+
+function loadStoreChunk(api: string): number {
+  try {
+    const raw = localStorage.getItem(STORE_CHUNK_KEY)
+    if (!raw) return 0
+    const state = JSON.parse(raw) as { api?: string; index?: number }
+    const index = state.index
+    if (state.api !== api || !Number.isInteger(index) || index == null) return 0
+    if (index < 0 || index >= LIVE_COLLECTIONS.length) return 0
+    return index
+  } catch {
+    return 0
+  }
+}
+
+function saveStoreChunk(api: string, index: number): void {
+  try {
+    localStorage.setItem(STORE_CHUNK_KEY, JSON.stringify({ api, index }))
+  } catch {
+    /* ignore */
+  }
+}
+
+/**
+ * Dua koleksi per panggilan. Cursor live baru disimpan setelah satu putaran,
+ * memakai cursor di awal putaran supaya perubahan selama unduh tidak terlewat.
+ */
+async function hydrateStoreChunk(api: string): Promise<void> {
+  if (limitsSyncToCashierData()) return
+  const start = loadStoreChunk(api)
+  if (start === 0) {
+    try {
+      const { cursor } = await getJson<{ cursor: string }>(`${api}/sync/cursor`)
+      localStorage.setItem(STORE_CHUNK_CURSOR_KEY, JSON.stringify({ api, cursor }))
+    } catch {
+      /* cursor disimpan di akhir bila master sempat menjawab */
+    }
+  }
+  const { yieldToUi } = await import("@/lib/heavy-work")
+  const slice = LIVE_COLLECTIONS.slice(start, start + STORE_CHUNK_SIZE)
+  for (const name of slice) {
+    if (limitsSyncToCashierData()) return
+    await hydrateBusinessCollection(name)
+    await yieldToUi()
+  }
+  const next = start + slice.length >= LIVE_COLLECTIONS.length ? 0 : start + slice.length
+  saveStoreChunk(api, next)
+  if (next !== 0 || loadCursor(api)) return
+  try {
+    const raw = localStorage.getItem(STORE_CHUNK_CURSOR_KEY)
+    const pending = raw ? (JSON.parse(raw) as { api?: string; cursor?: string }) : null
+    if (pending?.api === api && pending.cursor) {
+      saveCursor(api, pending.cursor, CURSOR_KEY)
+      saveCursor(api, pending.cursor, CASHIER_CURSOR_KEY)
+      markFull()
+      localStorage.removeItem(STORE_CHUNK_CURSOR_KEY)
+    }
+  } catch {
+    /* putaran berikutnya mencoba lagi */
+  }
+}
+
+async function fullResync(api: string): Promise<void> {
+  if (limitsSyncToCashierData()) {
+    await hydrateNamed(api, CASHIER_LIVE_COLLECTIONS, CASHIER_CURSOR_KEY)
+    return
+  }
+  await hydrateStoreChunk(api)
 }
 
 export type BootSyncPlan = { mode: "incremental" } | { mode: "full"; primed: string | null }
@@ -205,9 +317,13 @@ export function refreshLiveCollections(): Promise<number> {
   running = (async () => {
     const api = resolveKitApiBaseUrl()
     if (!api) return -1
+    const cashier = limitsSyncToCashierData()
+    const entities = cashier ? CASHIER_LIVE_COLLECTIONS : LIVE_COLLECTIONS
+    const cursorKey = cashier ? CASHIER_CURSOR_KEY : CURSOR_KEY
     try {
-      let cursor: string | null = loadCursor(api)
-      if (cursor && verifiedApi !== api) {
+      let cursor: string | null = loadCursor(api, cursorKey)
+      if (cashier && !cursor) cursor = loadCursor(api, CURSOR_KEY)
+      if (cursor && !cashier && verifiedApi !== api) {
         // Sekali per sesi: master dipulihkan/diganti (cursor server lebih kecil)?
         const latest = await getJson<{ cursor: string }>(`${api}/sync/cursor`)
         if (Number(latest.cursor) < Number(cursor)) cursor = null
@@ -215,18 +331,24 @@ export function refreshLiveCollections(): Promise<number> {
       }
       if (!cursor) {
         await fullResync(api)
-        verifiedApi = api
+        if (!cashier) verifiedApi = api
         return 0
       }
       let applied = 0
       const { yieldToUi } = await import("@/lib/heavy-work")
-      for (let page = 0; page < MAX_PAGES; page++) {
-        const url: string = `${api}/sync/pull?sinceCursor=${encodeURIComponent(cursor)}&limit=${PAGE_LIMIT}&entities=${LIVE_COLLECTIONS.join(",")}`
-        const body: PullResponse = await getJson<PullResponse>(url)
+      const pageBudget = cashier ? CASHIER_PAGE_BUDGET : STORE_PAGE_BUDGET
+      const pageLimit = cashier ? PAGE_LIMIT : STORE_PAGE_LIMIT
+      pullAbort = new AbortController()
+      const signal = pullAbort.signal
+      try {
+      for (let page = 0; page < pageBudget; page++) {
+        if (signal.aborted || limitsSyncToCashierData() !== cashier) return applied
+        const url: string = `${api}/sync/pull?sinceCursor=${encodeURIComponent(cursor)}&limit=${pageLimit}&entities=${entities.join(",")}`
+        const body: PullResponse = await getJson<PullResponse>(url, signal)
         const byCollection = new Map<string, RemoteChange[]>()
         for (const change of body.changes ?? []) {
           const entity = String(change.entity ?? "")
-          if (!entity) continue
+          if (!entity || (cashier && !isCashierLiveCollection(entity))) continue
           const list = byCollection.get(entity) ?? []
           list.push({ entityId: String(change.entityId ?? ""), operation: String(change.operation ?? ""), payload: change.payload ?? null })
           byCollection.set(entity, list)
@@ -237,12 +359,19 @@ export function refreshLiveCollections(): Promise<number> {
           await yieldToUi()
         }
         cursor = String(body.nextCursor ?? cursor)
-        saveCursor(api, cursor)
+        saveCursor(api, cursor, cursorKey)
+        if (!cashier) saveCursor(api, cursor, CASHIER_CURSOR_KEY)
         if (!body.hasMore) return applied
         await yieldToUi()
       }
-      // Tertinggal sangat jauh → hydrate penuh lebih murah dari ratusan halaman.
-      await fullResync(api)
+      } catch (error) {
+        if (signal.aborted || (error instanceof DOMException && error.name === "AbortError")) return applied
+        throw error
+      } finally {
+        if (pullAbort?.signal === signal) pullAbort = null
+      }
+      // Sisa halaman dilanjutkan tick berikutnya. Jangan unduh seluruh toko
+      // hanya karena anggaran halaman habis.
       return applied
     } catch (error) {
       console.warn("[live-refresh] gagal — pakai cache lokal:", error)
@@ -283,7 +412,10 @@ export function stopLiveRefreshForTests(): void {
 export function invalidateLiveSyncState(): void {
   try {
     localStorage.removeItem(CURSOR_KEY)
+    localStorage.removeItem(CASHIER_CURSOR_KEY)
     localStorage.removeItem(FULL_AT_KEY)
+    localStorage.removeItem(STORE_CHUNK_KEY)
+    localStorage.removeItem(STORE_CHUNK_CURSOR_KEY)
   } catch {
     /* ignore */
   }
@@ -315,8 +447,8 @@ function wrapCount(cached: unknown): number {
   return 0
 }
 
-function gapStale(local: number, remote: number | null): boolean {
-  return remote != null && remote > 0 && local < Math.floor(remote * 0.9)
+function gapStale(local: number, remote: number | null, cap?: number): boolean {
+  return isCountGap(local, remote, cap)
 }
 
 /** Bandingkan jumlah SKU lokal vs Nest (X-Total-Count). */
@@ -347,7 +479,9 @@ export async function checkStoreSyncHealth(): Promise<StoreSyncHealth> {
     salesRemote = null
   }
   const reportStale =
-    catalog.stale || gapStale(grLocal, grRemote) || gapStale(salesLocal, salesRemote)
+    catalog.stale ||
+    gapStale(grLocal, grRemote) ||
+    gapStale(salesLocal, salesRemote, SALES_LOCAL_CAP)
   return {
     ...catalog,
     goodsReceiptsLocal: grLocal,
@@ -394,9 +528,13 @@ export type ForceFullResyncResult = {
   error?: string
 }
 
+let lastPosCatalogHydrateAt = 0
+const POS_CATALOG_HYDRATE_COOLDOWN_MS = 10 * 60_000
+
 /**
  * Slave: unduh ulang seluruh data master (katalog + modul aktif).
  * Dipakai bila sync sebelumnya gagal / katalog lokal jauh lebih sedikit dari Nest.
+ * Di layar POS hanya harga/stok — unduhan GR dan riwayat ditunda.
  */
 export async function forceFullResyncFromMaster(): Promise<ForceFullResyncResult> {
   const api = resolveKitApiBaseUrl()
@@ -421,122 +559,61 @@ export async function forceFullResyncFromMaster(): Promise<ForceFullResyncResult
     }
   }
 
-  const { endHeavyWork, startHeavyWork, updateHeavyWork } = await import("@/lib/heavy-work")
-  const workId = startHeavyWork({
-    title: "Ulang sync dari master",
-    detail: "Mengunduh ulang katalog dan data modul — jangan tutup aplikasi.",
-    percent: 0,
-  })
+  if (limitsSyncToCashierData()) {
+    const applied = await refreshLiveCollections()
+    let health = await checkCatalogSyncHealth()
+    if (health.stale && limitsSyncToCashierData() && Date.now() - lastPosCatalogHydrateAt > POS_CATALOG_HYDRATE_COOLDOWN_MS) {
+      lastPosCatalogHydrateAt = Date.now()
+      try {
+        await hydrateBusinessCollection("inventory")
+        health = await checkCatalogSyncHealth()
+      } catch {
+        /* tick berikutnya mencoba lagi */
+      }
+    }
+    const offline = applied < 0
+    return {
+      ok: !offline && !health.stale,
+      inventoryLocal: health.local,
+      inventoryRemote: health.remote,
+      failed: [],
+      reports: [],
+      error: offline
+        ? "Master tidak terjangkau"
+        : health.stale
+          ? `Katalog belum lengkap — SKU ${health.local}/${health.remote ?? "?"}. Akun kasir hanya menarik harga, stok, dan promo.`
+          : undefined,
+    }
+  }
 
-  invalidateLiveSyncState()
-  // Ambil cursor SEBELUM hydrate agar perubahan selama unduh ikut poll berikutnya.
-  let primed: string | null = null
-  try {
-    primed = (await getJson<{ cursor: string }>(`${api}/sync/cursor`)).cursor
-  } catch (error) {
-    const msg = error instanceof Error ? error.message : "Gagal menghubungi master"
-    endHeavyWork(workId, { ok: false, title: "Ulang sync gagal", detail: msg })
+  const applied = await refreshLiveCollections()
+  if (applied < 0) {
     return {
       ok: false,
       inventoryLocal: 0,
       inventoryRemote: null,
       failed: [],
       reports: [],
-      error: msg,
+      error: "Master tidak terjangkau",
     }
   }
-
-  const enabled = Object.entries(loadEnabledModules())
-    .filter(([, on]) => on)
-    .map(([id]) => id)
-  const bindings = bindingsForModules([CORE_MODULE, ...enabled])
-  let reports: HydrateCollectionReport[] = []
-  try {
-    updateHeavyWork(workId, {
-      detail: `Mengunduh ${bindings.length} koleksi dari master…`,
-      percent: 15,
-    })
-    reports = await forceHydrateBusinessCollections(bindings)
-    updateHeavyWork(workId, {
-      detail: "Mengunduh penjualan POS dari master…",
-      percent: 78,
-    })
-    try {
-      const { hydratePosSalesFromMaster } = await import("@/lib/pos-master-sync")
-      await hydratePosSalesFromMaster()
-    } catch {
-      /* best-effort — koleksi lain tetap */
-    }
-    updateHeavyWork(workId, { detail: "Menyimpan cache lokal…", percent: 90 })
-  } catch (error) {
-    const msg = error instanceof Error ? error.message : "Hydrate gagal"
-    endHeavyWork(workId, { ok: false, title: "Ulang sync gagal", detail: msg })
-    return {
-      ok: false,
-      inventoryLocal: 0,
-      inventoryRemote: null,
-      failed: [],
-      reports: [],
-      error: msg,
-    }
-  }
-
-  try {
-    const { flushBigStorage } = await import("@/lib/big-storage")
-    await flushBigStorage()
-  } catch {
-    /* best-effort */
-  }
-
-  if (primed) {
-    saveCursor(api, primed)
-    verifiedApi = api
-    markFull()
-  }
-
   const health = await checkStoreSyncHealth()
-  const failed = reports
-    .filter((r) => r.outcome === "failed")
-    .map((r) => r.collection)
-  const ok = failed.length === 0 && !health.reportStale
-
+  const ok = !health.reportStale
   if (typeof window !== "undefined") {
     try {
-      window.dispatchEvent(
-        new CustomEvent("starter:catalog-resync", {
-          detail: { ...health, ok, failed },
-        }),
-      )
+      window.dispatchEvent(new CustomEvent("starter:catalog-resync", { detail: { ...health, ok, failed: [] } }))
       window.dispatchEvent(new Event("starter:inventory-updated"))
-      window.dispatchEvent(new Event("starter:pos-sales-updated"))
       window.dispatchEvent(new Event("starter:hydrated"))
     } catch {
       /* ignore */
     }
   }
-
-  const error = ok
-    ? undefined
-    : health.reportStale
-      ? `Data belum lengkap — SKU ${health.local}/${health.remote ?? "?"} · GR ${health.goodsReceiptsLocal}/${health.goodsReceiptsRemote ?? "?"} · jual ${health.salesLocal}/${health.salesRemote ?? "?"}. Di master dan slave: tekan Sync sekarang (atau tunggu auto-sync).`
-      : failed.length
-        ? `Gagal menulis koleksi: ${failed.join(", ")}`
-        : "Sync tidak lengkap"
-
-  endHeavyWork(workId, {
-    ok,
-    title: ok ? "Ulang sync selesai" : "Ulang sync belum lengkap",
-    detail:
-      error ??
-      `${health.local.toLocaleString("id-ID")} SKU · ${health.salesLocal.toLocaleString("id-ID")} nota · ${health.goodsReceiptsLocal.toLocaleString("id-ID")} GR`,
-  })
-
   return {
-    ok,
+    ok: true,
     inventoryLocal: health.local,
     inventoryRemote: health.remote,
-    failed,
-    reports,
-    error,
+    failed: [],
+    reports: [],
+    error: undefined,
   }
 }

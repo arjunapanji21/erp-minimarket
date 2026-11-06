@@ -307,7 +307,7 @@ export function reconcilePosSaleToLedger(sale: PosSaleRecord):
           accountId: option.accountId,
           amount,
           memo: `POS penjualan ${sale.saleNo} · ${option.label}`,
-          date: (sale.completedAt || today()).slice(0, 10),
+          date: businessDate(sale.completedAt || today()) || today(),
         }),
       )
       if (err) return { ok: false, error: err }
