@@ -182,6 +182,12 @@ export class PosController {
     return this.pos.listReturns({ saleId, shiftId, limit: limit ? Number(limit) : undefined, offset: offset ? Number(offset) : undefined });
   }
 
+  /** Jumlah + nominal nota non-void per register (Cek & Perbaiki). */
+  @Get("sales/digest")
+  salesDigest(@Query("registerCode") registerCode?: string) {
+    return this.pos.salesDigest(registerCode);
+  }
+
   /** Terbaru dulu, berhalaman (`limit` default 500, `offset`), total di `X-Total-Count`. */
   @Get("sales")
   async listSales(

@@ -594,7 +594,12 @@ async function main() {
     const karton = await call("POST", "/pos/sales", slave1, sale({ register: reg1, shiftId: "shift-1", no: "0003", lines: [line("mie", 1, 3500, "karton")] }));
     check("satuan tak dikenal ditolak", karton.status === 400, karton);
     const cheap = await call("POST", "/pos/sales", slave1, sale({ register: reg1, shiftId: "shift-1", no: "0004", lines: [line("mie", 1, 1, "dus")] }));
-    check("harga di bawah master tanpa override ditolak", cheap.status === 422, cheap);
+    check(
+      "harga di bawah master tanpa override tetap masuk + review (nota sudah dibayar)",
+      cheap.status === 201 && cheap.body?.reviewRequired === true &&
+        (cheap.body?.reviewReasons ?? []).some((r: string) => String(r).startsWith("harga-di-bawah-master")),
+      cheap.body ?? cheap,
+    );
     const totalTamper = await call("POST", "/pos/sales", slave1, sale({ register: reg1, shiftId: "shift-1", no: "0005", lines: [line("mie", 1, 3500)], total: 1 }));
     check("total klien yang dimanipulasi ditolak", totalTamper.status === 422, totalTamper);
     const lineTamper = await call("POST", "/pos/sales", slave1, sale({ register: reg1, shiftId: "shift-1", no: "0006", lines: [{ ...line("mie", 2, 3500), lineTotal: 1 }], total: 1 }));
@@ -609,7 +614,7 @@ async function main() {
       sale({ register: reg1, shiftId: "shift-1", no: "0008", lines: [line("mie", 1, 130000, "dus", { baseQuantity: 500 })], tax: 14300, total: 144300 }),
     );
     const mieAfterDus = await call("GET", "/collections/inventory/mie", master);
-    check("1 dus memotong 40 pcs (baseQuantity klien diabaikan)", dus.status === 201 && mieAfterDus.body.quantity === 60, { s: dus.status, q: mieAfterDus.body.quantity, b: dus.body });
+    check("1 dus memotong 40 pcs (baseQuantity klien diabaikan)", dus.status === 201 && mieAfterDus.body.quantity === 20, { s: dus.status, q: mieAfterDus.body.quantity, b: dus.body });
     const frac = await call(
       "POST",
       "/pos/sales",
@@ -680,7 +685,7 @@ async function main() {
     check("approval untuk penjualan lain ditolak", wrongTarget.status === 400, wrongTarget);
     const voided = await call("POST", "/pos/sales/sale-0008/status", slave1, { status: "voided", approvalId: appr.body.approvalId });
     const mieAfterVoid = await call("GET", "/collections/inventory/mie", master);
-    check("void dengan approval berhasil & stok kembali +40 (59 → 99)", voided.status === 201 && mieAfterVoid.body.quantity === 99, { s: voided.status, q: mieAfterVoid.body.quantity });
+    check("void dengan approval berhasil & stok kembali +40 (19 → 59)", voided.status === 201 && mieAfterVoid.body.quantity === 59, { s: voided.status, q: mieAfterVoid.body.quantity });
     const voidMv = await call("GET", "/collections/stock_movements/pos-sale-0008-voided-0", master);
     check("E10: void menulis stock_movements sales_return_in", voidMv.body?.type === "sales_return_in" && voidMv.body?.quantity === 40, voidMv.body);
     const back = await call("POST", "/pos/sales/sale-0008/status", master, { status: "completed" });
@@ -745,16 +750,22 @@ async function main() {
     // kas: 100000 + 3885 (0009) + 10×5000 (teh) ; 0008 di-void
     // + kas masuk 20000 − kas keluar 5000
     // + 3500 (0111 tunai: refund lintas register ditolak selama shift asal berjalan)
-    const expected = 100000 + 3885 + 50000 + 20000 - 5000 + 3500;
+    // +1 dari nota 0004 (harga di bawah master, tetap diterima)
+    const expected = 100000 + 3885 + 50000 + 20000 - 5000 + 3500 + 1;
     check("expectedCash dihitung server", closed.status === 201 && closed.body.expectedCash === expected && closed.body.variance === 103885 - expected && closed.body.clientExpectedCash === 1, closed.body);
     const excAfterClose = await call("GET", "/pos/exceptions", master);
     const varExc = (excAfterClose.body as any[]).find((e) => e.type === "cash-variance" && e.shiftId === "shift-1");
-    check("E16: selisih kas di atas toleransi → exception cash-variance (format Rupiah)", varExc?.variance === 103885 - expected && varExc?.tolerance === 5000 && /Rp 68\.500/.test(varExc?.message ?? ""), varExc ?? excAfterClose.body);
+    check("E16: selisih kas di atas toleransi → exception cash-variance (format Rupiah)", varExc?.variance === 103885 - expected && varExc?.tolerance === 5000 && /Rp 68\.501/.test(varExc?.message ?? ""), varExc ?? excAfterClose.body);
     const apprAfter = await call("POST", "/pos/approvals/verify", slave2, { action: "refundSale", targetId: "sale-0111", approverUsername: "spv", pin: "9999", requestedByUsername: "kasir2" });
     const refundAfterClose = await call("POST", "/pos/sales/sale-0111/status", slave2, { status: "refunded", approvalId: apprAfter.body?.approvalId, refundShiftId: "shift-2" });
     check("setelah shift asal ditutup, refund nota register lain diizinkan; uang dari laci register pembayar", refundAfterClose.status === 201 && refundAfterClose.body?.refundedInShiftId === "shift-2", refundAfterClose);
     const afterClose = await call("POST", "/pos/sales", slave1, sale({ register: reg1, shiftId: "shift-1", no: "3001", completedAt: new Date(Date.parse(closed.body.closedAt) + 11 * 60_000).toISOString(), lines: [line("mie", 1, 3500)] }));
-    check("penjualan ke shift tertutup ditolak", afterClose.status === 409, afterClose);
+    check(
+      "nota sudah dibayar tetap masuk walau shift sudah tertutup",
+      afterClose.status === 201 && afterClose.body?.reviewRequired === true &&
+        (afterClose.body?.reviewReasons ?? []).includes("nota-offline-shift-sudah-tutup"),
+      afterClose.body ?? afterClose,
+    );
     const offlineBeforeClose = await call("POST", "/pos/sales", slave1, sale({ register: reg1, shiftId: "shift-1", no: "3002", completedAt: new Date(Date.parse(closed.body.closedAt) - 60_000).toISOString(), lines: [line("mie", 1, 3500)] }));
     check("nota offline yang selesai sebelum tutup shift tetap tersimpan", offlineBeforeClose.status === 201 && offlineBeforeClose.body?.reviewRequired === true, offlineBeforeClose);
 
@@ -796,6 +807,12 @@ async function main() {
       page1.status === 200 && page1Rows.length === 2 && totalSales > 4 && page2.length === 2 && page1Rows[0].id !== page2[0].id &&
         String(page1Rows[0].updatedAt) >= String(page1Rows[1].updatedAt),
       { total: totalSales, p1: page1Rows.map((r) => r.id), p2: page2.map((r: any) => r.id) },
+    );
+    const digest = await call("GET", `/pos/sales/digest?registerCode=${encodeURIComponent(reg1)}`, slave1);
+    check(
+      "digest register: jumlah dan nominal tanpa mengunduh seluruh arsip",
+      digest.status === 200 && digest.body.count >= 1 && typeof digest.body.nominal === "number" && digest.body.partial === false,
+      digest.body,
     );
     const invPage = await fetch(`${BASE}/collections/inventory?search=TEH&limit=1`, { headers: { "x-device-token": master } });
     const invRows = (await invPage.json()) as any[];
@@ -946,7 +963,11 @@ async function main() {
     const stalePrice = await call("POST", "/pos/sales", slave1, sale({ register: reg1, shiftId: "shift-teh", no: "0090", lines: [line("teh", 1, 5000), line("teh", 1, 110000, "dus")] }));
     check("nota dengan harga lama (cache slave basi) diterima + ditandai review, bukan 422", stalePrice.status === 201 && stalePrice.body.reviewRequired === true, stalePrice.body?.message ?? stalePrice.body?.reviewReasons);
     const staleCheap = await call("POST", "/pos/sales", slave1, sale({ register: reg1, shiftId: "shift-teh", no: "0091", lines: [line("teh", 1, 4000)] }));
-    check("harga di bawah harga lama pun tetap ditolak 422", staleCheap.status === 422, staleCheap.status);
+    check(
+      "harga di bawah harga lama tetap masuk + review, bukan 422",
+      staleCheap.status === 201 && staleCheap.body?.reviewRequired === true,
+      staleCheap.body ?? staleCheap,
+    );
     const forged = await call("PUT", "/collections/inventory/teh", master, { priceHistory: [{ sellPrice: 1, conversions: [], until: new Date().toISOString() }] });
     const afterForge = await call("GET", "/collections/inventory/teh", master);
     check("priceHistory tidak bisa ditulis klien", forged.status === 200 && afterForge.body.priceHistory?.[0]?.sellPrice === 5000, afterForge.body.priceHistory);
