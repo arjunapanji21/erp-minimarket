@@ -6,6 +6,7 @@ import {
   Inject,
   NotFoundException,
   Post,
+  Query,
   UnauthorizedException,
 } from "@nestjs/common";
 import { DATA_STORE, type DataStore } from "../database";
@@ -13,6 +14,31 @@ import { DATA_STORE, type DataStore } from "../database";
 const PUBLIC_COLLECTION = "__public";
 const SITE_ID = "site";
 const OWNER_AUTH_ID = "owner-auth";
+const OWNER_DETAIL_ID = "owner-detail";
+
+const OWNER_COLLECTIONS = new Set([
+  "items",
+  "parties",
+  "finance",
+  "procurement",
+  "sales",
+  "movements",
+  "shifts",
+]);
+
+function ownerMonthly(collection: string): boolean {
+  return collection === "sales" || collection === "movements" || collection === "shifts";
+}
+
+function ownerFileId(collection: string, month?: string): string | null {
+  if (!OWNER_COLLECTIONS.has(collection)) return null;
+  if (ownerMonthly(collection)) {
+    if (!month || !/^\d{4}-\d{2}$/.test(month)) return null;
+    return `owner-file:${collection}:${month}`;
+  }
+  if (month) return null;
+  return `owner-file:${collection}`;
+}
 
 /**
  * Cloud relay versi NestJS (setara @starter/gas):
@@ -57,6 +83,7 @@ export class PublicController {
         ? (body as {
             site: Record<string, unknown>
             ownerAuth?: Record<string, unknown>
+            ownerDetail?: Record<string, unknown>
           })
         : null;
 
@@ -76,6 +103,15 @@ export class PublicController {
         updatedAt: new Date().toISOString(),
       };
       await this.db.put(PUBLIC_COLLECTION, auth);
+    }
+
+    if (wrapped?.ownerDetail && typeof wrapped.ownerDetail === "object") {
+      const detail = {
+        ...wrapped.ownerDetail,
+        id: OWNER_DETAIL_ID,
+        updatedAt: new Date().toISOString(),
+      };
+      await this.db.put(PUBLIC_COLLECTION, detail);
     }
 
     return { ok: true, version: site.version };
@@ -123,6 +159,177 @@ export class PublicController {
       currency: metrics.currency ?? "IDR",
       serverTime: new Date().toISOString(),
     };
+  }
+
+  @Get("owner-revs")
+  async ownerRevs(
+    @Headers("x-publish-secret") secret: string | undefined,
+    @Query("collection") collection?: string,
+    @Query("month") month?: string,
+  ) {
+    this.checkSecret(secret);
+    return this.revsPayload(String(collection ?? ""), month);
+  }
+
+  @Get("owner-rows")
+  async ownerRows(
+    @Headers("x-publish-secret") secret: string | undefined,
+    @Query("collection") collection?: string,
+    @Query("month") month?: string,
+    @Query("offset") offset?: string,
+    @Query("limit") limit?: string,
+    @Query("q") q?: string,
+    @Query("kind") kind?: string,
+  ) {
+    this.checkSecret(secret);
+    return this.rowsPayload(String(collection ?? ""), month, offset, limit, q, kind);
+  }
+
+  @Post("owner-revs")
+  async ownerRevsPost(
+    @Headers("x-publish-secret") secret: string | undefined,
+    @Body() body: { collection?: string; month?: string },
+  ) {
+    this.checkSecret(secret);
+    return this.revsPayload(String(body?.collection ?? ""), body?.month);
+  }
+
+  @Post("owner-delta")
+  async ownerDelta(
+    @Headers("x-publish-secret") secret: string | undefined,
+    @Body()
+    body: {
+      collection?: string;
+      month?: string;
+      upserts?: Record<string, unknown>[];
+      deleteIds?: string[];
+      allowDelete?: boolean;
+    },
+  ) {
+    this.checkSecret(secret);
+    const collection = String(body?.collection ?? "");
+    const month = body?.month ? String(body.month) : "";
+    const id = ownerFileId(collection, month || undefined);
+    if (!id) return { error: "bad-collection" };
+    const upserts = Array.isArray(body?.upserts) ? body.upserts : [];
+    const deleteIds = Array.isArray(body?.deleteIds) ? body.deleteIds : [];
+    if (upserts.length > 200 || deleteIds.length > 200) return { error: "chunk-too-large" };
+    const allowDelete = body?.allowDelete === true && !ownerMonthly(collection);
+    const current = (await this.db.get(PUBLIC_COLLECTION, id)) as
+      | { rows?: Record<string, Record<string, unknown>> }
+      | null;
+    const rows = { ...(current?.rows ?? {}) };
+    let applied = 0;
+    let skipped = 0;
+    for (const row of upserts) {
+      if (!row || typeof row.id !== "string" || !row.id) continue;
+      const prev = rows[row.id];
+      if (prev && String(prev.rev ?? "") === String(row.rev ?? "")) {
+        skipped += 1;
+        continue;
+      }
+      rows[row.id] = row;
+      applied += 1;
+    }
+    let deleted = 0;
+    if (allowDelete) {
+      for (const drop of deleteIds) {
+        if (drop && rows[drop]) {
+          delete rows[drop];
+          deleted += 1;
+        }
+      }
+    }
+    if (applied > 0 || deleted > 0 || !current) {
+      await this.db.put(PUBLIC_COLLECTION, {
+        id,
+        collection,
+        month: month || null,
+        rows,
+        updatedAt: new Date().toISOString(),
+      });
+    }
+    return {
+      ok: true,
+      collection,
+      month: month || "",
+      applied,
+      skipped,
+      deleted,
+      count: Object.keys(rows).length,
+    };
+  }
+
+  private async revsPayload(collection: string, month?: string) {
+    const id = ownerFileId(collection, month);
+    if (!id) return { error: "bad-collection" };
+    const current = (await this.db.get(PUBLIC_COLLECTION, id)) as
+      | { rows?: Record<string, { id?: string; rev?: string }> }
+      | null;
+    const source = current?.rows ?? {};
+    const revs: Record<string, string> = {};
+    for (const [key, row] of Object.entries(source)) {
+      if (row?.id) revs[String(row.id)] = String(row.rev ?? "");
+      else revs[key] = String(row?.rev ?? "");
+    }
+    return { ok: true, collection, month: month ?? "", count: Object.keys(revs).length, revs };
+  }
+
+  private async rowsPayload(
+    collection: string,
+    month?: string,
+    offset?: string,
+    limit?: string,
+    q?: string,
+    kind?: string,
+  ) {
+    const id = ownerFileId(collection, month);
+    if (!id) return { error: "bad-collection" };
+    const current = (await this.db.get(PUBLIC_COLLECTION, id)) as
+      | { rows?: Record<string, Record<string, unknown>> }
+      | null;
+    const needle = String(q ?? "").trim().toLowerCase();
+    const wantKind = String(kind ?? "").trim();
+    let list = Object.values(current?.rows ?? {});
+    if (wantKind) list = list.filter((row) => String(row.kind ?? "") === wantKind);
+    if (needle) {
+      list = list.filter((row) =>
+        [row.name, row.number, row.sku, row.party, row.code, row.vendor]
+          .join(" ")
+          .toLowerCase()
+          .includes(needle),
+      );
+    }
+    list.sort((a, b) => {
+      const ad = String(a.completedAt ?? a.date ?? a.closedOn ?? a.name ?? "");
+      const bd = String(b.completedAt ?? b.date ?? b.closedOn ?? b.name ?? "");
+      if (a.completedAt || a.date || a.closedOn || b.completedAt || b.date || b.closedOn) {
+        return ad < bd ? 1 : ad > bd ? -1 : 0;
+      }
+      return ad < bd ? -1 : ad > bd ? 1 : 0;
+    });
+    const start = Math.max(0, Number(offset) || 0);
+    const size = Math.min(100, Math.max(1, Number(limit) || 50));
+    return {
+      ok: true,
+      collection,
+      month: month ?? "",
+      total: list.length,
+      offset: start,
+      rows: list.slice(start, start + size),
+    };
+  }
+
+  @Get("owner-detail")
+  async ownerDetail(@Headers("x-publish-secret") secret: string | undefined) {
+    this.checkSecret(secret);
+    const row = await this.db.get(PUBLIC_COLLECTION, OWNER_DETAIL_ID);
+    if (!row) throw new NotFoundException({ status: "not-published" });
+    const { id: _id, updatedAt: _u, ...rest } = row as Record<string, unknown> & {
+      id?: string
+      updatedAt?: string
+    };
+    return rest;
   }
 
   @Get("owner-auth")

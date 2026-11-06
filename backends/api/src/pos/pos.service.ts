@@ -732,6 +732,8 @@ export class PosService {
       /** Approval selisih kas di atas toleransi (mode ketat, E16). */
       varianceApprovalId?: string;
       varianceOfflineApproval?: { approverUsername?: unknown; reason?: unknown; approvedAt?: unknown } | null;
+      /** Nota shift belum seluruhnya sampai saat tutup (pengecualian antrean). */
+      ledgerIncomplete?: boolean;
     },
   ): Promise<EntityRow> {
     return this.exclusive(async () => {
@@ -847,6 +849,7 @@ export class PosService {
           input.variance === null || input.variance === undefined ? null : Number(input.variance),
         closedByUsername: closer,
         closedByDeviceId: device.id,
+        ledgerIncomplete: input.ledgerIncomplete === true,
         forceClose: takeover,
         version: Number(shift.version ?? 1) + 1,
         updatedAt: now,

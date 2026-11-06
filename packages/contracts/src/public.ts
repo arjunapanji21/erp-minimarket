@@ -131,8 +131,9 @@ export interface PublicSiteData {
   /** Nav modul ERP aktif untuk dashboard owner website (read-only). */
   ownerNav?: PublicOwnerNavGroup[]
   /**
-   * Agregat kecil per modul untuk Ringkasan & halaman owner.
-   * Tanpa baris kasir mentah, COGS, atau PII kasir/pelanggan.
+   * Cuplikan read-only per modul untuk dashboard owner.
+   * Katalog publik tetap tanpa kuantitas persis; detail modul ada di sini
+   * (di belakang login owner), termasuk baris nota dan HPP laporan.
    */
   ownerDashboard?: PublicOwnerDashboard
   /** Opsional: metrik owner yang dibaca dashboard `/owner`. */
@@ -161,6 +162,12 @@ export interface PublicOwnerStockAttention {
   price?: number
 }
 
+export interface PublicOwnerSaleLine {
+  name: string
+  qty: number
+  total: number
+}
+
 export interface PublicOwnerRecentSale {
   /** Nomor nota (bukan UUID internal). */
   number: string
@@ -169,15 +176,82 @@ export interface PublicOwnerRecentSale {
   /** Total bersih nota. */
   total: number
   itemCount: number
+  paymentMethod?: string
+  lines?: PublicOwnerSaleLine[]
 }
 
 export interface PublicOwnerShiftRow {
   /** Tanggal tutup shift (YYYY-MM-DD). */
   closedOn: string
+  /** Nama kasir (tampilan owner). */
+  cashierName?: string
   transactionCount: number
   cashSalesTotal: number
   /** Selisih kas (null = belum dihitung). */
   variance: number | null
+}
+
+export interface PublicOwnerCashAccountRow {
+  name: string
+  type: "cash" | "bank"
+  balance: number
+  status: string
+}
+
+export interface PublicOwnerDocRow {
+  number: string
+  party: string
+  issueDate: string
+  dueDate: string
+  outstanding: number
+  status: string
+}
+
+export interface PublicOwnerPoRow {
+  number: string
+  vendor: string
+  date: string
+  status: string
+  total: number
+}
+
+export interface PublicOwnerGrRow {
+  number: string
+  poNumber: string
+  vendor: string
+  date: string
+  status: string
+}
+
+export interface PublicOwnerPartyRow {
+  code: string
+  name: string
+  city?: string
+  status: string
+  phone?: string
+}
+
+export interface PublicOwnerItemRow {
+  id: string
+  name: string
+  category?: string
+  price?: number
+  quantity: number
+  stockStatus: PublicStockStatus
+}
+
+export interface PublicOwnerMovementRow {
+  date: string
+  type: string
+  name: string
+  quantity: number
+  ref?: string
+}
+
+export interface PublicOwnerStatementLine {
+  label: string
+  amount: number
+  role: "line" | "subtotal" | "total" | "section"
 }
 
 export interface PublicOwnerDashboard {
@@ -189,12 +263,14 @@ export interface PublicOwnerDashboard {
     voidCount: number
     refundCount: number
   }
-  /** KPI bulan berjalan (MTD) — tanpa laba/COGS. */
+  /** KPI bulan berjalan (MTD). */
   mtd: {
     revenue: number
     transactions: number
     avgTicket: number
     itemsSold: number
+    cogs?: number
+    grossProfit?: number
   }
   /**
    * Omzet harian untuk filter periode di landing (hingga ~366 titik).
@@ -235,7 +311,29 @@ export interface PublicOwnerDashboard {
     apOutstanding: number
     arOpenCount: number
     arOutstanding: number
+    accounts?: PublicOwnerCashAccountRow[]
   }
+  /** Dokumen piutang yang masih terbuka. */
+  openAr?: PublicOwnerDocRow[]
+  /** Dokumen utang yang masih terbuka. */
+  openAp?: PublicOwnerDocRow[]
+  orders?: PublicOwnerPoRow[]
+  receipts?: PublicOwnerGrRow[]
+  vendors?: PublicOwnerPartyRow[]
+  /** Master item dengan kuantitas (bukan katalog publik). */
+  items?: PublicOwnerItemRow[]
+  movements?: PublicOwnerMovementRow[]
+  statement?: {
+    periodLabel: string
+    lines: PublicOwnerStatementLine[]
+  }
+  valuation?: {
+    totalValue: number
+    totalUnits: number
+    skuCount: number
+  }
+  members?: PublicOwnerPartyRow[]
+  customers?: PublicOwnerPartyRow[]
 }
 
 export interface OwnerSummary {

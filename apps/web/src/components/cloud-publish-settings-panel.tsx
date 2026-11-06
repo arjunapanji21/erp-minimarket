@@ -1,4 +1,4 @@
-import { useState } from "react"
+import { useEffect, useState } from "react"
 import { CloudUploadIcon, Loader2Icon, ShieldCheckIcon } from "lucide-react"
 import { toast } from "sonner"
 import { Button } from "@starter/ui/button"
@@ -26,6 +26,12 @@ import {
 import { resolveCurrentRole } from "@/lib/access-control"
 import { getSession } from "@/lib/auth"
 import { resolveLanDeviceRole } from "@/lib/lan-role-store"
+import {
+  CLOUD_PUBLISH_STATUS_EVENT,
+  loadCloudPublishStatus,
+  noteManualCloudPublish,
+  type CloudPublishStatus,
+} from "@/lib/cloud-publish-scheduler"
 
 const CLOUD_SECRET_ROLES = new Set(["superadmin", "owner", "admin"])
 
@@ -34,11 +40,18 @@ export function CloudPublishSettingsPanel() {
   const [busy, setBusy] = useState(false)
   const [testing, setTesting] = useState(false)
   const [showSecret, setShowSecret] = useState(false)
+  const [autoStatus, setAutoStatus] = useState<CloudPublishStatus>(() => loadCloudPublishStatus())
   const isMaster = resolveLanDeviceRole() === "master"
   const role = resolveCurrentRole(getSession())
   const canEditSecret = CLOUD_SECRET_ROLES.has((role ?? "").toLowerCase())
   const nonHexSecretHint =
     settings.kind === "gas" && looksLikeNonHexPublishSecret(settings.publishSecret)
+
+  useEffect(() => {
+    const refresh = () => setAutoStatus(loadCloudPublishStatus())
+    window.addEventListener(CLOUD_PUBLISH_STATUS_EVENT, refresh)
+    return () => window.removeEventListener(CLOUD_PUBLISH_STATUS_EVENT, refresh)
+  }, [])
 
   function update(patch: Partial<CloudRelaySettings>) {
     setSettings((prev) => {
@@ -53,12 +66,14 @@ export function CloudPublishSettingsPanel() {
     try {
       const result = await publishAndBackup(settings)
       if (result.publish.ok) {
+        noteManualCloudPublish(true)
         toast.success(
           result.backup.ok
             ? `Publikasi & backup berhasil (${new Date(result.publish.publishedAt).toLocaleString("id-ID")})`
             : `Publikasi berhasil; backup: ${result.backup.message}`,
         )
       } else {
+        noteManualCloudPublish(false, result.publish.message)
         toast.error(result.publish.message)
       }
     } catch (error) {
@@ -223,6 +238,18 @@ export function CloudPublishSettingsPanel() {
             Vercel: <code>PUBLIC_GAS_URL</code> = URL Web App +{" "}
             <code>PUBLIC_PUBLISH_SECRET</code> (DEPLOYMENT.md).
           </p>
+
+          {isMaster ? (
+            <p className="text-muted-foreground text-xs">
+              Katalog otomatis tiap 30 menit bila ada perubahan. Rincian owner
+              dikirim bertahap: hanya baris yang belum ada atau berubah di cloud,
+              lalu sekali lagi setelah shift kasir utuh.
+              {autoStatus.lastOkAt
+                ? ` Terakhir ${new Date(autoStatus.lastOkAt).toLocaleString("id-ID")}${autoStatus.lastMode === "manual" ? " (manual)" : ""}.`
+                : " Belum ada unggahan otomatis pada PC ini."}
+              {autoStatus.lastError ? ` Gagal terakhir: ${autoStatus.lastError}` : ""}
+            </p>
+          ) : null}
 
           <div className="flex flex-wrap gap-2">
             {settings.kind === "gas" ? (

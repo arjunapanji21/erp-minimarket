@@ -8,7 +8,13 @@
  * sebagai cadangan migrasi.
  */
 
-export type GasRelayAction = "site" | "owner-summary" | "owner-auth"
+export type GasRelayAction =
+  | "site"
+  | "owner-summary"
+  | "owner-auth"
+  | "owner-detail"
+  | "owner-rows"
+  | "owner-revs"
 
 /** Bersihkan URL Web App (buang ?action= / hash yang sering ikut di-paste). */
 export function normalizeGasBaseUrl(raw: string): string {
@@ -55,6 +61,9 @@ export function getPublishSecret(): string {
 function nestPublicPath(action: GasRelayAction): string {
   if (action === "site") return "/public/site"
   if (action === "owner-summary") return "/public/owner-summary"
+  if (action === "owner-detail") return "/public/owner-detail"
+  if (action === "owner-rows") return "/public/owner-rows"
+  if (action === "owner-revs") return "/public/owner-revs"
   return "/public/owner-auth"
 }
 

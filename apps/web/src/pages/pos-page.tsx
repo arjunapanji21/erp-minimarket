@@ -3186,6 +3186,7 @@ export function PosPage() {
       forceClose: false,
       ...(varianceApprovalId ? { varianceApprovalId } : {}),
       ...(varianceOfflineApproval ? { varianceOfflineApproval } : {}),
+      ...(outboxException ? { ledgerIncomplete: true } : {}),
     })
     recordAudit({
       action: "status-change",

@@ -160,6 +160,22 @@ function Sidebar({
   collapsible?: "offcanvas" | "icon" | "none"
 }) {
   const { isMobile, state, openMobile, setOpenMobile } = useSidebar()
+  const [chromeBg, setChromeBg] = React.useState<string | null>(null)
+
+  React.useLayoutEffect(() => {
+    if (!isMobile) return
+    const el = document.querySelector<HTMLElement>("[data-slot=sidebar-wrapper]")
+    if (!el) return
+    const fromVar = getComputedStyle(el).getPropertyValue("--root-background").trim()
+    if (fromVar) {
+      setChromeBg(fromVar)
+      return
+    }
+    const painted = getComputedStyle(el).backgroundColor
+    if (painted && painted !== "transparent" && painted !== "rgba(0, 0, 0, 0)") {
+      setChromeBg(painted)
+    }
+  }, [isMobile])
 
   if (collapsible === "none") {
     return (
@@ -187,12 +203,13 @@ function Sidebar({
           showCloseButton
           side={side}
           className={cn(
-            // Opaque chrome panel — do NOT use !bg (breaks cn merge with bg-popover)
-            "h-dvh w-[min(20rem,88vw)] max-w-[88vw] gap-0 border-0 p-0 text-white shadow-2xl",
-            "bg-[var(--root-background)]",
+            // Opaque chrome panel — do NOT use !bg (breaks cn merge with bg-popover).
+            // inset-y-0 / h-full from the sheet stretch under the mobile browser toolbar.
+            "w-[min(20rem,88vw)] max-w-[88vw] gap-0 border-0 p-0 text-white shadow-2xl",
+            "!inset-y-auto !top-0 !bottom-auto !h-dvh !max-h-dvh",
+            "pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]",
             "data-[side=left]:border-r data-[side=left]:border-white/15",
             "data-[side=right]:border-l data-[side=right]:border-white/15",
-            // Beat Sheet's data-[side=*]:w-3/4 / sm:max-w-sm
             "!w-[min(20rem,88vw)] !max-w-[88vw]",
             "[&_[data-slot=sheet-close]]:text-white [&_[data-slot=sheet-close]]:hover:bg-white/15 [&_[data-slot=sheet-close]]:hover:text-white",
             className,
@@ -200,7 +217,8 @@ function Sidebar({
           style={
             {
               ["--sidebar-width" as string]: SIDEBAR_WIDTH_MOBILE,
-              backgroundColor: "var(--root-background)",
+              ["--root-background" as string]: chromeBg ?? undefined,
+              backgroundColor: chromeBg ?? undefined,
               color: "#ffffff",
             } as React.CSSProperties
           }
@@ -210,8 +228,8 @@ function Sidebar({
             <SheetDescription>Displays the mobile sidebar.</SheetDescription>
           </SheetHeader>
           <div
-            className="flex h-full min-h-0 w-full flex-col overflow-hidden text-white"
-            style={{ backgroundColor: "var(--root-background)" }}
+            className="flex h-full min-h-0 w-full flex-1 flex-col overflow-hidden text-white"
+            style={{ backgroundColor: chromeBg ?? "var(--root-background)", color: "#ffffff" }}
           >
             {children}
           </div>
@@ -357,7 +375,7 @@ function SidebarHeader({ className, ...props }: React.ComponentProps<"div">) {
     <div
       data-slot="sidebar-header"
       data-sidebar="header"
-      className={cn("flex flex-col gap-2 p-2", className)}
+      className={cn("flex shrink-0 flex-col gap-2 p-2", className)}
       {...props}
     />
   )
@@ -368,7 +386,7 @@ function SidebarFooter({ className, ...props }: React.ComponentProps<"div">) {
     <div
       data-slot="sidebar-footer"
       data-sidebar="footer"
-      className={cn("flex flex-col gap-2 p-2", className)}
+      className={cn("flex shrink-0 flex-col gap-2 p-2", className)}
       {...props}
     />
   )
@@ -394,7 +412,7 @@ function SidebarContent({ className, ...props }: React.ComponentProps<"div">) {
       data-slot="sidebar-content"
       data-sidebar="content"
       className={cn(
-        "no-scrollbar scroll-fade flex min-h-0 flex-1 flex-col gap-0 overflow-auto",
+        "no-scrollbar scroll-fade flex min-h-0 flex-1 touch-pan-y flex-col gap-0 overflow-y-auto",
         className
       )}
       {...props}

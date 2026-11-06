@@ -80,6 +80,8 @@ type OutboxItem = (
       /** Approval selisih kas di atas toleransi toko (hanya bila toleransi diatur, r8). */
       varianceApprovalId?: string
       varianceOfflineApproval?: OfflineApproval
+      /** Tutup shift saat masih ada nota yang belum sampai master. */
+      ledgerIncomplete?: boolean
     }
 ) & { enqueuedAt?: string }
 
@@ -549,6 +551,7 @@ export type MasterClosedShift = {
   closedByUsername?: string
   forceClose?: boolean
   status?: string
+  ledgerIncomplete?: boolean
 }
 
 /** Data pengecualian lintas register dari master; `null` bila master tak terjangkau. */
@@ -735,6 +738,7 @@ export async function flushPosOutbox(
             forceClosePin: item.forceClosePin,
             ...(item.varianceApprovalId ? { varianceApprovalId: item.varianceApprovalId } : {}),
             ...(item.varianceOfflineApproval ? { varianceOfflineApproval: item.varianceOfflineApproval } : {}),
+            ...(item.ledgerIncomplete ? { ledgerIncomplete: true } : {}),
           })
         }
       } catch (error) {
@@ -1324,6 +1328,7 @@ export function pushShiftCloseToMaster(input: {
   forceClosePin?: string
   varianceApprovalId?: string
   varianceOfflineApproval?: OfflineApproval
+  ledgerIncomplete?: boolean
 }): void {
   enqueue({ kind: "shift-close", ...input })
 }

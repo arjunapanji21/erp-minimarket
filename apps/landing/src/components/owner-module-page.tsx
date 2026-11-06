@@ -27,10 +27,11 @@ import {
   rollupOwnerDashboard,
   type OwnerModuleKind,
 } from "@/lib/owner-dashboard-view"
-import { monthToDateRange, type PeriodRange } from "@/lib/period-range"
+import { monthToDateRange, toDateKey, type PeriodRange } from "@/lib/period-range"
 import { OwnerShell } from "./owner-shell"
 import { OwnerDailySparkline } from "./owner-daily-sparkline"
 import { OwnerPeriodPicker } from "./owner-period-picker"
+import { OwnerModuleDetail } from "./owner-module-detail"
 
 type Props = {
   site: PublicSiteData
@@ -38,16 +39,50 @@ type Props = {
   groupLabel: string
   title: string
   slug: string
+  /** Cuplikan modul (secret). Kosong bila belum dipublish ulang. */
+  detail?: PublicOwnerDashboard | null
 }
 
 type Kpi = { label: string; value: string; hint?: string }
 
 function moduleKpis(
+  slug: string,
   kind: OwnerModuleKind,
   dash: PublicOwnerDashboard,
   rollup: ReturnType<typeof rollupOwnerDashboard> | null,
 ): Kpi[] {
   const c = dash.currency
+  if (slug === "finance/ar") {
+    return [
+      { label: "AR terbuka", value: String(dash.finance.arOpenCount), hint: formatIdr(dash.finance.arOutstanding, c) },
+    ]
+  }
+  if (slug === "finance/ap") {
+    return [
+      { label: "AP terbuka", value: String(dash.finance.apOpenCount), hint: formatIdr(dash.finance.apOutstanding, c) },
+    ]
+  }
+  if (slug === "finance/statements" && dash.mtd.cogs != null) {
+    return [
+      { label: "Omzet bulan ini", value: formatIdr(dash.mtd.revenue, c) },
+      { label: "HPP", value: formatIdr(dash.mtd.cogs, c) },
+      { label: "Laba kotor", value: formatIdr(dash.mtd.grossProfit ?? 0, c) },
+    ]
+  }
+  if (slug === "finance/cash-bank") {
+    return [
+      { label: "Likuiditas", value: formatIdr(dash.finance.liquidityTotal, c), hint: `${dash.finance.cashAccounts} rekening` },
+      { label: "Kas", value: formatIdr(dash.finance.cashTotal, c) },
+      { label: "Bank", value: formatIdr(dash.finance.bankTotal, c) },
+    ]
+  }
+  if (slug === "inventory/valuation" && dash.valuation) {
+    return [
+      { label: "Nilai persediaan", value: formatIdr(dash.valuation.totalValue, c) },
+      { label: "Unit", value: String(dash.valuation.totalUnits) },
+      { label: "SKU", value: String(dash.valuation.skuCount) },
+    ]
+  }
   switch (kind) {
     case "finance":
       return [
@@ -124,7 +159,7 @@ function moduleKpis(
         {
           label: "Omzet periode",
           value: formatIdr(rollup?.revenue ?? 0, c),
-          hint: "Setelah retur · tanpa COGS",
+          hint: "Setelah retur",
         },
         {
           label: "Transaksi",
@@ -142,6 +177,12 @@ function moduleKpis(
           label: "Void / Refund",
           value: `${rollup?.voidCount ?? 0} / ${rollup?.refundCount ?? 0}`,
         },
+        ...(dash.mtd.cogs != null
+          ? [
+              { label: "HPP bulan ini", value: formatIdr(dash.mtd.cogs, c) },
+              { label: "Laba kotor", value: formatIdr(dash.mtd.grossProfit ?? 0, c) },
+            ]
+          : []),
       ]
     case "sales":
       return [
@@ -220,17 +261,32 @@ export function OwnerModulePage({
   groupLabel,
   title,
   slug,
+  detail = null,
 }: Props) {
-  const dash = getOwnerDashboard(site)
+  const dash = detail ?? getOwnerDashboard(site)
   const kind = classifyOwnerSlug(slug)
-  const periodAware = isPeriodAwareOwnerModule(kind)
+  const monthTable =
+    slug === "inventory/stock" ||
+    slug === "analytics" ||
+    slug === "sales/reports" ||
+    slug === "sales/shifts"
+  const periodAware = isPeriodAwareOwnerModule(kind) || monthTable
   const [range, setRange] = useState<PeriodRange>(() => monthToDateRange())
   const rollup = useMemo(
     () => (dash && periodAware ? rollupOwnerDashboard(dash, range) : null),
     [dash, range, periodAware],
   )
   const currency = dash?.currency ?? site.ownerMetrics?.currency ?? "IDR"
-  const kpis = dash ? moduleKpis(kind, dash, rollup) : []
+  const kpis = dash ? moduleKpis(slug, kind, dash, rollup) : []
+  const detailTable =
+    slug.startsWith("finance/") ||
+    slug.startsWith("procurement/") ||
+    slug.startsWith("inventory") ||
+    slug === "analytics" ||
+    slug === "sales/reports" ||
+    slug === "sales/shifts" ||
+    slug === "sales/customers" ||
+    slug === "sales/members"
 
   const crumbs = [
     { label: "Beranda", href: "/" },
@@ -254,8 +310,8 @@ export function OwnerModulePage({
               </Badge>
             </div>
             <p className="mt-1 text-sm text-muted-foreground">
-              Agregat modul dari snapshot cloud — tanpa baris kasir mentah atau
-              COGS. Operasional tetap di aplikasi desktop.
+              Tampilan baca dari snapshot cloud. Angka mengikuti unggahan terakhir
+              master, bukan data langsung dari kasir.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -323,7 +379,15 @@ export function OwnerModulePage({
           </Card>
         ) : null}
 
-        {dash && kind === "analytics" ? (
+        {dash && detailTable ? (
+          <OwnerModuleDetail
+            slug={slug}
+            dash={dash}
+            month={toDateKey(range.to).slice(0, 7)}
+          />
+        ) : null}
+
+        {dash && kind === "analytics" && !detailTable ? (
           <section className="space-y-3">
             <h2 className="text-sm font-semibold">Penjualan POS terbaru</h2>
             <Card>
@@ -380,7 +444,7 @@ export function OwnerModulePage({
           </section>
         ) : null}
 
-        {dash && kind === "shifts" ? (
+        {dash && kind === "shifts" && !detailTable ? (
           <section className="space-y-3">
             <h2 className="text-sm font-semibold">Shift tertutup (7 hari)</h2>
             <Card>
@@ -438,7 +502,7 @@ export function OwnerModulePage({
           </section>
         ) : null}
 
-        {dash && kind === "inventory" ? (
+        {dash && kind === "inventory" && !detailTable ? (
           <section className="space-y-3">
             <div className="flex items-center gap-2">
               <AlertTriangleIcon className="size-4 text-amber-600" />

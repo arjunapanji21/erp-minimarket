@@ -37,6 +37,7 @@
 
 var SHEET_PUBLIC = "public_site";
 var SHEET_OWNER_AUTH = "owner_auth";
+var SHEET_OWNER_DETAIL = "owner_detail";
 var SHEET_LEADS = "leads";
 var SHEET_COMMANDS = "commands";
 var SHEET_LOG = "publish_log";
@@ -114,6 +115,7 @@ function ensureTabs_(ss) {
   var names = [
     SHEET_PUBLIC,
     SHEET_OWNER_AUTH,
+    SHEET_OWNER_DETAIL,
     SHEET_LEADS,
     SHEET_COMMANDS,
     SHEET_LOG,
@@ -472,6 +474,33 @@ function doGet_(e) {
     if (!siteJson) return jsonOut(emptySummary_());
     return jsonOut(buildOwnerSummary_(siteJson));
   }
+  if (action === "owner-detail") {
+    if (!authorizePublishSecret_(e)) {
+      return jsonOut({ error: "unauthorized" });
+    }
+    var detail = readOwnerDetail_();
+    if (!detail) return jsonOut({ status: "not-published" });
+    return jsonOut(detail);
+  }
+  if (action === "owner-revs" || action === "owner-rows") {
+    if (!authorizePublishSecret_(e)) {
+      return jsonOut({ error: "unauthorized" });
+    }
+    var params = (e && e.parameter) || {};
+    if (action === "owner-revs") {
+      return jsonOut(ownerCloudRevs_(params.collection, params.month));
+    }
+    return jsonOut(
+      ownerCloudRows_(
+        params.collection,
+        params.month,
+        params.offset,
+        params.limit,
+        params.q,
+        params.kind,
+      ),
+    );
+  }
   if (action === "owner-auth") {
     if (!authorizePublishSecret_(e)) {
       return jsonOut({ error: "unauthorized" });
@@ -562,6 +591,213 @@ function saveOwnerAuth_(ownerAuth) {
   return { bytes: json.length };
 }
 
+/** Cuplikan modul owner — terpisah dari katalog publik. Sel atau file Drive. */
+function saveOwnerDetail_(detail) {
+  var json = JSON.stringify(detail || {});
+  var cellLimit = 49000;
+  if (json.length <= cellLimit) {
+    sheet(SHEET_OWNER_DETAIL).getRange("A1").setValue(json);
+    return { storage: "sheet", bytes: json.length };
+  }
+  var folder = ensureBackupFolder_();
+  var name = "owner_detail_latest.json";
+  var blob = Utilities.newBlob(json, "application/json", name);
+  var existing = folder.getFilesByName(name);
+  while (existing.hasNext()) existing.next().setTrashed(true);
+  var file = folder.createFile(blob);
+  sheet(SHEET_OWNER_DETAIL)
+    .getRange("A1")
+    .setValue(
+      JSON.stringify({
+        _storage: "drive",
+        fileId: file.getId(),
+        bytes: json.length,
+        publishedAt: (detail && detail.publishedAt) || null,
+      }),
+    );
+  return { storage: "drive", fileId: file.getId(), bytes: json.length };
+}
+
+function readOwnerDetail_() {
+  try {
+    var cell = sheet(SHEET_OWNER_DETAIL).getRange("A1").getValue();
+    if (!cell) return null;
+    var parsed = JSON.parse(String(cell));
+    if (parsed && parsed._storage === "drive" && parsed.fileId) {
+      var file = DriveApp.getFileById(parsed.fileId);
+      return JSON.parse(file.getBlob().getDataAsString());
+    }
+    return parsed;
+  } catch (err) {
+    return null;
+  }
+}
+
+var OWNER_FILE_COLLECTIONS = {
+  items: true,
+  parties: true,
+  finance: true,
+  procurement: true,
+  sales: true,
+  movements: true,
+  shifts: true,
+};
+
+function ownerCloudMonthly_(collection) {
+  return collection === "sales" || collection === "movements" || collection === "shifts";
+}
+
+function ownerCloudFileName_(collection, month) {
+  if (!OWNER_FILE_COLLECTIONS[collection]) return "";
+  if (ownerCloudMonthly_(collection)) {
+    if (!/^\d{4}-\d{2}$/.test(String(month || ""))) return "";
+    return "owner_" + collection + "_" + month + ".json";
+  }
+  if (month) return "";
+  return "owner_" + collection + ".json";
+}
+
+function readOwnerCloudFile_(name) {
+  if (!name) return { rows: {} };
+  var folder = ensureBackupFolder_();
+  var files = folder.getFilesByName(name);
+  var best = null;
+  var bestTime = 0;
+  while (files.hasNext()) {
+    var file = files.next();
+    var updated = file.getLastUpdated().getTime();
+    if (!best || updated >= bestTime) {
+      best = file;
+      bestTime = updated;
+    }
+  }
+  if (!best) return { rows: {} };
+  try {
+    var parsed = JSON.parse(best.getBlob().getDataAsString() || "{}");
+    if (!parsed || typeof parsed.rows !== "object" || !parsed.rows) return { rows: {} };
+    return parsed;
+  } catch (err) {
+    return { rows: {} };
+  }
+}
+
+function writeOwnerCloudFile_(name, doc) {
+  var folder = ensureBackupFolder_();
+  var json = JSON.stringify(doc);
+  var created = folder.createFile(Utilities.newBlob(json, "application/json", name));
+  var existing = folder.getFilesByName(name);
+  while (existing.hasNext()) {
+    var file = existing.next();
+    if (file.getId() !== created.getId()) file.setTrashed(true);
+  }
+  return json.length;
+}
+
+function ownerCloudRevs_(collection, month) {
+  var name = ownerCloudFileName_(collection, month);
+  if (!name) return { error: "bad-collection" };
+  var doc = readOwnerCloudFile_(name);
+  var revs = {};
+  var ids = Object.keys(doc.rows);
+  for (var i = 0; i < ids.length; i++) {
+    var row = doc.rows[ids[i]];
+    if (row && row.id) revs[String(row.id)] = String(row.rev || "");
+  }
+  return { ok: true, collection: collection, month: month || "", count: ids.length, revs: revs };
+}
+
+function ownerCloudDelta_(body) {
+  var collection = String((body && body.collection) || "");
+  var month = body && body.month ? String(body.month) : "";
+  var name = ownerCloudFileName_(collection, month);
+  if (!name) return { error: "bad-collection" };
+  var upserts = body && body.upserts;
+  var deleteIds = body && body.deleteIds;
+  if (!Array.isArray(upserts)) upserts = [];
+  if (!Array.isArray(deleteIds)) deleteIds = [];
+  if (upserts.length > 200 || deleteIds.length > 200) return { error: "chunk-too-large" };
+  var allowDelete = body && body.allowDelete === true && !ownerCloudMonthly_(collection);
+  var doc = readOwnerCloudFile_(name);
+  var applied = 0;
+  var skipped = 0;
+  for (var i = 0; i < upserts.length; i++) {
+    var row = upserts[i];
+    if (!row || !row.id) continue;
+    var id = String(row.id);
+    var prev = doc.rows[id];
+    if (prev && String(prev.rev || "") === String(row.rev || "")) {
+      skipped++;
+      continue;
+    }
+    row.id = id;
+    doc.rows[id] = row;
+    applied++;
+  }
+  var deleted = 0;
+  if (allowDelete) {
+    for (var d = 0; d < deleteIds.length; d++) {
+      var drop = String(deleteIds[d] || "");
+      if (drop && doc.rows[drop]) {
+        delete doc.rows[drop];
+        deleted++;
+      }
+    }
+  }
+  if (applied > 0 || deleted > 0) {
+    doc.collection = collection;
+    doc.month = month || null;
+    doc.updatedAt = new Date().toISOString();
+    writeOwnerCloudFile_(name, doc);
+  }
+  return {
+    ok: true,
+    collection: collection,
+    month: month || "",
+    applied: applied,
+    skipped: skipped,
+    deleted: deleted,
+    count: Object.keys(doc.rows).length,
+  };
+}
+
+function ownerCloudRows_(collection, month, offset, limit, query, kind) {
+  var name = ownerCloudFileName_(collection, month);
+  if (!name) return { error: "bad-collection" };
+  var doc = readOwnerCloudFile_(name);
+  var q = String(query || "").trim().toLowerCase();
+  var wantKind = String(kind || "").trim();
+  var list = [];
+  var ids = Object.keys(doc.rows);
+  for (var i = 0; i < ids.length; i++) {
+    var row = doc.rows[ids[i]];
+    if (!row) continue;
+    if (wantKind && String(row.kind || "") !== wantKind) continue;
+    if (q) {
+      var hay = [row.name, row.number, row.sku, row.party, row.code, row.vendor]
+        .join(" ")
+        .toLowerCase();
+      if (hay.indexOf(q) < 0) continue;
+    }
+    list.push(row);
+  }
+  list.sort(function (a, b) {
+    var ad = String(a.completedAt || a.date || a.closedOn || a.name || "");
+    var bd = String(b.completedAt || b.date || b.closedOn || b.name || "");
+    if (a.completedAt || a.date || a.closedOn) return ad < bd ? 1 : ad > bd ? -1 : 0;
+    return ad < bd ? -1 : ad > bd ? 1 : 0;
+  });
+  var start = Math.max(0, Number(offset) || 0);
+  var size = Math.min(100, Math.max(1, Number(limit) || 50));
+  return {
+    ok: true,
+    collection: collection,
+    month: month || "",
+    total: list.length,
+    offset: start,
+    rows: list.slice(start, start + size),
+  };
+}
+
 function readOwnerAuth_() {
   try {
     var cell = sheet(SHEET_OWNER_AUTH).getRange("A1").getValue();
@@ -614,11 +850,21 @@ function doPost_(e) {
     if (body.action === "ping") {
       return jsonOut({ ok: true, pong: true, at: new Date().toISOString() });
     }
+    if (body.action === "owner-revs") {
+      return jsonOut(ownerCloudRevs_(body.collection, body.month));
+    }
+    if (body.action === "owner-delta") {
+      return jsonOut(ownerCloudDelta_(body));
+    }
     if (body.action === "publish") {
       var saved = savePublicSite_(body.site || {});
       var authSaved = null;
       if (body.ownerAuth) {
         authSaved = saveOwnerAuth_(body.ownerAuth);
+      }
+      var detailSaved = null;
+      if (body.ownerDetail) {
+        detailSaved = saveOwnerDetail_(body.ownerDetail);
       }
       sheet(SHEET_LOG).appendRow([
         new Date().toISOString(),
@@ -632,6 +878,7 @@ function doPost_(e) {
         storage: saved.storage,
         bytes: saved.bytes,
         ownerAuthBytes: authSaved ? authSaved.bytes : 0,
+        ownerDetailBytes: detailSaved ? detailSaved.bytes : 0,
       });
     }
     if (body.action === "backup") {

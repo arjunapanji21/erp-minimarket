@@ -115,18 +115,90 @@ export interface PublicOwnerStockAttention {
   price?: number
 }
 
+export interface PublicOwnerSaleLine {
+  name: string
+  qty: number
+  total: number
+}
+
 export interface PublicOwnerRecentSale {
   number: string
   completedAt: string
   total: number
   itemCount: number
+  paymentMethod?: string
+  lines?: PublicOwnerSaleLine[]
 }
 
 export interface PublicOwnerShiftRow {
   closedOn: string
+  cashierName?: string
   transactionCount: number
   cashSalesTotal: number
   variance: number | null
+}
+
+export interface PublicOwnerCashAccountRow {
+  name: string
+  type: "cash" | "bank"
+  balance: number
+  status: string
+}
+
+export interface PublicOwnerDocRow {
+  number: string
+  party: string
+  issueDate: string
+  dueDate: string
+  outstanding: number
+  status: string
+}
+
+export interface PublicOwnerPoRow {
+  number: string
+  vendor: string
+  date: string
+  status: string
+  total: number
+}
+
+export interface PublicOwnerGrRow {
+  number: string
+  poNumber: string
+  vendor: string
+  date: string
+  status: string
+}
+
+export interface PublicOwnerPartyRow {
+  code: string
+  name: string
+  city?: string
+  status: string
+  phone?: string
+}
+
+export interface PublicOwnerItemRow {
+  id: string
+  name: string
+  category?: string
+  price?: number
+  quantity: number
+  stockStatus: PublicStockStatus
+}
+
+export interface PublicOwnerMovementRow {
+  date: string
+  type: string
+  name: string
+  quantity: number
+  ref?: string
+}
+
+export interface PublicOwnerStatementLine {
+  label: string
+  amount: number
+  role: "line" | "subtotal" | "total" | "section"
 }
 
 export interface PublicOwnerDashboard {
@@ -142,6 +214,8 @@ export interface PublicOwnerDashboard {
     transactions: number
     avgTicket: number
     itemsSold: number
+    cogs?: number
+    grossProfit?: number
   }
   dailySeries: PublicOwnerDailyPoint[]
   inventory: {
@@ -178,7 +252,26 @@ export interface PublicOwnerDashboard {
     apOutstanding: number
     arOpenCount: number
     arOutstanding: number
+    accounts?: PublicOwnerCashAccountRow[]
   }
+  openAr?: PublicOwnerDocRow[]
+  openAp?: PublicOwnerDocRow[]
+  orders?: PublicOwnerPoRow[]
+  receipts?: PublicOwnerGrRow[]
+  vendors?: PublicOwnerPartyRow[]
+  items?: PublicOwnerItemRow[]
+  movements?: PublicOwnerMovementRow[]
+  statement?: {
+    periodLabel: string
+    lines: PublicOwnerStatementLine[]
+  }
+  valuation?: {
+    totalValue: number
+    totalUnits: number
+    skuCount: number
+  }
+  members?: PublicOwnerPartyRow[]
+  customers?: PublicOwnerPartyRow[]
 }
 
 export interface PublicOwnerNavItem {
@@ -246,6 +339,25 @@ export async function getPublicProduct(
   const product = site.products.find((p) => p.id === needle) ?? null
   if (!product) return null
   return { site, product }
+}
+
+/** Cuplikan modul owner. Hanya dari server (secret tidak ke browser). */
+export async function getOwnerDetail(): Promise<PublicOwnerDashboard | null> {
+  const base = resolveGasActionUrl("owner-detail")
+  const secret = getPublishSecret()
+  if (!base || !secret) return null
+  try {
+    const res = await fetch(withPublishSecret(base, secret), {
+      cache: "no-store",
+      headers: { "x-publish-secret": secret },
+    })
+    if (!res.ok) return null
+    const data = (await res.json()) as PublicOwnerDashboard & { error?: string; status?: string }
+    if (!data || data.error || data.status === "not-published" || !data.currency) return null
+    return data
+  } catch {
+    return null
+  }
 }
 
 export async function getOwnerSummary(): Promise<OwnerSummary | null> {

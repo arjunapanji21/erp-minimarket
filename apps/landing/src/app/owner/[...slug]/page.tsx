@@ -2,7 +2,7 @@ import type { Metadata } from "next"
 import { notFound, redirect } from "next/navigation"
 import { OwnerModulePage } from "@/components/owner-module-page"
 import { findOwnerNavItem } from "@/lib/owner-nav"
-import { getOwnerSummary, getPublicSite } from "@/lib/public-site"
+import { getOwnerDetail, getOwnerSummary, getPublicSite } from "@/lib/public-site"
 import { BRAND_NAME } from "@/lib/site"
 
 export const dynamic = "force-dynamic"
@@ -33,7 +33,11 @@ export default async function OwnerModuleRoute({ params }: PageProps) {
   // Kasir (POS) tidak ada di owner cloud — redirect ke Ringkasan.
   if (slug[0] === "pos") redirect("/owner")
 
-  const [site, summary] = await Promise.all([getPublicSite(), getOwnerSummary()])
+  const [site, summary, detail] = await Promise.all([
+    getPublicSite(),
+    getOwnerSummary(),
+    getOwnerDetail(),
+  ])
   const found = findOwnerNavItem(site, slug)
   if (!found) notFound()
 
@@ -50,6 +54,7 @@ export default async function OwnerModuleRoute({ params }: PageProps) {
       groupLabel={found.group.label}
       title={found.item.title}
       slug={found.item.slug}
+      detail={detail}
     />
   )
 }

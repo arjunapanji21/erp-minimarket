@@ -110,6 +110,8 @@ async function boot() {
       if (!slave) {
         const { publishMasterLicenseStatus } = await import('@/lib/licensing/master-license')
         void publishMasterLicenseStatus()
+        const { startCloudPublishScheduler } = await import('@/lib/cloud-publish-scheduler')
+        startCloudPublishScheduler()
       }
     } catch {
       /* ignore */

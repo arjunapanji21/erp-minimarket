@@ -243,6 +243,51 @@ function peekGasError(bodyText: string): string | undefined {
   }
 }
 
+export async function postCloudRelayJson(
+  body: Record<string, unknown>,
+): Promise<{ ok: true; data: Record<string, unknown> } | { ok: false; message: string }> {
+  const settings = loadCloudRelaySettings()
+  if (!settings.baseUrl.trim()) return { ok: false, message: "URL relay cloud belum diisi" }
+  if (settings.kind === "nest") {
+    const action = String(body.action || "")
+    const path = action === "owner-revs" ? "/public/owner-revs" : "/public/owner-delta"
+    try {
+      const res = await fetch(`${settings.baseUrl.replace(/\/$/, "")}${path}`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          ...(settings.publishSecret ? { "x-publish-secret": settings.publishSecret } : {}),
+        },
+        body: JSON.stringify(body),
+      })
+      const data = (await res.json()) as Record<string, unknown>
+      if (!res.ok || data.error) {
+        return { ok: false, message: String(data.error || `Nest HTTP ${res.status}`) }
+      }
+      return { ok: true, data }
+    } catch (error) {
+      return { ok: false, message: error instanceof Error ? error.message : "Relay gagal" }
+    }
+  }
+  if (!settings.publishSecret.trim()) return { ok: false, message: "PUBLISH_SECRET wajib diisi" }
+  try {
+    const payload = JSON.stringify(body)
+    const { status, bodyText } = await postToGasWebApp(settings.baseUrl, settings.publishSecret, payload)
+    const jsonText = bodyText.replace(/^\/\*[\s\S]*?\*\/\s*/, "").trim()
+    let data: Record<string, unknown> = {}
+    try {
+      data = JSON.parse(jsonText) as Record<string, unknown>
+    } catch {
+      return { ok: false, message: `GAS HTTP ${status}: respons bukan JSON` }
+    }
+    if (data.error) return { ok: false, message: String(data.error) }
+    if (data.ok !== true) return { ok: false, message: "Cloud menolak unggahan bertahap" }
+    return { ok: true, data }
+  } catch (error) {
+    return { ok: false, message: error instanceof Error ? error.message : "Relay gagal" }
+  }
+}
+
 async function postToGasWebApp(
   baseUrl: string,
   publishSecret: string,
