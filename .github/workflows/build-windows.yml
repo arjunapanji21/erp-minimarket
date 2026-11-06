@@ -132,8 +132,24 @@ jobs:
         working-directory: apps/web/src-tauri
         run: cargo test --lib sidecar
 
+      - name: Kunci penanda updater ada
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${TAURI_SIGNING_PRIVATE_KEY:-}" ]]; then
+            echo "ERROR: secret TAURI_SIGNING_PRIVATE_KEY kosong. Updater tidak bisa menandatangani installer."
+            exit 1
+          fi
+          echo "Kunci penanda updater tersedia (isi tidak dicetak)."
+
       - name: Build Tauri Windows installer
         working-directory: apps/web
+        env:
+          # Jangan echo. Password kosong bila secret memang kosong.
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: pnpm tauri:build
 
       - name: Verify bundled API + Node (E01)
@@ -158,12 +174,22 @@ jobs:
           kill $PID || true
           echo "Bundled Node menjalankan API OK"
 
+      - name: Pastikan tanda tangan updater
+        shell: bash
+        run: |
+          set -euo pipefail
+          SIG=$(ls apps/web/src-tauri/target/release/bundle/nsis/*.sig | head -1)
+          test -n "${SIG:-}"
+          test -s "$SIG"
+          echo "Artefak updater siap: $(basename "$SIG")"
+
       - name: Upload NSIS artifact
         uses: actions/upload-artifact@v4
         with:
           name: lunakeras-erp-windows
           path: |
             apps/web/src-tauri/target/release/bundle/nsis/*.exe
+            apps/web/src-tauri/target/release/bundle/nsis/*.sig
           if-no-files-found: error
 
   release:
@@ -219,6 +245,16 @@ jobs:
           5. Pasang di PC master dulu, lalu PC kasir. Ikuti **Panduan-Operator-LUNAKERAS-ERP.md** (terlampir): peran LAN, Cek & Perbaiki Sistem, backup, lisensi (kode permintaan REQ1).
           EOF_NOTES
           sed -i 's/^          //' notes.md
+          SIG=$(find dist-in -name '*.sig' -type f -print -quit)
+          test -n "${SIG:-}"
+          test -s "$SIG"
+          cp "$SIG" "dist/${EXE}.sig"
+          node scripts/updater-manifest.mjs \
+            --version "$VERSION" \
+            --file "$EXE" \
+            --signature-file "dist/${EXE}.sig" \
+            --out dist/latest.json \
+            --notes-out public-notes.md
           echo "exe=$EXE" >> "$GITHUB_OUTPUT"
           echo "tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
@@ -236,3 +272,42 @@ jobs:
             dist/${{ steps.assets.outputs.exe }}
             dist/SHA256SUMS.txt
             dist/Panduan-Operator-LUNAKERAS-ERP.md
+
+      - name: Terbitkan rilis updater publik
+        env:
+          GH_TOKEN: ${{ secrets.RELEASES_REPO_PAT }}
+          TAG: ${{ steps.assets.outputs.tag }}
+          VERSION: ${{ steps.assets.outputs.version }}
+          EXE: ${{ steps.assets.outputs.exe }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${GH_TOKEN:-}" ]]; then
+            echo "ERROR: secret RELEASES_REPO_PAT tidak tersedia."
+            exit 1
+          fi
+          test -n "${TAG:-}"
+          test -n "${VERSION:-}"
+          test -n "${EXE:-}"
+          test -f "dist/${EXE}"
+          test -f "dist/${EXE}.sig"
+          test -f dist/latest.json
+          test -f public-notes.md
+          REPO="arjunapanji21/erp-minimarket-releases"
+          if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+            gh release upload "$TAG" --repo "$REPO" --clobber \
+              "dist/${EXE}" "dist/${EXE}.sig" dist/latest.json
+            gh release edit "$TAG" --repo "$REPO" \
+              --title "LUNAKERAS ERP ${TAG}" \
+              --notes-file public-notes.md
+          elif [[ "$VERSION" == *-* ]]; then
+            gh release create "$TAG" --repo "$REPO" --prerelease \
+              --title "LUNAKERAS ERP ${TAG}" \
+              --notes-file public-notes.md \
+              "dist/${EXE}" "dist/${EXE}.sig" dist/latest.json
+          else
+            gh release create "$TAG" --repo "$REPO" \
+              --title "LUNAKERAS ERP ${TAG}" \
+              --notes-file public-notes.md \
+              "dist/${EXE}" "dist/${EXE}.sig" dist/latest.json
+          fi
+          echo "Rilis publik ${TAG} terbit di ${REPO}"

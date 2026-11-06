@@ -12,6 +12,7 @@ Panduan singkat untuk pemilik/admin toko agar sebagian besar masalah bisa dibere
 3. Bila muncul pita merah **"Jam komputer ini … lebih lambat/cepat dari PC master"**:
    samakan jam & tanggal Windows (klik kanan jam → *Adjust date/time* → *Sync now*).
 4. Seminggu sekali buka **Pengaturan → Cek & Perbaiki Sistem** dan tekan **Mulai Cek & Perbaiki**.
+5. Bila ada pita pembaruan: pasang dulu di **PC master**, baru di PC kasir (bagian 10).
 
 ## 2. Cek & Perbaiki Sistem
 
@@ -102,3 +103,18 @@ Bila masalah belum beres: Cek & Perbaiki Sistem → **Ekspor paket support**. Fi
 2. Tekan **Salin kode permintaan lisensi** dan kirim kode `REQ1.…` ke vendor.
 3. Vendor membalas dengan kunci aktivasi `LIC1.…` → tempel di layar aktivasi.
 4. Data dipulihkan dari backup (salin file backup ke PC baru, lalu Cek & Perbaiki → Pulihkan).
+
+## 10. Pembaruan aplikasi
+
+Pembaruan dipasang dari dalam aplikasi (bukan dengan menghapus folder data).
+
+1. **PC master dulu**, baru setiap **PC kasir**. Jangan dibalik.
+2. Tutup shift kasir. Kirim nota yang masih menunggu (pita antrean harus hilang).
+3. Masuk sebagai pemilik atau admin. Buka **Pengaturan → Pembaruan aplikasi**
+   (atau ikuti pita di atas layar).
+4. Tekan **Periksa pembaruan**, baca catatan perubahan, lalu **Pasang dan mulai ulang**.
+   Konfirmasi bila diminta. Aplikasi tertutup sebentar lalu terbuka lagi.
+5. Setelah PC master selesai dan bisa dipakai, ulangi di PC kasir.
+6. Data toko di `%APPDATA%\LUNAKERAS ERP` (database, backup, pairing) **tetap ada**.
+   Bila shift masih terbuka atau ada nota menunggu, pemasangan ditahan dan alasannya
+   tertulis di layar.

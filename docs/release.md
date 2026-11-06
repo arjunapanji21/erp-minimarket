@@ -29,6 +29,21 @@ protection bila perlu). Workflow memakai `RELEASE_PAT` bila ada, selain itu
    Tag yang mengandung `-` (mis. `-rc.1`) menjadi **prerelease**.
 4. Versi tidak cocok dengan tag → workflow gagal di awal (tidak ada Release).
 
+## Pembaruan otomatis
+
+Build Windows menandatangani installer dengan secret `TAURI_SIGNING_PRIVATE_KEY`
+(`TAURI_SIGNING_PRIVATE_KEY_PASSWORD` kosong — jangan dicetak). Lalu CI menulis
+`latest.json` (versi, catatan singkat, tanggal, URL + tanda tangan `windows-x86_64`)
+dan menerbitkan `.exe`, `.sig`, dan `latest.json` ke repo publik
+`arjunapanji21/erp-minimarket-releases` memakai `RELEASES_REPO_PAT`
+(`gh release create --repo`).
+
+Aplikasi membaca
+`https://github.com/arjunapanji21/erp-minimarket-releases/releases/latest/download/latest.json`.
+Pemasang NSIS berjalan mode **passive**. Rilis privat di repo ini tetap dibuat.
+Catatan rilis publik hanya ringkasan singkat, tanpa riwayat commit.
+Pasang dulu di PC master, lalu di PC kasir. Folder `%APPDATA%\LUNAKERAS ERP` tidak dihapus.
+
 ## Catatan
 
 - Installer **belum ditandatangani** → SmartScreen *Windows protected your PC* →

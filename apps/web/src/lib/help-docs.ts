@@ -59,6 +59,25 @@ export const HELP_DOC_SECTIONS: HelpDocSection[] = [
     tips: [
       "Stok yang berlaku selalu stok di PC master. Setelah jual, tunggu sinkron atau buka ulang POS.",
       "Bila kasir offline sementara, penjualan bisa mengantri dan terkirim saat LAN kembali.",
+      "Pembaruan aplikasi: pasang di PC master terlebih dahulu, lalu di setiap PC kasir.",
+    ],
+  },
+  {
+    id: "settings-app-update",
+    moduleId: null,
+    title: "Pembaruan aplikasi",
+    summary:
+      "Pasang versi baru dari dalam aplikasi. Data toko di komputer tidak ikut terhapus. Selalu mulai dari PC master, baru PC kasir.",
+    steps: [
+      "Perbarui PC master lebih dulu. Jangan mulai dari PC kasir.",
+      "Di PC yang akan diperbarui, tutup shift kasir dan pastikan tidak ada nota yang masih menunggu dikirim.",
+      "Masuk sebagai pemilik atau admin. Bila ada pita pembaruan di atas, atau buka Pengaturan → Pembaruan aplikasi.",
+      "Tekan Periksa pembaruan, baca catatan perubahan, lalu Pasang dan mulai ulang. Konfirmasi bila diminta.",
+      "Tunggu aplikasi terbuka lagi. Setelah PC master selesai, ulangi langkah yang sama di setiap PC kasir.",
+    ],
+    tips: [
+      "Database, backup, dan pairing di folder %APPDATA%\\LUNAKERAS ERP tetap ada setelah pembaruan.",
+      "Bila shift masih terbuka atau ada nota menunggu, pemasangan ditahan dan alasannya ditampilkan.",
     ],
   },
   {
@@ -457,12 +476,12 @@ export const HELP_DOC_SECTIONS: HelpDocSection[] = [
     itemId: "settings-home",
     title: "Pengaturan toko",
     summary:
-      "Profil usaha, modul aktif, printer, LAN, lisensi, backup, dan preferensi aplikasi.",
+      "Profil usaha, modul aktif, printer, LAN, lisensi, backup, pembaruan, dan preferensi aplikasi.",
     steps: [
       "Buka Pengaturan dari menu bawah/sidebar.",
       "Isi profil toko (nama outlet, alamat) agar tampil di struk/laporan.",
       "Aktifkan hanya modul yang dipakai (keuangan, messaging, dll.) agar menu tidak ramai.",
-      "Atur printer struk, peran LAN, dan lisensi di tab masing-masing.",
+      "Atur printer struk, peran LAN, lisensi, dan pembaruan aplikasi di tab masing-masing.",
     ],
   },
   {

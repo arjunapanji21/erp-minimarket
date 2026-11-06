@@ -387,6 +387,8 @@ pub fn run() {
         ])
         .plugin(tauri_plugin_dialog::init())
         .plugin(autostart_plugin())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init())
         .setup(|app| {
             // Log juga di build rilis (file di folder log aplikasi) — B33.
             app.handle().plugin(
