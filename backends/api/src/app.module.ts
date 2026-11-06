@@ -17,6 +17,8 @@ import { UserSessionsService } from "./auth/user-sessions.service";
 import { StockLocationsSeeder } from "./inventory/stock-locations";
 import { SystemController as SystemToolsController, SystemEmergencyController } from "./system/system.controller";
 import { SystemService } from "./system/system.service";
+import { LegacyMigrationController } from "./migration/migration.controller";
+import { LegacyMigrationService } from "./migration/migration.service";
 import { appVersion } from "./system/version";
 
 /** IPv4 LAN (non-loopback) PC ini — ditampilkan di master agar kasir tahu IP yang diisi di slave. */
@@ -64,7 +66,7 @@ class SystemController {
 }
 
 @Module({
-  controllers: [SystemController, EntitiesController, DevicesController, SyncController, PublicController, PosController, AuthController, AdminController, SystemToolsController, SystemEmergencyController],
+  controllers: [SystemController, EntitiesController, DevicesController, SyncController, PublicController, PosController, AuthController, AdminController, SystemToolsController, SystemEmergencyController, LegacyMigrationController],
   providers: [
     { provide: DATA_STORE, useFactory: createDataStore },
     EntitiesService,
@@ -75,6 +77,7 @@ class SystemController {
     UserSessionsService,
     StockLocationsSeeder,
     SystemService,
+    LegacyMigrationService,
   ],
 })
 export class AppModule {}
