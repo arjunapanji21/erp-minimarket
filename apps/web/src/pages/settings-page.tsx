@@ -921,7 +921,11 @@ export function SettingsPage() {
                       ? billingEnabled
                         ? t("settings.tab.billing")
                         : t("settings.tab.license")
-                      : t(`settings.tab.${item.id}`)}
+                      : (() => {
+                          const key = `settings.tab.${item.id}`
+                          const label = t(key)
+                          return label === key ? item.label : label
+                        })()}
                   </button>
                 ))}
               </div>

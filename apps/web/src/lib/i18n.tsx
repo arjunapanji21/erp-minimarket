@@ -207,6 +207,7 @@ const ID: StringTable = {
   "settings.tab.cloud": "Publikasi Cloud",
   "settings.tab.backup": "Backup & Pemulihan",
   "settings.tab.system-check": "Cek & Perbaiki Sistem",
+  "settings.tab.updates": "Pembaruan aplikasi",
   "settings.tab.printing": "Pencetakan",
   // Dasbor
   "dashboard.title": "Dasbor",
@@ -355,6 +356,7 @@ const EN: StringTable = {
   "settings.tab.cloud": "Cloud Publish",
   "settings.tab.backup": "Backup & Restore",
   "settings.tab.system-check": "System Check & Repair",
+  "settings.tab.updates": "App updates",
   "settings.tab.printing": "Printing",
   "dashboard.title": "Dashboard",
   "dashboard.welcome": "Welcome back",

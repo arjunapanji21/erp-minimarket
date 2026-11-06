@@ -389,6 +389,11 @@ pub fn run() {
         .plugin(autostart_plugin())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
+        // Satu proses saja: shortcut kedua menampilkan jendela yang sudah di tray,
+        // bukan membuat tray/sidecar baru.
+        .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
+            desktop_prefs::show_main_window(app);
+        }))
         .setup(|app| {
             // Log juga di build rilis (file di folder log aplikasi) — B33.
             app.handle().plugin(

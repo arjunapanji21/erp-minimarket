@@ -51,6 +51,21 @@ function publish(next: AppUpdateSnapshot) {
   for (const listener of listeners) listener()
 }
 
+function formatUpdaterError(error: unknown, fallback: string): string {
+  const raw =
+    error instanceof Error
+      ? error.message
+      : typeof error === "string"
+        ? error
+        : error && typeof error === "object" && "message" in error
+          ? String((error as { message: unknown }).message)
+          : ""
+  const detail = raw.trim().replace(/\s+/g, " ")
+  if (!detail) return fallback
+  const short = detail.length > 220 ? `${detail.slice(0, 217)}…` : detail
+  return `${fallback} (${short})`
+}
+
 export function subscribeAppUpdate(listener: () => void): () => void {
   listeners.add(listener)
   return () => {
@@ -138,16 +153,22 @@ export async function checkForAppUpdate(options?: { quiet?: boolean }): Promise<
       notes: update.body?.trim() ?? "",
       error: "",
     })
-  } catch {
+  } catch (error) {
     if (gen !== generation) return
     await dropPending()
+    console.warn("[app-update] check gagal:", error)
+    const message = formatUpdaterError(
+      error,
+      "Gagal memeriksa pembaruan. Periksa koneksi ke GitHub, lalu coba lagi.",
+    )
     if (options?.quiet) {
+      // Simpan error diam-diam agar panel Pengaturan bisa menampilkannya.
       publish({
-        phase: "idle",
+        phase: "error",
         currentVersion,
         nextVersion: "",
         notes: "",
-        error: "",
+        error: message,
       })
       return
     }
@@ -156,12 +177,12 @@ export async function checkForAppUpdate(options?: { quiet?: boolean }): Promise<
       currentVersion,
       nextVersion: "",
       notes: "",
-      error: "Gagal memeriksa pembaruan. Periksa koneksi internet, lalu coba lagi.",
+      error: message,
     })
   }
 }
 
-/** Sekali saat aplikasi dibuka. Tidak menahan layar; gagal diam-diam bila offline. */
+/** Sekali saat aplikasi dibuka. Tidak menahan layar. */
 export function startAppUpdateCheck(): void {
   if (autoStarted || !canRunAppUpdater()) return
   autoStarted = true
@@ -198,12 +219,17 @@ export async function installAvailableUpdate(
       /* Di Windows pemasang sudah menutup aplikasi dan membukanya lagi. */
     }
     return { ok: true }
-  } catch {
+  } catch (error) {
+    console.warn("[app-update] install gagal:", error)
+    const reason = formatUpdaterError(
+      error,
+      "Gagal memasang pembaruan. Tutup semua ikon tray LUNAKERAS, lalu coba lagi.",
+    )
     publish({
       ...snapshot,
       phase: "available",
-      error: "Gagal memasang pembaruan. Coba lagi nanti.",
+      error: reason,
     })
-    return { ok: false, reason: "Gagal memasang pembaruan. Coba lagi nanti." }
+    return { ok: false, reason }
   }
 }

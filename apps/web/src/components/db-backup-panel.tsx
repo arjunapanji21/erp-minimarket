@@ -1,6 +1,6 @@
 "use client"
 
-import { useCallback, useEffect, useState } from "react"
+import { useCallback, useEffect, useState, type ReactNode } from "react"
 import {
   DatabaseBackupIcon,
   HardDriveIcon,
@@ -10,7 +10,6 @@ import {
 import { toast } from "sonner"
 import { formatRestoreFailure } from "@/lib/db-epoch"
 import { Button } from "@starter/ui/button"
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@starter/ui/card"
 import { Input } from "@starter/ui/input"
 import { Label } from "@starter/ui/label"
 import { Separator } from "@starter/ui/separator"
@@ -23,6 +22,26 @@ import { useTx } from "@/lib/i18n"
 
 function isTauri(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window
+}
+
+function Section({
+  title,
+  description,
+  children,
+}: {
+  title: string
+  description: string
+  children: ReactNode
+}) {
+  return (
+    <section className="space-y-3">
+      <div className="space-y-1">
+        <h4 className="text-base font-medium">{title}</h4>
+        <p className="text-muted-foreground text-sm">{description}</p>
+      </div>
+      {children}
+    </section>
+  )
 }
 
 /** Tab Backup & Pemulihan: salinan SQLite + restore + migrasi pack + Cek & Perbaiki Sistem. */
@@ -111,7 +130,6 @@ export function DbBackupPanel() {
     }
     setBusy(true)
     try {
-      // Prefer API (verifikasi PIN + health backup). Fallback Tauri hanya jika API tidak ada.
       const api = SystemApi.forThisDevice()
       if (api) {
         const authed = await ensureApiAuthed()
@@ -192,168 +210,159 @@ export function DbBackupPanel() {
   const selectable = files.filter((n) => !n.startsWith("pre_restore_"))
 
   return (
-    <div className="space-y-8">
+    <div className="mx-auto max-w-3xl space-y-10">
       <div className="space-y-1">
-        <h3 className="text-lg font-medium">
-          {tx("Backup & recovery", "Backup & pemulihan")}
-        </h3>
+        <h3 className="text-lg font-medium">{tx("Backup & recovery", "Backup & pemulihan")}</h3>
         <p className="text-muted-foreground text-sm">
           {tx(
-            "SQLite copies, restore, import from a previous app, and system check/repair for this master PC.",
-            "Salinan SQLite, pemulihan, impor dari aplikasi lama, serta cek & perbaiki sistem untuk PC master ini.",
+            "One place for SQLite copies, restore, import from a previous app, and system repair on this master PC.",
+            "Satu tempat untuk salinan SQLite, pemulihan, impor dari aplikasi lama, dan perbaikan sistem di PC master ini.",
           )}
         </p>
       </div>
 
       {isMaster ? (
         <>
-          <Card>
-            <CardHeader>
-              <CardTitle className="flex items-center gap-2">
-                <HardDriveIcon className="size-4" />
-                {tx("SQLite master backup", "Backup SQLite master")}
-              </CardTitle>
-              <CardDescription>
-                {tx(
-                  "Copies kit-master.db next to the app install folder (same drive as the app — e.g. D:\\…\\backups). Survives a C: drive wipe if the app is installed elsewhere. Cloud Publish is a sales snapshot only.",
-                  "Menyalin kit-master.db ke folder instalasi aplikasi (drive yang sama — mis. D:\\…\\backups). Tetap aman bila C: rusak selama app terpasang di drive lain. Cloud Publish hanya snapshot omzet.",
-                )}
-              </CardDescription>
-            </CardHeader>
-            <CardContent className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-end">
+          <Section
+            title={tx("1. Backup now", "1. Cadangkan sekarang")}
+            description={tx(
+              "Copies kit-master.db next to the app install folder (same drive). Survives a C: wipe if the app is installed elsewhere.",
+              "Menyalin kit-master.db ke folder instalasi (drive yang sama). Tetap aman bila C: rusak selama app di drive lain.",
+            )}
+          >
+            <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center">
               <Button type="button" disabled={busy || !isTauri()} onClick={() => void onBackup()}>
-                {busy ? <Loader2Icon className="size-4 animate-spin" /> : null}
+                {busy ? <Loader2Icon className="size-4 animate-spin" /> : <HardDriveIcon className="size-4" />}
                 {tx("Backup now", "Backup sekarang")}
               </Button>
-              <div className="grid min-w-[220px] flex-1 gap-1 text-sm">
-                <p className="text-muted-foreground">
-                  {selectable.length}{" "}
-                  {tx(
-                    "backup files stored (daily ×7, weekly ×4, pre-repair — created & verified automatically).",
-                    "file backup tersimpan (harian ×7, mingguan ×4, sebelum perbaikan — dibuat & diverifikasi otomatis).",
-                  )}
-                </p>
-                {backupsDir ? (
-                  <p className="break-all font-mono text-xs text-muted-foreground" title={backupsDir}>
-                    {tx("Location", "Lokasi")}: {backupsDir}
-                  </p>
-                ) : null}
-              </div>
-            </CardContent>
-          </Card>
-
-          <Card>
-            <CardHeader>
-              <CardTitle className="flex items-center gap-2">
-                <RotateCcwIcon className="size-4" />
-                {tx("Restore from backup", "Pulihkan dari backup")}
-              </CardTitle>
-              <CardDescription>
+              <p className="text-muted-foreground text-sm">
+                {selectable.length}{" "}
                 {tx(
-                  "Pick a verified backup from this PC, or import a .db from USB / another master. Owner PIN is required.",
-                  "Pilih backup terverifikasi di PC ini, atau impor file .db dari USB / master lain. PIN pemilik wajib.",
+                  "backup files (daily ×7, weekly ×4, pre-repair).",
+                  "file backup (harian ×7, mingguan ×4, sebelum perbaikan).",
                 )}
-              </CardDescription>
-            </CardHeader>
-            <CardContent className="space-y-4">
-              <div className="grid gap-3 sm:grid-cols-2">
-                <div className="grid gap-1.5">
-                  <Label htmlFor="bk-user">{tx("Owner username", "Username pemilik")}</Label>
-                  <Input
-                    id="bk-user"
-                    value={ownerUsername}
-                    onChange={(e) => setOwnerUsername(e.target.value)}
-                    autoComplete="username"
-                    disabled={busy}
-                  />
-                </div>
-                <div className="grid gap-1.5">
-                  <Label htmlFor="bk-pin">{tx("Owner PIN", "PIN pemilik")}</Label>
-                  <Input
-                    id="bk-pin"
-                    type="password"
-                    inputMode="numeric"
-                    value={ownerPin}
-                    onChange={(e) => setOwnerPin(e.target.value)}
-                    autoComplete="current-password"
-                    disabled={busy}
-                  />
-                </div>
-              </div>
+              </p>
+            </div>
+            {backupsDir ? (
+              <p className="text-muted-foreground break-all font-mono text-xs" title={backupsDir}>
+                {tx("Location", "Lokasi")}: {backupsDir}
+              </p>
+            ) : null}
+          </Section>
 
+          <Separator />
+
+          <Section
+            title={tx("2. Restore", "2. Pulihkan")}
+            description={tx(
+              "Pick a verified backup on this PC, or stage a .db from USB / another master. Owner PIN is required once for restore and legacy import below.",
+              "Pilih backup terverifikasi di PC ini, atau siapkan .db dari USB / master lain. PIN pemilik dipakai sekali untuk pemulihan dan impor di bawah.",
+            )}
+          >
+            <div className="grid gap-3 sm:grid-cols-2">
               <div className="grid gap-1.5">
-                <Label htmlFor="bk-select">{tx("Backup file", "File backup")}</Label>
-                <select
-                  id="bk-select"
-                  className="border-input bg-background h-9 w-full rounded-md border px-3 text-sm"
-                  value={selectedBackup}
-                  onChange={(e) => setSelectedBackup(e.target.value)}
-                  disabled={busy || selectable.length === 0}
-                  data-testid="backup-restore-select"
-                >
-                  {selectable.length === 0 ? (
-                    <option value="">{tx("No backups yet", "Belum ada backup")}</option>
-                  ) : (
-                    selectable.map((name) => (
-                      <option key={name} value={name}>
-                        {name}
-                      </option>
-                    ))
-                  )}
-                </select>
+                <Label htmlFor="bk-user">{tx("Owner username", "Username pemilik")}</Label>
+                <Input
+                  id="bk-user"
+                  value={ownerUsername}
+                  onChange={(e) => setOwnerUsername(e.target.value)}
+                  autoComplete="username"
+                  disabled={busy}
+                />
               </div>
-
               <div className="grid gap-1.5">
-                <Label htmlFor="bk-ext-path">
-                  {tx("Or import .db from path (USB / other PC)", "Atau impor .db dari path (USB / PC lain)")}
-                </Label>
-                <div className="flex flex-col gap-2 sm:flex-row">
-                  <Input
-                    id="bk-ext-path"
-                    value={externalDbPath}
-                    onChange={(e) => setExternalDbPath(e.target.value)}
-                    placeholder={tx(
-                      String.raw`E:\backup_toko.db`,
-                      String.raw`E:\backup_toko.db`,
-                    )}
-                    disabled={busy || !isTauri()}
-                    className="font-mono text-xs"
-                  />
-                  <Button
-                    type="button"
-                    variant="outline"
-                    disabled={busy || !isTauri() || !externalDbPath.trim()}
-                    onClick={() => void onImportDbFromPath()}
-                  >
-                    <DatabaseBackupIcon className="size-4" />
-                    {tx("Stage file", "Siapkan file")}
-                  </Button>
-                </div>
+                <Label htmlFor="bk-pin">{tx("Owner PIN", "PIN pemilik")}</Label>
+                <Input
+                  id="bk-pin"
+                  type="password"
+                  inputMode="numeric"
+                  value={ownerPin}
+                  onChange={(e) => setOwnerPin(e.target.value)}
+                  autoComplete="current-password"
+                  disabled={busy}
+                />
               </div>
+            </div>
 
-              <div className="flex flex-wrap gap-2">
+            <div className="grid gap-1.5">
+              <Label htmlFor="bk-select">{tx("Backup file", "File backup")}</Label>
+              <select
+                id="bk-select"
+                className="border-input bg-background h-9 w-full rounded-md border px-3 text-sm"
+                value={selectedBackup}
+                onChange={(e) => setSelectedBackup(e.target.value)}
+                disabled={busy || selectable.length === 0}
+                data-testid="backup-restore-select"
+              >
+                {selectable.length === 0 ? (
+                  <option value="">{tx("No backups yet", "Belum ada backup")}</option>
+                ) : (
+                  selectable.map((name) => (
+                    <option key={name} value={name}>
+                      {name}
+                    </option>
+                  ))
+                )}
+              </select>
+            </div>
+
+            <div className="grid gap-1.5">
+              <Label htmlFor="bk-ext-path">
+                {tx("Or import .db from path (USB / other PC)", "Atau impor .db dari path (USB / PC lain)")}
+              </Label>
+              <div className="flex flex-col gap-2 sm:flex-row">
+                <Input
+                  id="bk-ext-path"
+                  value={externalDbPath}
+                  onChange={(e) => setExternalDbPath(e.target.value)}
+                  placeholder={String.raw`E:\backup_toko.db`}
+                  disabled={busy || !isTauri()}
+                  className="font-mono text-xs"
+                />
                 <Button
                   type="button"
-                  variant="destructive"
-                  disabled={busy || !selectedBackup}
-                  onClick={() => void onRestore()}
+                  variant="outline"
+                  disabled={busy || !isTauri() || !externalDbPath.trim()}
+                  onClick={() => void onImportDbFromPath()}
                 >
-                  {busy ? <Loader2Icon className="size-4 animate-spin" /> : <RotateCcwIcon className="size-4" />}
-                  {tx("Restore selected", "Pulihkan yang dipilih")}
-                </Button>
-                <Button type="button" variant="ghost" disabled={busy} onClick={() => void refresh()}>
-                  {tx("Refresh list", "Muat ulang daftar")}
+                  <DatabaseBackupIcon className="size-4" />
+                  {tx("Stage file", "Siapkan file")}
                 </Button>
               </div>
-            </CardContent>
-          </Card>
+            </div>
 
-          <LegacyImportPanel
-            ownerUsername={ownerUsername}
-            ownerPin={ownerPin}
-            busy={busy}
-            setBusy={setBusy}
-          />
+            <div className="flex flex-wrap gap-2">
+              <Button
+                type="button"
+                variant="destructive"
+                disabled={busy || !selectedBackup}
+                onClick={() => void onRestore()}
+              >
+                {busy ? <Loader2Icon className="size-4 animate-spin" /> : <RotateCcwIcon className="size-4" />}
+                {tx("Restore selected", "Pulihkan yang dipilih")}
+              </Button>
+              <Button type="button" variant="ghost" disabled={busy} onClick={() => void refresh()}>
+                {tx("Refresh list", "Muat ulang daftar")}
+              </Button>
+            </div>
+          </Section>
+
+          <Separator />
+
+          <Section
+            title={tx("3. Import from a previous app", "3. Impor dari aplikasi lama")}
+            description={tx(
+              "Software Minimarket (.sql), iPOS5, or a LUNAKERAS pack. Catalog goes to the master; old sales stay in the read-only archive.",
+              "Software Minimarket (.sql), iPOS5, atau pack LUNAKERAS. Katalog masuk master; penjualan lama tetap di arsip baca-saja.",
+            )}
+          >
+            <LegacyImportPanel
+              ownerUsername={ownerUsername}
+              ownerPin={ownerPin}
+              busy={busy}
+              setBusy={setBusy}
+            />
+          </Section>
         </>
       ) : (
         <p className="text-muted-foreground text-sm">
@@ -366,7 +375,15 @@ export function DbBackupPanel() {
 
       <Separator />
 
-      <SystemCheckSettings />
+      <Section
+        title={tx("4. System check & repair", "4. Cek & perbaiki sistem")}
+        description={tx(
+          "Health checks, automatic repair, and support package for this PC.",
+          "Pemeriksaan kesehatan, perbaikan otomatis, dan paket support untuk PC ini.",
+        )}
+      >
+        <SystemCheckSettings />
+      </Section>
     </div>
   )
 }

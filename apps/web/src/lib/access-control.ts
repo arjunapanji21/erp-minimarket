@@ -53,6 +53,8 @@ const SETTINGS_TAB_PERMISSION: Record<
   lan: "settings:settings-home",
   cloud: "settings:settings-home",
   printing: "settings:settings-home",
+  /** Backup / restore / impor SQL — hanya owner/admin/superadmin. */
+  backup: "full-access",
   /** R10: Cek & Perbaiki Sistem — hanya owner/admin/superadmin. */
   "system-check": "full-access",
   /** Pembaruan aplikasi desktop — owner/admin/superadmin. */
