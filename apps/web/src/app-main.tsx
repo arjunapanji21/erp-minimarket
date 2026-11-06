@@ -93,7 +93,18 @@ async function boot() {
       startAutoStoreSync()
       if (canHydrate) {
         const live = await import('@/lib/live-refresh')
-        // Slave: bila katalog lokal jauh lebih sedikit dari Nest, unduh ulang sekali otomatis.
+        // Master & slave: Nest penuh + cache lokal kosong (setelah impor SQL) → unduh katalog.
+        try {
+          const catalog = await live.ensureCatalogCaughtUp()
+          if (catalog.stale) {
+            console.warn(
+              `[boot] katalog masih stale SKU ${catalog.local}/${catalog.remote} — jadwalkan sync`,
+            )
+            scheduleUnifiedStoreSync('boot-stale-catalog')
+          }
+        } catch (error) {
+          console.warn('[boot] ensure catalog gagal:', error)
+        }
         if (slave) {
           try {
             const health = await live.checkStoreSyncHealth()
