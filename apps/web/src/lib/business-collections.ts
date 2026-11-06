@@ -606,6 +606,24 @@ const HYDRATE_EVENTS: Record<string, string> = {
   "starter.license.master-status": "starter:license",
   "starter.erp.modules": "erp-modules-changed",
   "starter.pos.loyalty": "loyalty-config-changed",
+  "starter.inventory": "starter:inventory-updated",
+  "starter.pos.promos": "starter:promos-updated",
+  "starter.pos.members": "starter:members-updated",
+  "starter.procurement.vendors": "starter:vendor-store",
+  "starter.sales.customers": "starter:customer-store",
+  "starter.procurement.gr": "starter:gr-store",
+  "starter.inventory.valuation": "starter:valuation-updated",
+  "starter.unit-master": "starter:unit-master-updated",
+  "starter.outlets": "starter:outlets-updated",
+}
+
+/** Jumlah baris domain di cache lokal (array atau wrap `{ key: [] }`). */
+export function localCollectionRowCount(collection: string): number {
+  const binding = ALL_COLLECTION_BINDINGS.find((b) => b.collection === collection)
+  if (!binding) return 0
+  const cached = readLocalCache<unknown>(binding.storageKey, null)
+  const rows = defaultToRows(binding, cached)
+  return Array.isArray(rows) ? rows.length : 0
 }
 
 function localCacheNonEmpty(storageKey: string): boolean {
@@ -614,7 +632,20 @@ function localCacheNonEmpty(storageKey: string): boolean {
     if (!raw) return false
     const parsed = JSON.parse(raw) as unknown
     if (Array.isArray(parsed)) return parsed.length > 0
-    if (parsed && typeof parsed === "object") return Object.keys(parsed as object).length > 0
+    // Wrap kosong `{ vendors: [] }` / `{ receipts: [] }` = cache kosong.
+    if (parsed && typeof parsed === "object") {
+      const binding = ALL_COLLECTION_BINDINGS.find((b) => b.storageKey === storageKey)
+      if (binding?.shape === "wrap" && binding.wrapKey) {
+        const inner = (parsed as Record<string, unknown>)[binding.wrapKey]
+        return Array.isArray(inner) && inner.length > 0
+      }
+      const values = Object.values(parsed as Record<string, unknown>)
+      if (values.length === 1 && Array.isArray(values[0])) return values[0].length > 0
+      return values.some((value) => {
+        if (Array.isArray(value)) return value.length > 0
+        return value != null && value !== ""
+      })
+    }
     return Boolean(parsed)
   } catch {
     return false

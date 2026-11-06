@@ -166,10 +166,21 @@ export async function reconcileDbEpochFromMaster(): Promise<{ ok: boolean; dropp
   }
 }
 
-/** Setelah pemulihan file .db sukses: buang semua snapshot master lalu muat ulang. */
+/** Setelah pemulihan file .db sukses: buang snapshot, hydrate identitas+katalog, lalu reload. */
 export async function reloadAppAfterRestore(): Promise<void> {
   blockSnapshotPush()
   await dropStaleMasterSnapshots()
+  try {
+    await hydrateIdentityAfterEpochDrop()
+    const { ensureCollectionsCaughtUp, invalidateLiveSyncState } = await import("@/lib/live-refresh")
+    invalidateLiveSyncState()
+    await ensureCollectionsCaughtUp()
+    const { flushBigStorage } = await import("@/lib/big-storage")
+    await flushBigStorage(true)
+  } catch (error) {
+    console.warn("[restore] pre-hydrate gagal — boot akan mencoba lagi:", error)
+  }
+  openSnapshotPush()
   if (typeof window !== "undefined") window.location.reload()
 }
 
@@ -203,30 +214,19 @@ export async function reloadAppAfterLegacyImport(): Promise<void> {
     /* epoch ditulis ulang saat boot */
   }
 
-  // Tarik katalog (+ master terkait) SEBELUM reload agar UI tidak menampilkan kosong.
+  // Tarik koleksi kritis SEBELUM reload agar UI tidak menampilkan kosong.
   try {
-    const { hydrateBusinessCollection } = await import("@/lib/business-collections")
-    const { invalidateLiveSyncState, checkCatalogSyncHealth } = await import("@/lib/live-refresh")
+    const { ensureCollectionsCaughtUp, invalidateLiveSyncState } = await import("@/lib/live-refresh")
     invalidateLiveSyncState()
-    const targets = ["inventory", "vendors", "customers", "members", "valuations", "unit_master"] as const
-    for (const collection of targets) {
-      await hydrateBusinessCollection(collection)
-    }
-    let health = await checkCatalogSyncHealth()
-    if (health.stale) {
-      await hydrateBusinessCollection("inventory")
-      health = await checkCatalogSyncHealth()
-    }
+    const catchup = await ensureCollectionsCaughtUp()
     try {
       const { flushBigStorage } = await import("@/lib/big-storage")
       await flushBigStorage(true)
     } catch {
       /* best-effort */
     }
-    if (health.stale) {
-      console.warn(
-        `[legacy-import] katalog masih stale SKU ${health.local}/${health.remote} setelah hydrate`,
-      )
+    if (!catchup.ok) {
+      console.warn(`[legacy-import] masih stale setelah hydrate: ${catchup.failed.join(",")}`)
     }
   } catch (error) {
     console.warn("[legacy-import] hydrate katalog gagal — boot akan mencoba lagi:", error)

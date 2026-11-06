@@ -93,17 +93,17 @@ async function boot() {
       startAutoStoreSync()
       if (canHydrate) {
         const live = await import('@/lib/live-refresh')
-        // Master & slave: Nest penuh + cache lokal kosong (setelah impor SQL) → unduh katalog.
+        // Master & slave: Nest penuh + cache lokal kosong (impor/restore) → unduh koleksi kritis.
         try {
-          const catalog = await live.ensureCatalogCaughtUp()
-          if (catalog.stale) {
+          const catchup = await live.ensureCollectionsCaughtUp()
+          if (!catchup.ok) {
             console.warn(
-              `[boot] katalog masih stale SKU ${catalog.local}/${catalog.remote} — jadwalkan sync`,
+              `[boot] catch-up stale [${catchup.failed.join(',')}] — jadwalkan sync`,
             )
             scheduleUnifiedStoreSync('boot-stale-catalog')
           }
         } catch (error) {
-          console.warn('[boot] ensure catalog gagal:', error)
+          console.warn('[boot] ensure collections gagal:', error)
         }
         if (slave) {
           try {
