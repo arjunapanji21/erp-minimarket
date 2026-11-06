@@ -87,7 +87,7 @@ import {
   inventoryToCsvRows,
   loadInventory,
   normalizeConversions,
-  parseAlfarizqiCatalogCsv,
+  parseLegacyCatalogCsv,
   parseInventoryCsv,
   persistInventory,
   persediaanReportToCsvRows,
@@ -344,6 +344,7 @@ export function InventoryPage() {
       if (item.sku.toLowerCase().includes(q)) return true
       if (categoryLabel(item.category).toLowerCase().includes(q)) return true
       if (item.barcode?.toLowerCase().includes(q)) return true
+      if (item.extraBarcodes?.some((code) => code.toLowerCase().includes(q))) return true
       if (item.brand?.toLowerCase().includes(q)) return true
       if (
         item.conversions.some((c) => c.barcode?.toLowerCase().includes(q))
@@ -861,11 +862,11 @@ export function InventoryPage() {
       } else {
         text = await file.text()
       }
-      const useAlfarizqi =
-        /alfarizqi|average_cost/i.test(file.name) ||
-        /average_cost|catalog-alfarizqi/i.test(text.slice(0, 400))
-      const parsed = useAlfarizqi
-        ? parseAlfarizqiCatalogCsv(text)
+      const useLegacyCatalog =
+        /average_cost|catalog-legacy|lunakeras/i.test(file.name) ||
+        /average_cost/i.test(text.slice(0, 400))
+      const parsed = useLegacyCatalog
+        ? parseLegacyCatalogCsv(text)
         : parseInventoryCsv(text)
       setImportFileText(text)
       setImportPreview({
@@ -876,11 +877,11 @@ export function InventoryPage() {
       })
       if (parsed.drafts.length === 0 && parsed.errors.length > 0) {
         toast.error(parsed.errors[0]?.message ?? "File tidak valid")
-      } else if (useAlfarizqi) {
+      } else if (useLegacyCatalog) {
         toast.message(
           tx(
-            "Alfarizqi catalog — HPP from average_cost will wire to valuation.",
-            "Katalog Alfarizqi — HPP dari average_cost akan masuk ke valuasi.",
+            "Legacy catalog — HPP from average_cost will wire to valuation.",
+            "Katalog aplikasi lama — HPP dari average_cost masuk ke valuasi.",
           ),
         )
       } else if (parsed.legacyFormat) {
@@ -910,11 +911,11 @@ export function InventoryPage() {
     }
     setImportBusy(true)
     try {
-      const useAlfarizqi =
-        /alfarizqi|average_cost/i.test(importPreview?.fileName ?? "") ||
-        /average_cost|catalog-alfarizqi/i.test(importFileText.slice(0, 400))
-      const parsed = useAlfarizqi
-        ? parseAlfarizqiCatalogCsv(importFileText)
+      const useLegacyCatalog =
+        /average_cost|catalog-legacy|lunakeras/i.test(importPreview?.fileName ?? "") ||
+        /average_cost/i.test(importFileText.slice(0, 400))
+      const parsed = useLegacyCatalog
+        ? parseLegacyCatalogCsv(importFileText)
         : parseInventoryCsv(importFileText)
       if (parsed.drafts.length === 0) {
         toast.error(
@@ -1929,6 +1930,9 @@ export function InventoryPage() {
                   <dt className="text-muted-foreground text-xs">{tx("Barcode", "Barcode")}</dt>
                   <dd className="font-mono">
                     {detailItem.barcode || "—"}
+                    {detailItem.extraBarcodes?.length
+                      ? ` · ${detailItem.extraBarcodes.join(", ")}`
+                      : ""}
                   </dd>
                 </div>
                 <div>

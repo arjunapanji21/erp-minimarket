@@ -1,11 +1,10 @@
 "use client"
 
-import { useCallback, useEffect, useRef, useState } from "react"
+import { useCallback, useEffect, useState } from "react"
 import {
   DatabaseBackupIcon,
   HardDriveIcon,
   Loader2Icon,
-  PackageOpenIcon,
   RotateCcwIcon,
 } from "lucide-react"
 import { toast } from "sonner"
@@ -14,10 +13,10 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@star
 import { Input } from "@starter/ui/input"
 import { Label } from "@starter/ui/label"
 import { Separator } from "@starter/ui/separator"
+import { LegacyImportPanel } from "@/components/legacy-import-panel"
 import { SystemCheckSettings } from "@/components/system-check-settings"
 import { buildSqliteBackupFileName } from "@/lib/cloud-publish"
 import { resolveLanDeviceRole } from "@/lib/lan-role-store"
-import { applyMigrationPack, parseMigrationPack } from "@/lib/migration-pack"
 import { SystemApi } from "@/lib/system-check"
 import { useTx } from "@/lib/i18n"
 
@@ -36,7 +35,6 @@ export function DbBackupPanel() {
   const [ownerUsername, setOwnerUsername] = useState("owner")
   const [ownerPin, setOwnerPin] = useState("")
   const [externalDbPath, setExternalDbPath] = useState("")
-  const packFileRef = useRef<HTMLInputElement>(null)
 
   const refresh = useCallback(async () => {
     if (!isMaster) return
@@ -183,117 +181,6 @@ export function DbBackupPanel() {
     }
   }
 
-  async function onImportMigrationPack(file: File | null) {
-    if (!file) return
-    setBusy(true)
-    const { endHeavyWork, startHeavyWork, updateHeavyWork } = await import("@/lib/heavy-work")
-    const workId = startHeavyWork({
-      title: tx("Importing migration pack…", "Mengimpor migration pack…"),
-      detail: tx(
-        "Large import — keep the app open. UI stays usable; please wait.",
-        "Impor besar — biarkan aplikasi tetap terbuka. UI tetap bisa dipakai; harap tunggu.",
-      ),
-      percent: 0,
-    })
-    try {
-      updateHeavyWork(workId, {
-        detail: tx("Reading pack file…", "Membaca file pack…"),
-        percent: 1,
-      })
-      const text = await file.text()
-      const { pack, error } = parseMigrationPack(text)
-      if (!pack) throw new Error(error || "Pack tidak valid")
-      if (
-        !window.confirm(
-          tx(
-            "Import Alfarizqi migration pack? This writes items (with HPP), vendors, remaining batches, and archived PO/GR. Stock qty comes from the catalog — history is not replayed into live stock. Keep the app open until the progress banner finishes.",
-            "Impor migration pack Alfarizqi? Ini menulis item (dengan HPP), pemasok, batch sisa, serta arsip PO/GR. Qty stok dari katalog — riwayat tidak diulang ke stok hidup. Biarkan aplikasi terbuka sampai banner progres selesai.",
-          ),
-        )
-      ) {
-        endHeavyWork(workId)
-        return
-      }
-      const result = await applyMigrationPack(pack, {
-        inventoryMode: "update",
-        vendorMode: "skip",
-        onProgress: (p) => {
-          updateHeavyWork(workId, {
-            title: tx(`Import: ${p.phase}`, `Impor: ${p.phase}`),
-            detail: p.detail,
-            percent: p.percent,
-          })
-        },
-      })
-      if (!result.ok) throw new Error(result.error || "Impor gagal")
-      const parts = [
-        tx(
-          `${result.itemsCreated} items +${result.itemsUpdated} upd`,
-          `${result.itemsCreated} item +${result.itemsUpdated} perbarui`,
-        ),
-        tx(`HPP ${result.hppUpdated}`, `HPP ${result.hppUpdated}`),
-        tx(
-          `${result.vendorsCreated} vendors`,
-          `${result.vendorsCreated} pemasok`,
-        ),
-        tx(
-          `${result.batchesLinked} batches`,
-          `${result.batchesLinked} batch`,
-        ),
-        tx(
-          `${result.purchaseOrdersImported} PO / ${result.goodsReceiptsImported} GR`,
-          `${result.purchaseOrdersImported} PO / ${result.goodsReceiptsImported} GR`,
-        ),
-        result.historicalSalesImported > 0
-          ? tx(
-              `${result.historicalSalesImported} sales hist.`,
-              `${result.historicalSalesImported} penjualan historis`,
-            )
-          : null,
-        result.offlineSalesImported > 0
-          ? tx(
-              `${result.offlineSalesImported} offline sales`,
-              `${result.offlineSalesImported} penjualan offline`,
-            )
-          : null,
-        result.shiftsImported > 0
-          ? tx(`${result.shiftsImported} shifts`, `${result.shiftsImported} shift`)
-          : null,
-      ].filter(Boolean)
-      endHeavyWork(workId, {
-        ok: true,
-        title: tx("Migration import finished", "Impor migrasi selesai"),
-        detail: parts.join(" · "),
-      })
-      if (result.warnings.length > 0) {
-        toast.message(
-          tx(
-            `${result.warnings.length} warning(s)`,
-            `${result.warnings.length} peringatan`,
-          ),
-          { description: result.warnings.slice(0, 3).join(" · ") },
-        )
-      }
-      toast.message(
-        tx(
-          "Syncing catalog to Nest in background — do not quit yet.",
-          "Sinkron katalog ke Nest berjalan di latar — jangan tutup dulu.",
-        ),
-        { duration: 8_000 },
-      )
-      window.setTimeout(() => window.location.reload(), 2500)
-    } catch (error) {
-      endHeavyWork(workId, {
-        ok: false,
-        title: tx("Migration import failed", "Impor migrasi gagal"),
-        detail: error instanceof Error ? error.message : String(error),
-      })
-    } finally {
-      setBusy(false)
-      if (packFileRef.current) packFileRef.current.value = ""
-    }
-  }
-
   const selectable = files.filter((n) => !n.startsWith("pre_restore_"))
 
   return (
@@ -304,8 +191,8 @@ export function DbBackupPanel() {
         </h3>
         <p className="text-muted-foreground text-sm">
           {tx(
-            "SQLite copies, restore, Alfarizqi migration pack, and system check/repair for this master PC.",
-            "Salinan SQLite, pemulihan, pack migrasi Alfarizqi, serta cek & perbaiki sistem untuk PC master ini.",
+            "SQLite copies, restore, import from a previous app, and system check/repair for this master PC.",
+            "Salinan SQLite, pemulihan, impor dari aplikasi lama, serta cek & perbaiki sistem untuk PC master ini.",
           )}
         </p>
       </div>
@@ -453,44 +340,12 @@ export function DbBackupPanel() {
             </CardContent>
           </Card>
 
-          <Card>
-            <CardHeader>
-              <CardTitle className="flex items-center gap-2">
-                <PackageOpenIcon className="size-4" />
-                {tx("1-click Alfarizqi migration", "Migrasi Alfarizqi 1-klik")}
-              </CardTitle>
-              <CardDescription>
-                {tx(
-                  "On a developer PC with DO access: run pnpm migrate:alfarizqi:etl (readonly). Copy migration-pack-alfarizqi.json here. Imports items + HPP, vendors, remaining batches, and archived PO/GR — without double-counting stock.",
-                  "Di PC pengembang yang punya akses DO: jalankan pnpm migrate:alfarizqi:etl (hanya baca). Salin migration-pack-alfarizqi.json ke sini. Mengimpor item + HPP, pemasok, batch sisa, dan arsip PO/GR — tanpa menggandakan stok.",
-                )}
-              </CardDescription>
-            </CardHeader>
-            <CardContent className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center">
-              <Button
-                type="button"
-                disabled={busy}
-                onClick={() => packFileRef.current?.click()}
-                data-testid="migration-pack-import"
-              >
-                {busy ? <Loader2Icon className="size-4 animate-spin" /> : <PackageOpenIcon className="size-4" />}
-                {tx("Import migration pack…", "Impor migration pack…")}
-              </Button>
-              <input
-                ref={packFileRef}
-                type="file"
-                accept=".json,application/json"
-                className="hidden"
-                onChange={(e) => void onImportMigrationPack(e.target.files?.[0] ?? null)}
-              />
-              <p className="text-muted-foreground max-w-xl text-sm">
-                {tx(
-                  "Excel Item Master alone cannot carry HPP layers, batches, or purchase history — use this pack instead.",
-                  "Export Excel Master Item saja tidak membawa lapisan HPP, batch, atau riwayat pembelian — gunakan pack ini.",
-                )}
-              </p>
-            </CardContent>
-          </Card>
+          <LegacyImportPanel
+            ownerUsername={ownerUsername}
+            ownerPin={ownerPin}
+            busy={busy}
+            setBusy={setBusy}
+          />
         </>
       ) : (
         <p className="text-muted-foreground text-sm">

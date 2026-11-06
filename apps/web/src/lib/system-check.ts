@@ -100,6 +100,32 @@ export class SystemApi {
   backups() {
     return this.request<{ files: BackupFile[] }>("GET", "/backups")
   }
+
+  /** Impor file besar lewat sidecar (bukan isi file di WebView). Selalu pakai token perangkat. */
+  async migration<T>(method: string, path: string, body?: unknown): Promise<T> {
+    const token = (await ensureLanDeviceToken().catch(() => null)) ?? loadLanDeviceToken()
+    const headers: Record<string, string> = {}
+    if (token) headers["x-device-token"] = token
+    if (body !== undefined) headers["content-type"] = "application/json"
+    const res = await fetch(`${this.base}/system/migration${path}`, {
+      method,
+      headers,
+      body: body === undefined ? undefined : JSON.stringify(body),
+    })
+    const text = await res.text()
+    let parsed: unknown = null
+    try {
+      parsed = text ? JSON.parse(text) : null
+    } catch {
+      parsed = text
+    }
+    if (!res.ok) {
+      const msg = (parsed as { message?: unknown })?.message
+      const message = typeof msg === "string" ? msg : `HTTP ${res.status}`
+      throw new SystemApiError(message, res.status, parsed)
+    }
+    return parsed as T
+  }
   diagnostics(clientTime?: string) {
     const q = clientTime ? `?clientTime=${encodeURIComponent(clientTime)}` : ""
     return this.request<{

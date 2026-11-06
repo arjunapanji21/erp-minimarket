@@ -63,6 +63,7 @@ const ITEM_LABELS_ID: Record<string, string> = {
   "sales:delivery-orders": "Pengiriman (surat jalan)",
   "sales:customers": "Manajemen pelanggan",
   "sales:sales-reports": "Laporan penjualan",
+  "sales:legacy-archive": "Laporan arsip aplikasi lama",
   "finance:cash-bank": "Kas & bank",
   "finance:ar": "Piutang",
   "finance:ap": "Utang",
