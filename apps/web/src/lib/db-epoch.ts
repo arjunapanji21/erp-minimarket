@@ -2,9 +2,34 @@
  * Epoch database master. Naik setiap pemulihan atau impor aplikasi lama berhasil.
  * Cache dengan epoch lebih tua harus dibuang supaya tidak menimpa hasil restore/impor.
  * Nota belum terkirim (outbox) tidak ikut terhapus.
+ *
+ * Impor SQL (legacy) hanya menyentuh katalog/arsip — jangan buang auth/setup
+ * seperti pemulihan file .db penuh.
  */
 
 export const DB_EPOCH_STORAGE_KEY = "starter.sync.db-epoch"
+
+/**
+ * Koleksi yang ditulis impor aplikasi lama. Cache + bridge base-nya dibuang
+ * setelah impor; identitas toko (auth, company, outlets, …) tetap.
+ */
+export const LEGACY_IMPORT_COLLECTIONS = [
+  "inventory",
+  "vendors",
+  "customers",
+  "members",
+  "valuations",
+  "unit_master",
+] as const
+
+/** Prefiks/kunci tambahan yang aman dibuang setelah impor legacy. */
+export const LEGACY_IMPORT_EXTRA_KEYS = [
+  "starter.sync.live-cursor",
+  "starter.sync.cashier-cursor",
+  "starter.sync.live-full-at",
+  "starter.sync.store-chunk",
+  "starter.sync.store-chunk-cursor",
+] as const
 
 /** Kunci perangkat / antrean nota — bukan snapshot master. */
 export const EPOCH_KEEP_KEYS = [
@@ -70,6 +95,22 @@ export function isStaleMasterSnapshotKey(key: string, collectionKeys: ReadonlySe
 
 export function keysToDropForEpoch(keys: readonly string[], collectionKeys: ReadonlySet<string>): string[] {
   return keys.filter((key) => isStaleMasterSnapshotKey(key, collectionKeys))
+}
+
+/** Hanya cache hasil impor legacy — tidak menyentuh auth/setup/company. */
+export function keysToDropForLegacyImport(
+  keys: readonly string[],
+  collectionStorageKeys: ReadonlyMap<string, string>,
+): string[] {
+  const drop = new Set<string>(LEGACY_IMPORT_EXTRA_KEYS)
+  for (const collection of LEGACY_IMPORT_COLLECTIONS) {
+    const storageKey = collectionStorageKeys.get(collection)
+    if (storageKey) {
+      drop.add(storageKey)
+      drop.add(`starter.bridge.base.${collection}`)
+    }
+  }
+  return keys.filter((key) => drop.has(key))
 }
 
 export function formatRestoreFailure(out: {

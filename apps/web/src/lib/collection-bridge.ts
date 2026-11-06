@@ -136,14 +136,12 @@ export async function hydrateCollection(
     const includeSecrets = name === "auth_accounts" && !isLanSlaveDevice()
     // Koleksi log besar: hanya N baris terbaru (sisanya via "muat lebih banyak").
     if (opts.limit) {
-      const rows = await repo.list({
+      return await repo.list({
         includeDeleted: false,
         includeSecrets,
         limit: opts.limit,
         order: "desc",
       })
-      rememberServerBase(name, rows)
-      return rows
     }
     const all: CollectionEntity[] = []
     for (let offset = 0; ; offset += HYDRATE_PAGE_SIZE) {
@@ -160,7 +158,6 @@ export async function hydrateCollection(
       if (page.length < HYDRATE_PAGE_SIZE) break
       await yieldToUi()
     }
-    rememberServerBase(name, all)
     return all
   } catch (error) {
     console.warn(`[collection-bridge] hydrate ${name} gagal:`, error)
@@ -415,6 +412,15 @@ export async function syncCollectionSnapshot(
     await prepareKitDataClient()
     const repo = getKitDataClient().collection<CollectionEntity>(name)
     const base = loadBase(name)
+    // Jaring pengaman: cache lokal kosong + basis server penuh = jangan mass-delete Nest
+    // (terjadi setelah drop epoch / gagal hydrate menulis cache).
+    if (rows.length === 0 && base && Object.keys(base).length > 0) {
+      console.warn(
+        `[collection-bridge] menolak sync kosong ${name} — akan menghapus ${Object.keys(base).length} baris di master`,
+      )
+      if (heavy) endHeavyWork(heavy)
+      return "skipped"
+    }
     let ops: SyncOp[]
     let plannedBase: BaseSnapshot
     if (base) {

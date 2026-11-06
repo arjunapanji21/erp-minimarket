@@ -87,6 +87,17 @@ pass += 2
 const cargo = readWeb("src-tauri/Cargo.toml")
 assert.match(cargo, /tauri-plugin-updater = "2"/)
 assert.match(cargo, /tauri-plugin-process = "2"/)
+assert.match(cargo, /tauri-plugin-single-instance = "2"/)
+pass += 3
+
+const libRs = readWeb("src-tauri/src/lib.rs")
+assert.match(libRs, /tauri_plugin_single_instance::init/)
+assert.match(libRs, /show_main_window/)
+pass += 2
+
+const i18n = readWeb("src/lib/i18n.tsx")
+assert.match(i18n, /"settings\.tab\.updates": "Pembaruan aplikasi"/)
+assert.match(i18n, /"settings\.tab\.updates": "App updates"/)
 pass += 2
 
 const hooks = readWeb("src-tauri/windows/installer-hooks.nsh")

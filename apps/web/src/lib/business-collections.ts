@@ -7,6 +7,7 @@ import {
   hydrateCollection,
   loadBase,
   readLocalCache,
+  rememberServerBase,
   saveServerBase,
   writeLocalCache,
 } from "@/lib/collection-bridge"
@@ -669,14 +670,6 @@ async function hydrateBusinessCollectionDetailed(collection: string): Promise<Hy
         base: previousBase,
       })
     : fetched
-  if (keepPending && rows.length !== fetched.length) {
-    // Basis (dicatat hydrateCollection) = server saja → baris pending terdeteksi sebagai create.
-    scheduleCollectionSync(
-      binding.collection,
-      rows as Array<Record<string, unknown> & { id: string }>,
-      { appendOnly: binding.appendOnly },
-    )
-  }
   // DB Nest baru/kosong: jangan hapus katalog lokal yang sudah ada (belum di-push).
   if (rows.length === 0 && localCacheNonEmpty(binding.storageKey)) {
     console.warn(
@@ -692,6 +685,16 @@ async function hydrateBusinessCollectionDetailed(collection: string): Promise<Hy
       `[hydrate] gagal menulis cache ${binding.storageKey} (${rows.length} baris) — kuota/penyimpanan`,
     )
     return "failed"
+  }
+  // Basis sync hanya setelah cache lokal tertulis — hindari planSync menghapus Nest
+  // bila tulis gagal / cache masih kosong setelah drop epoch.
+  rememberServerBase(binding.collection, fetched)
+  if (keepPending && rows.length !== fetched.length) {
+    scheduleCollectionSync(
+      binding.collection,
+      rows as Array<Record<string, unknown> & { id: string }>,
+      { appendOnly: binding.appendOnly },
+    )
   }
   // Katalog besar: flush SQLite/IDB segera agar tidak hilang sebelum debounce.
   if (binding.collection === "inventory") {

@@ -1,9 +1,17 @@
 /**
  * Samakan epoch lokal dengan master. Cache snapshot yang lebih tua dibuang
  * sebelum ada push, supaya hasil restore tidak tertimpa. Outbox nota tetap.
+ *
+ * Impor SQL legacy: buang hanya cache katalog — jangan pakai jalur restore penuh
+ * (itu menghapus auth dan memaksa onboarding ulang).
  */
 import { bigStorageKeys, flushBigStorage } from "@/lib/big-storage"
-import { DB_EPOCH_STORAGE_KEY, keysToDropForEpoch, shouldDropForEpoch } from "@/lib/db-epoch"
+import {
+  DB_EPOCH_STORAGE_KEY,
+  keysToDropForEpoch,
+  keysToDropForLegacyImport,
+  shouldDropForEpoch,
+} from "@/lib/db-epoch"
 import { lanUserSessionHeaders } from "@/lib/lan-user-session"
 
 let pushGate: "blocked" | "open" = "blocked"
@@ -57,22 +65,13 @@ function storageKeys(): string[] {
   return [...keys]
 }
 
-/** Buang snapshot master (katalog, basis sync, cursor). Outbox dan nota lokal tetap. */
-export async function dropStaleMasterSnapshots(): Promise<string[]> {
-  const { ALL_COLLECTION_BINDINGS } = await import("@/lib/business-collections")
-  const collectionKeys = new Set(ALL_COLLECTION_BINDINGS.map((binding) => binding.storageKey))
-  const drop = keysToDropForEpoch(storageKeys(), collectionKeys)
+async function removeKeys(drop: string[]): Promise<string[]> {
   for (const key of drop) {
     try {
       localStorage.removeItem(key)
     } catch {
       /* ignore */
     }
-  }
-  try {
-    localStorage.removeItem(DB_EPOCH_STORAGE_KEY)
-  } catch {
-    /* ditulis ulang setelah epoch master diketahui */
   }
   try {
     await flushBigStorage(true)
@@ -82,11 +81,49 @@ export async function dropStaleMasterSnapshots(): Promise<string[]> {
   return drop
 }
 
+/** Buang snapshot master (katalog, basis sync, cursor). Outbox dan nota lokal tetap. */
+export async function dropStaleMasterSnapshots(): Promise<string[]> {
+  const { ALL_COLLECTION_BINDINGS } = await import("@/lib/business-collections")
+  const collectionKeys = new Set(ALL_COLLECTION_BINDINGS.map((binding) => binding.storageKey))
+  const drop = keysToDropForEpoch(storageKeys(), collectionKeys)
+  await removeKeys(drop)
+  try {
+    localStorage.removeItem(DB_EPOCH_STORAGE_KEY)
+  } catch {
+    /* ditulis ulang setelah epoch master diketahui */
+  }
+  return drop
+}
+
+/**
+ * Setelah impor Software Minimarket / iPOS5: buang cache katalog saja.
+ * Auth, setup, company, outlets, session tetap — hindari onboarding ulang.
+ */
+export async function dropLegacyImportSnapshots(): Promise<string[]> {
+  const { ALL_COLLECTION_BINDINGS } = await import("@/lib/business-collections")
+  const byCollection = new Map(
+    ALL_COLLECTION_BINDINGS.map((binding) => [binding.collection, binding.storageKey] as const),
+  )
+  const drop = keysToDropForLegacyImport(storageKeys(), byCollection)
+  return removeKeys(drop)
+}
+
 export function kitRequestHeaders(): Record<string, string> {
   const headers = { ...lanUserSessionHeaders() }
   const epoch = readStoredDbEpoch()
   if (epoch != null) headers["x-db-epoch"] = String(epoch)
   return headers
+}
+
+async function hydrateIdentityAfterEpochDrop(): Promise<void> {
+  try {
+    const { hydrateBusinessCollection } = await import("@/lib/business-collections")
+    await hydrateBusinessCollection("auth_accounts")
+    await hydrateBusinessCollection("company_profile")
+    await hydrateBusinessCollection("outlets")
+  } catch {
+    /* boot tetap lanjut; needsSetup bisa pulih lewat login hydrate */
+  }
 }
 
 export async function reconcileDbEpochFromMaster(): Promise<{ ok: boolean; dropped: boolean; epoch: number | null }> {
@@ -115,18 +152,55 @@ export async function reconcileDbEpochFromMaster(): Promise<{ ok: boolean; dropp
     if (drop) {
       blockSnapshotPush()
       await dropStaleMasterSnapshots()
+      writeStoredDbEpoch(master)
+      // Pulihkan identitas dulu supaya setup.completed + auth tidak memicu wizard.
+      await hydrateIdentityAfterEpochDrop()
+      openSnapshotPush()
+      return { ok: true, dropped: true, epoch: master }
     }
     writeStoredDbEpoch(master)
     openSnapshotPush()
-    return { ok: true, dropped: drop, epoch: master }
+    return { ok: true, dropped: false, epoch: master }
   } catch {
     return { ok: false, dropped: false, epoch: null }
   }
 }
 
-/** Setelah pemulihan sukses: buang cache lalu muat ulang seluruh aplikasi. */
+/** Setelah pemulihan file .db sukses: buang semua snapshot master lalu muat ulang. */
 export async function reloadAppAfterRestore(): Promise<void> {
   blockSnapshotPush()
   await dropStaleMasterSnapshots()
+  if (typeof window !== "undefined") window.location.reload()
+}
+
+/**
+ * Setelah impor SQL legacy sukses: buang cache katalog, catat epoch baru,
+ * lalu reload — tanpa menghapus auth/setup.
+ */
+export async function reloadAppAfterLegacyImport(): Promise<void> {
+  blockSnapshotPush()
+  await dropLegacyImportSnapshots()
+  try {
+    const { resolveKitApiBaseUrl } = await import("@/lib/kit-data-client")
+    const { ensureLanDeviceToken, loadLanDeviceToken } = await import("@/lib/lan-role-store")
+    const api = resolveKitApiBaseUrl()
+    if (api) {
+      const token = (await ensureLanDeviceToken().catch(() => null)) ?? loadLanDeviceToken()
+      const res = await fetch(`${api}/sync/cursor`, {
+        headers: token
+          ? { "x-device-token": token, ...lanUserSessionHeaders() }
+          : { ...lanUserSessionHeaders() },
+        cache: "no-store",
+      })
+      if (res.ok) {
+        const body = (await res.json()) as { epoch?: unknown }
+        const master = Number(body.epoch)
+        if (Number.isFinite(master) && master >= 1) writeStoredDbEpoch(master)
+      }
+    }
+  } catch {
+    /* epoch ditulis ulang saat boot */
+  }
+  openSnapshotPush()
   if (typeof window !== "undefined") window.location.reload()
 }

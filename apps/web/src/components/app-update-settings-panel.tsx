@@ -64,6 +64,12 @@ export function AppUpdateSettingsPanel() {
     }
   }, [desktop])
 
+  // Buka tab Pembaruan → periksa ulang (jangan andalkan hasil diam saat boot).
+  useEffect(() => {
+    if (!desktop) return
+    void checkForAppUpdate()
+  }, [desktop])
+
   useEffect(() => {
     if (update.currentVersion) setVersion(update.currentVersion)
   }, [update.currentVersion])

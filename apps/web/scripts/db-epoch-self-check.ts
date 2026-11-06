@@ -4,6 +4,7 @@ import {
   formatRestoreFailure,
   isStaleEpochMessage,
   keysToDropForEpoch,
+  keysToDropForLegacyImport,
   shouldDropForEpoch,
 } from "../src/lib/db-epoch.ts"
 
@@ -48,6 +49,32 @@ ok("toast gagal memakai ok/error, bukan pesan sukses", () => {
   assert.match(formatRestoreFailure({ ok: false, error: "file terkunci" } as { error: string }), /file terkunci/)
   assert.match(formatRestoreFailure({ error: "beda", manifest: { mismatches: ["inventory: backup 2 vs database 9"] } }), /inventory/)
   assert.equal(isStaleEpochMessage("stale-epoch: Epoch database basi"), true)
+})
+
+ok("impor legacy hanya buang katalog, auth tetap", () => {
+  const map = new Map([
+    ["inventory", "starter.inventory"],
+    ["vendors", "starter.procurement.vendors"],
+    ["customers", "starter.sales.customers"],
+    ["members", "starter.pos.members"],
+    ["valuations", "starter.inventory.valuation"],
+    ["unit_master", "starter.unit-master"],
+  ])
+  const drop = keysToDropForLegacyImport(
+    [
+      "starter.inventory",
+      "starter.bridge.base.inventory",
+      "starter.sync.live-cursor",
+      "starter.auth.accounts",
+      "starter.setup.completed",
+      "starter.company-profile",
+      "starter.pos.master-outbox",
+    ],
+    map,
+  )
+  assert.deepEqual(drop.sort(), ["starter.bridge.base.inventory", "starter.inventory", "starter.sync.live-cursor"].sort())
+  assert.equal(drop.includes("starter.auth.accounts"), false)
+  assert.equal(drop.includes("starter.setup.completed"), false)
 })
 
 console.log(`db-epoch: ${n} ok`)
