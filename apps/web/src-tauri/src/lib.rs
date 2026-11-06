@@ -134,6 +134,16 @@ fn spawn_api_sidecar_locked(resource_dir: Option<PathBuf>) -> Option<Child> {
     let (stdout, stderr) = sidecar_log_stdio();
     let mut cmd = Command::new(&node_bin);
     hide_console(&mut cmd);
+    let pg_from_env = std::env::var("KIT_PG_RESTORE")
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty() && std::path::Path::new(value).is_file());
+    if pg_from_env.is_none() {
+        if let Some(path) = resource_dir.as_deref().and_then(sidecar::bundled_pg_restore_path) {
+            log::info!("pg_restore bawaan tersedia");
+            cmd.env("KIT_PG_RESTORE", path);
+        }
+    }
     let child = cmd
         .arg(&entry)
         .env("PORT", port.to_string())
@@ -375,6 +385,7 @@ pub fn run() {
             local_store::local_store_status,
             local_store::local_store_mark_migrated
         ])
+        .plugin(tauri_plugin_dialog::init())
         .plugin(autostart_plugin())
         .setup(|app| {
             // Log juga di build rilis (file di folder log aplikasi) — B33.

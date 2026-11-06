@@ -1,5 +1,6 @@
 import type { LucideIcon } from "lucide-react"
 import {
+  ArchiveIcon,
   BanknoteIcon,
   BellIcon,
   BookOpenIcon,
@@ -412,6 +413,14 @@ export const ERP_MODULES: ErpModule[] = [
         icon: FileBarChartIcon,
         page: "real",
         description: "POS and sales order reports",
+      },
+      {
+        id: "legacy-archive",
+        title: "Legacy archive",
+        url: "/sales/legacy-archive",
+        icon: ArchiveIcon,
+        page: "real",
+        description: "Read-only sales and purchases from a previous app",
       },
       {
         id: "shifts",

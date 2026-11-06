@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// Sub-folder resource yang dicari, berurutan (E01):
-/// - `""`: `<resource_dir>/api` dan `<resource_dir>/node` — tauri.conf `bundle.resources`
-///   memetakan `resources/api/` → `api/` dan `resources/node/` → `node/`.
+/// - `""`: `<resource_dir>/api`, `node`, dan `pg` — tauri.conf `bundle.resources`
+///   memetakan `resources/api/` → `api/`, `resources/node/` → `node/`, `resources/pg/` → `pg/`.
 /// - `"resources"`: tata letak lama `<resource_dir>/resources/api` (glob `resources/api/**/*`
 ///   mempertahankan path relatif, sehingga sidecar dulu tidak pernah menemukannya).
 const RESOURCE_LAYOUTS: [&str; 2] = ["", "resources"];
@@ -40,6 +40,20 @@ pub(crate) fn bundled_node_bin(resource_dir: &Path) -> Option<PathBuf> {
         ] {
             if path.is_file() {
                 return Some(path);
+            }
+        }
+    }
+    None
+}
+
+/// pg_restore bawaan (Windows installer). Dev memakai `pg_restore` di PATH bila ini tidak ada.
+pub(crate) fn bundled_pg_restore_path(resource_dir: &Path) -> Option<String> {
+    for layout in RESOURCE_LAYOUTS {
+        let dir = layout_dir(resource_dir, layout).join("pg");
+        for name in ["pg_restore.exe", "pg_restore"] {
+            let path = dir.join(name);
+            if path.is_file() {
+                return Some(plain_path(&path));
             }
         }
     }
@@ -252,6 +266,8 @@ mod tests {
             resolve_node_bin_with(None, Some(&dir)),
             dir.join("node").join("node.exe").to_string_lossy()
         );
+        touch(&dir.join("pg").join("pg_restore.exe"));
+        assert!(bundled_pg_restore_path(&dir).unwrap().ends_with("pg_restore.exe"));
         let _ = fs::remove_dir_all(&dir);
     }
 

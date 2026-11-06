@@ -66,6 +66,7 @@ const ITEM_TITLE_ID: Record<string, string> = {
   "sales:delivery-orders": "Surat Jalan",
   "sales:customers": "Manajemen Pelanggan",
   "sales:sales-reports": "Laporan Penjualan",
+  "sales:legacy-archive": "Laporan arsip aplikasi lama",
   "sales:shifts": "Shift Kasir",
 }
 
@@ -101,6 +102,7 @@ const ITEM_ICON: Record<string, string> = {
   "sales:delivery-orders": "truck",
   "sales:customers": "users",
   "sales:sales-reports": "file-bar-chart",
+  "sales:legacy-archive": "archive",
   "sales:shifts": "history",
 }
 

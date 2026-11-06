@@ -80,6 +80,7 @@ const NAV_ITEM_TITLES: Record<string, { id: string; en: string }> = {
   "delivery-orders": { id: "Pengiriman (Surat Jalan)", en: "Delivery Orders" },
   customers: { id: "Manajemen Pelanggan", en: "Customer Management" },
   "sales-reports": { id: "Laporan Penjualan", en: "Sales Report" },
+  "legacy-archive": { id: "Laporan arsip aplikasi lama", en: "Legacy archive report" },
   bom: { id: "Bill of Materials", en: "Bill of Materials" },
   "work-orders": { id: "Produksi", en: "Productions" },
   "material-issuance": { id: "Pengeluaran Material", en: "Material Issuance" },

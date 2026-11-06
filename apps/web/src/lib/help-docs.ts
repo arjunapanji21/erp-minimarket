@@ -251,7 +251,7 @@ export const HELP_DOC_SECTIONS: HelpDocSection[] = [
       "Isi SKU unik, nama, kategori, satuan dasar, harga jual, dan barcode.",
       "Isi HPP bila diketahui (penting untuk nilai persediaan). Stok bisa diisi awal atau lewat penerimaan barang.",
       "Untuk multi-satuan (mis. dus = 40 pcs), isi konversi agar kasir bisa jual per dus maupun pcs.",
-      "Impor massal: gunakan Impor CSV/XLSX (atau migration pack Alfarizqi di Backup & pemulihan).",
+      "Impor massal: gunakan Impor CSV/XLSX, atau Impor dari aplikasi lama di Backup & pemulihan.",
     ],
     tips: [
       "Barcode bentrok antar SKU membuat scan kasir salah barang — cek sebelum go-live.",
@@ -317,7 +317,7 @@ export const HELP_DOC_SECTIONS: HelpDocSection[] = [
     steps: [
       "Buka Manajemen Pemasok. Tambah pemasok baru sebelum membuat PO.",
       "Isi nama, kontak, dan termin (COD / NET 30, dll.).",
-      "Impor JSON dari migrasi Alfarizqi bila tersedia di pack migrasi.",
+      "Impor pemasok lewat Impor dari aplikasi lama (pack JSON) bila berkasnya tersedia.",
     ],
   },
   {
@@ -488,7 +488,7 @@ export const HELP_DOC_SECTIONS: HelpDocSection[] = [
       "Tekan Backup sekarang. File tersimpan di folder backups (sering di drive instalasi aplikasi).",
       "Untuk memulihkan: pilih file backup, isi PIN pemilik, lalu Pulihkan.",
       "Impor database dari USB: tempel path file .db → Siapkan file → Pulihkan.",
-      "Migrasi dari aplikasi lama Alfarizqi: impor migration-pack-alfarizqi.json (1-klik).",
+      "Impor dari aplikasi lama: pilih Software Minimarket (.sql), iPOS5 (.i5bu), atau pack LUNAKERAS (.json). Pratinjau dulu, lalu terapkan dengan PIN pemilik. Riwayat nota masuk Laporan arsip, bukan ke kasir.",
     ],
     tips: [
       "Simpan salinan backup di flashdisk/drive lain secara berkala.",

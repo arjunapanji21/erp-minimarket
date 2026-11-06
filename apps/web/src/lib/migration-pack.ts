@@ -1,7 +1,7 @@
 /**
- * 1-klik migrasi Alfarizqi (erp-master / DO) → erp-minimarket.
+ * Impor pack LUNAKERAS (JSON) → erp-minimarket.
  *
- * Pack dari `pnpm migrate:alfarizqi:etl` → `migration-pack-alfarizqi.json`.
+ * Pack dari skrip ETL → berkas `lunakeras-migration-pack`.
  * Live: catalog + HPP + vendors.
  * Batch sisa → `opening_balance` (informatif, tidak menambah qty).
  * PO/GR → arsip dokumen (tanpa apply stok).
@@ -11,7 +11,7 @@ import {
   adjustInventoryQuantity,
   applyInventoryImport,
   loadInventory,
-  parseAlfarizqiCatalogCsv,
+  parseLegacyCatalogCsv,
   persistInventory,
   toBaseQuantity,
   type InventoryImportMode,
@@ -242,7 +242,7 @@ function isPack(raw: unknown): raw is MigrationPack {
 }
 
 /** Parse teks file JSON pack (atau bungkus `{ pack: … }`). */
-export function parseMigrationPack(text: string): { pack: MigrationPack | null; error?: string } {
+export function parseLunakerasMigrationPack(text: string): { pack: MigrationPack | null; error?: string } {
   let raw: unknown
   try {
     raw = JSON.parse(text)
@@ -256,7 +256,7 @@ export function parseMigrationPack(text: string): { pack: MigrationPack | null; 
     return {
       pack: null,
       error:
-        "Bukan migration pack LUNAKERAS (butuh format lunakeras-migration-pack + catalogCsv + vendors). Jalankan pnpm migrate:alfarizqi:etl.",
+        "Bukan pack LUNAKERAS (butuh format lunakeras-migration-pack + catalogCsv + vendors).",
     }
   }
   if (Number(raw.version) > 1) {
@@ -264,6 +264,9 @@ export function parseMigrationPack(text: string): { pack: MigrationPack | null; 
   }
   return { pack: raw }
 }
+
+/** @deprecated Alias internal. */
+export const parseMigrationPack = parseLunakerasMigrationPack
 
 function mapPoStatus(raw: string | undefined): PoStatus {
   const s = String(raw || "").toLowerCase()
@@ -280,7 +283,7 @@ function nowIso(): string {
 }
 
 function batchNotes(batch: MigrationPackBatch): string {
-  const parts = ["Migrasi Alfarizqi (batch sisa)"]
+  const parts = ["Impor pack (batch sisa)"]
   const unitCost = Number(batch.unitCost)
   if (Number.isFinite(unitCost) && unitCost > 0) parts.push(`HPP ${unitCost}`)
   if (batch.supplierName) parts.push(batch.supplierName)
@@ -315,7 +318,7 @@ export async function applyMigrationPack(
 
   report("katalog", "Membaca CSV katalog…", 2)
   await yieldToUi()
-  const parsed = parseAlfarizqiCatalogCsv(pack.catalogCsv)
+  const parsed = parseLegacyCatalogCsv(pack.catalogCsv)
   if (parsed.drafts.length === 0) {
     return emptyFail(
       "Pack tidak berisi baris katalog valid.",
@@ -457,7 +460,7 @@ export async function applyMigrationPack(
       status: mapPoStatus(draft.status),
       currency,
       lines,
-      notes: [draft.notes, legacy ? `legacy_po_id=${legacy}` : null, "imported-from-alfarizqi"]
+      notes: [draft.notes, legacy ? `legacy_po_id=${legacy}` : null, "imported-from-legacy-pack"]
         .filter(Boolean)
         .join(" | "),
       updatedAt: nowIso(),
@@ -514,7 +517,7 @@ export async function applyMigrationPack(
       notes: [
         draft.notes,
         legacy ? `legacy_grn_id=${legacy}` : null,
-        "imported-from-alfarizqi-archive",
+        "imported-from-legacy-pack-archive",
         "stok tidak diubah (qty dari katalog cutover)",
       ]
         .filter(Boolean)

@@ -41,6 +41,7 @@ const LeadsPipelinePage = lazy(() => import('@/pages/leads-pipeline-page').then(
 const SalesQuotationsPage = lazy(() => import('@/pages/sales-quotations-page').then((m) => ({ default: m.SalesQuotationsPage })))
 const SalesOrdersPage = lazy(() => import('@/pages/sales-orders-page').then((m) => ({ default: m.SalesOrdersPage })))
 const SalesReportsPage = lazy(() => import('@/pages/sales-reports-page').then((m) => ({ default: m.SalesReportsPage })))
+const LegacyArchivePage = lazy(() => import('@/pages/legacy-archive-page').then((m) => ({ default: m.LegacyArchivePage })))
 const ShiftHistoryPage = lazy(() => import('@/pages/shift-history-page').then((m) => ({ default: m.ShiftHistoryPage })))
 const DeliveryOrdersPage = lazy(() => import('@/pages/delivery-orders-page').then((m) => ({ default: m.DeliveryOrdersPage })))
 const CustomerManagementPage = lazy(() => import('@/pages/customer-management-page').then((m) => ({ default: m.CustomerManagementPage })))
@@ -136,6 +137,7 @@ export default function App() {
           <Route path="/sales/delivery-orders" element={<DeliveryOrdersPage />} />
           <Route path="/sales/customers" element={<CustomerManagementPage />} />
           <Route path="/sales/reports" element={<SalesReportsPage />} />
+          <Route path="/sales/legacy-archive" element={<LegacyArchivePage />} />
           <Route path="/sales/shifts" element={<ShiftHistoryPage />} />
           <Route path="/manufacturing/bom" element={<BillOfMaterialsPage />} />
           <Route

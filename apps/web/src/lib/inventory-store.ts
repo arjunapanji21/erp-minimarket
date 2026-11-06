@@ -58,6 +58,10 @@ export type InventoryItem = {
   showOnPublic: boolean
   /** Barcode satuan dasar (EAN/UPC/kode toko). */
   barcode: string
+  /** Barcode lain yang tetap bisa dipindai (impor aplikasi lama). */
+  extraBarcodes?: string[]
+  /** Tingkat harga selain harga jual dasar, bila sumber memilikinya. */
+  priceLevels?: Record<string, number>
   brand: string
   description: string
 }
@@ -626,8 +630,29 @@ function normalizeItem(
     imageUrl: images[0] ?? "",
     showOnPublic: Boolean(raw.showOnPublic ?? raw.isPublished ?? false),
     barcode: String(raw.barcode ?? "").trim(),
+    ...extraBarcodeFields(raw),
     brand: String(raw.brand ?? "").trim(),
     description: String(raw.description ?? "").trim(),
+  }
+}
+
+function extraBarcodeFields(raw: { extraBarcodes?: unknown; priceLevels?: unknown }): {
+  extraBarcodes?: string[]
+  priceLevels?: Record<string, number>
+} {
+  const extraBarcodes = Array.isArray(raw.extraBarcodes)
+    ? raw.extraBarcodes.map((code) => String(code).trim()).filter(Boolean).slice(0, 20)
+    : []
+  const priceLevels: Record<string, number> = {}
+  if (raw.priceLevels && typeof raw.priceLevels === "object") {
+    for (const [key, value] of Object.entries(raw.priceLevels as Record<string, unknown>)) {
+      const n = Number(value)
+      if (key && Number.isFinite(n) && n > 0) priceLevels[key.slice(0, 24)] = n
+    }
+  }
+  return {
+    ...(extraBarcodes.length ? { extraBarcodes } : {}),
+    ...(Object.keys(priceLevels).length ? { priceLevels } : {}),
   }
 }
 
@@ -774,6 +799,9 @@ export function findInventoryByScanCode(
       return { item, unit: item.unit }
     }
     if (item.barcode && item.barcode.trim().toUpperCase() === upper) {
+      return { item, unit: item.unit }
+    }
+    if (item.extraBarcodes?.some((code) => code.trim().toUpperCase() === upper)) {
       return { item, unit: item.unit }
     }
     for (const conv of item.conversions) {
@@ -1405,10 +1433,10 @@ export function parseInventoryCsv(text: string): InventoryImportParseResult {
 }
 
 /**
- * Alfarizqi DB ETL (`catalog-alfarizqi.csv`) entry point.
- * HPP from average_cost / hpp columns wires through applyInventoryImport → valuation costs.
+ * Katalog CSV dari pack LUNAKERAS / ETL (`average_cost` atau `hpp`).
+ * HPP masuk ke valuasi lewat applyInventoryImport.
  */
-export function parseAlfarizqiCatalogCsv(text: string): InventoryImportParseResult {
+export function parseLegacyCatalogCsv(text: string): InventoryImportParseResult {
   const parsed = parseInventoryCsv(text)
   const records = parseCsvRecords(text)
   const headerIndex = findInventoryHeaderIndex(records)
@@ -1434,11 +1462,14 @@ export function parseAlfarizqiCatalogCsv(text: string): InventoryImportParseResu
       {
         line: headerIndex + 1,
         message:
-          "Kolom HPP/average_cost tidak ada — valuation akan kosong. Jalankan pnpm migrate:alfarizqi:etl.",
+          "Kolom HPP/average_cost tidak ada — nilai persediaan akan kosong.",
       },
     ],
   }
 }
+
+/** @deprecated Alias internal. */
+export const parseAlfarizqiCatalogCsv = parseLegacyCatalogCsv
 
 /** Terapkan draft ke daftar persediaan (skip atau update SKU yang sudah ada). */
 export function applyInventoryImport(

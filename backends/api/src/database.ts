@@ -2,6 +2,7 @@ import { DatabaseSync } from "node:sqlite";
 import { copyFileSync, existsSync, mkdirSync, renameSync, rmSync } from "node:fs";
 import { dirname } from "node:path";
 import { Pool } from "pg";
+import { LEGACY_ARCHIVE_DDL } from "./migration/schema";
 import { preUpgradeBackup } from "./system/backups";
 import { recordClockSeen } from "./system/clock";
 import { logEvent } from "./system/logger";
@@ -99,6 +100,11 @@ export interface DataStore {
   filePath?(): string | null;
   /** Byte JSON terbesar satu dokumen di koleksi (0 bila kosong / tidak didukung). */
   maxEntityBytes?(collection: string): Promise<number>;
+  /** SQL parameter `?` — arsip migrasi & laporan. */
+  exec?(sql: string, params?: Array<string | number | null>): Promise<{ changes: number }>;
+  query?(sql: string, params?: Array<string | number | null>): Promise<EntityRow[]>;
+  runInTransaction?(steps: Array<{ sql: string; params?: Array<string | number | null> }>): Promise<void>;
+  putMany?(rows: Array<{ collection: string; entity: EntityRow; change: ChangeInput }>): Promise<number>;
 }
 
 export type StoreHealth = {
@@ -274,6 +280,7 @@ class SqliteStore implements DataStore {
         this.db.exec(`CREATE INDEX IF NOT EXISTS ${name} ON entities(collection, ${cols})`);
       }
       this.db.exec("CREATE INDEX IF NOT EXISTS idx_sync_origin ON sync_log(origin_device_id, seq)");
+      this.db.exec(LEGACY_ARCHIVE_DDL);
     } catch (error) {
       this.state = {
         ok: false,
@@ -376,6 +383,55 @@ class SqliteStore implements DataStore {
       .prepare("SELECT data FROM entities WHERE collection = ? AND id = ?")
       .get(collection, id) as { data: string } | undefined;
     return row ? (JSON.parse(row.data) as EntityRow) : null;
+  }
+
+  async exec(sql: string, params: Array<string | number | null> = []): Promise<{ changes: number }> {
+    const result = params.length ? this.db.prepare(sql).run(...params) : this.db.prepare(sql).run();
+    return { changes: Number(result.changes ?? 0) };
+  }
+
+  async query(sql: string, params: Array<string | number | null> = []): Promise<EntityRow[]> {
+    const rows = params.length ? this.db.prepare(sql).all(...params) : this.db.prepare(sql).all();
+    return rows as EntityRow[];
+  }
+
+  async runInTransaction(steps: Array<{ sql: string; params?: Array<string | number | null> }>): Promise<void> {
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      for (const step of steps) {
+        const params = step.params ?? [];
+        if (params.length) this.db.prepare(step.sql).run(...params);
+        else this.db.prepare(step.sql).run();
+      }
+      this.db.exec("COMMIT");
+    } catch (error) {
+      try {
+        this.db.exec("ROLLBACK");
+      } catch {
+        /* sudah di-rollback */
+      }
+      throw error;
+    }
+  }
+
+  async putMany(rows: Array<{ collection: string; entity: EntityRow; change: ChangeInput }>): Promise<number> {
+    let written = 0;
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      for (const row of rows) {
+        this.putSync(row.collection, row.entity);
+        if (this.appendSync(row.change)) written += 1;
+      }
+      this.db.exec("COMMIT");
+      return written;
+    } catch (error) {
+      try {
+        this.db.exec("ROLLBACK");
+      } catch {
+        /* sudah di-rollback */
+      }
+      throw error;
+    }
   }
 
   async put(collection: string, entity: EntityRow): Promise<void> {
@@ -522,6 +578,49 @@ class PostgresStore implements DataStore {
         "CREATE TABLE IF NOT EXISTS sync_log (\n    seq BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,",
       ),
     );
+    await this.pool.query(LEGACY_ARCHIVE_DDL);
+  }
+
+  async exec(sql: string, params: Array<string | number | null> = []): Promise<{ changes: number }> {
+    const { text, values } = bindPg(sql, params);
+    const result = await this.pool.query(text, values);
+    return { changes: result.rowCount ?? 0 };
+  }
+
+  async query(sql: string, params: Array<string | number | null> = []): Promise<EntityRow[]> {
+    const { text, values } = bindPg(sql, params);
+    const result = await this.pool.query(text, values);
+    return result.rows as EntityRow[];
+  }
+
+  async runInTransaction(steps: Array<{ sql: string; params?: Array<string | number | null> }>): Promise<void> {
+    const client = await this.pool.connect();
+    try {
+      await client.query("BEGIN");
+      for (const step of steps) {
+        const { text, values } = bindPg(step.sql, step.params ?? []);
+        await client.query(text, values);
+      }
+      await client.query("COMMIT");
+    } catch (error) {
+      try {
+        await client.query("ROLLBACK");
+      } catch {
+        /* sudah di-rollback */
+      }
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
+  async putMany(rows: Array<{ collection: string; entity: EntityRow; change: ChangeInput }>): Promise<number> {
+    let written = 0;
+    for (const row of rows) {
+      await this.put(row.collection, row.entity);
+      if (await this.appendChange(row.change)) written += 1;
+    }
+    return written;
   }
 
   async all(collection: string): Promise<EntityRow[]> {
@@ -671,6 +770,11 @@ class PostgresStore implements DataStore {
     return { deleted: Number(rowCount ?? 0) };
   }
 
+}
+
+function bindPg(sql: string, params: Array<string | number | null>): { text: string; values: Array<string | number | null> } {
+  let n = 0;
+  return { text: sql.replace(/\?/g, () => `$${++n}`), values: params };
 }
 
 // ---------------------------------------------------------------- Factory
