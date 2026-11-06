@@ -55,6 +55,8 @@ const SETTINGS_TAB_PERMISSION: Record<
   printing: "settings:settings-home",
   /** R10: Cek & Perbaiki Sistem — hanya owner/admin/superadmin. */
   "system-check": "full-access",
+  /** Pembaruan aplikasi desktop — owner/admin/superadmin. */
+  updates: "full-access",
 }
 
 const FULL_ACCESS_ROLES = new Set(["superadmin", "admin", "owner"])
@@ -94,6 +96,14 @@ export function normalizeRoleId(
   if (!raw) return null
   const key = raw.toLowerCase().replace(/\s+/g, "-")
   return ROLE_ALIASES[key] ?? key
+}
+
+/** Pemilik, admin, atau superadmin boleh melihat dan memasang pembaruan. */
+export function canManageAppUpdates(
+  session: SessionUser | null = getSession(),
+): boolean {
+  const role = normalizeRoleId(resolveCurrentRole(session))
+  return Boolean(role && FULL_ACCESS_ROLES.has(role))
 }
 
 export function isLicenseOwnerRole(roleId: string | null | undefined): boolean {

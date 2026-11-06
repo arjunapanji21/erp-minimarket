@@ -14,6 +14,7 @@ import { SiteHeader } from "@/components/site-header"
 import { SmartSearchProvider } from "@/components/smart-search"
 import { HeavyWorkBanner } from "@/components/heavy-work-banner"
 import { LicenseReadonlyBanner } from "@/components/licensing/license-readonly-banner"
+import { AppUpdateBanner } from "@/components/app-update-banner"
 import { SidecarHealthBanner } from "@/components/sidecar-health-banner"
 import { StoreSyncBanner } from "@/components/store-sync-banner"
 import { useLicenseReadOnly } from "@/components/licensing/license-access-context"
@@ -205,6 +206,7 @@ function AuthenticatedShell() {
           <AppSidebar className="z-40" />
           <SidebarInset className="relative z-0 min-h-0 overflow-hidden">
             <LicenseReadonlyBanner />
+            <AppUpdateBanner />
             <SidecarHealthBanner />
             <StoreSyncBanner />
             <HeavyWorkBanner />

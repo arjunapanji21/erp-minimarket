@@ -21,6 +21,7 @@ import {
   PrinterIcon,
   CloudUploadIcon,
   DatabaseBackupIcon,
+  DownloadIcon,
   RulerIcon,
   LayoutGridIcon,
   ShieldCheckIcon,
@@ -106,6 +107,7 @@ import { LanRoleSettingsPanel } from "@/components/lan-role-settings-panel";
 import { ErpModulesSettingsPanel } from "@/components/erp-modules-settings-panel";
 import { CloudPublishSettingsPanel } from "@/components/cloud-publish-settings-panel";
 import { DbBackupPanel } from "@/components/db-backup-panel";
+import { AppUpdateSettingsPanel } from "@/components/app-update-settings-panel";
 import { PosPinSettings } from "@/components/pos-pin-settings";
 import { OutletsSettingsPanel } from "@/components/outlets-settings-panel";
 import { useIsErpModuleEnabled } from "@/hooks/use-enabled-erp-modules";
@@ -134,7 +136,8 @@ type SettingsTab =
   | "lan"
   | "cloud"
   | "backup"
-  | "printing";
+  | "printing"
+  | "updates";
 
 /** Same order as NAV_GROUPS below (Personal → Company → System → This Device). */
 const SETTINGS_TABS: SettingsTab[] = [
@@ -158,6 +161,7 @@ const SETTINGS_TABS: SettingsTab[] = [
   "cloud",
   "backup",
   "printing",
+  "updates",
 ];
 
 /** Retired tab ids from merged tabs — old bookmarks/links keep working. */
@@ -281,6 +285,7 @@ function buildSettingsNavGroups(billingEnabled: boolean): {
         { id: "cloud", label: "Publikasi Cloud", icon: <CloudUploadIcon /> },
         { id: "backup", label: "Backup & Pemulihan", icon: <DatabaseBackupIcon /> },
         { id: "printing", label: "Pencetakan", icon: <PrinterIcon /> },
+        { id: "updates", label: "Pembaruan aplikasi", icon: <DownloadIcon /> },
       ],
     },
   ];
@@ -1778,6 +1783,7 @@ export function SettingsPage() {
           {tab === "backup" ? <DbBackupPanel /> : null}
 
           {tab === "printing" ? <PrintSettingsPanel /> : null}
+          {tab === "updates" ? <AppUpdateSettingsPanel /> : null}
         </div>
       </div>
     </div>

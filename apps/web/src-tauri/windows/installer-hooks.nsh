@@ -1,3 +1,7 @@
+; Pembaruan NSIS (updater, mode passive): jangan pernah menghapus data toko.
+; Database, backup, pairing, dan preferensi ada di %APPDATA%\LUNAKERAS ERP,
+; di luar folder instalasi. Hook ini hanya mengatur firewall — bukan folder itu.
+;
 ; R10: aturan Windows Firewall untuk API LAN (PC master menerima koneksi kasir di TCP 8787).
 ; Dijalankan installer NSIS Tauri (bundle.windows.nsis.installerHooks).
 ; - Hanya profil Private/Domain (jaringan toko), tidak pernah Public.

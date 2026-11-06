@@ -1,4 +1,5 @@
-import { lazy, Suspense } from 'react'
+import { lazy, Suspense, useEffect } from 'react'
+import { startAppUpdateCheck } from '@/lib/app-update'
 import { Navigate, Route, Routes } from 'react-router-dom'
 import { AppProviders } from '@/providers/app-providers'
 import { AppShell } from '@/pages/app-shell'
@@ -76,6 +77,10 @@ const otherPlaceholders = allPlaceholders.filter(
 )
 
 export default function App() {
+  useEffect(() => {
+    startAppUpdateCheck()
+  }, [])
+
   // R10: halaman darurat Cek & Perbaiki Sistem — di luar gerbang lisensi & login.
   if (isSystemCheckUrl()) {
     return (

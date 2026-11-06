@@ -37,6 +37,7 @@
   },
   "bundle": {
     "active": true,
+    "createUpdaterArtifacts": true,
     "targets": ["nsis"],
     "resources": {
       "resources/api/": "api/",
@@ -54,6 +55,17 @@
     "windows": {
       "nsis": {
         "installerHooks": "./windows/installer-hooks.nsh"
+      }
+    }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDI2MTcwQzMzNTQ2MUJGN0MKUldSOHYyRlVNd3dYSmcrNnJ1SmprYlVHVVVYay9RMDRKSDVVNmFVdVdYWnkreVE5Rk1LemQwNkwK",
+      "endpoints": [
+        "https://github.com/arjunapanji21/erp-minimarket-releases/releases/latest/download/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
       }
     }
   }
