@@ -5,6 +5,7 @@
  */
 
 import { isLanSlaveDevice, resolveLanDeviceRole } from "@/lib/lan-role-store"
+import { limitsSyncToCashierData } from "@/lib/sync-scope"
 import {
   endHeavyWork,
   scheduleBackgroundTask,
@@ -43,13 +44,15 @@ export async function runUnifiedStoreSync(opts?: {
   syncRunning = true
   const quiet = opts?.quiet === true
   const role = resolveLanDeviceRole()
+  const cashierScope = limitsSyncToCashierData()
   const workId = quiet
     ? ""
     : startHeavyWork({
         title: "Sinkronisasi data",
-        detail:
-          role === "slave"
-            ? "Mengirim penjualan ke master & mengunduh data toko…"
+        detail: cashierScope
+          ? "Memperbarui harga dan stok — transaksi kasir tetap jalan…"
+          : role === "slave"
+            ? "Mengirim penjualan ke master & mengunduh satu batch data toko…"
             : "Mengirim antrean & mempublikasikan data toko ke server lokal…",
         percent: 0,
       })
@@ -84,6 +87,29 @@ export async function runUnifiedStoreSync(opts?: {
     }
 
     if (role === "slave" || isLanSlaveDevice()) {
+      if (limitsSyncToCashierData()) {
+        const { forceFullResyncFromMaster } = await import("@/lib/live-refresh")
+        const pull = await forceFullResyncFromMaster()
+        const remaining = posOutboxPendingCount()
+        const detail =
+          pull.error ??
+          `Harga & stok diperbarui · antrean tersisa ${remaining} · SKU ${pull.inventoryLocal}`
+        if (!quiet) {
+          endHeavyWork(workId, {
+            ok: pull.ok,
+            title: pull.ok ? "Sync kasir selesai" : "Sync kasir belum lengkap",
+            detail,
+          })
+        }
+        return {
+          ok: pull.ok,
+          role: "slave",
+          requeued,
+          outboxRemaining: remaining,
+          detail,
+          error: pull.ok ? undefined : pull.error,
+        }
+      }
       if (!quiet) {
         updateHeavyWork(workId, {
           detail: "Mengunduh data dari master…",
@@ -107,9 +133,9 @@ export async function runUnifiedStoreSync(opts?: {
           error: err,
         }
       }
-      const detail = `Slave sync OK · antrean tersisa ${remaining} · SKU ${pull.inventoryLocal}`
+      const detail = `Batch data toko · antrean tersisa ${remaining} · SKU ${pull.inventoryLocal}. Batch berikutnya berjalan otomatis.`
       if (!quiet) {
-        endHeavyWork(workId, { ok: true, title: "Sync selesai", detail })
+        endHeavyWork(workId, { ok: true, title: "Batch sync", detail })
       }
       return {
         ok: true,
@@ -196,6 +222,11 @@ export function startAutoStoreSync(): void {
         } = await import("@/lib/pos-master-sync")
         if (posOutboxDeadCount() > 0 || posOutboxPendingCount() > 0) {
           scheduleUnifiedStoreSync("outbox")
+          return
+        }
+        if (isLanSlaveDevice()) {
+          const { limitsSyncToCashierData } = await import("@/lib/sync-scope")
+          scheduleUnifiedStoreSync(limitsSyncToCashierData() ? "cashier" : "store-chunk")
           return
         }
         const { checkStoreSyncHealth } = await import("@/lib/live-refresh")

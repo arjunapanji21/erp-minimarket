@@ -4,6 +4,7 @@
  */
 import { randomUUID } from "node:crypto";
 import { putAndLog, type DataStore, type EntityRow } from "../database";
+import { resolveUnit } from "../pos/pos-rules";
 
 const ORIGIN = "system-costing-repair";
 
@@ -162,6 +163,7 @@ export async function applyCostingRepair(db: DataStore): Promise<CostingApplyRes
   }
 
   const inventory = await db.all("inventory");
+  const inventoryById = new Map(inventory.map((inv) => [String(inv.id ?? ""), inv]));
   const costBySku = new Map<string, number>();
   for (const inv of inventory) {
     if (inv.deletedAt) continue;
@@ -191,7 +193,9 @@ export async function applyCostingRepair(db: DataStore): Promise<CostingApplyRes
       let hpp = invId ? num(costs[invId]) : 0;
       if (!(hpp > 0) && sku) hpp = costBySku.get(sku) || 0;
       if (hpp > 0) {
-        line.unitCost = Math.round(hpp * 100) / 100;
+        const inv = invId ? inventoryById.get(invId) : undefined;
+        const factor = inv ? (resolveUnit(inv, line.unit ?? inv.unit)?.factor ?? 1) : 1;
+        line.unitCost = Math.round(hpp * (factor > 0 ? factor : 1) * 100) / 100;
         saleLinesFilled += 1;
         changed = true;
       }

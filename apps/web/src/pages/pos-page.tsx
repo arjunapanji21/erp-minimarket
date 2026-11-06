@@ -26,6 +26,7 @@ import { toast } from "sonner"
 import { buildZReport } from "@/lib/pos-z-report"
 import { createWedgeBuffer, isTypingTarget } from "@/lib/pos-scanner-wedge"
 import { cartWatchKey, diffCartAgainstCatalog, type CartWatchSnapshot } from "@/lib/pos-cart-watch"
+import { setCashierPresence } from "@/lib/cashier-presence"
 import {
   AmountInput,
   formatNominalDisplay,
@@ -177,6 +178,7 @@ import {
   flushPosOutbox,
   POS_OUTBOX_EVENT,
   posMasterEnabled,
+  posOutboxDeadCount,
   posOutboxPendingCount,
   pushSaleStatusToMaster,
   pushSaleToMaster,
@@ -213,6 +215,11 @@ import {
   searchCatalog,
 } from "@/lib/pos-catalog-index"
 import { flushCriticalStorage } from "@/lib/big-storage"
+import {
+  recordOutboxCloseException,
+  shiftCloseBlockedByOutbox,
+  type OutboxCloseException,
+} from "@/lib/pos-ledger-audit"
 
 /** Kartu produk per langkah (2f): 20k kartu sekaligus membuat POS beku ±10 dtk. */
 const POS_GRID_STEP = 60
@@ -227,6 +234,7 @@ import {
   getRegisterCode,
   loadCashMovements,
   loadPosSales,
+  savePosSales,
   type PosCashMovement,
   type PosSaleRecord,
 } from "@/lib/pos-sales-store"
@@ -1289,6 +1297,10 @@ export function PosPage() {
   /** Produk dengan multi-satuan: dialog pilih satuan sebelum masuk cart. */
   const [unitPickProduct, setUnitPickProduct] = React.useState<Product | null>(null)
   const [outboxPending, setOutboxPending] = React.useState(() => posOutboxPendingCount())
+  const [outboxDead, setOutboxDead] = React.useState(() => posOutboxDeadCount())
+  const [outboxApprover, setOutboxApprover] = React.useState("")
+  const [outboxPin, setOutboxPin] = React.useState("")
+  const [outboxReason, setOutboxReason] = React.useState("")
   const [shiftConflict, setShiftConflict] = React.useState<ShiftConflict | null>(() => loadShiftConflict())
   const [taxSettings, setTaxSettings] = React.useState<TaxSettings>(() =>
     loadTaxSettings(),
@@ -1390,6 +1402,7 @@ export function PosPage() {
   React.useEffect(() => {
     const refresh = () => {
       setOutboxPending(posOutboxPendingCount())
+      setOutboxDead(posOutboxDeadCount())
       setShiftConflict(loadShiftConflict())
     }
     // Shift lokal yatim dipetakan ke shift master yang masih terbuka (storage direset).
@@ -1427,6 +1440,14 @@ export function PosPage() {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
+
+  React.useEffect(() => {
+    setCashierPresence({
+      onPos: true,
+      midSale: cart.length > 0 || checkoutOpen,
+    })
+    return () => setCashierPresence({ onPos: false, midSale: false })
+  }, [cart.length, checkoutOpen])
 
   React.useEffect(() => {
     void flushPosOutbox()
@@ -2588,11 +2609,7 @@ export function PosPage() {
       execute: (ctx) => {
         setSales((prev) => {
           const updated = prev.map((s) => (s.id === sale.id ? { ...s, status } : s))
-          try {
-            localStorage.setItem("starter.pos.sales", JSON.stringify(updated))
-          } catch {
-            // storage unavailable
-          }
+          savePosSales(updated)
           return updated
         })
         // Uang refund keluar dari laci shift yang sedang aktif, termasuk untuk
@@ -2707,11 +2724,7 @@ export function PosPage() {
         }
         setSales((prev) => {
           const updated = prev.map((s) => (s.id === sale.id ? updatedSale : s))
-          try {
-            localStorage.setItem("starter.pos.sales", JSON.stringify(updated))
-          } catch {
-            // storage unavailable
-          }
+          savePosSales(updated)
           return updated
         })
         setOlderSales((prev) => prev.map((s) => (s.id === sale.id ? updatedSale : s)))
@@ -3074,6 +3087,53 @@ export function PosPage() {
         return
       }
     }
+    let pendingOut = posOutboxPendingCount()
+    let deadOut = posOutboxDeadCount()
+    if (shiftCloseBlockedByOutbox(pendingOut, deadOut)) {
+      try {
+        await flushPosOutbox()
+      } catch {
+        /* antrean tetap tertahan */
+      }
+      pendingOut = posOutboxPendingCount()
+      deadOut = posOutboxDeadCount()
+      setOutboxPending(pendingOut)
+      setOutboxDead(deadOut)
+    }
+    let outboxException: OutboxCloseException | null = null
+    if (shiftCloseBlockedByOutbox(pendingOut, deadOut)) {
+      const owner = operators.find((o) => o.username === outboxApprover)
+      if (!owner || !isOwnerRole(owner.role)) {
+        toast.error(
+          `Masih ada ${pendingOut} nota belum ke master${deadOut ? ` dan ${deadOut} gagal` : ""}. Tutup shift butuh PIN pemilik.`,
+        )
+        return
+      }
+      if (!outboxReason.trim()) {
+        toast.error("Alasan pengecualian tutup shift wajib diisi.")
+        return
+      }
+      const okOwner = await verifyPosPin(owner.username, outboxPin)
+      if (!okOwner) {
+        toast.error("PIN pemilik tidak valid.")
+        return
+      }
+      outboxException = {
+        id: `ox-${Date.now().toString(36)}`,
+        at: new Date().toISOString(),
+        shiftId: owned.id,
+        pending: pendingOut,
+        dead: deadOut,
+        approverUsername: owner.username,
+        reason: outboxReason.trim(),
+      }
+      recordOutboxCloseException(outboxException)
+      try {
+        await flushCriticalStorage()
+      } catch {
+        /* pengecualian tetap di memori; dicoba lagi saat boot */
+      }
+    }
     let varianceApprovalId: string | undefined
     let varianceOfflineApproval: { approverUsername: string; reason: string; approvedAt: string } | undefined
     if (closeNeedsApproval) {
@@ -3131,7 +3191,7 @@ export function PosPage() {
       action: "status-change",
       module: "Point of Sale",
       entity: `Shift ${owned.id}`,
-      details: `Shift ditutup. Ekspektasi kas ${expectedCash}, hitungan ${countedCash ?? "-"}, selisih ${closeVariance ?? "-"}. Alasan: ${closeReason}${closeNeedsApproval ? ` · Disetujui ${closeApprover}` : ""}.`,
+      details: `Shift ditutup. Ekspektasi kas ${expectedCash}, hitungan ${countedCash ?? "-"}, selisih ${closeVariance ?? "-"}. Alasan: ${closeReason}${closeNeedsApproval ? ` · Disetujui ${closeApprover}` : ""}${outboxException ? ` · Pengecualian antrean oleh ${outboxException.approverUsername}: ${outboxException.reason} (${outboxException.pending} tertunda, ${outboxException.dead} gagal).` : ""}.`,
       metadata: { shiftId: owned.id, expectedCash, countedCash, variance: closeVariance },
     })
     if (printShiftReport) {
@@ -3167,7 +3227,9 @@ export function PosPage() {
     setCloseOpen(false)
     setCountedCashInput("")
     setClosePin("")
-    toast.success("Shift ditutup")
+    setOutboxPin("")
+    setOutboxReason("")
+    toast.success(outboxException ? "Shift ditutup dengan pengecualian pemilik" : "Shift ditutup")
   }
 
   function addToCart(productId: string, unit?: string) {
@@ -3575,7 +3637,9 @@ export function PosPage() {
     try {
       await flushCriticalStorage()
     } catch (error) {
-      toast.error(`Nota ${sale.saleNo} belum tersimpan permanen: ${error instanceof Error ? error.message : String(error)}`)
+      toast.error(
+        `Nota ${sale.saleNo} belum terkonfirmasi di disk (${error instanceof Error ? error.message : String(error)}). Nota tetap di PC ini — jangan dijual ulang dan jangan tutup aplikasi.`,
+      )
     }
     setShift({
       ...ownedShift,
@@ -3879,9 +3943,10 @@ export function PosPage() {
                     Shift {foreignShift.cashierName} aktif di perangkat ini
                   </Badge>
                 ) : null}
-                {outboxPending > 0 ? (
-                  <Badge variant="secondary" className="tabular-nums">
-                    Sync tertunda: {outboxPending}
+                {outboxPending > 0 || outboxDead > 0 ? (
+                  <Badge variant={outboxDead > 0 ? "destructive" : "secondary"} className="tabular-nums">
+                    {outboxPending > 0 ? `${outboxPending} nota belum ke master` : "Nota gagal ke master"}
+                    {outboxDead > 0 ? ` · ${outboxDead} gagal` : ""}
                   </Badge>
                 ) : null}
                 {shiftConflict ? (
@@ -4840,6 +4905,33 @@ export function PosPage() {
                   <Input type="password" autoComplete="off" id="pos-close-pin" inputMode="numeric" maxLength={6} value={closePin} onChange={(e) => setClosePin(e.target.value.replace(/\D/g, ""))} placeholder="••••••" />
                 </div>
               </>
+            ) : null}
+            {shiftCloseBlockedByOutbox(outboxPending, outboxDead) ? (
+              <div className="grid gap-2 rounded-md border border-amber-500/50 bg-amber-500/10 p-3">
+                <p className="text-sm">
+                  {outboxPending > 0 ? `${outboxPending} nota belum ke master` : "Tidak ada nota menunggu"}
+                  {outboxDead > 0 ? ` · ${outboxDead} nota gagal` : ""}. Tutup shift diblokir sampai antrean kosong, atau pemilik mencatat pengecualian.
+                </p>
+                <div className="grid gap-2">
+                  <Label htmlFor="pos-outbox-reason">Alasan pengecualian</Label>
+                  <Input id="pos-outbox-reason" value={outboxReason} onChange={(e) => setOutboxReason(e.target.value)} placeholder="Mis. master mati seharian, nota dikirim besok" />
+                </div>
+                <div className="grid gap-2">
+                  <Label htmlFor="pos-outbox-owner">Pemilik</Label>
+                  <Select value={outboxApprover} onValueChange={setOutboxApprover}>
+                    <SelectTrigger id="pos-outbox-owner"><SelectValue placeholder="Pilih pemilik" /></SelectTrigger>
+                    <SelectContent>
+                      {operators.filter((o) => isOwnerRole(o.role)).map((op) => (
+                        <SelectItem key={op.username} value={op.username}>{op.name} ({op.role})</SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="grid gap-2">
+                  <Label htmlFor="pos-outbox-pin">PIN pemilik</Label>
+                  <Input type="password" autoComplete="off" id="pos-outbox-pin" inputMode="numeric" maxLength={6} value={outboxPin} onChange={(e) => setOutboxPin(e.target.value.replace(/\D/g, ""))} placeholder="••••••" />
+                </div>
+              </div>
             ) : null}
             <div className="flex items-center justify-between gap-4">
               <div className="space-y-0.5">

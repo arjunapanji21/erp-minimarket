@@ -13,8 +13,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Once;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use tauri::Manager;
-
 pub(crate) fn data_dir() -> Result<PathBuf, String> {
     #[cfg(target_os = "windows")]
     {
@@ -201,12 +199,7 @@ fn snapshot_via_sidecar(dest: &Path) -> Result<bool, String> {
 }
 
 fn start_sidecar(app: &tauri::AppHandle) {
-    if let Some(state) = app.try_state::<crate::SidecarProcess>() {
-        let child = crate::spawn_api_sidecar(state.resource_dir.clone());
-        if let Ok(mut guard) = state.child.lock() {
-            *guard = child;
-        }
-    }
+    crate::ensure_sidecar_running(app);
 }
 
 /// Snapshot `kit-master.db` → `backups/{fileName}` (disarankan dari UI).

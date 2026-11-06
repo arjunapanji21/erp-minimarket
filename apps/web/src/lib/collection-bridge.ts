@@ -6,6 +6,9 @@
 import type { BaseEntity, Result } from "@starter/contracts"
 import { getKitDataClient, prepareKitDataClient } from "@/lib/kit-data-client"
 import { isLanSlaveDevice, loadLanDeviceId } from "@/lib/lan-role-store"
+import { limitsSyncToCashierData } from "@/lib/sync-scope"
+import { isCashierLiveCollection } from "@/lib/store-sync-policy"
+import { storageBackendName } from "@/lib/big-storage"
 import {
   applyOpToBase,
   BASE_META_KEYS,
@@ -142,6 +145,7 @@ export async function hydrateCollection(
     }
     const all: CollectionEntity[] = []
     for (let offset = 0; ; offset += HYDRATE_PAGE_SIZE) {
+      if (limitsSyncToCashierData() && !isCashierLiveCollection(name)) return null
       const page = await repo.list({
         includeDeleted: false,
         includeSecrets,
@@ -558,8 +562,10 @@ export function writeLocalCache(key: string, value: unknown): boolean {
     localStorage.setItem(key, serialized)
     const raw = localStorage.getItem(key)
     if (raw == null) return false
-    // Array: pastikan panjang tersimpan (deteksi potong/kuota).
-    if (Array.isArray(value)) {
+    // SQLite tidak memotong nilai. Parse ulang dokumen besar hanya menggandakan
+    // memori WebView (katalog/GR) dan bisa menjatuhkan proses di tengah kasir.
+    const skipVerify = storageBackendName() === "sqlite" && serialized.length > 256 * 1024
+    if (!skipVerify && Array.isArray(value)) {
       try {
         const parsed = JSON.parse(raw) as unknown
         if (!Array.isArray(parsed) || parsed.length !== value.length) return false

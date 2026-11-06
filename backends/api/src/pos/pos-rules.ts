@@ -41,6 +41,19 @@ export function resolveUnit(item: EntityLike, rawUnit: unknown): UnitResolution 
   return null;
 }
 
+/**
+ * HPP satu satuan jual. Nilai klien yang sudah > 0 dipertahankan.
+ * Kosong diisi dari HPP dasar (valuasi) × faktor satuan (1 lusin = 12 × HPP pcs).
+ */
+export function saleLineUnitCost(existing: unknown, baseUnitCost: number, factor: number): number {
+  const current = Number(existing);
+  if (Number.isFinite(current) && current > 0) return Math.round(current * 100) / 100;
+  const base = Number(baseUnitCost);
+  const f = Number(factor);
+  if (!(base > 0) || !(f > 0)) return 0;
+  return Math.round(base * f * 100) / 100;
+}
+
 export function roundTo(value: number, fractionDigits: number): number {
   const f = 10 ** Math.max(0, Math.min(4, Math.floor(fractionDigits)));
   return Math.round(value * f) / f;

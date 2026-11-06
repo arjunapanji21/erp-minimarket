@@ -16,6 +16,9 @@ import {
 } from "@/lib/lan-role-store"
 import { getLanStatus, LAN_RECONNECTED_EVENT, probeMaster, setLanStatus } from "@/lib/lan-status"
 import { lanUserSessionHeaders } from "@/lib/lan-user-session"
+import { isCashierMidSale } from "@/lib/cashier-presence"
+import { limitsSyncToCashierData } from "@/lib/sync-scope"
+import { SALES_LOCAL_CAP } from "@/lib/store-sync-policy"
 import { adoptedShiftTotals, normalizeStorePolicy, type StorePolicy } from "@/lib/pos-cash-rules"
 import { remapOutboxShiftId } from "@/lib/pos-shift-recovery"
 
@@ -36,7 +39,7 @@ export const POS_OUTBOX_EVENT = "starter:pos-outbox"
 
 export type OfflineApproval = { approverUsername: string; reason: string; approvedAt: string }
 
-type OutboxItem =
+type OutboxItem = (
   | { kind: "sale"; sale: PosSaleRecord }
   | {
       kind: "sale-status"
@@ -78,6 +81,7 @@ type OutboxItem =
       varianceApprovalId?: string
       varianceOfflineApproval?: OfflineApproval
     }
+) & { enqueuedAt?: string }
 
 type DeadLetterItem = OutboxItem & { failedAt: string; error: string; attempts: number }
 
@@ -179,10 +183,13 @@ function orderOutboxForReplay(items: OutboxItem[]): OutboxItem[] {
 }
 
 const REPLAY_WINDOW_MS = 14 * 24 * 60 * 60 * 1000
+/** Ack sebelum perbaikan ini bisa tercatat tanpa POST yang sampai ke master. */
+const ACK_REPAIR_KEY = "starter.pos.ack-repair-v2"
 
 /**
  * Nota lokal yang belum di-ack master dimasukkan lagi ke antrean.
  * Menutup kasus mati lampu: nota ada di kasir, outbox kosong / dead-letter, master baru hidup.
+ * Sekali setelah pembaruan ini, ack lama tidak dipercaya — master menolak dobel untuk id yang sama.
  */
 export function reconcileLocalSalesToOutbox(): number {
   if (!posMasterEnabled()) return 0
@@ -193,7 +200,13 @@ export function reconcileLocalSalesToOutbox(): number {
   for (const item of loadDeadLetters()) {
     if (item.kind === "sale") queued.add(item.sale.id)
   }
-  const acked = loadAckedSaleIds()
+  let repair = false
+  try {
+    repair = localStorage.getItem(ACK_REPAIR_KEY) !== "1"
+  } catch {
+    repair = false
+  }
+  const acked = repair ? new Set<string>() : loadAckedSaleIds()
   const cutoff = Date.now() - REPLAY_WINDOW_MS
   const missing = loadPosSales().filter((sale) => {
     if (!sale?.id || sale.status !== "completed") return false
@@ -201,12 +214,21 @@ export function reconcileLocalSalesToOutbox(): number {
     const at = Date.parse(sale.completedAt ?? "")
     return !Number.isFinite(at) || at >= cutoff
   })
-  if (missing.length === 0) return 0
-  const next = orderOutboxForReplay([
-    ...loadOutbox(),
-    ...missing.map((sale) => ({ kind: "sale" as const, sale })),
-  ])
-  saveOutbox(next)
+  if (missing.length > 0) {
+    const next = orderOutboxForReplay([
+      ...loadOutbox(),
+      ...missing.map((sale) => ({ kind: "sale" as const, sale })),
+    ])
+    saveOutbox(next)
+  }
+  if (repair) {
+    try {
+      localStorage.setItem(OUTBOX_ACK_KEY, "[]")
+      localStorage.setItem(ACK_REPAIR_KEY, "1")
+    } catch {
+      /* coba lagi tick berikutnya */
+    }
+  }
   return missing.length
 }
 
@@ -250,7 +272,9 @@ function isPermanentFailure(error: unknown): boolean {
   const match = /HTTP (\d{3})/.exec(msg)
   if (!match) return false
   const code = Number(match[1])
-  return code >= 400 && code < 500 && code !== 401 && code !== 408 && code !== 429
+  // 409 = konflik yang bisa hilang setelah shift/nota lain masuk. Jangan dead-letter.
+  if (code === 409 || code === 401 || code === 408 || code === 429) return false
+  return code >= 400 && code < 500
 }
 
 function isUnauthorizedFailure(error: unknown): boolean {
@@ -277,9 +301,18 @@ export class MasterHttpError extends Error {
   }
 }
 
+function outboxKey(item: OutboxItem): string {
+  if (item.kind === "sale") return `sale:${item.sale.id}`
+  if (item.kind === "sale-status") return `status:${item.saleId}:${item.status}`
+  if (item.kind === "sale-return") return `return:${item.saleId}:${item.payload.id}`
+  if (item.kind === "cash-movement") return `cash:${item.movement.id}`
+  if (item.kind === "shift-open") return `open:${item.shift.id}`
+  return `close:${item.shiftId}`
+}
+
 async function post(path: string, body: unknown): Promise<void> {
   const base = apiUrl()
-  if (!base) return
+  if (!base) throw new Error("API master tidak tersedia")
   const res = await fetch(`${base}${path}`, {
     method: "POST",
     headers: await authHeaders(),
@@ -629,6 +662,7 @@ export async function flushPosOutbox(
     const { yieldToUi, scheduleBackgroundTask } = await import("@/lib/heavy-work")
     await ensureLanDeviceToken()
     const queue = orderOutboxForReplay(loadOutbox())
+    const startedKeys = new Set(queue.map(outboxKey))
     const remaining: OutboxItem[] = []
     const remaps: Array<{ from: string; to: MasterShiftSnapshot }> = []
     let blocked = false
@@ -735,7 +769,17 @@ export async function flushPosOutbox(
       // Lepas main thread antar item — JSON besar + fetch beruntun membekukan WebView.
       await yieldToUi()
     }
-    saveOutbox(remaining)
+    // Nota yang masuk ke antrean SELAMA flush tidak boleh tertimpa save ini.
+    const arrivedDuring = loadOutbox().filter((item) => !startedKeys.has(outboxKey(item)))
+    const kept = new Set<string>()
+    const merged: OutboxItem[] = []
+    for (const item of [...remaining, ...arrivedDuring]) {
+      const key = outboxKey(item)
+      if (kept.has(key)) continue
+      kept.add(key)
+      merged.push(item)
+    }
+    saveOutbox(orderOutboxForReplay(merged))
     for (const remap of remaps) {
       await adoptRemappedShiftLocally(remap.from, remap.to)
       emitShiftRemap(remap.from, remap.to)
@@ -745,7 +789,7 @@ export async function flushPosOutbox(
     lastFlushHeld = blocked && !networkFailed
     if (queue.length > 0) setLanStatus(networkFailed ? "offline" : "online")
     // Sisanya diproses tick berikutnya agar React sempat paint.
-    if (remaining.length > 0 && !blocked && !networkFailed) {
+    if ((remaining.length > 0 || arrivedDuring.length > 0) && !blocked && !networkFailed) {
       scheduleAutoFlush(0)
     }
     // SoT stok + hydrate penjualan: background — jangan await di jalur klik UI.
@@ -764,7 +808,7 @@ export async function flushPosOutbox(
         await runLive()
       }
     }
-    if (!networkFailed) {
+    if (!networkFailed && !limitsSyncToCashierData()) {
       const runHydrate = async () => {
         try {
           await hydratePosSalesFromMaster()
@@ -790,6 +834,26 @@ let autoFlushDelay = 5_000
 let lastFlushNetworkFailed = false
 let lastFlushHeld = false
 let lastReconcileAt = 0
+
+let lastRecentSalesHydrateAt = 0
+let lastFullSalesHydrateAt = 0
+
+/** Master/admin: halaman terbaru tiap menit, ledger lebih lebar tiap 10 menit. */
+function pullRemoteSalesIfNeeded(): void {
+  if (isCashierMidSale()) return
+  if (isLanSlaveDevice() && limitsSyncToCashierData()) return
+  const now = Date.now()
+  const full = now - lastFullSalesHydrateAt > 10 * 60_000
+  if (!full && now - lastRecentSalesHydrateAt < 60_000) return
+  if (full) lastFullSalesHydrateAt = now
+  else lastRecentSalesHydrateAt = now
+  void import("@/lib/heavy-work").then(({ scheduleBackgroundTask }) => {
+    scheduleBackgroundTask("remote-sales-hydrate", async () => {
+      if (isCashierMidSale()) return
+      await hydratePosSalesFromMaster(full ? undefined : { limit: 300 })
+    })
+  })
+}
 
 function scheduleAutoFlush(ms: number): void {
   if (autoFlushTimer) clearTimeout(autoFlushTimer)
@@ -824,8 +888,8 @@ async function autoFlushTick(): Promise<void> {
   }
   const pending = loadOutbox().length
   if (pending === 0) {
-    // Tetap pantau status master agar banner offline hilang saat master kembali;
-    // R10: probe berkala juga mengukur selisih jam kasir vs master.
+    // Master (dan admin di slave) menarik nota kasir lain walau antrean lokal kosong.
+    void pullRemoteSalesIfNeeded()
     if (isLanSlaveDevice() && getLanStatus() !== "online") await probeMaster(2_000)
     autoFlushDelay = 5_000
     scheduleAutoFlush(getLanStatus() === "offline" ? 10_000 : 30_000)
@@ -860,7 +924,10 @@ export function startPosAutoFlush(): void {
   window.addEventListener("online", now)
   window.addEventListener(LAN_RECONNECTED_EVENT, now)
   window.addEventListener("focus", now)
-  scheduleAutoFlush(1_000)
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") now()
+  })
+  scheduleAutoFlush(0)
 }
 
 export function coercePosSale(raw: Record<string, unknown>): PosSaleRecord | null {
@@ -931,7 +998,7 @@ export async function fetchPosSalesPage(input: {
 }
 
 /** Ledger lokal menyimpan 500 nota terbaru; riwayat lama dibuka per halaman dari master (B31). */
-export const POS_SALES_HYDRATE_LIMIT = 5000
+export const POS_SALES_HYDRATE_LIMIT = SALES_LOCAL_CAP
 
 /** Master: posting Kas & Bank + GL untuk nota yang belum punya jurnal (idempotent). */
 async function reconcileHydratedSalesToFinance(sales: PosSaleRecord[]): Promise<void> {
@@ -947,8 +1014,9 @@ async function reconcileHydratedSalesToFinance(sales: PosSaleRecord[]): Promise<
 }
 
 /** Tarik penjualan terbaru dari Nest agar dashboard/slave melihat omzet toko. */
-export async function hydratePosSalesFromMaster(): Promise<number> {
+export async function hydratePosSalesFromMaster(opts?: { limit?: number }): Promise<number> {
   const base = apiUrl()
+  const cap = Math.max(1, opts?.limit ?? POS_SALES_HYDRATE_LIMIT)
   if (!base) {
     await reconcileHydratedSalesToFinance(loadPosSales())
     return 0
@@ -958,9 +1026,9 @@ export async function hydratePosSalesFromMaster(): Promise<number> {
     const { yieldToUi } = await import("@/lib/heavy-work")
     const PAGE = 500
     const sales: PosSaleRecord[] = []
-    for (let offset = 0; offset < POS_SALES_HYDRATE_LIMIT; offset += PAGE) {
+    for (let offset = 0; offset < cap; offset += PAGE) {
       const page = await fetchPosSalesPage({
-        limit: Math.min(PAGE, POS_SALES_HYDRATE_LIMIT - offset),
+        limit: Math.min(PAGE, cap - offset),
         offset,
       })
       if (!page || page.rows.length === 0) break
@@ -1059,9 +1127,40 @@ export function listLocalArchiveSalesForPublish(): PosSaleRecord[] {
 
 function enqueue(item: OutboxItem): void {
   if (!posMasterEnabled()) return
-  saveOutbox([...loadOutbox(), item])
+  saveOutbox([...loadOutbox(), { ...item, enqueuedAt: item.enqueuedAt ?? new Date().toISOString() }])
   // Batch kecil + hydrate deferred — jangan bekukan UI kasir setelah tiap nota.
   void flushPosOutbox({ maxItems: 5, deferPostSync: true })
+}
+
+export function posOutboxTiming(): { pending: number; dead: number; enqueuedTimes: string[] } {
+  const items = loadOutbox()
+  return {
+    pending: items.length,
+    dead: loadDeadLetters().length,
+    enqueuedTimes: items.map((item) => item.enqueuedAt || (item.kind === "sale" ? item.sale.completedAt : "")),
+  }
+}
+
+/** Ringkasan nota master untuk satu register (Cek & Perbaiki). */
+export async function fetchSalesDigest(
+  registerCode: string,
+): Promise<{ count: number; nominal: number; partial: boolean } | null> {
+  const base = apiUrl()
+  if (!base || !registerCode) return null
+  try {
+    const res = await fetch(`${base}/pos/sales/digest?registerCode=${encodeURIComponent(registerCode)}`, {
+      headers: await authHeaders(),
+    })
+    if (!res.ok) return null
+    const body = (await res.json()) as { count?: unknown; nominal?: unknown; partial?: unknown }
+    return {
+      count: Number(body.count) || 0,
+      nominal: Number(body.nominal) || 0,
+      partial: Boolean(body.partial),
+    }
+  } catch {
+    return null
+  }
 }
 
 export type MasterApprovalResult =

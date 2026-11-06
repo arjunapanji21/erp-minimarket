@@ -26,6 +26,14 @@ pub(crate) struct SidecarProcess {
     pub(crate) resource_dir: Option<PathBuf>,
 }
 
+/// Satu pintu untuk spawn/stop. Watchdog, restart, dan restore tidak boleh
+/// men-spawn dua node pada port yang sama.
+static SIDECAR_GATE: Mutex<()> = Mutex::new(());
+
+fn sidecar_gate() -> std::sync::MutexGuard<'static, ()> {
+    SIDECAR_GATE.lock().unwrap_or_else(|err| err.into_inner())
+}
+
 /// Windows: jangan munculkan jendela konsol hitam untuk node.exe (B09).
 #[cfg(windows)]
 fn hide_console(cmd: &mut Command) {
@@ -67,6 +75,11 @@ fn sidecar_log_stdio() -> (Stdio, Stdio) {
 /// Produksi: set `KIT_API_ENTRY` ke `backends/api/dist/main.js`, atau bundel
 /// file itu ke resource Tauri sebagai `api/main.js` (lihat DEPLOYMENT.md).
 pub(crate) fn spawn_api_sidecar(resource_dir: Option<PathBuf>) -> Option<Child> {
+    let _gate = sidecar_gate();
+    spawn_api_sidecar_locked(resource_dir)
+}
+
+fn spawn_api_sidecar_locked(resource_dir: Option<PathBuf>) -> Option<Child> {
     // B09: slave tidak menjalankan Nest; PC baru menunggu wizard memilih peran
     // (tidak listen di LAN sebelum itu). Instalasi lama dengan DB master tetap jalan.
     let existing_db = db_backup::db_path().map(|p| p.is_file()).unwrap_or(false);
@@ -152,21 +165,37 @@ pub(crate) fn spawn_api_sidecar(resource_dir: Option<PathBuf>) -> Option<Child> 
 
 /// Jalankan sidecar bila belum berjalan (dipanggil saat wizard memilih Master).
 pub(crate) fn ensure_sidecar_running(app: &tauri::AppHandle) {
+    let _gate = sidecar_gate();
+    ensure_sidecar_running_locked(app);
+}
+
+fn ensure_sidecar_running_locked(app: &tauri::AppHandle) {
     if let Some(state) = app.try_state::<SidecarProcess>() {
         if let Ok(mut guard) = state.child.lock() {
             let alive = match guard.as_mut() {
                 Some(child) => matches!(child.try_wait(), Ok(None)),
                 None => false,
             };
-            if !alive {
-                *guard = spawn_api_sidecar(state.resource_dir.clone());
+            if alive {
+                return;
             }
+            // Port sudah dilayani (proses yang kita lacak sudah keluar, pemenang lomba masih hidup).
+            if sidecar::get_sidecar_health().is_ok() {
+                log::info!("Sidecar sudah menjawab /health — tidak men-spawn proses kedua");
+                return;
+            }
+            *guard = spawn_api_sidecar_locked(state.resource_dir.clone());
         }
     }
 }
 
 /// Hentikan sidecar milik aplikasi ini (dipakai saat peran menjadi slave / restore DB).
 pub(crate) fn stop_sidecar(app: &tauri::AppHandle) -> bool {
+    let _gate = sidecar_gate();
+    stop_sidecar_locked(app)
+}
+
+fn stop_sidecar_locked(app: &tauri::AppHandle) -> bool {
     let Some(state) = app.try_state::<SidecarProcess>() else {
         return false;
     };
@@ -177,6 +206,15 @@ pub(crate) fn stop_sidecar(app: &tauri::AppHandle) -> bool {
         Some(mut child) => {
             let _ = child.kill();
             let _ = child.wait();
+            // Handle yang tersimpan bisa proses yang kalah lomba; pemenang masih memegang port.
+            let port = sidecar::health_port();
+            if sidecar::port_in_use(port) {
+                let _ = sidecar::reclaim_port(
+                    port,
+                    &pairing::ensure_pairing_code(),
+                    std::time::Duration::from_secs(6),
+                );
+            }
             true
         }
         // E02: tidak ada child milik sesi ini, tetapi sidecar yatim bisa masih
@@ -195,6 +233,7 @@ pub(crate) fn stop_sidecar(app: &tauri::AppHandle) -> bool {
 
 /// R10: satu putaran watchdog — dipanggil berkala dari thread latar.
 fn watchdog_tick(app: &tauri::AppHandle, wd: &mut watchdog::State) {
+    let _gate = sidecar_gate();
     if watchdog::take_reset_request() {
         wd.reset();
     }
@@ -212,12 +251,12 @@ fn watchdog_tick(app: &tauri::AppHandle, wd: &mut watchdog::State) {
         watchdog::Action::Nothing => {}
         watchdog::Action::Respawn => {
             log::warn!("Watchdog: sidecar API tidak berjalan — dijalankan ulang otomatis");
-            ensure_sidecar_running(app);
+            ensure_sidecar_running_locked(app);
         }
         watchdog::Action::RestartHung => {
             log::warn!("Watchdog: sidecar API tidak menjawab /health — dimatikan & dijalankan ulang");
-            stop_sidecar(app);
-            ensure_sidecar_running(app);
+            stop_sidecar_locked(app);
+            ensure_sidecar_running_locked(app);
         }
         watchdog::Action::GiveUp => {
             log::error!(
@@ -231,11 +270,20 @@ fn watchdog_tick(app: &tauri::AppHandle, wd: &mut watchdog::State) {
 /// R10: "Jalankan ulang layanan" dari Cek & Perbaiki Sistem (hanya proses milik aplikasi ini).
 #[tauri::command]
 fn restart_sidecar(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
-    watchdog::set_paused(true);
-    watchdog::request_reset();
-    let stopped = stop_sidecar(&app);
-    ensure_sidecar_running(&app);
-    watchdog::set_paused(false);
+    let stopped = {
+        let _gate = sidecar_gate();
+        watchdog::set_paused(true);
+        watchdog::request_reset();
+        let stopped = stop_sidecar_locked(&app);
+        let port = sidecar::health_port();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(6);
+        while sidecar::port_in_use(port) && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        ensure_sidecar_running_locked(&app);
+        watchdog::set_paused(false);
+        stopped
+    };
     let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
     while std::time::Instant::now() < until {
         if sidecar::get_sidecar_health().is_ok() {

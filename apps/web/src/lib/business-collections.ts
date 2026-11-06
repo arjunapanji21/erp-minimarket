@@ -18,6 +18,8 @@ import {
 } from "@/lib/collection-sync-plan"
 import { mayPushCollectionToMaster } from "@/lib/collection-write-policy"
 import { isLanSlaveDevice } from "@/lib/lan-role-store"
+import { limitsSyncToCashierData } from "@/lib/sync-scope"
+import { isCashierLiveCollection } from "@/lib/store-sync-policy"
 import { hasManagerLanSession } from "@/lib/lan-user-session"
 
 /** Koleksi yang di PC kasir hanya dibuka master untuk sesi owner/admin/manager (E14). */
@@ -647,6 +649,8 @@ export async function hydrateBusinessCollection(collection: string): Promise<boo
 async function hydrateBusinessCollectionDetailed(collection: string): Promise<HydrateOutcome> {
   const binding = ALL_COLLECTION_BINDINGS.find((b) => b.collection === collection)
   if (!binding) return "skipped"
+  // Layar POS: jangan unduh GR/keuangan/riwayat — payload besar menjatuhkan WebView.
+  if (limitsSyncToCashierData() && !isCashierLiveCollection(binding.collection)) return "skipped"
   // E14: akun & audit log hanya dibuka master untuk owner/admin/manager di PC kasir.
   if (MANAGER_READ_COLLECTIONS.has(binding.collection) && isLanSlaveDevice() && !hasManagerLanSession()) {
     return "skipped"
@@ -813,6 +817,9 @@ export function setBusinessHydrationEnabled(enabled: boolean): void {
 }
 
 function hydrateOnce(collection: string): Promise<boolean> {
+  if (limitsSyncToCashierData() && !isCashierLiveCollection(collection)) {
+    return Promise.resolve(false)
+  }
   const existing = sessionHydrate.get(collection)
   if (existing) return existing
   const run = hydrateBusinessCollectionDetailed(collection)
@@ -930,8 +937,13 @@ export async function forceHydrateBusinessCollections(
     // Parallelism rendah agar UI tetap responsif saat katalog besar.
     const queue = [...bindings]
     const workers = Array.from({ length: Math.min(2, queue.length) }, async () => {
-      for (let next = queue.shift(); next; next = queue.shift()) {
+        for (let next = queue.shift(); next; next = queue.shift()) {
         const b = next
+        if (limitsSyncToCashierData() && !isCashierLiveCollection(b.collection)) {
+          reports.push({ collection: b.collection, outcome: "skipped", localRows: 0 })
+          await yieldToUi()
+          continue
+        }
         const outcome = await hydrateBusinessCollectionDetailed(b.collection)
         const cached = readLocalCache<unknown>(b.storageKey, null)
         const rows = defaultToRows(b, cached)

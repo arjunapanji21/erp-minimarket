@@ -23,6 +23,7 @@ import {
   resolveUnit,
   matchesRecentPrice,
   roundTo,
+  saleLineUnitCost,
 } from "./pos-rules";
 
 /**
@@ -210,6 +211,26 @@ export class PosService {
   /** Serialisasi penuh (stok lalu register) — tutup shift / jalur warisan. */
   private exclusive<T>(fn: () => Promise<T>): Promise<T> {
     return this.exclusiveStock(() => this.exclusiveRegister(fn));
+  }
+
+  /** HPP berjalan di valuasi master (per satuan dasar item). */
+  private async runningCosts(): Promise<Record<string, number>> {
+    const row = await this.db.get("valuations", "valuation_current");
+    const raw = row && typeof row.costs === "object" && row.costs ? (row.costs as Record<string, unknown>) : {};
+    const costs: Record<string, number> = {};
+    for (const [key, value] of Object.entries(raw)) {
+      const n = Number(value);
+      if (Number.isFinite(n) && n > 0) costs[key] = n;
+    }
+    return costs;
+  }
+
+  private baseCostFor(costs: Record<string, number>, item: EntityRow): number {
+    const id = String(item.id ?? "");
+    if (id && costs[id] > 0) return costs[id];
+    const sku = String(item.sku ?? "").trim();
+    if (!sku) return 0;
+    return costs[sku] || costs[sku.toUpperCase()] || 0;
   }
 
   /** put + sync_log agar perubahan pos_* ikut tersebar (B20). */
@@ -974,11 +995,9 @@ export class PosService {
       throw new ForbiddenException("Shift ini milik perangkat lain");
     }
     if (shift.status === "open") return { shift, lateOffline: false };
-    const closedAt = Date.parse(String(shift.closedAt ?? ""));
-    const beforeClose = !Number.isFinite(closedAt) || !Number.isFinite(completedAt) || completedAt <= closedAt + 10 * 60_000;
-    if (!beforeClose) {
-      throw new ConflictException("Shift sudah tertutup — penjualan ditolak");
-    }
+    // Nota sudah dibayar di kasir. Shift yang keburu tertutup (close terkirim
+    // lebih dulu, atau replay keesokan hari) tidak boleh 409 — itu yang
+    // menahan satu hari penuh di slave dan membuat laporan master kosong.
     return { shift, lateOffline: true };
   }
 
@@ -1177,6 +1196,7 @@ export class PosService {
 
     type Checked = { line: SaleLine; item: EntityRow; baseQty: number };
     const checked: Checked[] = [];
+    const costs = await this.runningCosts();
     let subtotal = 0;
     let itemCount = 0;
     for (const raw of rawLines) {
@@ -1255,20 +1275,22 @@ export class PosService {
               previousPrice: matchesRecentPrice(item, raw.unit, unitPrice, completedAt),
             }),
           );
-        } else if (delayed) {
-          reviewReasons.push(`harga-di-bawah-master-offline:${String(item.id)}`);
+        } else {
+          // Pelanggan sudah bayar. 422 memasukkan nota ke dead-letter dan
+          // laporan master tetap 0 untuk hari itu (harga slave basi > 30 menit).
+          reviewReasons.push(
+            delayed
+              ? `harga-di-bawah-master-offline:${String(item.id)}`
+              : `harga-di-bawah-master:${String(item.id)}`,
+          );
           exceptions.push(
-            this.exception(device, "price-below-master-offline", {
+            this.exception(device, delayed ? "price-below-master-offline" : "price-below-master", {
               saleId: id,
               productId: item.id,
               unit: unit.unit,
               unitPrice,
               masterPrice,
             }),
-          );
-        } else {
-          throw new UnprocessableEntityException(
-            `Harga ${String(item.name)} (${unitPrice}) di bawah harga master (${masterPrice}) tanpa override yang disetujui`,
           );
         }
       }
@@ -1286,6 +1308,7 @@ export class PosService {
           // Qty dasar dihitung server dari konversi master (abaikan klaim klien).
           baseQuantity: baseQty,
           unitPrice,
+          unitCost: saleLineUnitCost(raw.unitCost, this.baseCostFor(costs, item), unit.factor),
           lineTotal: roundTo(expectedLineTotal, Math.max(digits, 2)),
           masterUnitPrice: masterPrice,
         },
@@ -1450,6 +1473,7 @@ export class PosService {
     if (rawLines.length === 0) throw new BadRequestException("Penjualan tanpa baris item");
     const settings = await this.settings();
     const digits = settings.currencyFractionDigits;
+    const costs = await this.runningCosts();
     const finalLines: SaleLine[] = [];
     let subtotal = 0;
     let itemCount = 0;
@@ -1470,13 +1494,16 @@ export class PosService {
           : raw.productId != null
             ? String(raw.productId)
             : undefined
+      const unitName = String(raw.unit ?? item?.unit ?? "pcs");
+      const factor = item ? (resolveUnit(item, unitName)?.factor ?? 1) : 1;
       finalLines.push({
         ...raw,
         ...(inventoryId ? { inventoryId } : {}),
         quantity: qty,
-        unit: String(raw.unit ?? item?.unit ?? "pcs"),
+        unit: unitName,
         baseQuantity: Number(raw.baseQuantity) || qty,
         unitPrice,
+        unitCost: saleLineUnitCost(raw.unitCost, item ? this.baseCostFor(costs, item) : 0, factor),
         lineTotal: roundTo(lineTotal, Math.max(digits, 2)),
         stockDeducted: 0,
       });
@@ -2004,6 +2031,40 @@ export class PosService {
     if (filter.saleId) where.saleId = filter.saleId;
     if (filter.shiftId) where.shiftId = filter.shiftId;
     return this.db.find(RETURNS, where, { order: "desc", limit: pageLimit(filter.limit, 500), offset: filter.offset });
+  }
+
+  /**
+   * Jumlah dan nominal nota non-void untuk satu register.
+   * Dipakai Cek & Perbaiki. Dibatasi 4000 baris agar tidak memindai seluruh arsip.
+   */
+  async salesDigest(registerCode?: string): Promise<{ count: number; nominal: number; partial: boolean }> {
+    const where: Record<string, string> = {};
+    const code = registerCode?.trim();
+    if (code) where.registerCode = code;
+    const total = await this.db.count(SALES, where, { includeDeleted: false });
+    const page = 500;
+    const cap = 4000;
+    let nominal = 0;
+    let count = 0;
+    let scanned = 0;
+    for (let offset = 0; offset < total && scanned < cap; offset += page) {
+      const rows = await this.db.find(SALES, where, {
+        includeDeleted: false,
+        order: "desc",
+        limit: page,
+        offset,
+      });
+      if (rows.length === 0) break;
+      for (const row of rows) {
+        scanned += 1;
+        if (String(row.status ?? "completed") === "voided") continue;
+        count += 1;
+        const amount = Number(row.total ?? 0);
+        const returned = Number(row.returnedAmount ?? 0);
+        if (Number.isFinite(amount)) nominal += amount - (Number.isFinite(returned) ? returned : 0);
+      }
+    }
+    return { count, nominal, partial: scanned < total };
   }
 
   /** Terbaru dulu, berhalaman (B31). Default 500 = batas cache lokal kasir. */

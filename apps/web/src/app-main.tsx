@@ -4,7 +4,7 @@ import './index.css'
 import App from './App.tsx'
 import { AppErrorBoundary } from '@/components/app-error-boundary'
 import { purgeDemoStorageIfNeeded } from '@/lib/purge-demo-storage'
-import { CORE_MODULE, hydrateModules, setBusinessHydrationEnabled } from '@/lib/business-collections'
+import { hydrateModules, setBusinessHydrationEnabled } from '@/lib/business-collections'
 import { ERP_MODULES_CHANGED_EVENT, loadEnabledModules } from '@/lib/erp-modules'
 import { ensureTrialStarted } from '@/lib/licensing/entitlements'
 import { isLanSlaveDevice, loadLanDeviceToken, reconcileLanRoleOnBoot } from '@/lib/lan-role-store'
@@ -41,23 +41,6 @@ function enabledModuleIds(): string[] {
 /** Boot hanya menunggu data inti (B30); modul aktif lain menyusul di latar belakang. */
 let backgroundHydrate: Promise<void> = Promise.resolve()
 
-async function hydrateFromMaster() {
-  try {
-    await hydrateModules([CORE_MODULE])
-    backgroundHydrate = hydrateModules(enabledModuleIds()).catch((error) => {
-      console.warn('[boot] hydrate modul gagal — pakai cache lokal:', error)
-    })
-  } catch (error) {
-    console.warn('[boot] hydrate Nest gagal — pakai cache lokal:', error)
-  }
-  try {
-    const { hydratePosSalesFromMaster } = await import('@/lib/pos-master-sync')
-    await hydratePosSalesFromMaster()
-  } catch (error) {
-    console.warn('[boot] hydrate POS sales gagal — pakai ledger lokal:', error)
-  }
-}
-
 /**
  * Boot cepat (N04/B30): probe master ≤1,5 dtk. Bila tak terjangkau, render
  * langsung dari cache lokal (banner offline). Bila terjangkau, tunggu hydrate
@@ -78,11 +61,12 @@ async function boot() {
       const live = await import('@/lib/live-refresh')
       const plan = await live.planBootSync()
       if (plan.mode === 'incremental') {
-        // Katalog/promo/member: hanya baris berubah; koleksi lain hydrate seperti biasa.
-        void live.runIncrementalBootSync()
-        hydrate = hydrateFromMaster()
+        // Hanya baris yang berubah. Jangan unduh ulang seluruh modul.
+        hydrate = live.runIncrementalBootSync().then(() => undefined)
       } else {
-        hydrate = hydrateFromMaster().then(() => live.commitFullBootSync(plan.primed))
+        // Belum ada cursor: kasir = katalog jual, admin = dua koleksi.
+        // Cursor toko disimpan setelah satu putaran batch, bukan di boot.
+        hydrate = live.refreshLiveCollections().then(() => undefined)
       }
       await Promise.race([hydrate, sleep(hasLocalCache() ? 2500 : 6000)])
     }
@@ -113,7 +97,7 @@ async function boot() {
             const health = await live.checkStoreSyncHealth()
             if (health.reportStale) {
               console.warn(
-                `[boot] store slave stale SKU ${health.local}/${health.remote} GR ${health.goodsReceiptsLocal}/${health.goodsReceiptsRemote} sales ${health.salesLocal}/${health.salesRemote} — force full resync`,
+                `[boot] store slave stale SKU ${health.local}/${health.remote} GR ${health.goodsReceiptsLocal}/${health.goodsReceiptsRemote} sales ${health.salesLocal}/${health.salesRemote} — sync batch sesuai role`,
               )
               scheduleUnifiedStoreSync('boot-stale')
             }

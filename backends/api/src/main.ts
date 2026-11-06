@@ -71,8 +71,12 @@ async function bootstrap() {
   app.use((req: { method: string; url: string }, res: { statusCode: number; on(e: string, cb: () => void): void }, next: () => void) => {
     const started = Date.now();
     res.on("finish", () => {
-      if (res.statusCode >= 500) {
-        logEvent("error", "http.5xx", { method: req.method, path: String(req.url).split("?")[0], status: res.statusCode, ms: Date.now() - started });
+      const path = String(req.url).split("?")[0];
+      const ms = Date.now() - started;
+      if (res.statusCode === 413) {
+        logEvent("warn", "http.413", { method: req.method, path, status: 413, ms });
+      } else if (res.statusCode >= 500) {
+        logEvent("error", "http.5xx", { method: req.method, path, status: res.statusCode, ms });
       }
     });
     next();
@@ -95,7 +99,21 @@ process.on("unhandledRejection", (reason) => {
   logEvent("error", "process.unhandled_rejection", { detail: reason instanceof Error ? reason.message : String(reason) });
 });
 
+function isAddrInUse(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const code = (error as { code?: unknown }).code;
+  if (code === "EADDRINUSE") return true;
+  const message = error instanceof Error ? error.message : String((error as { message?: unknown }).message ?? "");
+  return message.includes("EADDRINUSE");
+}
+
 void bootstrap().catch((error) => {
+  // Proses yang kalah lomba port keluar diam: sidecar yang sudah listen tetap melayani.
+  if (isAddrInUse(error)) {
+    logEvent("info", "server.bootstrap_skipped", { detail: "port sudah dipakai sidecar lain" });
+    process.exitCode = 0;
+    return;
+  }
   logEvent("error", "server.bootstrap_failed", { detail: error instanceof Error ? error.message : String(error) });
   process.exitCode = 1;
 });

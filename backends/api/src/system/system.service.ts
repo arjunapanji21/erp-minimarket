@@ -32,11 +32,17 @@ import {
   writeState,
 } from "./backups";
 import { acknowledgeClock, CLOCK_SKEW_ERROR_MS, CLOCK_SKEW_WARN_MS, describeSkew, recordClockSeen } from "./clock";
-import { logEvent, logsDir } from "./logger";
+import { countRecentEvents, logEvent, logsDir } from "./logger";
 import { redactText, redactValue } from "./redact";
 import { appVersion } from "./version";
 import { buildZip, type ZipEntry } from "./zip";
 import { applyCostingRepair, planCostingRepair } from "./costing-repair";
+import { applyOrphanShiftRepair, collectOrphanSales } from "./orphan-shifts";
+
+/** Di bawah batas body 25mb; satu dokumen di atas ini tidak muat dikirim utuh. */
+const SYNC_DOC_WARN_BYTES = 20 * 1024 * 1024;
+const HTTP_413_WINDOW_MS = 24 * 60 * 60 * 1000;
+const HEAVY_SYNC_COLLECTIONS = ["goods_receipts", "purchase_orders", "purchase_invoices", "stock_movements"] as const;
 
 /** Role yang boleh menjalankan "Cek & Perbaiki Sistem". */
 export const SYSTEM_OWNER_ROLES = new Set(["owner", "superadmin", "admin"]);
@@ -554,6 +560,21 @@ export class SystemService implements OnModuleInit, OnModuleDestroy {
     return out;
   }
 
+  /** Satu shift tertutup penanda per shiftId yang hilang. Nota tidak diubah. */
+  async repairOrphanShifts(actor: { username: string; role: string }) {
+    if (!storeHealthy(this.db)) {
+      throw new ServiceUnavailableException("Database tidak sehat — perbaiki/pulihkan dulu");
+    }
+    const out = await applyOrphanShiftRepair(this.db);
+    await this.audit(
+      actor,
+      "system-orphan-shifts",
+      `Shift penanda dibuat ${out.shiftsCreated} untuk ${out.salesLinked} nota (qty dan shiftId nota tidak diubah)`,
+      out,
+    );
+    return out;
+  }
+
   /* ── diagnostik & cek ── */
 
   private disk(): { freeBytes: number; totalBytes: number } | null {
@@ -743,16 +764,26 @@ export class SystemService implements OnModuleInit, OnModuleDestroy {
       // 7) Invarian lain.
       const problems: string[] = [];
       const shiftIds = new Set((await this.db.find("pos_shifts", {}, { includeDeleted: true })).map((s) => String(s.id)));
-      const recent = await this.db.find("pos_sales", {}, { order: "desc", limit: 2000 });
-      const orphanSales = recent.filter((s) => s.shiftId && !shiftIds.has(String(s.shiftId)));
-      if (orphanSales.length) problems.push(`${orphanSales.length} penjualan menunjuk shift yang tidak ada`);
+      const orphanSales = collectOrphanSales(await this.db.find("pos_sales", {}, { includeDeleted: false }), shiftIds);
+      if (orphanSales.length) {
+        problems.push(`${orphanSales.length.toLocaleString("id-ID")} penjualan menunjuk shift yang tidak ada`);
+      }
       const skipped = (await this.db.all(STOCK_LEDGER)).filter((r) => r.status === "skipped").length;
       if (skipped) problems.push(`${skipped} mutasi stok dilewati karena barangnya sudah dihapus`);
       const openExc = Number(diag.counts.openExceptions ?? 0);
-      if (openExc) problems.push(`${openExc} catatan "Perlu ditinjau" di menu POS → Pengecualian belum diselesaikan`);
+      if (openExc) problems.push(`${openExc.toLocaleString("id-ID")} catatan "Perlu ditinjau" di menu POS → Pengecualian belum diselesaikan`);
       results.push(
         problems.length
-          ? { id: "invariants", title: "Kerapian data", status: "warn", message: problems.join("; ") + ".", data: { orphanSales: orphanSales.slice(0, 20).map((s) => s.saleNo) } }
+          ? {
+              id: "invariants",
+              title: "Kerapian data",
+              status: "warn",
+              message: problems.join("; ") + ".",
+              ...(orphanSales.length
+                ? { fix: { action: "repair-orphan-shifts", label: "Lengkapi shift yang hilang", needsPin: false } }
+                : {}),
+              data: { orphanSales: orphanSales.slice(0, 20).map((s) => s.saleNo), orphanCount: orphanSales.length },
+            }
           : { id: "invariants", title: "Kerapian data", status: "ok", message: "Tidak ada data yatim / catatan yang tertunda." },
       );
 
@@ -795,16 +826,30 @@ export class SystemService implements OnModuleInit, OnModuleDestroy {
             },
       );
 
-      // 9) Batch sync GRN besar → HTTP 413 di build lama; one-click memecah ulang sync.
+      // 9) HTTP 413 hanya bila benar-benar terjadi, atau satu dokumen melewati batas body.
       const grCount = Number(diag.counts.goods_receipts ?? 0);
-      if (Number.isFinite(grCount) && grCount >= 80) {
+      const recent413 = countRecentEvents("http.413", HTTP_413_WINDOW_MS);
+      let oversized: { collection: string; bytes: number } | null = null;
+      if (this.db.maxEntityBytes) {
+        for (const name of HEAVY_SYNC_COLLECTIONS) {
+          const bytes = await this.db.maxEntityBytes(name).catch(() => 0);
+          if (bytes > SYNC_DOC_WARN_BYTES && (!oversized || bytes > oversized.bytes)) oversized = { collection: name, bytes };
+        }
+      }
+      if (recent413 > 0 || oversized) {
+        const parts = [
+          recent413 > 0 ? `${recent413.toLocaleString("id-ID")} permintaan ditolak HTTP 413 dalam 24 jam terakhir` : null,
+          oversized
+            ? `dokumen ${oversized.collection} berukuran ${(oversized.bytes / (1024 * 1024)).toFixed(1)} MB (batas aman 20 MB)`
+            : null,
+        ].filter(Boolean);
         results.push({
           id: "sync_batch",
           title: "Sync penerimaan barang",
           status: "warn",
-          message: `${grCount.toLocaleString("id-ID")} penerimaan barang di master — sync batch besar bisa gagal HTTP 413. Perbaikan aman: jalankan ulang layanan + kirim ulang GRN dalam potongan kecil.`,
-          fix: { action: "repair-sync-batch", label: "Perbaiki sync GRN (batch)", needsPin: false },
-          data: { goodsReceipts: grCount },
+          message: `${parts.join("; ")}. Kirim ulang koleksi besar dalam potongan kecil. Layanan tidak perlu dijalankan ulang.`,
+          fix: { action: "repair-sync-batch", label: "Kirim ulang dalam potongan kecil", needsPin: false },
+          data: { goodsReceipts: grCount, recent413, oversized },
         });
       } else {
         results.push({
@@ -812,7 +857,7 @@ export class SystemService implements OnModuleInit, OnModuleDestroy {
           title: "Sync penerimaan barang",
           status: "ok",
           message: grCount
-            ? `${grCount.toLocaleString("id-ID")} penerimaan barang — ukuran sync masih wajar.`
+            ? `${grCount.toLocaleString("id-ID")} penerimaan barang. Tidak ada HTTP 413 dalam 24 jam terakhir dan tidak ada dokumen di atas batas.`
             : "Belum ada penerimaan barang di master.",
         });
       }
