@@ -12,7 +12,7 @@ export class SyncController {
     @Req() request: AuthedRequest,
     @Body() body: { deviceId?: string; changes?: Parameters<SyncService["push"]>[1] },
   ) {
-    return this.sync.push(requestDevice(request), body.changes ?? [], requestUser(request));
+    return this.sync.push(requestDevice(request), body.changes ?? [], requestUser(request), request.headers["x-db-epoch"]);
   }
 
   @Get("pull")

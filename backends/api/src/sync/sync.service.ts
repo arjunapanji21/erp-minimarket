@@ -16,6 +16,7 @@ import { DATA_STORE, putAndLog, type DataStore } from "../database";
 import { withPriceHistory } from "../pos/pos-rules";
 import { PosService } from "../pos/pos.service";
 import { STOCK_MOVEMENTS } from "../inventory/stock-ledger";
+import { clientEpochIsStale } from "../system/db-epoch";
 
 type SyncChange = {
   changeId: string;
@@ -35,10 +36,24 @@ export class SyncService {
     private readonly pos: PosService,
   ) {}
 
-  async push(device: AuthedDevice, changes: SyncChange[], user: AuthedUser | null = null) {
+  async push(
+    device: AuthedDevice,
+    changes: SyncChange[],
+    user: AuthedUser | null = null,
+    clientEpoch?: string | string[] | null,
+  ) {
     const deviceId = device.id;
     const accepted: string[] = [];
     const rejected: { changeId: string; reason: string }[] = [];
+    const masterEpoch = this.db.dbEpoch ? await this.db.dbEpoch() : 0;
+    if (clientEpochIsStale(masterEpoch, clientEpoch)) {
+      return {
+        acceptedChangeIds: accepted,
+        rejected: changes.map((change) => ({ changeId: change.changeId, reason: "stale-epoch" })),
+        cursor: String(await this.db.latestCursor()),
+        epoch: masterEpoch,
+      };
+    }
 
     for (const change of changes) {
       // Idempoten: perubahan yang sama tidak diterapkan dua kali.
@@ -131,7 +146,7 @@ export class SyncService {
     }
 
     const nextCursor = await this.db.latestCursor();
-    return { acceptedChangeIds: accepted, rejected, cursor: String(nextCursor) };
+    return { acceptedChangeIds: accepted, rejected, cursor: String(nextCursor), epoch: masterEpoch };
   }
 
   async pull(
@@ -174,11 +189,12 @@ export class SyncService {
       })),
       nextCursor: String(nextCursor),
       hasMore,
+      epoch: this.db.dbEpoch ? await this.db.dbEpoch() : 0,
     };
   }
 
   /** Cursor terbaru — perangkat baru mulai dari sini setelah hydrate penuh. */
   async cursor() {
-    return { cursor: String(await this.db.latestCursor()) };
+    return { cursor: String(await this.db.latestCursor()), epoch: this.db.dbEpoch ? await this.db.dbEpoch() : 0 };
   }
 }
