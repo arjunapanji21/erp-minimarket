@@ -317,6 +317,13 @@ export function refreshLiveCollections(): Promise<number> {
   running = (async () => {
     const api = resolveKitApiBaseUrl()
     if (!api) return -1
+    const { reconcileDbEpochFromMaster } = await import("@/lib/db-epoch-client")
+    const epoch = await reconcileDbEpochFromMaster()
+    if (epoch.dropped) {
+      await fullResync(api)
+      verifiedApi = api
+      return 0
+    }
     const cashier = limitsSyncToCashierData()
     const entities = cashier ? CASHIER_LIVE_COLLECTIONS : LIVE_COLLECTIONS
     const cursorKey = cashier ? CASHIER_CURSOR_KEY : CURSOR_KEY

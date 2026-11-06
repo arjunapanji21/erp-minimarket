@@ -30,6 +30,8 @@ import {
   isForbiddenSyncError,
   mayPushCollectionToMaster,
 } from "@/lib/collection-write-policy"
+import { isStaleEpochMessage } from "@/lib/db-epoch"
+import { snapshotsMayPush } from "@/lib/db-epoch-client"
 
 /** Maks. op per batch (selaras maxSyncBatchSize kontrak / server). */
 export const COLLECTION_SYNC_BATCH_SIZE = 100
@@ -492,6 +494,13 @@ export async function syncCollectionSnapshot(
     }
     // 403 kebijakan / 413 payload: jangan retry tanpa perubahan (spam log setiap 15 dtk).
     // 413 sudah dipecah di executeOps; bila tetap gagal → one-click "Perbaiki sync GRN".
+    const message = error instanceof Error ? error.message : String(error)
+    if (isStaleEpochMessage(message)) {
+      forgetPendingSync(name)
+      const { reconcileDbEpochFromMaster } = await import("@/lib/db-epoch-client")
+      await reconcileDbEpochFromMaster()
+      return "skipped"
+    }
     if (isForbiddenSyncError(error) || isPayloadTooLargeError(error)) return "skipped"
     return "failed"
   }
@@ -505,7 +514,14 @@ const syncPending = new Map<string, { rows: SyncRow[]; options: SyncOptions }>()
 const syncLatest = new Map<string, { rows: SyncRow[]; options: SyncOptions }>()
 const syncRetry = new Map<string, ReturnType<typeof setTimeout>>()
 
+function forgetPendingSync(name: string): void {
+  syncPending.delete(name)
+  syncLatest.delete(name)
+}
+
 export function scheduleCollectionSync(name: string, rows: SyncRow[], options: SyncOptions = {}): Promise<void> {
+  // Epoch master lebih baru (baru dipulihkan): jangan dorong snapshot lama.
+  if (!snapshotsMayPush()) return Promise.resolve()
   // E14: jangan antre push yang pasti ditolak (mis. gl dari kasir slave).
   if (!mayPushCollectionToMaster(name)) {
     syncPending.delete(name)

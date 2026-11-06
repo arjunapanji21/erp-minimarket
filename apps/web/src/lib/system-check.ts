@@ -145,7 +145,14 @@ export class SystemApi {
     return this.request<{ applied?: number; lines?: unknown[]; needsPin?: boolean }>("POST", "/reconcile", { apply, ...(ownerPin ? { ownerPin } : {}) })
   }
   restore(name: string, ownerPin: string) {
-    return this.request<{ ok: boolean; restoredFrom: string; preRestore: string }>("POST", "/restore", { name, ownerPin })
+    return this.request<{
+      ok: boolean
+      error?: string
+      restoredFrom: string
+      preRestore: string
+      epoch?: number | null
+      manifest?: { ok: boolean; mismatches?: string[]; restored?: { entities?: number } } | null
+    }>("POST", "/restore", { name, ownerPin })
   }
   clockAck() {
     return this.request<{ ok: boolean }>("POST", "/clock/ack", {})

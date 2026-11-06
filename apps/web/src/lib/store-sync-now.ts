@@ -58,6 +58,8 @@ export async function runUnifiedStoreSync(opts?: {
       })
 
   try {
+    const { reconcileDbEpochFromMaster, snapshotsMayPush } = await import("@/lib/db-epoch-client")
+    const epoch = await reconcileDbEpochFromMaster()
     const {
       posOutboxDeadCount,
       posOutboxPendingCount,
@@ -152,6 +154,21 @@ export async function runUnifiedStoreSync(opts?: {
         detail: "Mempublikasikan katalog & dokumen ke server lokal…",
         percent: 40,
       })
+    }
+    if (!epoch.ok || !snapshotsMayPush()) {
+      const remaining = posOutboxPendingCount()
+      const detail = "Epoch master belum cocok — snapshot lokal tidak dikirim. Nota di antrean tetap dicoba."
+      if (!quiet) {
+        endHeavyWork(workId, { ok: false, title: "Sync ditahan", detail })
+      }
+      return {
+        ok: false,
+        role: "master",
+        requeued,
+        outboxRemaining: remaining,
+        detail,
+        error: detail,
+      }
     }
     const { publishMasterStoreToNest } = await import("@/lib/master-publish")
     const pub = await publishMasterStoreToNest({ includeArchiveSales: true })
