@@ -887,11 +887,13 @@ export function SettingsPage() {
 
       <Separator />
 
-      <div className="flex flex-col gap-8 lg:flex-row lg:items-start lg:gap-12">
-        <aside className="lg:sticky lg:top-4 lg:z-10 lg:w-52 lg:max-h-[calc(100dvh-2rem)] lg:shrink-0 lg:self-start lg:overflow-y-auto">
+      {/* Desktop: tinggi baris = max(tinggi tab, konten) supaya semua tab terlihat
+          tanpa scrollbar di kolom nav; sticky tetap menahan tab saat konten panjang. */}
+      <div className="flex min-h-0 flex-1 flex-col gap-8 lg:min-h-full lg:flex-row lg:items-start lg:gap-12">
+        <aside className="lg:sticky lg:top-4 lg:z-10 lg:w-52 lg:shrink-0 lg:self-start lg:overflow-visible">
           <nav
             aria-label="Pengaturan"
-            className="flex gap-1 overflow-x-auto pb-1 lg:flex-col lg:gap-0 lg:overflow-visible lg:pb-0"
+            className="flex gap-1 overflow-x-auto pb-1 lg:flex-col lg:gap-0 lg:overflow-visible lg:overscroll-none lg:pb-0"
           >
             {visibleNavGroups.map((group, groupIndex) => (
               <div
