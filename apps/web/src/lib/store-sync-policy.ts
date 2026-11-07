@@ -18,6 +18,8 @@ export const CASHIER_LIVE_COLLECTIONS = [
   "voucher_programs",
   "pos_security_policy",
   "unit_master",
+  "product_groups",
+  "product_categories",
   "loyalty_config",
 ] as const
 
@@ -39,6 +41,8 @@ export const CRITICAL_CATCHUP_COLLECTIONS = [
   "members",
   "goods_receipts",
   "unit_master",
+  "product_groups",
+  "product_categories",
   "valuations",
   "promos",
 ] as const

@@ -179,6 +179,8 @@ export const ACTIVE_COLLECTION_BINDINGS: CollectionBinding[] = [
         return rest
       }),
   },
+  arrayBinding("product_groups", "starter.product-groups"),
+  arrayBinding("product_categories", "starter.product-categories"),
   wrapBinding("customers", "starter.sales.customers", "customers"),
   wrapBinding("vendors", "starter.procurement.vendors", "vendors"),
   wrapBinding("leads", "starter.sales.leads", "leads"),
@@ -618,6 +620,8 @@ const HYDRATE_EVENTS: Record<string, string> = {
   "starter.procurement.gr": "starter:gr-store",
   "starter.inventory.valuation": "starter:valuation-updated",
   "starter.unit-master": "starter:unit-master-updated",
+  "starter.product-groups": "starter:category-master-updated",
+  "starter.product-categories": "starter:category-master-updated",
   "starter.outlets": "starter:outlets-updated",
 }
 
@@ -813,6 +817,8 @@ const CHANGE_EVENTS: Record<string, string> = {
   "starter.pos.voucher-programs": "starter:voucher-programs-updated",
   "starter.pos.security-policy": "starter:pos-security",
   "starter.unit-master": "starter:unit-master-updated",
+  "starter.product-groups": "starter:category-master-updated",
+  "starter.product-categories": "starter:category-master-updated",
 }
 
 /**

@@ -43,6 +43,8 @@ export const LIVE_COLLECTIONS = [
   "voucher_programs",
   "pos_security_policy",
   "unit_master",
+  "product_groups",
+  "product_categories",
   "approvals",
   "roles",
   "company_profile",
@@ -767,7 +769,14 @@ export async function ensureCollectionsCaughtUp(
 
 /** Master/slave: selaraskan inventory (+ alias ke catch-up kritis). */
 export async function ensureCatalogCaughtUp(): Promise<CatalogSyncHealth> {
-  const catchup = await ensureCollectionsCaughtUp(["inventory", "promos", "members", "unit_master"])
+  const catchup = await ensureCollectionsCaughtUp([
+    "inventory",
+    "promos",
+    "members",
+    "unit_master",
+    "product_groups",
+    "product_categories",
+  ])
   const health = await checkCatalogSyncHealth()
   if (!catchup.ok && !health.stale) {
     /* inventory OK tapi koleksi lain gagal — tetap laporkan health inventory */

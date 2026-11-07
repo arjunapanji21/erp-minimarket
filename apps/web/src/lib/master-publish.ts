@@ -29,6 +29,8 @@ const PRIORITY_STORAGE_KEYS = [
   "starter.pos.members",
   "starter.company-profile",
   "starter.unit-master",
+  "starter.product-groups",
+  "starter.product-categories",
   "starter.finance.cash-banks",
   "starter.finance.gl",
   "starter.finance.ap",

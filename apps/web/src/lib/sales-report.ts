@@ -3,6 +3,13 @@
  */
 
 import { businessDate } from "@/lib/business-day"
+import {
+  findProductCategory,
+  groupForCategory,
+  groupLabel,
+  masterCategoryLabel,
+} from "@/lib/category-master-store"
+import { loadInventory } from "@/lib/inventory-store"
 import { isWithinPeriod, type PeriodRange } from "@/lib/period-range"
 import { loadPosSales, type PosSaleRecord } from "@/lib/pos-sales-store"
 import {
@@ -52,6 +59,27 @@ export type SalesPaymentRow = {
   paymentMethod: string
   txnCount: number
   total: number
+}
+
+export type SalesCategoryRow = {
+  id: string
+  categoryCode: string
+  categoryName: string
+  groupId: string
+  groupName: string
+  qty: number
+  amount: number
+  txnCount: number
+}
+
+export type SalesGroupRow = {
+  id: string
+  groupId: string
+  groupName: string
+  qty: number
+  amount: number
+  txnCount: number
+  categoryCount: number
 }
 
 export type SalesReportSummary = {
@@ -235,6 +263,136 @@ export function buildSalesByProduct(filters: SalesReportFilters): SalesProductRo
 
   return [...map.values()]
     .map(({ txns, ...rest }) => ({ ...rest, txnCount: txns.size }))
+    .sort((a, b) => b.amount - a.amount)
+}
+
+function inventoryCategoryByProductId(): Map<string, string> {
+  const map = new Map<string, string>()
+  try {
+    for (const item of loadInventory()) {
+      map.set(item.id, item.category)
+      if (item.sku) map.set(`sku:${item.sku}`, item.category)
+    }
+  } catch {
+    /* storage unavailable */
+  }
+  return map
+}
+
+function resolveLineCategory(
+  line: { productId?: string; sku?: string; itemId?: string },
+  byProduct: Map<string, string>,
+): string {
+  const productId = String(line.productId ?? line.itemId ?? "").trim()
+  if (productId && byProduct.has(productId)) return byProduct.get(productId)!
+  const sku = String(line.sku ?? "").trim()
+  if (sku && byProduct.has(`sku:${sku}`)) return byProduct.get(`sku:${sku}`)!
+  return "—"
+}
+
+/** Omzet per kategori (join baris penjualan → inventory.category → master). */
+export function buildSalesByCategory(filters: SalesReportFilters): SalesCategoryRow[] {
+  const cashierNeedle = filters.cashier?.trim().toLowerCase() ?? ""
+  const payNeedle = filters.paymentMethod?.trim().toLowerCase() ?? ""
+  const byProduct = inventoryCategoryByProductId()
+  const map = new Map<string, SalesCategoryRow & { txns: Set<string> }>()
+
+  const touch = (categoryCode: string) => {
+    const cat = findProductCategory(categoryCode)
+    const group = groupForCategory(categoryCode)
+    const key = cat?.code ?? categoryCode
+    const row =
+      map.get(key) ??
+      ({
+        id: key,
+        categoryCode: key,
+        categoryName: masterCategoryLabel(key),
+        groupId: group?.id ?? "—",
+        groupName: group ? group.name : groupLabel("umum"),
+        qty: 0,
+        amount: 0,
+        txnCount: 0,
+        txns: new Set<string>(),
+      })
+    if (!group && key !== "—") {
+      row.groupName = "—"
+      row.groupId = "—"
+    }
+    map.set(key, row)
+    return row
+  }
+
+  if (filters.source !== "so") {
+    for (const sale of loadPosSales()) {
+      const date = saleBusinessDate(sale)
+      if (!inRange(date, filters.period)) continue
+      if ((sale.status === "voided" || sale.status === "refunded") && !filters.includeVoided) continue
+      if (cashierNeedle) {
+        const hay = `${sale.cashierUsername} ${sale.cashierName}`.toLowerCase()
+        if (!hay.includes(cashierNeedle)) continue
+      }
+      if (payNeedle && !sale.paymentMethod.toLowerCase().includes(payNeedle)) continue
+      for (const line of sale.lines) {
+        const categoryCode = resolveLineCategory(line, byProduct)
+        const row = touch(categoryCode)
+        row.qty += Number(line.quantity) || 0
+        row.amount += Number(line.lineTotal) || 0
+        row.txns.add(sale.id)
+      }
+    }
+  }
+
+  if (filters.source !== "pos") {
+    for (const order of loadSalesOrderStore().orders) {
+      if (!inRange(order.date, filters.period)) continue
+      if (order.status === "cancelled") continue
+      if (cashierNeedle && !order.owner.toLowerCase().includes(cashierNeedle)) continue
+      for (const line of order.lines) {
+        const categoryCode = resolveLineCategory(line, byProduct)
+        const row = touch(categoryCode)
+        row.qty += Number(line.quantity) || 0
+        row.amount += salesOrderLineTotal(line)
+        row.txns.add(order.id)
+      }
+    }
+  }
+
+  return [...map.values()]
+    .map(({ txns, ...rest }) => ({ ...rest, txnCount: txns.size }))
+    .sort((a, b) => b.amount - a.amount)
+}
+
+/** Omzet per grup barang (agregasi dari kategori). */
+export function buildSalesByGroup(filters: SalesReportFilters): SalesGroupRow[] {
+  const byCategory = buildSalesByCategory(filters)
+  const map = new Map<string, SalesGroupRow & { categories: Set<string>; txns: number }>()
+  for (const row of byCategory) {
+    const key = row.groupId || "—"
+    const agg =
+      map.get(key) ??
+      ({
+        id: key,
+        groupId: key,
+        groupName: row.groupName || "—",
+        qty: 0,
+        amount: 0,
+        txnCount: 0,
+        categoryCount: 0,
+        categories: new Set<string>(),
+        txns: 0,
+      })
+    agg.qty += row.qty
+    agg.amount += row.amount
+    agg.txns += row.txnCount
+    agg.categories.add(row.categoryCode)
+    map.set(key, agg)
+  }
+  return [...map.values()]
+    .map(({ categories, txns, ...rest }) => ({
+      ...rest,
+      categoryCount: categories.size,
+      txnCount: txns,
+    }))
     .sort((a, b) => b.amount - a.amount)
 }
 
