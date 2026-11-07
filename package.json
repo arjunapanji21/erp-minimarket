@@ -1,7 +1,7 @@
 {
   "name": "erp-minimarket",
   "private": true,
-  "version": "1.0.36",
+  "version": "1.0.37",
   "type": "module",
   "description": "LUNAKERAS ERP — POS & Back Office (offline-first LAN, Nest+SQLite, Tauri)",
   "scripts": {
