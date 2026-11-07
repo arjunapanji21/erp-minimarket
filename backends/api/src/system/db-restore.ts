@@ -44,12 +44,10 @@ export function swapDatabaseFile(tmp: string, dest: string): void {
     try {
       renameSync(dest, retired);
     } catch (error) {
-      try {
-        rmSync(dest, { force: true });
-      } catch {
-        const detail = error instanceof Error ? error.message : String(error);
-        throw new Error(`Gagal menutup file database sebelum diganti (${detail})`);
-      }
+      // Jangan hapus `dest` bila pemindahan ke retired gagal — tanpa file
+      // retired, rollback tidak mungkin dan database aktif hilang (#24).
+      const detail = error instanceof Error ? error.message : String(error);
+      throw new Error(`Gagal mengamankan database aktif sebelum diganti (${detail})`);
     }
   }
   try {

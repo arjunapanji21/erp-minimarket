@@ -87,12 +87,14 @@ export class EntitiesService {
       deletedAt: null,
       originDeviceId: this.deviceOf(input, deviceId),
     } as Entity;
-    // Mutasi stok hanya diterapkan saat baris BARU tiba (bukan saat klien
-    // mengirim ulang baris lama yang sudah ada di master).
+    // Mutasi stok: apply idempoten lewat _stock_ledger. Selalu coba apply untuk
+    // stock_movements agar retry setelah put sukses / apply gagal tetap menuntaskan efek (#23).
     const isNewRow = !(await this.db.get(collection, entity.id));
-    const isNewMovement = collection === STOCK_MOVEMENTS && isNewRow;
     await saveWithChange(this.db, collection, entity, "insert");
-    if (isNewMovement) await this.pos.applyStockMovement(entity, entity.originDeviceId);
+    if (collection === STOCK_MOVEMENTS) {
+      const row = (await this.db.get(collection, entity.id)) ?? entity;
+      await this.pos.applyStockMovement(row, entity.originDeviceId);
+    }
     if (collection === "inventory" && isNewRow) await this.pos.recordOpeningBalance(entity, entity.originDeviceId);
     return entity;
   }

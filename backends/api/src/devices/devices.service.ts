@@ -119,9 +119,18 @@ export class DevicesService implements OnModuleInit {
     return stale.length;
   }
 
-  /** Token wajib hanya bila REQUIRE_DEVICE_TOKEN=true (mode LAN master). */
+  /**
+   * Token perangkat wajib.
+   * - `REQUIRE_DEVICE_TOKEN=true|false` menimpa default
+   * - selain itu fail-closed bila `NODE_ENV=production` atau `PAIRING_CODE` terpasang
+   *   (jangan angkat pemanggil anonim menjadi master — #16)
+   */
   get tokenRequired(): boolean {
-    return process.env.REQUIRE_DEVICE_TOKEN === "true";
+    const flag = (process.env.REQUIRE_DEVICE_TOKEN ?? "").trim().toLowerCase();
+    if (flag === "true") return true;
+    if (flag === "false") return false;
+    if ((process.env.NODE_ENV ?? "").trim().toLowerCase() === "production") return true;
+    return Boolean(this.masterCode());
   }
 
   private masterCode(): string {

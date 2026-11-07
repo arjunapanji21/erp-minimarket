@@ -32,11 +32,18 @@ protection bila perlu). Workflow memakai `RELEASE_PAT` bila ada, selain itu
 ## Pembaruan otomatis
 
 Build Windows menandatangani installer dengan secret `TAURI_SIGNING_PRIVATE_KEY`
-(`TAURI_SIGNING_PRIVATE_KEY_PASSWORD` kosong — jangan dicetak). Lalu CI menulis
+(`TAURI_SIGNING_PRIVATE_KEY_PASSWORD` kosong — jangan dicetak). CI membangun
+frontend **tanpa** secret penanda, lalu baru menjalankan `tauri build` dengan
+kunci. `apps/web/vite.config.ts` memakai `envPrefix: ['VITE_', 'TAURI_ENV_']`
+agar `TAURI_SIGNING_*` tidak masuk `import.meta.env`. Lalu CI menulis
 `latest.json` (versi, catatan singkat, tanggal, URL + tanda tangan `windows-x86_64`)
 dan menerbitkan `.exe`, `.sig`, dan `latest.json` ke repo publik
 `arjunapanji21/erp-minimarket-releases` memakai `RELEASES_REPO_PAT`
 (`gh release create --repo`).
+
+Bila keypair updater pernah terpapar (mis. `envPrefix: TAURI_` lama), rotasi
+keypair, terbitkan pubkey baru di `tauri.conf.json`, dan tandatangani satu rilis
+transisi dengan kunci lama agar klien yang sudah terpasang masih bisa update.
 
 Aplikasi membaca
 `https://github.com/arjunapanji21/erp-minimarket-releases/releases/latest/download/latest.json`.

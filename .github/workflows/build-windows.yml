@@ -144,13 +144,20 @@ jobs:
           fi
           echo "Kunci penanda updater tersedia (isi tidak dicetak)."
 
+      # Frontend dibangun tanpa kunci penanda agar Vite tidak pernah melihat
+      # TAURI_SIGNING_* (defense-in-depth di atas envPrefix TAURI_ENV_).
+      - name: Build frontend (tanpa kunci penanda)
+        working-directory: apps/web
+        run: pnpm build
+
       - name: Build Tauri Windows installer
         working-directory: apps/web
         env:
           # Jangan echo. Password kosong bila secret memang kosong.
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: pnpm tauri:build
+        # Lewati beforeBuildCommand — dist sudah ada dari langkah sebelumnya.
+        run: pnpm exec tauri build --config "{\"build\":{\"beforeBuildCommand\":\"\"}}"
 
       - name: Verify bundled API + Node (E01)
         shell: bash

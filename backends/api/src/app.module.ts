@@ -1,7 +1,12 @@
 import { networkInterfaces } from "node:os";
-import { Controller, Get, Inject, Module } from "@nestjs/common";
+import { Controller, Get, Inject, Module, Req } from "@nestjs/common";
 import { createDataStore, DATA_STORE, type DataStore } from "./database";
-import { DeviceAuthGuard } from "./devices/device-auth.guard";
+import {
+  DeviceAuthGuard,
+  isLoopbackAddress,
+  remoteAddressOf,
+  type AuthedRequest,
+} from "./devices/device-auth.guard";
 import { DevicesController } from "./devices/devices.controller";
 import { DevicesService } from "./devices/devices.service";
 import { EntitiesController } from "./entities/entities.controller";
@@ -37,16 +42,18 @@ class SystemController {
   constructor(@Inject(DATA_STORE) private readonly db: DataStore) {}
 
   @Get("health")
-  health() {
+  health(@Req() request: AuthedRequest) {
     // R10: `time` dipakai klien mengukur selisih jam; `db` = mode darurat bila database rusak.
+    // #16: jangan sebar lanAddresses / version ke pemanggil non-loopback (pemetaan LAN toko).
     const db = this.db.health?.();
+    const loopback = isLoopbackAddress(remoteAddressOf(request));
     return {
       status: db && !db.ok ? "degraded" : "ok",
       service: "@starter/api",
       time: new Date().toISOString(),
-      lanAddresses: lanIPv4Addresses(),
+      lanAddresses: loopback ? lanIPv4Addresses() : [],
       db: db ? db.state : "ok",
-      version: appVersion(),
+      version: loopback ? appVersion() : undefined,
     };
   }
 
