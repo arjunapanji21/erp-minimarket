@@ -561,30 +561,8 @@ export async function checkStoreSyncHealth(): Promise<StoreSyncHealth> {
 }
 
 async function fetchCollectionTotal(collection: string): Promise<number | null> {
-  const api = resolveKitApiBaseUrl()
-  if (!api) return null
-  try {
-    const token = (await ensureLanDeviceToken()) ?? loadLanDeviceToken()
-    const res = await fetch(
-      `${api}/collections/${encodeURIComponent(collection)}?limit=1`,
-      {
-        headers: token
-          ? { "x-device-token": token, ...lanUserSessionHeaders() }
-          : { ...lanUserSessionHeaders() },
-        cache: "no-store",
-      },
-    )
-    if (!res.ok) return null
-    const header = res.headers.get("X-Total-Count")
-    if (header != null && header !== "") {
-      const n = Number(header)
-      return Number.isFinite(n) ? n : null
-    }
-    // Server lama tanpa header: hitung dari body limit=1 tidak cukup — fallback null.
-    return null
-  } catch {
-    return null
-  }
+  const { peekCollectionTotal } = await import("@/lib/collection-bridge")
+  return peekCollectionTotal(collection)
 }
 
 export type ForceFullResyncResult = {
@@ -724,7 +702,8 @@ async function listStaleCriticalCollections(): Promise<string[]> {
 
 /**
  * Bila Nest punya jauh lebih banyak baris daripada cache lokal untuk koleksi
- * kritis, unduh ulang sampai selisih hilang (atau 2 percobaan).
+ * kritis, unduh ulang sampai selisih hilang.
+ * Mitigasi impor: 3 percobaan; percobaan berikutnya memakai page size lebih kecil.
  */
 export async function ensureCollectionsCaughtUp(
   collections: readonly string[] = CRITICAL_CATCHUP_COLLECTIONS,
@@ -741,9 +720,24 @@ export async function ensureCollectionsCaughtUp(
     `[live-refresh] catch-up stale: ${stale.map((g) => `${g.collection} ${g.local}/${g.remote}`).join(", ")}`,
   )
   invalidateLiveSyncState()
-  for (let attempt = 0; attempt < 2 && stale.length > 0; attempt++) {
+  const pageSizes: Array<number | undefined> = [undefined, 200, 100]
+  for (let attempt = 0; attempt < pageSizes.length && stale.length > 0; attempt++) {
+    const pageSize = pageSizes[attempt]
     for (const gap of stale) {
-      await hydrateBusinessCollection(gap.collection)
+      try {
+        await hydrateBusinessCollection(
+          gap.collection,
+          pageSize != null ? { pageSize } : {},
+        )
+      } catch (error) {
+        console.warn(`[live-refresh] catch-up hydrate ${gap.collection} throw:`, error)
+      }
+    }
+    try {
+      const { flushBigStorage } = await import("@/lib/big-storage")
+      await flushBigStorage(true)
+    } catch {
+      /* lanjut hitung ulang */
     }
     gaps = []
     for (const name of wanted) gaps.push(await collectionCountGap(name))
@@ -754,6 +748,11 @@ export async function ensureCollectionsCaughtUp(
     try {
       window.dispatchEvent(new Event("starter:inventory-updated"))
       window.dispatchEvent(new Event("starter:hydrated"))
+      window.dispatchEvent(
+        new CustomEvent("starter:catalog-resync", {
+          detail: { ok: stale.length === 0, failed: stale.map((g) => g.collection) },
+        }),
+      )
     } catch {
       /* ignore */
     }

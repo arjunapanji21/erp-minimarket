@@ -6,11 +6,15 @@ import {
   scheduleCollectionSync,
   hydrateCollection,
   loadBase,
+  peekCollectionTotal,
   readLocalCache,
   rememberServerBase,
   saveServerBase,
   writeLocalCache,
+  writeLocalCacheReliable,
+  type HydrateCollectionOpts,
 } from "@/lib/collection-bridge"
+import { isIncompleteHydrateFetch } from "@/lib/store-sync-policy"
 import {
   applyRemoteChanges,
   mergePendingLocalRows,
@@ -674,11 +678,31 @@ function mergeLocalVerifiers(
 
 type HydrateOutcome = "written" | "skipped" | "failed"
 
-export async function hydrateBusinessCollection(collection: string): Promise<boolean> {
-  return (await hydrateBusinessCollectionDetailed(collection)) === "written"
+export type HydrateBusinessOpts = {
+  /** Paksa ukuran halaman unduhan Nest (catch-up agresif setelah impor). */
+  pageSize?: number
 }
 
-async function hydrateBusinessCollectionDetailed(collection: string): Promise<HydrateOutcome> {
+/** Koleksi yang ditulis progresif per halaman agar crash di tengah tidak meninggalkan UI 0. */
+const PROGRESSIVE_HYDRATE = new Set([
+  "inventory",
+  "vendors",
+  "customers",
+  "members",
+  "goods_receipts",
+])
+
+export async function hydrateBusinessCollection(
+  collection: string,
+  opts: HydrateBusinessOpts = {},
+): Promise<boolean> {
+  return (await hydrateBusinessCollectionDetailed(collection, opts)) === "written"
+}
+
+async function hydrateBusinessCollectionDetailed(
+  collection: string,
+  opts: HydrateBusinessOpts = {},
+): Promise<HydrateOutcome> {
   const binding = ALL_COLLECTION_BINDINGS.find((b) => b.collection === collection)
   if (!binding) return "skipped"
   // Layar POS: jangan unduh GR/keuangan/riwayat — payload besar menjatuhkan WebView.
@@ -688,8 +712,38 @@ async function hydrateBusinessCollectionDetailed(collection: string): Promise<Hy
     return "skipped"
   }
   const previousBase = loadBase(binding.collection)
-  const fetched = await hydrateCollection(binding.collection, { limit: binding.hydrateLimit })
+  const remoteTotal = binding.hydrateLimit ? null : await peekCollectionTotal(binding.collection)
+
+  const hydrateOpts: HydrateCollectionOpts = {
+    limit: binding.hydrateLimit,
+    pageSize: opts.pageSize,
+  }
+  if (!binding.hydrateLimit && PROGRESSIVE_HYDRATE.has(binding.collection)) {
+    hydrateOpts.onPage = async (_page, accumulated) => {
+      const partial = defaultFromRows(binding, accumulated)
+      if (partial === null || partial === undefined) return
+      await writeLocalCacheReliable(binding.storageKey, partial)
+      try {
+        const { flushBigStorage } = await import("@/lib/big-storage")
+        await flushBigStorage(true)
+      } catch {
+        /* halaman berikutnya mencoba lagi */
+      }
+    }
+  }
+
+  const fetched = await hydrateCollection(binding.collection, hydrateOpts)
   if (fetched === null) return "failed"
+
+  // Nest penuh tapi unduhan 0 / jauh di bawah total → jangan anggap sukses / jangan kunci [].
+  if (isIncompleteHydrateFetch(fetched.length, remoteTotal)) {
+    console.warn(
+      `[hydrate] ${collection} tidak lengkap ${fetched.length}/${remoteTotal ?? "?"} — dianggap gagal`,
+    )
+    if (fetched.length === 0) return "failed"
+    // Partial sudah tertulis lewat onPage; tetap "failed" agar catch-up mengulang.
+  }
+
   // Pertahankan baris lokal yang belum sempat tersinkron (master sempat offline).
   // Kecuali koleksi yang slave kasir tidak boleh push (gl dll) — ambil SoT master saja.
   const keepPending =
@@ -708,10 +762,15 @@ async function hydrateBusinessCollectionDetailed(collection: string): Promise<Hy
     )
     return "skipped"
   }
+  // Nest melaporkan isi tapi hasil unduhan kosong — jangan timpa cache dengan [].
+  if (rows.length === 0 && remoteTotal != null && remoteTotal > 0) {
+    console.warn(`[hydrate] menolak tulis kosong untuk ${collection} (Nest ${remoteTotal})`)
+    return "failed"
+  }
   const next = defaultFromRows(binding, mergeLocalVerifiers(binding, rows))
   // Jangan timpa cache lokal dengan null/undefined dari koleksi Nest kosong.
   if (next === null || next === undefined) return "skipped"
-  if (!writeLocalCache(binding.storageKey, next)) {
+  if (!(await writeLocalCacheReliable(binding.storageKey, next))) {
     console.warn(
       `[hydrate] gagal menulis cache ${binding.storageKey} (${rows.length} baris) — kuota/penyimpanan`,
     )
@@ -727,15 +786,14 @@ async function hydrateBusinessCollectionDetailed(collection: string): Promise<Hy
       { appendOnly: binding.appendOnly },
     )
   }
-  // Katalog besar: flush SQLite/IDB segera agar tidak hilang sebelum debounce.
-  if (binding.collection === "inventory") {
-    try {
-      const { flushBigStorage } = await import("@/lib/big-storage")
-      await flushBigStorage()
-    } catch {
-      /* best-effort */
-    }
+  // Katalog besar: flush SQLite/IDB segera agar tidak hilang sebelum debounce/reload.
+  try {
+    const { flushBigStorage } = await import("@/lib/big-storage")
+    await flushBigStorage(true)
+  } catch {
+    /* best-effort */
   }
+  if (isIncompleteHydrateFetch(fetched.length, remoteTotal)) return "failed"
   const eventName = HYDRATE_EVENTS[binding.storageKey]
   if (eventName && typeof window !== "undefined") {
     try {

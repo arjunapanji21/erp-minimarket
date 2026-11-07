@@ -164,6 +164,7 @@ export async function runUnifiedStoreSync(opts?: {
         if (!quiet) {
           endHeavyWork(workId, { ok: false, title: "Data belum lengkap", detail })
         }
+        // Jangan publish snapshot lokal kosong — bisa menimpa Nest setelah impor.
         return {
           ok: false,
           role: "master",
@@ -173,8 +174,22 @@ export async function runUnifiedStoreSync(opts?: {
           error: detail,
         }
       }
-    } catch {
-      /* lanjut publikasi — Nest tetap sumber kebenaran */
+    } catch (error) {
+      console.warn("[sync] catch-up master gagal:", error)
+      const remaining = posOutboxPendingCount()
+      const detail =
+        "Gagal menyelaraskan data lokal dengan database master. Coba Sync lagi — publikasi ditahan."
+      if (!quiet) {
+        endHeavyWork(workId, { ok: false, title: "Data belum lengkap", detail })
+      }
+      return {
+        ok: false,
+        role: "master",
+        requeued,
+        outboxRemaining: remaining,
+        detail,
+        error: detail,
+      }
     }
 
     // Master: publikasikan SoT ke Nest agar slave bisa pull.
