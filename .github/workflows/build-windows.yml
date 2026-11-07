@@ -157,7 +157,8 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         # Lewati beforeBuildCommand — dist sudah ada dari langkah sebelumnya.
-        run: pnpm exec tauri build --config "{\"build\":{\"beforeBuildCommand\":\"\"}}"
+        # File config (bukan JSON inline) agar aman di PowerShell Windows runner.
+        run: pnpm exec tauri build --config src-tauri/tauri.build-skip-frontend.json
 
       - name: Verify bundled API + Node (E01)
         shell: bash
