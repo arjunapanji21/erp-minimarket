@@ -154,6 +154,14 @@ export class SystemApi {
       manifest?: { ok: boolean; mismatches?: string[]; restored?: { entities?: number } } | null
     }>("POST", "/restore", { name, ownerPin })
   }
+  factoryReset(ownerUsername: string, ownerPin: string, confirmPhrase: string) {
+    return this.request<{
+      ok: boolean
+      preReset: string
+      epoch?: number | null
+      message?: string
+    }>("POST", "/factory-reset", { ownerUsername, ownerPin, confirmPhrase })
+  }
   clockAck() {
     return this.request<{ ok: boolean }>("POST", "/clock/ack", {})
   }

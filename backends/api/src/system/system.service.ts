@@ -9,7 +9,7 @@ import {
   UnauthorizedException,
 } from "@nestjs/common";
 import { randomBytes, randomUUID, scryptSync, timingSafeEqual } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, openSync, readFileSync, readSync, closeSync, readdirSync, statSync, statfsSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, openSync, readFileSync, readSync, closeSync, readdirSync, rmSync, statSync, statfsSync, writeFileSync } from "node:fs";
 import { arch, platform, release } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -473,6 +473,84 @@ export class SystemService implements OnModuleInit, OnModuleDestroy {
       health: after ?? null,
       epoch: result.epoch ?? null,
       manifest: result.manifest ?? null,
+    };
+  }
+
+  /**
+   * Factory reset: cadangkan dulu, hapus semua entitas + sync_log (perangkat
+   * tetap agar token master masih sah), naikkan epoch. Klien membersihkan
+   * cache lokal dan menjalankan wizard setup ulang.
+   */
+  async factoryReset(username: unknown, pin: unknown, confirmPhrase: unknown) {
+    const phrase = String(confirmPhrase ?? "")
+      .trim()
+      .toUpperCase()
+      .replace(/\s+/g, "");
+    if (phrase !== "KOSONGKAN") {
+      throw new BadRequestException('Ketik "KOSONGKAN" untuk mengonfirmasi pengosongan data');
+    }
+    if (!storeHealthy(this.db)) {
+      throw new ServiceUnavailableException("Database tidak sehat — pulihkan dari backup dulu, baru kosongkan");
+    }
+    if (!this.db.exec || !this.db.runInTransaction) {
+      throw new BadRequestException("Pengosongan data tidak didukung backend ini");
+    }
+    const actor = await this.verifyOwnerPin(username, pin);
+    const dir = backupsDirOf(this.db);
+    if (!dir || !this.db.snapshotTo) {
+      throw new BadRequestException("Tidak bisa membuat cadangan sebelum pengosongan");
+    }
+    mkdirSync(dir, { recursive: true });
+    const preName = `backup_pre-factory-reset_${uniqueStamp()}.db`;
+    const prePath = join(dir, preName);
+    try {
+      await this.db.snapshotTo(prePath);
+      const check = verifyBackupFile(prePath);
+      if (!check.ok) {
+        try {
+          rmSync(prePath, { force: true });
+        } catch {
+          /* ignore */
+        }
+        throw new BadRequestException(`Cadangan sebelum reset gagal diverifikasi (${check.detail})`);
+      }
+    } catch (error) {
+      if (error instanceof BadRequestException) throw error;
+      throw new BadRequestException(
+        `Gagal mencadangkan sebelum pengosongan: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+
+    try {
+      await this.db.runInTransaction([
+        { sql: "DELETE FROM entities" },
+        { sql: "DELETE FROM sync_log" },
+      ]);
+    } catch (error) {
+      logEvent("error", "system.factory_reset_failed", {
+        detail: error instanceof Error ? error.message : String(error),
+        by: actor.username,
+        preReset: preName,
+      });
+      throw new BadRequestException(
+        `Pengosongan gagal setelah cadangan ${preName}: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+
+    const epoch = this.db.bumpDbEpoch ? await this.db.bumpDbEpoch() : null;
+    this.tokens.clear();
+    this.saveSessions();
+    logEvent("warn", "system.factory_reset", {
+      by: actor.username,
+      role: actor.role,
+      preReset: preName,
+      epoch,
+    });
+    return {
+      ok: true as const,
+      preReset: preName,
+      epoch,
+      message: "Data toko dikosongkan. Cadangan kondisi sebelumnya tersimpan.",
     };
   }
 
