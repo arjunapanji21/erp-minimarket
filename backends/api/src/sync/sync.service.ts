@@ -58,6 +58,12 @@ export class SyncService {
     for (const change of changes) {
       // Idempoten: perubahan yang sama tidak diterapkan dua kali.
       if (await this.db.changeExists(change.changeId)) {
+        // #23: change sudah di-ACK bisa mendahului efek stok. Lanjutkan apply
+        // (applyStockMovement idempoten lewat _stock_ledger / status pending).
+        if (change.entity === STOCK_MOVEMENTS && change.operation !== "delete") {
+          const row = await this.db.get(STOCK_MOVEMENTS, change.entityId);
+          if (row) await this.pos.applyStockMovement(row, deviceId);
+        }
         accepted.push(change.changeId);
         continue;
       }

@@ -1383,8 +1383,44 @@ export class PosService {
     const change = paymentMethod === "cash" ? roundTo(Math.max(0, tendered - total), digits) : 0;
 
     // Potong stok (SoT master). Tanpa izin stok negatif: berhenti di 0 dan catat selisih.
+    // Klaim ledger pending sebelum writeStock agar retry setelah gagal simpan nota
+    // tidak memotong stok dua kali (#21).
     const finalLines: SaleLine[] = [];
     for (const { line, item, baseQty } of checked) {
+      const movementId = `pos-${id}-${finalLines.length}`;
+      const priorLedger = await this.db.get(STOCK_LEDGER, movementId);
+      const priorMovement = priorLedger ? null : await this.db.get(STOCK_MOVEMENTS, movementId);
+      if (priorLedger || priorMovement) {
+        const deducted = priorMovement
+          ? Number(priorMovement.quantity ?? 0) || 0
+          : Math.abs(Number(priorLedger!.delta ?? 0)) || 0;
+        if (
+          priorLedger &&
+          (priorLedger.status === "pending" || priorLedger.status === "pending-pos") &&
+          deducted > 0
+        ) {
+          const fresh = (await this.db.get(INVENTORY, String(item.id))) ?? item;
+          const before = Number(priorLedger.before ?? fresh.quantity ?? 0) || 0;
+          const after = Number(priorLedger.after ?? before - deducted);
+          const current = Number(fresh.quantity ?? 0) || 0;
+          if (current === before) await this.writeStock(fresh, after, device.id);
+          await this.postPosMovement(device.id, {
+            id: movementId,
+            type: "sales_out",
+            item: fresh,
+            quantity: deducted,
+            before,
+            after,
+            unit: String(line.baseUnit ?? fresh.unit ?? "pcs"),
+            refNumber: String(sale.saleNo ?? id),
+            at: typeof sale.completedAt === "string" ? sale.completedAt : undefined,
+            notes: `Penjualan POS ${String(sale.saleNo ?? id)} (${String(sale.cashierUsername ?? "-")})`,
+          });
+        }
+        finalLines.push({ ...line, stockDeducted: deducted });
+        continue;
+      }
+
       const fresh = (await this.db.get(INVENTORY, String(item.id))) ?? item;
       const current = Number(fresh.quantity ?? 0) || 0;
       let deducted = baseQty;
@@ -1410,12 +1446,28 @@ export class PosService {
         );
       }
       if (deducted > 0 || nextQty !== current) {
+        const now = new Date().toISOString();
+        await this.db.put(STOCK_LEDGER, {
+          id: movementId,
+          createdAt: now,
+          updatedAt: now,
+          version: 1,
+          deletedAt: null,
+          originDeviceId: device.id,
+          itemId: String(fresh.id),
+          type: "sales_out",
+          delta: -deducted,
+          refNumber: String(sale.saleNo ?? id),
+          status: "pending-pos",
+          before: current,
+          after: nextQty,
+        });
         await this.writeStock(fresh, nextQty, device.id);
       }
       if (deducted > 0) {
         // E10: penjualan tercatat di kartu stok (sudah diterapkan → tandai di ledger).
         await this.postPosMovement(device.id, {
-          id: `pos-${id}-${finalLines.length}`,
+          id: movementId,
           type: "sales_out",
           item: fresh,
           quantity: deducted,
@@ -1598,12 +1650,20 @@ export class PosService {
     const movementId = String(row.id ?? "");
     if (!movementId) return { applied: false, reason: "no-id" };
     return this.exclusiveStock(async () => {
-      if (await this.db.get(STOCK_LEDGER, movementId)) return { applied: false, reason: "already-applied" };
+      const existingLedger = await this.db.get(STOCK_LEDGER, movementId);
       const now = new Date().toISOString();
+      // Sudah selesai / dilewati / dicatat POS → jangan sentuh stok lagi.
+      if (
+        existingLedger &&
+        existingLedger.status !== "pending" &&
+        existingLedger.status !== "pending-pos"
+      ) {
+        return { applied: false, reason: "already-applied" };
+      }
       const item = await this.db.get(INVENTORY, effect.itemId);
-      const ledger: EntityRow = {
+      const baseLedger: EntityRow = {
         id: movementId,
-        createdAt: now,
+        createdAt: typeof existingLedger?.createdAt === "string" ? existingLedger.createdAt : now,
         updatedAt: now,
         version: 1,
         deletedAt: null,
@@ -1614,13 +1674,38 @@ export class PosService {
         refNumber: row.refNumber ?? null,
       };
       if (!item || item.deletedAt) {
-        await this.db.put(STOCK_LEDGER, { ...ledger, status: "skipped", reason: "item-not-found" });
+        await this.db.put(STOCK_LEDGER, { ...baseLedger, status: "skipped", reason: "item-not-found" });
         return { applied: false, reason: "item-not-found" };
       }
-      const before = Number(item.quantity ?? 0) || 0;
-      const after = before + effect.delta;
-      await this.writeStock(item, after, deviceId);
-      await this.db.put(STOCK_LEDGER, { ...ledger, status: "applied", before, after });
+      // Klaim idempoten dulu (pending), baru tulis stok, lalu applied — agar retry
+      // setelah crash tidak meng-ACK tanpa efek (#23) dan tidak memotong dua kali.
+      const before =
+        existingLedger && Number.isFinite(Number(existingLedger.before))
+          ? Number(existingLedger.before)
+          : Number(item.quantity ?? 0) || 0;
+      const after =
+        existingLedger && Number.isFinite(Number(existingLedger.after))
+          ? Number(existingLedger.after)
+          : before + effect.delta;
+      if (!existingLedger) {
+        await this.db.put(STOCK_LEDGER, { ...baseLedger, status: "pending", before, after });
+      }
+      const current = Number(item.quantity ?? 0) || 0;
+      if (current === before) {
+        await this.writeStock(item, after, deviceId);
+      } else if (current !== after) {
+        // Stok sudah berubah di luar mutasi ini — jangan dobel-apply.
+        await this.db.put(STOCK_LEDGER, {
+          ...baseLedger,
+          status: "skipped",
+          reason: "stock-diverged",
+          before,
+          after,
+          observed: current,
+        });
+        return { applied: false, reason: "stock-diverged", quantity: current };
+      }
+      await this.db.put(STOCK_LEDGER, { ...baseLedger, status: "applied", before, after });
       return { applied: true, quantity: after };
     });
   }
@@ -1646,9 +1731,31 @@ export class PosService {
       at?: string;
     },
   ): Promise<void> {
-    if (await this.db.get(STOCK_MOVEMENTS, input.id)) return;
     const now = new Date().toISOString();
     const out = input.type === "sales_out";
+    const finalizeLedger = async () => {
+      const prior = await this.db.get(STOCK_LEDGER, input.id);
+      await this.db.put(STOCK_LEDGER, {
+        id: input.id,
+        createdAt: typeof prior?.createdAt === "string" ? prior.createdAt : now,
+        updatedAt: now,
+        version: 1,
+        deletedAt: null,
+        originDeviceId: deviceId,
+        itemId: String(input.item.id),
+        type: input.type,
+        delta: out ? -input.quantity : input.quantity,
+        refNumber: input.refNumber,
+        status: "applied-by-pos",
+        before: input.before,
+        after: input.after,
+      });
+    };
+    if (await this.db.get(STOCK_MOVEMENTS, input.id)) {
+      // Resume: movement sudah ada tapi ledger masih pending.
+      await finalizeLedger();
+      return;
+    }
     const row: EntityRow = {
       ...baseFields(deviceId),
       id: input.id,
@@ -1669,21 +1776,7 @@ export class PosService {
       source: "pos",
     };
     await this.save(STOCK_MOVEMENTS, row, "insert", deviceId);
-    await this.db.put(STOCK_LEDGER, {
-      id: input.id,
-      createdAt: now,
-      updatedAt: now,
-      version: 1,
-      deletedAt: null,
-      originDeviceId: deviceId,
-      itemId: String(input.item.id),
-      type: input.type,
-      delta: out ? -input.quantity : input.quantity,
-      refNumber: input.refNumber,
-      status: "applied-by-pos",
-      before: input.before,
-      after: input.after,
-    });
+    await finalizeLedger();
   }
 
   /**

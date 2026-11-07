@@ -39,6 +39,17 @@ check("file lama tersimpan sampai verifikasi", readFileSync(restoreMod.retiredDa
 restoreMod.rollbackSwappedDatabase(dest);
 check("rollback mengembalikan file lama", readFileSync(dest, "utf8") === "lama");
 
+// #24: cabang gagal rename→retired tidak boleh menghapus dest (regresi teks sumber).
+{
+  const src = readFileSync(new URL("../src/system/db-restore.ts", import.meta.url), "utf8");
+  const renameCatch = src.split("renameSync(dest, retired)")[1]?.split("renameSync(tmp, dest)")[0] ?? "";
+  check(
+    "swap gagal rename retired tidak menghapus dest (#24)",
+    /Gagal mengamankan database aktif/.test(renameCatch) && !/rmSync\(\s*dest\b/.test(renameCatch),
+    renameCatch.slice(0, 200),
+  );
+}
+
 const mismatch = restoreMod.compareDbManifests(
   { entities: 2, devices: 1, syncLog: 3, collections: { inventory: 2 } },
   { entities: 1, devices: 1, syncLog: 3, collections: { inventory: 1, pos_sales: 1 } },
