@@ -78,7 +78,6 @@ import {
   createInventoryItem,
   deriveInventoryStatus,
   formatStockWithConversions,
-  INVENTORY_CATEGORIES,
   INVENTORY_CSV_HEADERS,
   INVENTORY_STATUSES,
   INVENTORY_UPDATED_EVENT,

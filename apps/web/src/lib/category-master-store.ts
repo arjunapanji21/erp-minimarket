@@ -131,7 +131,7 @@ function defaultCategories(groups: MasterProductGroup[]): MasterProductCategory[
   }))
 }
 
-function readArray<T>(key: string): unknown[] {
+function readArray(key: string): unknown[] {
   try {
     const raw = localStorage.getItem(key)
     if (!raw) return []
