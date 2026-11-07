@@ -434,15 +434,28 @@ async function main() {
     const demoted = await call("PUT", "/collections/inventory/teh", slave1, { sellPrice: 1 }, BASE, v3.body?.sessionToken);
     check("role diturunkan → sesi lama tidak lagi bisa ubah harga", demoted.status === 403, demoted);
     await call("PUT", "/collections/auth_accounts/acc-owner", master, { role: "superadmin" });
-    const pre = await fetch(`${BASE}/collections/inventory/teh`, {
-      method: "OPTIONS",
-      headers: { origin: "http://tauri.localhost", "access-control-request-method": "PUT", "access-control-request-headers": "content-type,x-device-token,x-user-session" },
-    });
-    check(
-      "CORS preflight mengizinkan header x-user-session (webview Tauri slave)",
-      pre.status < 300 && /x-user-session/i.test(pre.headers.get("access-control-allow-headers") ?? ""),
-      { status: pre.status, allow: pre.headers.get("access-control-allow-headers") },
-    );
+    const preflightHeaders =
+      "x-db-epoch,content-type,x-device-token,x-user-session";
+    for (const origin of ["http://tauri.localhost", "https://tauri.localhost"] as const) {
+      const pre = await fetch(`${BASE}/collections/inventory/teh`, {
+        method: "OPTIONS",
+        headers: {
+          origin,
+          "access-control-request-method": "GET",
+          "access-control-request-headers": preflightHeaders,
+        },
+      });
+      const allow = pre.headers.get("access-control-allow-headers") ?? "";
+      check(
+        `CORS preflight ${origin} mengizinkan x-db-epoch (+ content-type,x-device-token,x-user-session)`,
+        pre.status < 300 &&
+          /x-db-epoch/i.test(allow) &&
+          /content-type/i.test(allow) &&
+          /x-device-token/i.test(allow) &&
+          /x-user-session/i.test(allow),
+        { status: pre.status, allow },
+      );
+    }
     const sess = await call("GET", "/collections/_user_sessions", master);
     check("koleksi sesi internal tertutup", sess.status === 403, sess);
 

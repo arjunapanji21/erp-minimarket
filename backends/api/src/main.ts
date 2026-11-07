@@ -61,6 +61,8 @@ async function bootstrap() {
       "x-device-token",
       // E14: sesi pengguna (role) dari PC kasir/slave.
       "x-user-session",
+      // Epoch DB setelah restore/import — tanpa ini preflight Tauri memblokir hydrate.
+      "x-db-epoch",
       "x-publish-secret",
       // R10: sesi "Cek & Perbaiki Sistem" (didapat dari PIN pemilik).
       "x-system-token",
