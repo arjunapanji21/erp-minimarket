@@ -111,6 +111,14 @@ import { recordStockAdjustments } from "@/lib/movement-store"
 import { quantityAdjustmentLines } from "@/lib/stock-adjustment"
 import { pushNotification } from "@/lib/notifications-inbox"
 import { normalizeUnitCode, unitLabel } from "@/lib/unit-master-store"
+import {
+  CATEGORY_MASTER_EVENT,
+  categorySelectOptions,
+  ensureCategoryExists,
+  findProductCategory,
+  groupForCategory,
+  listActiveGroups,
+} from "@/lib/category-master-store"
 import { cn } from "@/lib/utils"
 import { useTx } from "@/lib/i18n"
 import {
@@ -219,6 +227,7 @@ type ConversionFormRow = {
 type ItemFormState = {
   name: string
   sku: string
+  groupId: string
   category: InventoryCategory
   categoryCustom: string
   quantity: string
@@ -235,9 +244,14 @@ type ItemFormState = {
   hpp: string
 }
 
+function defaultFormGroupId(): string {
+  return listActiveGroups()[0]?.id ?? "grp-umum"
+}
+
 const EMPTY_FORM: ItemFormState = {
   name: "",
   sku: "",
+  groupId: "grp-umum",
   category: "supplies",
   categoryCustom: "",
   quantity: "0",
@@ -292,9 +306,10 @@ function parseConversionsForm(
 
 function resolveFormCategory(form: ItemFormState): string {
   if (form.category === "__custom__") {
-    return form.categoryCustom.trim() || "supplies"
+    const raw = form.categoryCustom.trim() || "supplies"
+    return ensureCategoryExists(raw, form.groupId)
   }
-  return form.category
+  return ensureCategoryExists(form.category, form.groupId)
 }
 
 export function InventoryPage() {
@@ -355,18 +370,36 @@ export function InventoryPage() {
     })
   }, [items, deferredQuery])
 
+  const [catalogTick, setCatalogTick] = useState(0)
+  useEffect(() => {
+    const bump = () => setCatalogTick((n) => n + 1)
+    window.addEventListener(CATEGORY_MASTER_EVENT, bump)
+    return () => window.removeEventListener(CATEGORY_MASTER_EVENT, bump)
+  }, [])
+
+  const catalogOptions = useMemo(() => categorySelectOptions(), [catalogTick, items])
+
   const categoryFilterOptions = useMemo(() => {
-    const seen = new Set(INVENTORY_CATEGORIES.map((c) => c.value))
-    const extras: { label: string; value: string }[] = []
+    const seen = new Set<string>()
+    const opts: { label: string; value: string }[] = []
+    for (const group of catalogOptions) {
+      for (const cat of group.categories) {
+        if (seen.has(cat.value)) continue
+        seen.add(cat.value)
+        opts.push({
+          label: `${group.groupName} · ${cat.label}`,
+          value: cat.value,
+        })
+      }
+    }
     for (const item of items) {
       const key = item.category
       if (!key || seen.has(key)) continue
       seen.add(key)
-      extras.push({ label: categoryLabel(key), value: key })
+      opts.push({ label: categoryLabel(key), value: key })
     }
-    extras.sort((a, b) => a.label.localeCompare(b.label, "id"))
-    return [...INVENTORY_CATEGORIES, ...extras]
-  }, [items])
+    return opts
+  }, [catalogOptions, items])
 
   const categoryFacets = useMemo(
     () => computeFacetCounts(queryFiltered, (item) => item.category),
@@ -462,7 +495,7 @@ export function InventoryPage() {
   }
 
   function resetForm() {
-    setForm(EMPTY_FORM)
+    setForm({ ...EMPTY_FORM, groupId: defaultFormGroupId() })
     setEditingId(null)
     setImageUrlDraft("")
   }
@@ -536,13 +569,16 @@ export function InventoryPage() {
   function openEdit(item: InventoryItem) {
     setEditingId(item.id)
     setImageUrlDraft("")
-    const preset = INVENTORY_CATEGORIES.some((c) => c.value === item.category)
+    const known = findProductCategory(item.category)
+    const groupId =
+      groupForCategory(item.category)?.id ?? known?.groupId ?? defaultFormGroupId()
     const cost = unitCostFor(loadValuationStore(), item)
     setForm({
       name: item.name,
       sku: item.sku,
-      category: preset ? item.category : "__custom__",
-      categoryCustom: preset ? "" : item.category,
+      groupId,
+      category: known ? known.code : "__custom__",
+      categoryCustom: known ? "" : item.category,
       quantity: String(item.quantity),
       sellPrice: formatNominalDisplay(item.sellPrice ?? 0),
       unit: item.unit,
@@ -1575,46 +1611,84 @@ export function InventoryPage() {
               }
             />
           </div>
-          <div className="grid gap-2">
-            <Label>{tx("Category", "Kategori")}</Label>
-            <Select
-              value={form.category}
-              onValueChange={(value) =>
-                setForm((prev) => ({
-                  ...prev,
-                  category: value as InventoryCategory,
-                  categoryCustom:
-                    value === "__custom__" ? prev.categoryCustom : "",
-                }))
-              }
-            >
-              <SelectTrigger className="w-full">
-                <SelectValue placeholder={tx("Category", "Kategori")} />
-              </SelectTrigger>
-              <SelectContent>
-                {INVENTORY_CATEGORIES.map((category) => (
-                  <SelectItem key={category.value} value={category.value}>
-                    {category.label}
-                  </SelectItem>
-                ))}
-                <SelectItem value="__custom__">
-                  {tx("Custom…", "Kustom…")}
-                </SelectItem>
-              </SelectContent>
-            </Select>
-            {form.category === "__custom__" ? (
-              <Input
-                id="inv-category-custom"
-                value={form.categoryCustom}
-                onChange={(e) =>
+          <div className="grid gap-2 sm:grid-cols-2">
+            <div className="grid gap-2">
+              <Label>{tx("Group", "Grup")}</Label>
+              <Select
+                value={form.groupId || defaultFormGroupId()}
+                onValueChange={(value) =>
+                  setForm((prev) => {
+                    const cats =
+                      categorySelectOptions().find((g) => g.groupId === value)?.categories ??
+                      []
+                    const keep =
+                      prev.category === "__custom__" ||
+                      cats.some((c) => c.value === prev.category)
+                    return {
+                      ...prev,
+                      groupId: value,
+                      category: keep ? prev.category : cats[0]?.value ?? "__custom__",
+                      categoryCustom: keep ? prev.categoryCustom : "",
+                    }
+                  })
+                }
+              >
+                <SelectTrigger className="w-full">
+                  <SelectValue placeholder={tx("Group", "Grup")} />
+                </SelectTrigger>
+                <SelectContent>
+                  {listActiveGroups().map((group) => (
+                    <SelectItem key={group.id} value={group.id}>
+                      {group.name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="grid gap-2">
+              <Label>{tx("Category", "Kategori")}</Label>
+              <Select
+                value={form.category}
+                onValueChange={(value) =>
                   setForm((prev) => ({
                     ...prev,
-                    categoryCustom: e.target.value,
+                    category: value as InventoryCategory,
+                    categoryCustom:
+                      value === "__custom__" ? prev.categoryCustom : "",
                   }))
                 }
-                placeholder={tx("Type category name", "Ketik nama kategori")}
-              />
-            ) : null}
+              >
+                <SelectTrigger className="w-full">
+                  <SelectValue placeholder={tx("Category", "Kategori")} />
+                </SelectTrigger>
+                <SelectContent>
+                  {(
+                    categorySelectOptions().find((g) => g.groupId === form.groupId)
+                      ?.categories ?? []
+                  ).map((category) => (
+                    <SelectItem key={category.value} value={category.value}>
+                      {category.label}
+                    </SelectItem>
+                  ))}
+                  <SelectItem value="__custom__">
+                    {tx("Custom…", "Kustom…")}
+                  </SelectItem>
+                </SelectContent>
+              </Select>
+              {form.category === "__custom__" ? (
+                <Input
+                  id="inv-category-custom"
+                  value={form.categoryCustom}
+                  onChange={(e) =>
+                    setForm((prev) => ({
+                      ...prev,
+                      categoryCustom: e.target.value,
+                    }))
+                  }
+                  placeholder={tx("Type category name", "Ketik nama kategori")}
+                />
+              ) : null}
+            </div>
           </div>
           <div className="grid grid-cols-2 gap-3">
             <div className="grid gap-2">

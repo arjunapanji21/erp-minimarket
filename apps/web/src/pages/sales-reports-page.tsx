@@ -40,6 +40,8 @@ import { useTx } from "@/lib/i18n"
 import { formatPeriodRangeLabel, monthToDateRange, type PeriodRange } from "@/lib/period-range"
 import {
   buildSalesByCashier,
+  buildSalesByCategory,
+  buildSalesByGroup,
   buildSalesByPayment,
   buildSalesByProduct,
   buildSalesTransactions,
@@ -54,7 +56,7 @@ import { downloadCsv } from "@/lib/valuation-store"
 import { businessDate } from "@/lib/business-day"
 import { cn } from "@/lib/utils"
 
-type TabId = "transactions" | "product" | "cashier" | "payment"
+type TabId = "transactions" | "product" | "group" | "category" | "cashier" | "payment"
 
 /** Batas baris DOM di UI (export CSV tetap penuh) — perf Fase 3/4. */
 const REPORT_UI_STEP = 100
@@ -75,6 +77,8 @@ export function SalesReportsPage() {
   const [tick, setTick] = useState(0)
   const [txnLimit, setTxnLimit] = useState(REPORT_UI_STEP)
   const [productLimit, setProductLimit] = useState(REPORT_UI_STEP)
+  const [groupLimit, setGroupLimit] = useState(REPORT_UI_STEP)
+  const [categoryLimit, setCategoryLimit] = useState(REPORT_UI_STEP)
 
   const cashiers = useMemo(() => listPosCashiers(), [tick])
   const payments = useMemo(() => listPosPaymentMethods(), [tick])
@@ -95,6 +99,8 @@ export function SalesReportsPage() {
   useEffect(() => {
     setTxnLimit(REPORT_UI_STEP)
     setProductLimit(REPORT_UI_STEP)
+    setGroupLimit(REPORT_UI_STEP)
+    setCategoryLimit(REPORT_UI_STEP)
   }, [period, allTime, source, cashier, paymentMethod, search, tab])
 
   const filters = useMemo(
@@ -110,6 +116,8 @@ export function SalesReportsPage() {
 
   const txns = useMemo(() => buildSalesTransactions(filters), [filters])
   const products = useMemo(() => buildSalesByProduct(filters), [filters])
+  const byGroup = useMemo(() => buildSalesByGroup(filters), [filters])
+  const byCategory = useMemo(() => buildSalesByCategory(filters), [filters])
   const byCashier = useMemo(() => buildSalesByCashier(txns), [txns])
   const byPayment = useMemo(() => buildSalesByPayment(txns), [txns])
   const summary = useMemo(() => summarizeSalesReport(txns), [txns])
@@ -138,6 +146,20 @@ export function SalesReportsPage() {
         ["SKU", "Name", "Qty", "Amount", "Txn Count"],
         products.map((r) => [r.sku, r.name, r.qty, r.amount, r.txnCount]),
         { title: tx("Sales by Product", "Penjualan per Produk") },
+      )
+    } else if (tab === "group") {
+      await downloadCsv(
+        `sales-by-group-${stamp}.csv`,
+        ["Group", "Categories", "Qty", "Amount", "Txn Count"],
+        byGroup.map((r) => [r.groupName, r.categoryCount, r.qty, r.amount, r.txnCount]),
+        { title: tx("Sales by Group", "Penjualan per Grup") },
+      )
+    } else if (tab === "category") {
+      await downloadCsv(
+        `sales-by-category-${stamp}.csv`,
+        ["Group", "Category", "Qty", "Amount", "Txn Count"],
+        byCategory.map((r) => [r.groupName, r.categoryName, r.qty, r.amount, r.txnCount]),
+        { title: tx("Sales by Category", "Penjualan per Kategori") },
       )
     } else if (tab === "cashier") {
       await downloadCsv(
@@ -332,6 +354,8 @@ export function SalesReportsPage() {
             <TabsList className="flex h-auto flex-wrap">
               <TabsTrigger value="transactions">{tx("Transactions", "Transaksi")}</TabsTrigger>
               <TabsTrigger value="product">{tx("By product", "Per produk")}</TabsTrigger>
+              <TabsTrigger value="group">{tx("By group", "Per grup")}</TabsTrigger>
+              <TabsTrigger value="category">{tx("By category", "Per kategori")}</TabsTrigger>
               <TabsTrigger value="cashier">{tx("By cashier", "Per kasir")}</TabsTrigger>
               <TabsTrigger value="payment">{tx("By payment", "Per pembayaran")}</TabsTrigger>
             </TabsList>
@@ -418,6 +442,86 @@ export function SalesReportsPage() {
                     {tx(
                       `Show more (${productLimit} / ${products.length})`,
                       `Tampilkan lagi (${productLimit} / ${products.length})`,
+                    )}
+                  </Button>
+                </div>
+              ) : null}
+            </TabsContent>
+
+            <TabsContent value="group" className="mt-3">
+              <ReportTable empty={byGroup.length === 0}>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>{tx("Group", "Grup")}</TableHead>
+                    <TableHead className="text-right">{tx("Categories", "Kategori")}</TableHead>
+                    <TableHead className="text-right">{tx("Qty", "Qty")}</TableHead>
+                    <TableHead className="text-right">{tx("Omzet", "Omzet")}</TableHead>
+                    <TableHead className="text-right">{tx("Txns", "Trx")}</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {byGroup.slice(0, groupLimit).map((row) => (
+                    <TableRow key={row.id}>
+                      <TableCell className="font-medium">{row.groupName}</TableCell>
+                      <TableCell className="text-right tabular-nums">{row.categoryCount}</TableCell>
+                      <TableCell className="text-right tabular-nums">{fmtQty(row.qty)}</TableCell>
+                      <TableCell className="text-right tabular-nums">{formatMoney(row.amount)}</TableCell>
+                      <TableCell className="text-right tabular-nums">{row.txnCount}</TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </ReportTable>
+              {byGroup.length > groupLimit ? (
+                <div className="mt-2 flex justify-center">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setGroupLimit((n) => n + REPORT_UI_STEP)}
+                  >
+                    {tx(
+                      `Show more (${groupLimit} / ${byGroup.length})`,
+                      `Tampilkan lagi (${groupLimit} / ${byGroup.length})`,
+                    )}
+                  </Button>
+                </div>
+              ) : null}
+            </TabsContent>
+
+            <TabsContent value="category" className="mt-3">
+              <ReportTable empty={byCategory.length === 0}>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>{tx("Group", "Grup")}</TableHead>
+                    <TableHead>{tx("Category", "Kategori")}</TableHead>
+                    <TableHead className="text-right">{tx("Qty", "Qty")}</TableHead>
+                    <TableHead className="text-right">{tx("Omzet", "Omzet")}</TableHead>
+                    <TableHead className="text-right">{tx("Txns", "Trx")}</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {byCategory.slice(0, categoryLimit).map((row) => (
+                    <TableRow key={row.id}>
+                      <TableCell className="text-muted-foreground">{row.groupName}</TableCell>
+                      <TableCell className="font-medium">{row.categoryName}</TableCell>
+                      <TableCell className="text-right tabular-nums">{fmtQty(row.qty)}</TableCell>
+                      <TableCell className="text-right tabular-nums">{formatMoney(row.amount)}</TableCell>
+                      <TableCell className="text-right tabular-nums">{row.txnCount}</TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </ReportTable>
+              {byCategory.length > categoryLimit ? (
+                <div className="mt-2 flex justify-center">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setCategoryLimit((n) => n + REPORT_UI_STEP)}
+                  >
+                    {tx(
+                      `Show more (${categoryLimit} / ${byCategory.length})`,
+                      `Tampilkan lagi (${categoryLimit} / ${byCategory.length})`,
                     )}
                   </Button>
                 </div>

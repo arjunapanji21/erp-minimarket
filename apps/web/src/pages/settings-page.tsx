@@ -23,6 +23,7 @@ import {
   DatabaseBackupIcon,
   DownloadIcon,
   RulerIcon,
+  FolderTreeIcon,
   LayoutGridIcon,
   ShieldCheckIcon,
   ShieldIcon,
@@ -102,6 +103,7 @@ import { PosSecuritySettingsPanel } from "@/components/pos-security-settings-pan
 import { StorePolicySettingsPanel } from "@/components/store-policy-settings-panel";
 import { PosExceptionsPanel } from "@/components/pos-exceptions-panel";
 import { UnitMasterSettingsPanel } from "@/components/unit-master-settings-panel";
+import { CategoryMasterSettingsPanel } from "@/components/category-master-settings-panel";
 import { AttendanceGeofenceSettingsPanel } from "@/components/hr/attendance-geofence-settings-panel";
 import { LanRoleSettingsPanel } from "@/components/lan-role-settings-panel";
 import { ErpModulesSettingsPanel } from "@/components/erp-modules-settings-panel";
@@ -131,6 +133,7 @@ type SettingsTab =
   | "pos-security"
   | "pos-exceptions"
   | "units"
+  | "catalog"
   | "modules"
   | "attendance-location"
   | "lan"
@@ -149,6 +152,7 @@ const SETTINGS_TABS: SettingsTab[] = [
   "license",
   "tax-currency",
   "units",
+  "catalog",
   "modules",
   "attendance-location",
   "users",
@@ -255,6 +259,7 @@ function buildSettingsNavGroups(billingEnabled: boolean): {
           icon: <CircleDollarSignIcon />,
         },
         { id: "units", label: "Satuan", icon: <RulerIcon /> },
+        { id: "catalog", label: "Grup & Kategori", icon: <FolderTreeIcon /> },
         { id: "modules", label: "Modul", icon: <LayoutGridIcon /> },
         {
           id: "attendance-location",
@@ -1756,6 +1761,7 @@ export function SettingsPage() {
           ) : null}
 
           {tab === "units" ? <UnitMasterSettingsPanel /> : null}
+          {tab === "catalog" ? <CategoryMasterSettingsPanel /> : null}
 
           {tab === "modules" ? <ErpModulesSettingsPanel /> : null}
 

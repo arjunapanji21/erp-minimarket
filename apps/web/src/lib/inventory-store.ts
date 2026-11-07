@@ -1,4 +1,8 @@
 import { ensureUnitsExist, normalizeUnitCode } from "@/lib/unit-master-store"
+import {
+  ensureCategoryExists,
+  masterCategoryLabel,
+} from "@/lib/category-master-store"
 import { isSeedBlank } from "@/lib/seed-profile"
 import { syncStorageKeyToNest } from "@/lib/business-collections"
 import { businessDate } from "@/lib/business-day"
@@ -105,6 +109,8 @@ const CATEGORY_ALIASES: Record<string, string> = {
 export function categoryLabel(category: InventoryCategory): string {
   const key = String(category ?? "").trim()
   if (!key || key === "-") return "—"
+  const fromMaster = masterCategoryLabel(key)
+  if (fromMaster && fromMaster !== key) return fromMaster
   return (
     INVENTORY_CATEGORIES.find((item) => item.value === key)?.label ?? key
   )
@@ -113,6 +119,12 @@ export function categoryLabel(category: InventoryCategory): string {
 export function normalizeCategory(raw: unknown, fallback = "supplies"): string {
   const key = String(raw ?? "").trim()
   if (!key || key === "-") return fallback
+  // Pastikan masuk master kategori (grup Umum bila baru).
+  try {
+    return ensureCategoryExists(key)
+  } catch {
+    /* storage belum siap */
+  }
   const byValue = INVENTORY_CATEGORIES.find((c) => c.value === key)
   if (byValue) return byValue.value
   const byLabel = INVENTORY_CATEGORIES.find(

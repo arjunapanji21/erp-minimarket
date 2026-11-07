@@ -41,6 +41,7 @@ const SETTINGS_TAB_PERMISSION: Record<
   outlets: "settings:settings-home",
   "tax-currency": "settings:settings-home",
   units: "settings:settings-home",
+  catalog: "settings:settings-home",
   "attendance-location": "settings:settings-home",
   users: "settings:user-management",
   /** Aktif/nonaktif modul toko (E05) — owner/admin. */

@@ -20,6 +20,8 @@ export const LEGACY_IMPORT_COLLECTIONS = [
   "members",
   "valuations",
   "unit_master",
+  "product_groups",
+  "product_categories",
 ] as const
 
 /** Prefiks/kunci tambahan yang aman dibuang setelah impor legacy. */
