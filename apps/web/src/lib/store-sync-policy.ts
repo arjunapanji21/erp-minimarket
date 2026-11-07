@@ -60,6 +60,15 @@ export function isCountGap(local: number, remote: number | null, cap?: number): 
   return local < Math.floor(target * 0.9)
 }
 
+/**
+ * Hasil unduhan hydrate vs X-Total-Count Nest.
+ * `true` bila Nest punya data tapi unduhan kosong/jauh di bawah 90% —
+ * jangan anggap sukses (menulis [] mengunci UI kosong).
+ */
+export function isIncompleteHydrateFetch(fetched: number, remoteTotal: number | null): boolean {
+  return isCountGap(fetched, remoteTotal)
+}
+
 const STORE_SYNC_ROLES = new Set([
   "owner",
   "superadmin",

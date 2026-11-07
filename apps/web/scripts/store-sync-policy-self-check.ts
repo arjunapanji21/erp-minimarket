@@ -11,6 +11,7 @@ import {
   isCashierLiveCollection,
   isCountGap,
   isCriticalCatchupCollection,
+  isIncompleteHydrateFetch,
   slaveAutoSyncKind,
   syncScopeForRole,
 } from "../src/lib/store-sync-policy.ts"
@@ -66,6 +67,14 @@ ok("koleksi kritis catch-up mencakup impor SQL + GR", () => {
   assert.equal(isCriticalCatchupCollection("gl"), false)
   assert.ok(CRITICAL_CATCHUP_COLLECTIONS.includes("inventory"))
   assert.ok(CRITICAL_CATCHUP_COLLECTIONS.length >= 6)
+})
+
+ok("unduhan hydrate kosong/kurang vs Nest ditolak", () => {
+  assert.equal(isIncompleteHydrateFetch(0, 4573), true)
+  assert.equal(isIncompleteHydrateFetch(100, 4573), true)
+  assert.equal(isIncompleteHydrateFetch(4200, 4573), false)
+  assert.equal(isIncompleteHydrateFetch(0, null), false)
+  assert.equal(isIncompleteHydrateFetch(0, 0), false)
 })
 
 console.log(`store-sync-policy self-check: ${n} lulus`)

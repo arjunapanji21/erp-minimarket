@@ -4,8 +4,14 @@
  * Persist: delta (skip row tak berubah) + batch berurutan agar katalog besar tidak membanjiri API.
  */
 import type { BaseEntity, Result } from "@starter/contracts"
-import { getKitDataClient, prepareKitDataClient } from "@/lib/kit-data-client"
-import { isLanSlaveDevice, loadLanDeviceId } from "@/lib/lan-role-store"
+import { getKitDataClient, prepareKitDataClient, resolveKitApiBaseUrl } from "@/lib/kit-data-client"
+import {
+  ensureLanDeviceToken,
+  isLanSlaveDevice,
+  loadLanDeviceId,
+  loadLanDeviceToken,
+} from "@/lib/lan-role-store"
+import { lanUserSessionHeaders } from "@/lib/lan-user-session"
 import { limitsSyncToCashierData } from "@/lib/sync-scope"
 import { isCashierLiveCollection } from "@/lib/store-sync-policy"
 import { storageBackendName } from "@/lib/big-storage"
@@ -119,16 +125,103 @@ function domainFingerprint(row: Record<string, unknown>): string {
   return JSON.stringify(normalized)
 }
 
-const HYDRATE_PAGE_SIZE = 1000
+/** Halaman default — lebih kecil dari 1000 agar WebView tidak OOM/timeout di katalog impor. */
+export const HYDRATE_PAGE_SIZE = 500
+/** Fallback bila halaman 500 gagal (retry dengan potongan lebih kecil). */
+export const HYDRATE_PAGE_SIZE_FALLBACK = 200
+const HYDRATE_PAGE_RETRIES = 3
+
+export type HydrateCollectionOpts = {
+  /** Hanya N baris terbaru (log/riwayat). */
+  limit?: number
+  /** Paksa ukuran halaman (uji / catch-up agresif). */
+  pageSize?: number
+  /**
+   * Dipanggil setelah tiap halaman sukses (akumulasi sudah termasuk halaman ini).
+   * Dipakai untuk menulis cache progresif supaya crash di tengah tidak meninggalkan 0.
+   */
+  onPage?: (page: CollectionEntity[], accumulated: CollectionEntity[]) => void | Promise<void>
+}
+
+async function sleepMs(ms: number): Promise<void> {
+  await new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+type HydrateListRepo = {
+  list: (query?: {
+    includeDeleted?: boolean
+    includeSecrets?: boolean
+    limit?: number
+    offset?: number
+    order?: "asc" | "desc"
+  }) => Promise<CollectionEntity[]>
+}
+
+async function listHydratePage(
+  repo: HydrateListRepo,
+  args: {
+    includeSecrets: boolean
+    limit: number
+    offset?: number
+    order: "asc" | "desc"
+  },
+): Promise<CollectionEntity[]> {
+  let lastError: unknown
+  for (let attempt = 0; attempt < HYDRATE_PAGE_RETRIES; attempt++) {
+    try {
+      const page = await repo.list({
+        includeDeleted: false,
+        includeSecrets: args.includeSecrets,
+        limit: args.limit,
+        offset: args.offset,
+        order: args.order,
+      })
+      if (!Array.isArray(page)) throw new Error("respons list bukan array")
+      return page
+    } catch (error) {
+      lastError = error
+      await yieldToUi()
+      await sleepMs(150 * (attempt + 1))
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error(String(lastError ?? "list gagal"))
+}
+
+/**
+ * Baca X-Total-Count Nest (limit=1) — dipakai menolak unduhan kosong saat Nest penuh.
+ */
+export async function peekCollectionTotal(name: string): Promise<number | null> {
+  const api = resolveKitApiBaseUrl()
+  if (!api) return null
+  try {
+    const token = (await ensureLanDeviceToken().catch(() => null)) ?? loadLanDeviceToken()
+    const res = await fetch(`${api}/collections/${encodeURIComponent(name)}?limit=1`, {
+      headers: token
+        ? { "x-device-token": token, ...lanUserSessionHeaders() }
+        : { ...lanUserSessionHeaders() },
+      cache: "no-store",
+    })
+    if (!res.ok) return null
+    const header = res.headers.get("X-Total-Count")
+    if (header == null || header === "") return null
+    const n = Number(header)
+    return Number.isFinite(n) ? n : null
+  } catch {
+    return null
+  }
+}
 
 /**
  * Ambil semua row hidup dari koleksi Nest (berhalaman agar LAN/katalog besar
  * tidak timeout satu request dan UI sempat bernapas).
  * `null` = gagal jaringan — biarkan cache lokal (jangan tulis kosong).
+ *
+ * Mitigasi impor besar: retry per halaman, fallback page size lebih kecil,
+ * dan callback onPage untuk tulis cache progresif.
  */
 export async function hydrateCollection(
   name: string,
-  opts: { limit?: number } = {},
+  opts: HydrateCollectionOpts = {},
 ): Promise<CollectionEntity[] | null> {
   try {
     await prepareKitDataClient()
@@ -136,29 +229,46 @@ export async function hydrateCollection(
     const includeSecrets = name === "auth_accounts" && !isLanSlaveDevice()
     // Koleksi log besar: hanya N baris terbaru (sisanya via "muat lebih banyak").
     if (opts.limit) {
-      return await repo.list({
-        includeDeleted: false,
+      return await listHydratePage(repo, {
         includeSecrets,
         limit: opts.limit,
         order: "desc",
       })
     }
-    const all: CollectionEntity[] = []
-    for (let offset = 0; ; offset += HYDRATE_PAGE_SIZE) {
-      if (limitsSyncToCashierData() && !isCashierLiveCollection(name)) return null
-      const page = await repo.list({
-        includeDeleted: false,
-        includeSecrets,
-        limit: HYDRATE_PAGE_SIZE,
-        offset,
-        order: "asc",
-      })
-      if (!Array.isArray(page) || page.length === 0) break
-      all.push(...page)
-      if (page.length < HYDRATE_PAGE_SIZE) break
-      await yieldToUi()
+
+    const pageSizes = opts.pageSize
+      ? [opts.pageSize]
+      : [HYDRATE_PAGE_SIZE, HYDRATE_PAGE_SIZE_FALLBACK]
+
+    let lastError: unknown
+    for (const pageSize of pageSizes) {
+      try {
+        const all: CollectionEntity[] = []
+        for (let offset = 0; ; offset += pageSize) {
+          if (limitsSyncToCashierData() && !isCashierLiveCollection(name)) return null
+          const page = await listHydratePage(repo, {
+            includeSecrets,
+            limit: pageSize,
+            offset,
+            order: "asc",
+          })
+          if (page.length === 0) break
+          all.push(...page)
+          if (opts.onPage) await opts.onPage(page, all)
+          if (page.length < pageSize) break
+          await yieldToUi()
+        }
+        return all
+      } catch (error) {
+        lastError = error
+        console.warn(
+          `[collection-bridge] hydrate ${name} pageSize=${pageSize} gagal — coba ukuran lebih kecil:`,
+          error,
+        )
+      }
     }
-    return all
+    console.warn(`[collection-bridge] hydrate ${name} gagal:`, lastError)
+    return null
   } catch (error) {
     console.warn(`[collection-bridge] hydrate ${name} gagal:`, error)
     return null
@@ -599,6 +709,23 @@ export function writeLocalCache(key: string, value: unknown): boolean {
   } catch {
     return false
   }
+}
+
+/**
+ * Tulis cache dengan satu retry setelah yield — mitigasi kuota/WebView sibuk
+ * saat hydrate katalog impor (~4k+ SKU).
+ */
+export async function writeLocalCacheReliable(key: string, value: unknown): Promise<boolean> {
+  if (writeLocalCache(key, value)) return true
+  await yieldToUi()
+  try {
+    const { flushBigStorage } = await import("@/lib/big-storage")
+    await flushBigStorage(true)
+  } catch {
+    /* lanjut coba tulis lagi */
+  }
+  await yieldToUi()
+  return writeLocalCache(key, value)
 }
 
 export function readLocalCache<T>(key: string, fallback: T): T {
