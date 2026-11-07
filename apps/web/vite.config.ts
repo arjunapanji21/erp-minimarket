@@ -77,7 +77,9 @@ export default defineConfig({
       allow: [searchForWorkspaceRoot(rootDir), monorepoRoot],
     },
   },
-  envPrefix: ['VITE_', 'TAURI_'],
+  // Hanya TAURI_ENV_* (metadata build). Jangan `TAURI_` — itu membocorkan
+  // TAURI_SIGNING_PRIVATE_KEY ke import.meta.env / bundle klien (GHSA-2rcp-jvr4-r259).
+  envPrefix: ['VITE_', 'TAURI_ENV_'],
   build: {
     target: process.env.TAURI_ENV_PLATFORM === 'windows' ? 'chrome105' : 'safari13',
     minify: !process.env.TAURI_ENV_DEBUG,
