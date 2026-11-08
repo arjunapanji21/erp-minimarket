@@ -366,11 +366,14 @@ export async function verifyAuthPassword(
   login: string,
   password: string,
 ): Promise<AuthAccount | null> {
+  // Master + slave: verifikasi lewat sidecar bila tersedia agar mendapat
+  // `x-user-session` (P1 #15 — aksi admin fail-closed tanpa sesi manager).
+  const remote = await verifyPasswordOnMaster(login.trim(), password)
+  if (remote.status === "ok") return cacheLocalVerifier(remote.profile, password)
+  if (remote.status === "rejected") return null
+  // Sidecar tak terjangkau → verifier lokal (offline / boot awal).
   if (isLanSlaveDevice()) {
-    const remote = await verifyPasswordOnMaster(login.trim(), password)
-    if (remote.status === "ok") return cacheLocalVerifier(remote.profile, password)
-    if (remote.status === "rejected") return null
-    // Master tak terjangkau → verifier lokal (hanya akun yang pernah login di sini).
+    /* slave: hanya akun yang pernah login sukses di sini */
   }
   const account = findAuthAccountByLogin(login)
   if (!account || !account.hash || !account.salt) return null

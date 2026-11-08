@@ -6,7 +6,11 @@ import {
   UnauthorizedException,
 } from "@nestjs/common";
 import { DevicesService, type DeviceRole } from "./devices.service";
-import { UserSessionsService, type AuthedUser } from "../auth/user-sessions.service";
+import {
+  isManagerUser,
+  UserSessionsService,
+  type AuthedUser,
+} from "../auth/user-sessions.service";
 
 export type AuthedDevice = {
   id: string;
@@ -39,11 +43,24 @@ export class DeviceAuthGuard implements CanActivate {
     const device = await this.devices.authenticate(token);
     if (!device) throw new UnauthorizedException("Token perangkat tidak valid");
     request.device = device;
-    // Sesi pengguna opsional: tanpa/invalid → diperlakukan sebagai level kasir.
+    // Sesi pengguna opsional: tanpa/invalid → level kasir (juga di PC master untuk
+    // aksi administratif — lihat assertManagerUser / MASTER_WRITE_ONLY).
     const sessionHeader = request.headers["x-user-session"];
     const session = Array.isArray(sessionHeader) ? sessionHeader[0] : sessionHeader;
     request.user = session ? await this.sessions.resolve(session, device.id) : null;
     return true;
+  }
+}
+
+/**
+ * Fail-closed: operasi istimewa wajib sesi owner/admin/manager.
+ * Token perangkat master saja tidak cukup (P1 #15).
+ */
+export function assertManagerUser(user: AuthedUser | null | undefined, what: string): void {
+  if (!isManagerUser(user)) {
+    throw new ForbiddenException(
+      `${what} memerlukan login owner/admin/manager (sesi pengguna), bukan hanya token perangkat`,
+    );
   }
 }
 

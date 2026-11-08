@@ -270,7 +270,7 @@ importers:
         specifier: ~6.0.2
         version: 6.0.3
       vite:
-        specifier: ^8.3.0
+        specifier: ^8.3.3
         version: 8.3.4(@types/node@24.19.2)(jiti@2.7.0)(terser@5.51.2)
 
   backends/api:
@@ -284,6 +284,9 @@ importers:
       '@nestjs/platform-express':
         specifier: ^11.1.6
         version: 11.2.7(@nestjs/common@11.2.7(reflect-metadata@0.2.2)(rxjs@7.8.2))(@nestjs/core@11.2.7)
+      '@noble/curves':
+        specifier: ^1.9.7
+        version: 1.9.7
       pg:
         specifier: ^8.16.3
         version: 8.23.1

@@ -3,7 +3,6 @@ import {
   Controller,
   Delete,
   Get,
-  ForbiddenException,
   NotFoundException,
   Param,
   Post,
@@ -11,6 +10,7 @@ import {
   UseGuards,
 } from "@nestjs/common";
 import {
+  assertManagerUser,
   assertMasterDevice,
   DeviceAuthGuard,
   isLoopbackAddress,
@@ -19,7 +19,6 @@ import {
   requestUser,
   type AuthedRequest,
 } from "./device-auth.guard";
-import { isManagerUser } from "../auth/user-sessions.service";
 import { DevicesService } from "./devices.service";
 
 @Controller("devices")
@@ -54,6 +53,7 @@ export class DevicesController {
   @UseGuards(DeviceAuthGuard)
   createPairingCode(@Req() request: AuthedRequest) {
     assertMasterDevice(request, "Membuat kode pairing");
+    assertManagerUser(requestUser(request), "Membuat kode pairing");
     return this.devices.createPairingCode(requestDevice(request).id);
   }
 
@@ -61,6 +61,7 @@ export class DevicesController {
   @UseGuards(DeviceAuthGuard)
   list(@Req() request: AuthedRequest) {
     assertMasterDevice(request, "Melihat daftar perangkat");
+    assertManagerUser(requestUser(request), "Melihat daftar perangkat");
     return this.devices.list();
   }
 
@@ -68,11 +69,7 @@ export class DevicesController {
   @UseGuards(DeviceAuthGuard)
   async revoke(@Req() request: AuthedRequest, @Param("id") id: string) {
     assertMasterDevice(request, "Mencabut perangkat");
-    // Login di PC master diverifikasi lokal; bila ada sesi pengguna, wajib owner/admin/manager.
-    const user = requestUser(request);
-    if (user && !isManagerUser(user)) {
-      throw new ForbiddenException("Mencabut perangkat hanya untuk owner/admin/manager");
-    }
+    assertManagerUser(requestUser(request), "Mencabut perangkat");
     if (!(await this.devices.revoke(id, requestDevice(request).id))) {
       throw new NotFoundException("Perangkat tidak ditemukan");
     }

@@ -1,5 +1,6 @@
 import { networkInterfaces } from "node:os";
 import { Controller, Get, Inject, Module, Req } from "@nestjs/common";
+import { APP_GUARD } from "@nestjs/core";
 import { createDataStore, DATA_STORE, type DataStore } from "./database";
 import {
   DeviceAuthGuard,
@@ -24,6 +25,8 @@ import { SystemController as SystemToolsController, SystemEmergencyController } 
 import { SystemService } from "./system/system.service";
 import { LegacyMigrationController } from "./migration/migration.controller";
 import { LegacyMigrationService } from "./migration/migration.service";
+import { LicenseEnforcementService } from "./licensing/license-enforcement.service";
+import { LicenseMutationGuard } from "./licensing/license-mutation.guard";
 import { appVersion } from "./system/version";
 
 /** IPv4 LAN (non-loopback) PC ini — ditampilkan di master agar kasir tahu IP yang diisi di slave. */
@@ -85,6 +88,8 @@ class SystemController {
     StockLocationsSeeder,
     SystemService,
     LegacyMigrationService,
+    LicenseEnforcementService,
+    { provide: APP_GUARD, useClass: LicenseMutationGuard },
   ],
 })
 export class AppModule {}

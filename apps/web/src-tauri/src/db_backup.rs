@@ -198,10 +198,6 @@ fn snapshot_via_sidecar(dest: &Path) -> Result<bool, String> {
     Err(format!("Sidecar menolak snapshot: {detail}"))
 }
 
-fn start_sidecar(app: &tauri::AppHandle) {
-    crate::ensure_sidecar_running(app);
-}
-
 /// Snapshot `kit-master.db` → `backups/{fileName}` (disarankan dari UI).
 /// Sidecar berjalan → `VACUUM INTO` lewat API lokal; sidecar mati → salin file
 /// (aman karena tidak ada penulis).
@@ -225,44 +221,8 @@ pub fn backup_master_db(file_name: String) -> Result<String, String> {
     Ok(dest.to_string_lossy().into_owned())
 }
 
-/// Pulihkan dari nama file di folder backups/ (hanya basename).
-/// Sidecar dihentikan dulu (tidak ada penulis/handle terbuka di Windows), file
-/// WAL/SHM lama dibuang, lalu sidecar dijalankan lagi (B32).
-#[tauri::command]
-pub fn restore_master_db(app: tauri::AppHandle, filename: String) -> Result<String, String> {
-    let name = sanitize_backup_name(&filename)?;
-    let src = backups_dir()?.join(&name);
-    if !src.is_file() {
-        return Err(format!("Backup tidak ditemukan: {name}"));
-    }
-    let dest = db_path()?;
-    if let Some(parent) = dest.parent() {
-        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
-    if dest.is_file() {
-        let safety = backups_dir()?.join(format!("pre_restore_{}.db", epoch_stamp()));
-        // Snapshot konsisten sebelum menimpa; gagal → batalkan restore.
-        if !snapshot_via_sidecar(&safety)? {
-            fs::copy(&dest, &safety).map_err(|e| format!("Gagal membuat cadangan pra-restore: {e}"))?;
-        }
-    }
-    // R10: watchdog dijeda agar tidak menjalankan sidecar di tengah penyalinan.
-    crate::watchdog::set_paused(true);
-    let was_running = crate::stop_sidecar(&app);
-    let copy_result = fs::copy(&src, &dest).map_err(|e| format!("Gagal restore: {e}"));
-    if copy_result.is_ok() {
-        for suffix in ["-wal", "-shm", "-journal"] {
-            let side = PathBuf::from(format!("{}{suffix}", dest.to_string_lossy()));
-            let _ = fs::remove_file(side);
-        }
-    }
-    if was_running {
-        start_sidecar(&app);
-    }
-    crate::watchdog::set_paused(false);
-    copy_result?;
-    Ok(dest.to_string_lossy().into_owned())
-}
+/// Restore file-copy tanpa PIN **tidak** diekspos ke WebView (P1 #14).
+/// Pemulihan wajib lewat Nest `/system/emergency/restore` (PIN pemilik) dari UI.
 
 #[tauri::command]
 pub fn list_master_backups() -> Result<Vec<String>, String> {
@@ -317,43 +277,28 @@ fn assert_sqlite_file(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Salin file `.db` dari path absolut di PC (USB / unduhan) ke folder backups.
-/// Aman untuk file besar — tidak lewat memori UI.
+/// Impor `.db` lewat dialog native OS — path tidak diterima dari WebView (P1 #14).
 #[tauri::command]
-pub fn stage_imported_backup_from_path(path: String, suggested_name: Option<String>) -> Result<String, String> {
-    let src = PathBuf::from(path.trim());
+pub fn stage_imported_backup_via_dialog(app: tauri::AppHandle) -> Result<String, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let file = app
+        .dialog()
+        .file()
+        .add_filter("SQLite backup", &["db"])
+        .blocking_pick_file()
+        .ok_or_else(|| "Pemilihan file dibatalkan".to_string())?;
+    let src = file
+        .into_path()
+        .map_err(|e| format!("Path file tidak valid: {e}"))?;
     if !src.is_file() {
         return Err(format!("File tidak ditemukan: {}", src.display()));
     }
     assert_sqlite_file(&src)?;
-    let name = import_backup_name(
-        suggested_name
-            .as_deref()
-            .or_else(|| src.file_name().and_then(|n| n.to_str())),
-    );
+    let name = import_backup_name(src.file_name().and_then(|n| n.to_str()));
     let dest = backups_dir()?.join(&name);
     if dest.exists() {
         return Err(format!("Backup {name} sudah ada"));
     }
     fs::copy(&src, &dest).map_err(|e| format!("Gagal menyalin file impor: {e}"))?;
-    Ok(name)
-}
-
-/// Salin byte `.db` (file kecil) ke folder backups. Prefer
-/// `stage_imported_backup_from_path` untuk file besar.
-#[tauri::command]
-pub fn stage_imported_backup(data: Vec<u8>, suggested_name: Option<String>) -> Result<String, String> {
-    if data.len() < 100 {
-        return Err("File database terlalu kecil / kosong".into());
-    }
-    if data.len() < 16 || &data[0..15] != b"SQLite format 3" {
-        return Err("Bukan file SQLite (kit-master / backup_*.db)".into());
-    }
-    let name = import_backup_name(suggested_name.as_deref());
-    let dest = backups_dir()?.join(&name);
-    if dest.exists() {
-        return Err(format!("Backup {name} sudah ada"));
-    }
-    fs::write(&dest, &data).map_err(|e| format!("Gagal menyimpan file impor: {e}"))?;
     Ok(name)
 }

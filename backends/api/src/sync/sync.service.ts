@@ -17,6 +17,10 @@ import { withPriceHistory } from "../pos/pos-rules";
 import { PosService } from "../pos/pos.service";
 import { STOCK_MOVEMENTS } from "../inventory/stock-ledger";
 import { clientEpochIsStale } from "../system/db-epoch";
+import {
+  LICENSE_WRITE_ALLOWLIST,
+  LicenseEnforcementService,
+} from "../licensing/license-enforcement.service";
 
 type SyncChange = {
   changeId: string;
@@ -34,6 +38,7 @@ export class SyncService {
   constructor(
     @Inject(DATA_STORE) private readonly db: DataStore,
     private readonly pos: PosService,
+    private readonly license: LicenseEnforcementService,
   ) {}
 
   async push(
@@ -71,6 +76,18 @@ export class SyncService {
       if (isReservedCollection(entityName) || !/^[a-z0-9_]{1,64}$/.test(entityName)) {
         rejected.push({ changeId: change.changeId, reason: `Koleksi ${entityName} internal server` });
         continue;
+      }
+      // P1 #13: readonly → tolak kecuali license_status (aktivasi).
+      if (!LICENSE_WRITE_ALLOWLIST.has(entityName)) {
+        try {
+          await this.license.assertMutationAllowed(entityName);
+        } catch (error) {
+          rejected.push({
+            changeId: change.changeId,
+            reason: error instanceof Error ? error.message : "license-readonly",
+          });
+          continue;
+        }
       }
       const existing = (await this.db.get(change.entity, change.entityId)) as
         | (Record<string, unknown> & { version: number })

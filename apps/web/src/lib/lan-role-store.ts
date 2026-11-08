@@ -297,9 +297,14 @@ export async function createSlavePairingCode(): Promise<{ code: string; expiresA
   const token = await ensureLanDeviceToken()
   if (!token) throw new Error("PC ini belum terpasang ke sidecar master")
   const { getSafeFetch } = await import("@starter/client-sdk")
+  const { lanUserSessionHeaders } = await import("@/lib/lan-user-session")
   const res = await getSafeFetch()(`${base}/devices/pairing-codes`, {
     method: "POST",
-    headers: { "content-type": "application/json", "x-device-token": token },
+    headers: {
+      "content-type": "application/json",
+      "x-device-token": token,
+      ...lanUserSessionHeaders(),
+    },
   })
   if (!res.ok) {
     throw new Error(await readErrorMessage(res, `Gagal membuat kode (HTTP ${res.status})`))

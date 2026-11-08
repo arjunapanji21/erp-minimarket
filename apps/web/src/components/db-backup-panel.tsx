@@ -82,7 +82,6 @@ export function DbBackupPanel() {
   const [files, setFiles] = useState<string[]>([])
   const [backupsDir, setBackupsDir] = useState("")
   const [selectedBackup, setSelectedBackup] = useState("")
-  const [externalDbPath, setExternalDbPath] = useState("")
   const [restoreOpen, setRestoreOpen] = useState(false)
   const [resetOpen, setResetOpen] = useState(false)
   const [resetPhrase, setResetPhrase] = useState("")
@@ -161,28 +160,22 @@ export function DbBackupPanel() {
     }
     setBusy(true)
     try {
+      // P1 #14: hanya jalur Nest ber-PIN — tidak ada restore file-copy dari WebView.
       const api = SystemApi.forThisDevice()
-      if (api) {
-        const authed = await ensureApiAuthed(credentials)
-        const out = await authed.restore(name, credentials.pin)
-        if (out.ok !== true) {
-          toast.error(formatRestoreFailure(out))
-          return
-        }
-        const rows = out.manifest?.restored?.entities
-        toast.success(
-          tx(
-            `Restored from ${out.restoredFrom}. Previous copy: ${out.preRestore}${rows != null ? ` · ${rows} rows match the backup` : ""}`,
-            `Dipulihkan dari ${out.restoredFrom}. Cadangan sebelumnya: ${out.preRestore}${rows != null ? ` · ${rows} baris cocok dengan backup` : ""}`,
-          ),
-        )
-      } else if (isTauri()) {
-        const { invoke } = await import("@tauri-apps/api/core")
-        await invoke<string>("restore_master_db", { filename: name })
-        toast.success(tx("Database restored — reloading…", "Database dipulihkan — memuat ulang…"))
-      } else {
-        throw new Error("Pemulihan hanya di PC master desktop")
+      if (!api) throw new Error("API master tidak tersedia — pastikan sidecar berjalan")
+      const authed = await ensureApiAuthed(credentials)
+      const out = await authed.restore(name, credentials.pin)
+      if (out.ok !== true) {
+        toast.error(formatRestoreFailure(out))
+        return
       }
+      const rows = out.manifest?.restored?.entities
+      toast.success(
+        tx(
+          `Restored from ${out.restoredFrom}. Previous copy: ${out.preRestore}${rows != null ? ` · ${rows} rows match the backup` : ""}`,
+          `Dipulihkan dari ${out.restoredFrom}. Cadangan sebelumnya: ${out.preRestore}${rows != null ? ` · ${rows} baris cocok dengan backup` : ""}`,
+        ),
+      )
       setRestoreOpen(false)
       const { reloadAppAfterRestore } = await import("@/lib/db-epoch-client")
       await reloadAppAfterRestore()
@@ -194,17 +187,7 @@ export function DbBackupPanel() {
     }
   }
 
-  async function onImportDbFromPath() {
-    const path = externalDbPath.trim()
-    if (!path) {
-      toast.error(
-        tx(
-          "Paste the full path to a .db file (e.g. from USB)",
-          "Tempel path lengkap file .db (mis. dari USB)",
-        ),
-      )
-      return
-    }
+  async function onImportDbFromDialog() {
     if (!isTauri()) {
       toast.error(
         tx(
@@ -217,12 +200,8 @@ export function DbBackupPanel() {
     setBusy(true)
     try {
       const { invoke } = await import("@tauri-apps/api/core")
-      const staged = await invoke<string>("stage_imported_backup_from_path", {
-        path,
-        suggestedName: path.split(/[/\\]/).pop() ?? "import.db",
-      })
+      const staged = await invoke<string>("stage_imported_backup_via_dialog")
       setSelectedBackup(staged)
-      setExternalDbPath("")
       toast.success(
         tx(
           `File staged as ${staged}. Press Restore and enter the owner PIN.`,
@@ -345,29 +324,22 @@ export function DbBackupPanel() {
               </select>
             </div>
 
-            <div className="grid gap-1.5">
-              <Label htmlFor="bk-ext-path">
-                {tx("Or import .db from path (USB / other PC)", "Atau impor .db dari path (USB / PC lain)")}
-              </Label>
-              <div className="flex flex-col gap-2 sm:flex-row">
-                <Input
-                  id="bk-ext-path"
-                  value={externalDbPath}
-                  onChange={(e) => setExternalDbPath(e.target.value)}
-                  placeholder={String.raw`E:\backup_toko.db`}
-                  disabled={busy || !isTauri()}
-                  className="font-mono text-xs"
-                />
-                <Button
-                  type="button"
-                  variant="outline"
-                  disabled={busy || !isTauri() || !externalDbPath.trim()}
-                  onClick={() => void onImportDbFromPath()}
-                >
-                  <DatabaseBackupIcon className="size-4" />
-                  {tx("Stage file", "Siapkan file")}
-                </Button>
-              </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                disabled={busy || !isTauri()}
+                onClick={() => void onImportDbFromDialog()}
+              >
+                <HardDriveIcon className="size-4" />
+                {tx("Import .db from USB / other PC…", "Impor .db dari USB / PC lain…")}
+              </Button>
+              <p className="text-muted-foreground text-xs">
+                {tx(
+                  "Opens a system file dialog (path is never taken from the page).",
+                  "Membuka dialog file sistem (path tidak diambil dari halaman).",
+                )}
+              </p>
             </div>
 
             <div className="flex flex-wrap gap-2 pt-1">

@@ -305,7 +305,18 @@ export class PosService {
     }
     const existing = await this.db.get(USERS, username);
     const live = existing && !existing.deletedAt ? existing : null;
-    if (device.role !== "master") {
+    if (device.role === "master") {
+      // P1 #15: token master saja tidak boleh membuat owner/admin atau ganti PIN orang lain.
+      if (isManagerUser(sessionUser)) {
+        /* ok — owner/admin/manager di PC master */
+      } else if (live && input.currentPin && (await this.verifyPin(username, String(input.currentPin)))) {
+        role = norm(live.role) || "cashier";
+      } else {
+        throw new ForbiddenException(
+          "Mendaftarkan/mengubah user POS di PC master memerlukan login owner/admin/manager (atau PIN lama untuk ganti PIN sendiri)",
+        );
+      }
+    } else {
       // Temuan r7: perangkat kasir tidak boleh membuat user/PIN baru tanpa otorisasi.
       // Boleh bila: sesi owner/admin/manager, PIN supervisor diverifikasi master,
       // atau kasir yang login mengatur PIN akunnya sendiri (akun sudah ada di master).
@@ -2365,9 +2376,10 @@ export class PosService {
     if (device.role !== "master") {
       throw new ForbiddenException("Pengaturan server POS hanya bisa diubah dari PC master");
     }
-    // Kebijakan & Keamanan Toko: hanya owner/admin (sesi di PC master bila dikirim).
-    if (sessionUser && !["owner", "superadmin", "admin"].includes(String(sessionUser.role))) {
-      throw new ForbiddenException("Kebijakan toko hanya bisa diubah oleh owner/admin");
+    // P1 #15: fail-closed — wajib sesi owner/admin (bukan token master saja).
+    const role = String(sessionUser?.role ?? "");
+    if (!sessionUser || !["owner", "superadmin", "admin"].includes(role)) {
+      throw new ForbiddenException("Kebijakan toko hanya bisa diubah oleh owner/admin (login ulang di PC master)");
     }
     const existing = (await this.db.get(SETTINGS, "default")) ?? {
       ...baseFields(device.id),
