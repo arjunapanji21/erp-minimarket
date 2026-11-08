@@ -259,7 +259,7 @@ export const ACTIVE_COLLECTION_BINDINGS: CollectionBinding[] = [
       const updatedAt =
         typeof v.updatedAt === "string" ? v.updatedAt : new Date().toISOString()
       const costs = v.costs && typeof v.costs === "object" ? v.costs : {}
-      const rows: Array<Record<string, unknown>> = [
+      const rows: Array<Record<string, unknown> & { id: string }> = [
         { id: "valuation_current", method, updatedAt, _kind: "meta" },
       ]
       for (const [itemId, unitCost] of Object.entries(costs)) {

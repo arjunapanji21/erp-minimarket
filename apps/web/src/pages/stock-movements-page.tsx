@@ -46,7 +46,6 @@ import {
 } from "@starter/ui/dropdown-menu"
 import { Input } from "@starter/ui/input"
 import { Label } from "@starter/ui/label"
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@starter/ui/select"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@starter/ui/tabs"
 import { Textarea } from "@starter/ui/textarea"
 import {
