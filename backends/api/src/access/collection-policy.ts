@@ -122,20 +122,14 @@ export function assertCollectionWritable(
   if (POS_MANAGED.has(name)) {
     throw new ForbiddenException(`Koleksi ${name} hanya bisa diubah lewat endpoint /pos`);
   }
-  if (MASTER_WRITE_ONLY.has(name)) {
-    if (device.role !== "master") {
-      throw new ForbiddenException(`Koleksi ${name} hanya bisa diubah dari PC master`);
-    }
-    // P1 #15: token master tanpa sesi manager ≠ admin penuh.
-    if (!isManagerUser(user)) {
-      throw new ForbiddenException(
-        `Koleksi ${name} hanya bisa diubah oleh owner/admin/manager (login ulang di PC master)`,
-      );
-    }
+  if (MASTER_WRITE_ONLY.has(name) && device.role !== "master") {
+    throw new ForbiddenException(`Koleksi ${name} hanya bisa diubah dari PC master`);
   }
   if (SLAVE_APPEND_ONLY.has(name) && operation !== "insert") {
     throw new ForbiddenException(`Data ${name} hanya bisa ditambah, tidak bisa diubah/dihapus`);
   }
+  // P1 #15: di PC master, koleksi sensitif tetap butuh sesi manager — dicek async
+  // di assertMasterSensitiveWrite (bootstrap auth_accounts kosong dikecualikan).
   if (device.role === "master") return;
   if (!SLAVE_CASHIER_WRITABLE.has(name) && !isManagerUser(user)) {
     throw new ForbiddenException(
@@ -167,4 +161,27 @@ export function isSoftDeletePayload(body: unknown): boolean {
 /** Secrets hanya untuk PC master (pemilik data akun); slave tidak pernah menerima hash. */
 export function mayReadSecrets(device: AuthedDevice, requested: boolean): boolean {
   return requested && device.role === "master";
+}
+
+/**
+ * P1 #15 — tulis koleksi MASTER_WRITE_ONLY dari PC master wajib sesi manager,
+ * kecuali bootstrap: insert `auth_accounts` pertama saat belum ada akun hidup.
+ */
+export async function assertMasterSensitiveWrite(
+  name: string,
+  device: AuthedDevice,
+  user: AuthedUser | null | undefined,
+  operation: WriteOperation,
+  countLiveAccounts: () => Promise<number>,
+): Promise<void> {
+  if (device.role !== "master") return;
+  if (!MASTER_WRITE_ONLY.has(name)) return;
+  if (isManagerUser(user)) return;
+  if (name === "auth_accounts" && operation === "insert") {
+    const live = await countLiveAccounts();
+    if (live === 0) return;
+  }
+  throw new ForbiddenException(
+    `Koleksi ${name} hanya bisa diubah oleh owner/admin/manager (login ulang di PC master)`,
+  );
 }

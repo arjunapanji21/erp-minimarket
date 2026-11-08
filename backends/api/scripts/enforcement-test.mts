@@ -152,13 +152,46 @@ async function main() {
     } else {
       console.log("  (skip: tidak ada IPv4 LAN untuk uji non-loopback)");
     }
-    const code1 = await call("POST", "/devices/pairing-codes", master);
+
+    // Bootstrap akun pemilik (P1 #15: insert pertama tanpa sesi), lalu sesi manager
+    // untuk aksi istimewa (pairing / cabut / tulis koleksi sensitif).
+    const salt = randomBytes(16).toString("hex");
+    const hash = pbkdf2Sync("rahasia123", Buffer.from(salt, "utf8"), 100_000, 32, "sha256").toString("hex");
+    const acc = await call("POST", "/collections/auth_accounts", master, {
+      id: "acc-owner",
+      email: "owner@toko.id",
+      username: "owner",
+      name: "Owner",
+      role: "superadmin",
+      salt,
+      hash,
+    });
+    check("master menulis auth_accounts", acc.status === 201, acc);
+    const masterOwnerBootstrap = await call("POST", "/auth/verify", master, {
+      login: "owner",
+      password: "rahasia123",
+    });
+    let masterOwnerSess = masterOwnerBootstrap.body?.sessionToken as string;
+    check(
+      "login owner di master mendapat sesi manager",
+      typeof masterOwnerSess === "string" && masterOwnerSess.length >= 32,
+      masterOwnerBootstrap.body,
+    );
+    const refreshMasterOwnerSession = async () => {
+      const again = await call("POST", "/auth/verify", master, { login: "owner", password: "rahasia123" });
+      masterOwnerSess = again.body?.sessionToken as string;
+      return masterOwnerSess;
+    };
+    const noSessPair = await call("POST", "/devices/pairing-codes", master);
+    check("pairing-codes tanpa sesi manager ditolak", noSessPair.status === 403, noSessPair);
+
+    const code1 = await call("POST", "/devices/pairing-codes", master, undefined, BASE, masterOwnerSess);
     check("master membuat kode sekali pakai", code1.status === 201 && /^\d{8}$/.test(code1.body.code), code1);
     const s1 = await call("POST", "/devices/pair", null, { code: code1.body.code, name: "Kasir 1" });
     check("slave-1 pair dengan kode sekali pakai", s1.status === 201 && s1.body.role === "slave", s1);
     const reuse = await call("POST", "/devices/pair", null, { code: code1.body.code, name: "Kasir X" });
     check("kode sekali pakai tidak bisa dipakai ulang", reuse.status === 401, reuse);
-    const code2 = await call("POST", "/devices/pairing-codes", master);
+    const code2 = await call("POST", "/devices/pairing-codes", master, undefined, BASE, masterOwnerSess);
     const s2 = await call("POST", "/devices/pair", null, { code: code2.body.code, name: "Kasir 2" });
     const slave1 = s1.body.token as string;
     const slave2 = s2.body.token as string;
@@ -173,7 +206,7 @@ async function main() {
       confirmCode: MASTER_CODE,
     });
     check("slave tidak bisa mencabut token master", slaveRevokeMaster.status === 403, slaveRevokeMaster);
-    const masterRevokeMaster = await call("DELETE", `/devices/${m.body.deviceId}`, master);
+    const masterRevokeMaster = await call("DELETE", `/devices/${m.body.deviceId}`, master, undefined, BASE, masterOwnerSess);
     check("token master tidak bisa dicabut lewat API", masterRevokeMaster.status === 403, masterRevokeMaster);
     const masterStill = await call("GET", "/devices/me", master);
     check("master tetap aktif", masterStill.status === 200 && masterStill.body.role === "master", masterStill);
@@ -181,25 +214,15 @@ async function main() {
       for (let i = 0; i < 8; i++) await call("POST", "/devices/pair", null, { code: "00000000" }, LAN_BASE);
       const locked = await call("POST", "/devices/pair", null, { code: "00000000" }, LAN_BASE);
       check("throttle per-IP setelah 8 salah", locked.status === 429, locked);
-      const code3 = await call("POST", "/devices/pairing-codes", master);
+      const code3 = await call("POST", "/devices/pairing-codes", master, undefined, BASE, masterOwnerSess);
       const other = await call("POST", "/devices/pair", null, { code: code3.body.code, name: "Kasir 3" });
       check("pairing sah dari IP lain tetap jalan saat satu IP diblok", other.status === 201, other);
-      if (other.status === 201) await call("DELETE", `/devices/${other.body.deviceId}`, master);
+      if (other.status === 201) {
+        await call("DELETE", `/devices/${other.body.deviceId}`, master, undefined, BASE, masterOwnerSess);
+      }
     }
 
     console.log("Rahasia & ACL koleksi (B11/B06/B20)");
-    const salt = randomBytes(16).toString("hex");
-    const hash = pbkdf2Sync("rahasia123", Buffer.from(salt, "utf8"), 100_000, 32, "sha256").toString("hex");
-    const acc = await call("POST", "/collections/auth_accounts", master, {
-      id: "acc-owner",
-      email: "owner@toko.id",
-      username: "owner",
-      name: "Owner",
-      role: "superadmin",
-      salt,
-      hash,
-    });
-    check("master menulis auth_accounts", acc.status === 201, acc);
     const ownerLogin = await call("POST", "/auth/verify", slave1, { login: "owner", password: "rahasia123" });
     const slaveSecrets = await call("GET", "/collections/auth_accounts?includeSecrets=true", slave1, undefined, BASE, ownerLogin.body?.sessionToken);
     check(
@@ -219,7 +242,14 @@ async function main() {
     // E05: modul toko hanya diatur dari PC master (slave mengikuti), meski sesi owner di slave.
     const modSlave = await call("POST", "/collections/erp_modules", slave1, { id: "modules", procurement: false }, BASE, ownerLogin.body?.sessionToken);
     check("slave tidak bisa mengubah modul toko (E05)", modSlave.status === 403, modSlave);
-    const modMaster = await call("POST", "/collections/erp_modules", master, { id: "modules", procurement: true, finance: true });
+    const modMaster = await call(
+      "POST",
+      "/collections/erp_modules",
+      master,
+      { id: "modules", procurement: true, finance: true },
+      BASE,
+      masterOwnerSess,
+    );
     const modRead = await call("GET", "/collections/erp_modules", slave1);
     check(
       "master mengatur modul; slave membaca (E05)",
@@ -300,9 +330,22 @@ async function main() {
     console.log("Otorisasi role di PC kasir (E14)");
     const kSalt = randomBytes(16).toString("hex");
     const kHash = pbkdf2Sync("kasir12345", Buffer.from(kSalt, "utf8"), 100_000, 32, "sha256").toString("hex");
-    await call("POST", "/collections/auth_accounts", master, {
-      id: "acc-kasir", email: "kasir@toko.id", username: "kasirweb", name: "Kasir Web", role: "cashier", salt: kSalt, hash: kHash,
-    });
+    await call(
+      "POST",
+      "/collections/auth_accounts",
+      master,
+      {
+        id: "acc-kasir",
+        email: "kasir@toko.id",
+        username: "kasirweb",
+        name: "Kasir Web",
+        role: "cashier",
+        salt: kSalt,
+        hash: kHash,
+      },
+      BASE,
+      masterOwnerSess,
+    );
     await call("POST", "/collections/audit_logs", master, { id: "audit-1", action: "update", module: "Inventory", entity: "Mie", details: "harga" });
     const cashierLogin = await call("POST", "/auth/verify", slave1, { login: "kasirweb", password: "kasir12345" });
     const cashierSession = cashierLogin.body?.sessionToken as string;
@@ -316,6 +359,7 @@ async function main() {
     }
     check("pairing master berulang tetap sukses & register tetap K1", rePair.status === 201 && rePair.body.role === "master" && rePair.body.registerCode === "K1", rePair.body);
     master = rePair.body.token as string;
+    await refreshMasterOwnerSession();
     const tool = await call("POST", "/devices/pair", null, { code: MASTER_CODE, name: "Alat Admin" });
     const masterAfterTool = await call("GET", "/devices/me", rePair.body.token);
     check("pairing master bernama lain tidak mencabut token webview 'Master'", tool.status === 201 && masterAfterTool.status === 200, masterAfterTool.status);
@@ -323,22 +367,22 @@ async function main() {
       const toolAgain = await call("POST", "/devices/pair", null, { code: MASTER_CODE, name: "Alat Admin" });
       const toolOld = await call("GET", "/devices/me", tool.body.token);
       check("pairing ulang nama yang sama menggantikan tokennya sendiri", toolAgain.status === 201 && toolOld.status === 401, toolOld.status);
-      await call("DELETE", `/devices/${toolAgain.body.deviceId}`, rePair.body.token);
+      await call("DELETE", `/devices/${toolAgain.body.deviceId}`, rePair.body.token, undefined, BASE, masterOwnerSess);
     }
     const oldMasterMe = await call("GET", "/devices/me", oldMasterToken);
     check("token master lama digantikan (401)", oldMasterMe.status === 401, oldMasterMe.status);
-    const devs = await call("GET", "/devices", master);
-    const activeMasters = (devs.body ?? []).filter((d: any) => d.role === "master" && !d.revoked_at);
+    const devs = await call("GET", "/devices", master, undefined, BASE, masterOwnerSess);
+    const activeMasters = (Array.isArray(devs.body) ? devs.body : []).filter((d: any) => d.role === "master" && !d.revoked_at);
     check("hanya satu token master aktif (alat admin dicabut)", devs.status === 200 && activeMasters.length === 1 && activeMasters[0].id === rePair.body.deviceId, activeMasters);
-    const activeSlaveCount = (devs.body ?? []).filter((d: any) => d.role === "slave" && !d.revoked_at).length;
+    const activeSlaveCount = (Array.isArray(devs.body) ? devs.body : []).filter((d: any) => d.role === "slave" && !d.revoked_at).length;
     const extra: string[] = [];
     for (let i = activeSlaveCount; i < 8; i++) {
-      const c = await call("POST", "/devices/pairing-codes", master);
+      const c = await call("POST", "/devices/pairing-codes", master, undefined, BASE, masterOwnerSess);
       const p = await call("POST", "/devices/pair", null, { code: c.body.code, name: `Kasir Q${i}` });
       if (p.status === 201) extra.push(p.body.deviceId);
     }
     check("8 slave bisa dipasangkan walau master pernah pairing 11x (master tidak dihitung kuota)", extra.length === 8 - activeSlaveCount, { activeSlaveCount, extra: extra.length });
-    const overCode = await call("POST", "/devices/pairing-codes", master);
+    const overCode = await call("POST", "/devices/pairing-codes", master, undefined, BASE, masterOwnerSess);
     const overPair = await call("POST", "/devices/pair", null, { code: overCode.body.code, name: "Kasir Lebih" });
     check("slave ke-9 ditolak kuota (403)", overPair.status === 403, overPair);
     const masterCashierLogin = await call("POST", "/auth/verify", master, { login: "kasirweb", password: "kasir12345" });
@@ -350,14 +394,31 @@ async function main() {
     const masterOwnerLogin = await call("POST", "/auth/verify", master, { login: "owner", password: "rahasia123" });
     const okRevoke = await call("DELETE", `/devices/${extra[0]}`, master, undefined, BASE, masterOwnerLogin.body?.sessionToken);
     check("owner di master mencabut slave", okRevoke.status === 200 && okRevoke.body.revoked === true, okRevoke);
-    const againRevoke = await call("DELETE", `/devices/${extra[0]}`, master);
+    const againRevoke = await call("DELETE", `/devices/${extra[0]}`, master, undefined, BASE, masterOwnerLogin.body?.sessionToken);
     check("cabut ulang idempoten (200)", againRevoke.status === 200, againRevoke);
-    const staleOld = await call("DELETE", `/devices/${m.body.deviceId}`, master);
+    const staleOld = await call(
+      "DELETE",
+      `/devices/${m.body.deviceId}`,
+      master,
+      undefined,
+      BASE,
+      masterOwnerLogin.body?.sessionToken,
+    );
     check("token master lama (sudah diganti) bisa 'dicabut' idempoten", staleOld.status === 200, staleOld);
-    const freedCode = await call("POST", "/devices/pairing-codes", master);
+    const freedCode = await call(
+      "POST",
+      "/devices/pairing-codes",
+      master,
+      undefined,
+      BASE,
+      masterOwnerLogin.body?.sessionToken,
+    );
     const freed = await call("POST", "/devices/pair", null, { code: freedCode.body.code, name: "Kasir Pengganti" });
     check("setelah dicabut, slave baru bisa dipasangkan", freed.status === 201 && freed.body.role === "slave", freed);
-    for (const id of [...extra.slice(1), freed.body?.deviceId].filter(Boolean)) await call("DELETE", `/devices/${id}`, master);
+    for (const id of [...extra.slice(1), freed.body?.deviceId].filter(Boolean)) {
+      await call("DELETE", `/devices/${id}`, master, undefined, BASE, masterOwnerLogin.body?.sessionToken);
+    }
+    masterOwnerSess = masterOwnerLogin.body?.sessionToken as string;
     const mieNow = await call("GET", "/collections/inventory/mie", master);
     for (const [label, sess] of [["tanpa sesi", null], ["sesi kasir", cashierSession]] as const) {
       const price = await call("PUT", "/collections/inventory/mie", slave1, { sellPrice: 1 }, BASE, sess);
@@ -429,11 +490,34 @@ async function main() {
     const afterLogout = await call("PUT", "/collections/inventory/teh", slave1, { sellPrice: 1 }, BASE, s2tok);
     check("sesi yang sudah logout tidak bisa dipakai", afterLogout.status === 403, afterLogout);
     // Role diturunkan di master → sesi lama langsung kehilangan hak manager.
+    // Pakai akun admin kedua agar setelah owner diturunkan tetap ada sesi manager
+    // untuk mengembalikan role (P1 #15).
+    const a2Salt = randomBytes(16).toString("hex");
+    const a2Hash = pbkdf2Sync("admin212345", Buffer.from(a2Salt, "utf8"), 100_000, 32, "sha256").toString("hex");
+    await call(
+      "POST",
+      "/collections/auth_accounts",
+      master,
+      {
+        id: "acc-admin2",
+        email: "admin2@toko.id",
+        username: "admin2",
+        name: "Admin 2",
+        role: "admin",
+        salt: a2Salt,
+        hash: a2Hash,
+      },
+      BASE,
+      masterOwnerSess,
+    );
+    const admin2Login = await call("POST", "/auth/verify", master, { login: "admin2", password: "admin212345" });
+    const admin2Sess = admin2Login.body?.sessionToken as string;
     const v3 = await call("POST", "/auth/verify", slave1, { login: "owner", password: "rahasia123" });
-    await call("PUT", "/collections/auth_accounts/acc-owner", master, { role: "cashier" });
+    await call("PUT", "/collections/auth_accounts/acc-owner", master, { role: "cashier" }, BASE, admin2Sess);
     const demoted = await call("PUT", "/collections/inventory/teh", slave1, { sellPrice: 1 }, BASE, v3.body?.sessionToken);
     check("role diturunkan → sesi lama tidak lagi bisa ubah harga", demoted.status === 403, demoted);
-    await call("PUT", "/collections/auth_accounts/acc-owner", master, { role: "superadmin" });
+    await call("PUT", "/collections/auth_accounts/acc-owner", master, { role: "superadmin" }, BASE, admin2Sess);
+    await refreshMasterOwnerSession();
     const preflightHeaders =
       "x-db-epoch,content-type,x-device-token,x-user-session";
     for (const origin of ["http://tauri.localhost", "https://tauri.localhost"] as const) {
@@ -501,7 +585,7 @@ async function main() {
     console.log("User, PIN & approval (B10)");
     const mgr = await call("POST", "/pos/users", slave1, { username: "kasir1", name: "Kasir 1", role: "manager", pin: "1111" });
     check("slave tidak bisa mendaftar sebagai manager", mgr.status === 403, mgr);
-    const sup = await call("POST", "/pos/users", master, { username: "spv", name: "Supervisor", role: "supervisor", pin: "9999" });
+    const sup = await call("POST", "/pos/users", master, { username: "spv", name: "Supervisor", role: "supervisor", pin: "9999" }, BASE, masterOwnerSess);
     check("master mendaftarkan supervisor", sup.status === 201, sup);
     const k1NoAuth = await call("POST", "/pos/users", slave1, { username: "kasir1", name: "Kasir 1", role: "cashier", pin: "1111" });
     check("slave tanpa sesi/approval tidak bisa mendaftar user kasir baru", k1NoAuth.status === 403, k1NoAuth);
@@ -515,7 +599,7 @@ async function main() {
     check("kasir login mengatur PIN akunnya sendiri (akun sudah ada)", kSelf.status === 201, kSelf);
     const kOther = await call("POST", "/pos/users", slave1, { username: "kasir7", name: "Kasir 7", role: "cashier", pin: "7777" }, BASE, cashierSession);
     check("sesi kasir tidak bisa membuat user lain", kOther.status === 403, kOther);
-    const own = await call("POST", "/pos/users", master, { username: "owner", name: "Owner", role: "owner", pin: "4321" });
+    const own = await call("POST", "/pos/users", master, { username: "owner", name: "Owner", role: "owner", pin: "4321" }, BASE, masterOwnerSess);
     check("master mendaftarkan owner", own.status === 201, own);
     const overwrite = await call("POST", "/pos/users", slave2, { username: "owner", name: "Owner", role: "owner", pin: "0000" });
     check("slave tidak bisa mengganti PIN owner", overwrite.status === 403, overwrite);
@@ -664,11 +748,11 @@ async function main() {
     check("E10: replay mutasi POS via sync tidak memotong stok lagi", tehReplay.body.quantity === -5, { s: replay.status, q: tehReplay.body.quantity });
     const settings = await call("PUT", "/pos/settings", slave1, { allowNegativeStock: false });
     check("slave tidak bisa mengubah pengaturan stok negatif", settings.status === 403, settings);
-    await call("PUT", "/pos/settings", master, { allowNegativeStock: false });
+    await call("PUT", "/pos/settings", master, { allowNegativeStock: false }, BASE, masterOwnerSess);
     const clamp = await call("POST", "/pos/sales", slave2, sale({ register: reg2, shiftId: "shift-2", no: "2002", lines: [line("teh", 2, 5000)] }));
     const tehClamp = await call("GET", "/collections/inventory/teh", master);
     check("stok negatif dimatikan master: stok tidak turun lagi (-5) + review", tehClamp.body.quantity === -5 && clamp.body.reviewRequired === true, { q: tehClamp.body.quantity });
-    await call("PUT", "/pos/settings", master, { allowNegativeStock: true });
+    await call("PUT", "/pos/settings", master, { allowNegativeStock: true }, BASE, masterOwnerSess);
 
     console.log("Kebijakan toko default longgar (r8)");
     const defaults = await call("GET", "/pos/settings", slave1);
@@ -680,7 +764,7 @@ async function main() {
       defaults.body,
     );
     // Bagian berikut menguji MODE KETAT (diaktifkan owner dari master).
-    const strictOn = await call("PUT", "/pos/settings", master, { requireApprovalVoidRefund: true, voidStrictOrigin: true, cashVarianceTolerance: 5000 });
+    const strictOn = await call("PUT", "/pos/settings", master, { requireApprovalVoidRefund: true, voidStrictOrigin: true, cashVarianceTolerance: 5000 }, BASE, masterOwnerSess);
     check("owner mengaktifkan mode ketat dari master", strictOn.status === 200 && strictOn.body.requireApprovalVoidRefund === true && strictOn.body.cashVarianceTolerance === 5000, strictOn.body);
 
     console.log("Void/refund (B13/B24)");
@@ -917,7 +1001,7 @@ async function main() {
     console.log("Kas keluar: batas wajar & PIN di atas ambang, ditegakkan server (E08)");
     await call("POST", "/pos/shifts/open", master, { id: "shift-e08", registerCode: "RT", cashierUsername: "kasir1", cashierName: "Kasir 1", openingCash: 100000 });
     // Mode ketat kas (opsional): ambang PIN Rp 500.000, batas Rp 10 jt, blokir melebihi isi laci.
-    const settings0 = await call("PUT", "/pos/settings", master, { cashOutApprovalThreshold: 500000, cashMovementMax: 10000000, blockCashOutOverDrawer: true });
+    const settings0 = await call("PUT", "/pos/settings", master, { cashOutApprovalThreshold: 500000, cashMovementMax: 10000000, blockCashOutOverDrawer: true }, BASE, masterOwnerSess);
     check("mode ketat kas: ambang PIN 500.000, batas 10 jt, blokir > isi laci", settings0.body?.cashOutApprovalThreshold === 500000 && settings0.body?.cashMovementMax === 10000000 && settings0.body?.blockCashOutOverDrawer === true, settings0.body);
     const huge = await call("POST", "/pos/shifts/shift-e08/cash-movements", master, { id: "mv-e08-huge", kind: "cash-out", amount: 50_000_000, reason: "uji", actorUsername: "kasir1" });
     check("kas keluar Rp 50 jt ditolak (melebihi batas wajar) walau dari PC master", huge.status === 422, huge);
@@ -944,10 +1028,10 @@ async function main() {
     check("kas keluar ≤ ambang tanpa PIN tetap bisa", small.status === 201, small);
     const slaveSet = await call("PUT", "/pos/settings", slave1, { cashOutApprovalThreshold: 0 });
     check("ambang hanya bisa diubah dari PC master", slaveSet.status === 403, slaveSet.status);
-    const setLow = await call("PUT", "/pos/settings", master, { cashOutApprovalThreshold: 100000 });
+    const setLow = await call("PUT", "/pos/settings", master, { cashOutApprovalThreshold: 100000 }, BASE, masterOwnerSess);
     const lowNoPin = await call("POST", "/pos/shifts/shift-e08/cash-movements", master, { id: "mv-e08-low", kind: "cash-out", amount: 150000, reason: "x", actorUsername: "kasir1" });
     check("ambang bisa dikonfigurasi (100rb → kas keluar 150rb wajib PIN)", setLow.body?.cashOutApprovalThreshold === 100000 && lowNoPin.status === 403, { set: setLow.body, s: lowNoPin.status });
-    await call("PUT", "/pos/settings", master, { cashOutApprovalThreshold: 500000 });
+    await call("PUT", "/pos/settings", master, { cashOutApprovalThreshold: 500000 }, BASE, masterOwnerSess);
 
     console.log("Ekspektasi kas memperhitungkan retur/refund tunai (E12)");
     await call("POST", "/pos/sales", master, sale({ register: "RT", shiftId: "shift-e08", no: "9101", lines: [line("ret-a", 2, 3500)], extra: { id: "sale-9101" } }));
@@ -989,9 +1073,9 @@ async function main() {
     const loose = await call("PUT", "/pos/settings", master, {
       cashOutApprovalThreshold: null, cashMovementMax: null, cashVarianceTolerance: null,
       blockCashOutOverDrawer: false, voidStrictOrigin: false, requireApprovalVoidRefund: false,
-    });
+    }, BASE, masterOwnerSess);
     check("kebijakan bisa dikosongkan lagi (unset = longgar)", loose.status === 200 && loose.body.cashVarianceTolerance === null && loose.body.cashOutApprovalThreshold === null && loose.body.cashMovementMax === null && loose.body.voidStrictOrigin === false, loose.body);
-    const badPolicy = await call("PUT", "/pos/settings", master, { cashVarianceTolerance: -1 });
+    const badPolicy = await call("PUT", "/pos/settings", master, { cashVarianceTolerance: -1 }, BASE, masterOwnerSess);
     check("nilai kebijakan negatif ditolak (validasi dasar)", badPolicy.status === 400, badPolicy.status);
     await call("POST", "/pos/sales", slave1, sale({ register: reg1, shiftId: "shift-teh", no: "0401", lines: [line("teh", 1, 5500)] }));
     const looseRefund = await call("POST", "/pos/sales/sale-0401/status", slave1, { status: "refunded" });
@@ -1016,7 +1100,7 @@ async function main() {
     const crossClosed = await call("POST", "/pos/sales/sale-0402/status", slave2, { status: "voided", refundShiftId: "shift-2" });
     check("longgar: setelah shift asal ditutup, void dari register mana pun diterima", crossClosed.status === 201 && crossClosed.body.status === "voided" && crossClosed.body.refundedInShiftId === "shift-2", crossClosed);
 
-    const strict = await call("PUT", "/pos/settings", master, { voidStrictOrigin: true, requireApprovalVoidRefund: true, cashVarianceTolerance: 5000, blockCashOutOverDrawer: true });
+    const strict = await call("PUT", "/pos/settings", master, { voidStrictOrigin: true, requireApprovalVoidRefund: true, cashVarianceTolerance: 5000, blockCashOutOverDrawer: true }, BASE, masterOwnerSess);
     check("ketat diaktifkan", strict.body?.voidStrictOrigin === true && strict.body?.blockCashOutOverDrawer === true, strict.body);
     await call("POST", "/pos/shifts/open", slave1, { id: "shift-strict", registerCode: reg1, cashierUsername: "kasir1", cashierName: "Kasir 1", openingCash: 10000 });
     await call("POST", "/pos/sales", slave1, sale({ register: reg1, shiftId: "shift-strict", no: "0403", lines: [line("teh", 1, 5500)] }));
@@ -1042,24 +1126,37 @@ async function main() {
     const audits = await call("GET", "/collections/audit_logs?limit=500", master);
     const auditRows = Array.isArray(audits.body) ? audits.body : audits.body?.items ?? audits.body?.rows ?? [];
     check("perubahan kebijakan tercatat di audit_logs master", auditRows.some((a: any) => a.entity === "Kebijakan & Keamanan Toko" && /voidStrictOrigin/.test(a.details ?? "")), auditRows.length);
-    await call("PUT", "/pos/settings", master, { voidStrictOrigin: false, requireApprovalVoidRefund: false, cashVarianceTolerance: null, blockCashOutOverDrawer: false });
+    await call("PUT", "/pos/settings", master, { voidStrictOrigin: false, requireApprovalVoidRefund: false, cashVarianceTolerance: null, blockCashOutOverDrawer: false }, BASE, masterOwnerSess);
     // Instalasi lama: baris tanpa revisi berisi seed Rp 5.000 dari klien → dibaca unset (idempoten).
-    const legacyRow = await call("PUT", "/collections/pos_server_settings/default", master, { policyRevision: 0, cashVarianceTolerance: 5000 });
+    const legacyRow = await call("PUT", "/collections/pos_server_settings/default", master, { policyRevision: 0, cashVarianceTolerance: 5000 }, BASE, masterOwnerSess);
     const legacyRead = await call("GET", "/pos/settings", master);
     const legacyRead2 = await call("GET", "/pos/settings", master);
     check("migrasi: seed toleransi lama Rp 5.000 tanpa revisi → unset, idempoten", legacyRow.status === 200 && legacyRead.body.cashVarianceTolerance === null && legacyRead2.body.cashVarianceTolerance === null, { s: legacyRow.status, v: legacyRead.body.cashVarianceTolerance });
-    const chosen = await call("PUT", "/pos/settings", master, { cashVarianceTolerance: 5000 });
+    const chosen = await call("PUT", "/pos/settings", master, { cashVarianceTolerance: 5000 }, BASE, masterOwnerSess);
     check("toleransi Rp 5.000 yang dipilih owner tetap dihormati", chosen.body?.cashVarianceTolerance === 5000, chosen.body);
-    await call("PUT", "/pos/settings", master, { cashVarianceTolerance: null });
+    await call("PUT", "/pos/settings", master, { cashVarianceTolerance: null }, BASE, masterOwnerSess);
 
     console.log("Pencabutan perangkat oleh master");
-    const rev = await call("DELETE", `/devices/${s2.body.deviceId}`, master);
+    const ownerForRevoke = await call("POST", "/auth/verify", master, { login: "owner", password: "rahasia123" });
+    check(
+      "sesi owner siap untuk pencabutan",
+      ownerForRevoke.status === 201 && typeof ownerForRevoke.body?.sessionToken === "string",
+      ownerForRevoke,
+    );
+    const rev = await call(
+      "DELETE",
+      `/devices/${s2.body.deviceId}`,
+      master,
+      undefined,
+      BASE,
+      ownerForRevoke.body?.sessionToken,
+    );
     const s2After = await call("GET", "/devices/me", slave2);
     check("master mencabut slave-2 → 401", rev.status === 200 && s2After.status === 401, { rev, s2After });
-    const code4 = await call("POST", "/devices/pairing-codes", master);
+    const code4 = await call("POST", "/devices/pairing-codes", master, undefined, BASE, masterOwnerSess);
     const repair = await call("POST", "/devices/pair", null, { code: code4.body.code, name: "Kasir 2", registerCode: reg2 });
     check("pairing ulang mengambil kembali register perangkat yang dicabut", repair.status === 201 && repair.body.registerCode === reg2, repair.body);
-    const code5 = await call("POST", "/devices/pairing-codes", master);
+    const code5 = await call("POST", "/devices/pairing-codes", master, undefined, BASE, masterOwnerSess);
     const hijack = await call("POST", "/devices/pair", null, { code: code5.body.code, name: "Penyusup", registerCode: reg1 });
     check("register perangkat aktif tidak bisa direbut saat pairing", hijack.status === 201 && hijack.body.registerCode !== reg1, hijack.body);
 

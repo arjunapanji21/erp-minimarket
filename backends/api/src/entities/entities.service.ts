@@ -1,5 +1,12 @@
 import { ConflictException, Inject, Injectable } from "@nestjs/common";
-import { collectionHasSecrets, stripSecretFields } from "../access/collection-policy";
+import {
+  assertMasterSensitiveWrite,
+  collectionHasSecrets,
+  stripSecretFields,
+  type WriteOperation,
+} from "../access/collection-policy";
+import type { AuthedDevice } from "../devices/device-auth.guard";
+import type { AuthedUser } from "../auth/user-sessions.service";
 import { randomUUID } from "node:crypto";
 import { DATA_STORE, putAndLog, type DataStore } from "../database";
 import { withPriceHistory } from "../pos/pos-rules";
@@ -56,6 +63,18 @@ export class EntitiesService {
   async assertClientEpoch(header: string | string[] | undefined): Promise<void> {
     const master = this.db.dbEpoch ? await this.db.dbEpoch() : 0;
     if (clientEpochIsStale(master, header)) throw new ConflictException(STALE_EPOCH_MESSAGE);
+  }
+
+  /** P1 #15: koleksi sensitif di PC master butuh sesi manager (bootstrap akun pertama OK). */
+  async assertSensitiveWrite(
+    name: string,
+    device: AuthedDevice,
+    user: AuthedUser | null | undefined,
+    operation: WriteOperation,
+  ): Promise<void> {
+    await assertMasterSensitiveWrite(name, device, user, operation, () =>
+      this.db.count("auth_accounts"),
+    );
   }
 
   /** originDeviceId = perangkat terautentikasi (bukan klaim klien). */
