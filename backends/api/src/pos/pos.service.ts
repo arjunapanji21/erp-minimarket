@@ -465,17 +465,25 @@ export class PosService {
     };
   }
 
-  /** Konsumsi approval tepat sekali; gagal bila kedaluwarsa/sudah dipakai/tidak cocok. */
-  async consumeApproval(
+  /**
+   * Validasi approval tanpa menulis (P2 #25): dipakai saat memvalidasi payload
+   * penjualan sebelum commit, agar total/baris yang gagal tidak menghabiskan approval.
+   */
+  async validateApproval(
     approvalId: string,
     actions: string | string[],
     targetId: string,
     maxAgeMs?: number,
+    saleId?: string,
   ): Promise<EntityRow> {
     const allowed = Array.isArray(actions) ? actions : [actions];
     const approval = await this.db.get(APPROVALS, approvalId);
     if (!approval) throw new NotFoundException("Approval tidak ditemukan di master");
-    if (approval.consumedAt) throw new ConflictException("Approval sudah pernah digunakan");
+    if (approval.consumedAt) {
+      // Replay nota yang sama: approval sudah terikat ke saleId ini → OK.
+      if (saleId && String(approval.consumedBySaleId ?? "") === saleId) return approval;
+      throw new ConflictException("Approval sudah pernah digunakan");
+    }
     const deadline = maxAgeMs
       ? Date.parse(String(approval.createdAt)) + maxAgeMs
       : Date.parse(String(approval.expiresAt));
@@ -486,10 +494,24 @@ export class PosService {
     if (!allowed.includes(String(approval.action)) || approval.targetId !== targetId) {
       throw new BadRequestException("Approval tidak cocok dengan aksi/target ini");
     }
+    return approval;
+  }
+
+  /** Konsumsi approval tepat sekali; gagal bila kedaluwarsa/sudah dipakai/tidak cocok. */
+  async consumeApproval(
+    approvalId: string,
+    actions: string | string[],
+    targetId: string,
+    maxAgeMs?: number,
+    saleId?: string,
+  ): Promise<EntityRow> {
+    const approval = await this.validateApproval(approvalId, actions, targetId, maxAgeMs, saleId);
+    if (approval.consumedAt) return approval; // replay terikat saleId
     const now = new Date().toISOString();
     const consumed = {
       ...approval,
       consumedAt: now,
+      ...(saleId ? { consumedBySaleId: saleId } : {}),
       version: Number(approval.version ?? 1) + 1,
       updatedAt: now,
     };
@@ -1213,7 +1235,10 @@ export class PosService {
     }
 
     type Checked = { line: SaleLine; item: EntityRow; baseQty: number };
+    type PendingApproval = { approvalId: string; actions: string[]; targetId: string };
     const checked: Checked[] = [];
+    /** P2 #25: kumpulkan dulu; konsumsi setelah seluruh payload valid. */
+    const pendingApprovals: PendingApproval[] = [];
     const costs = await this.runningCosts();
     let subtotal = 0;
     let itemCount = 0;
@@ -1254,13 +1279,20 @@ export class PosService {
             : null;
         const approvalId = typeof override?.approvalId === "string" ? override.approvalId : "";
         if (approvalId) {
+          const targetId = `${String(raw.productId ?? "")}::${String(raw.unit ?? "")}`;
           try {
-            await this.consumeApproval(
+            await this.validateApproval(
               approvalId,
               ["manualDiscount", "priceOverride"],
-              `${String(raw.productId ?? "")}::${String(raw.unit ?? "")}`,
+              targetId,
               LATE_APPROVAL_MAX_AGE_MS,
+              id,
             );
+            pendingApprovals.push({
+              approvalId,
+              actions: ["manualDiscount", "priceOverride"],
+              targetId,
+            });
           } catch (error) {
             throw new UnprocessableEntityException(
               `Approval override harga ${String(item.name)} tidak valid: ${error instanceof Error ? error.message : "?"}`,
@@ -1348,13 +1380,16 @@ export class PosService {
           : null;
       const approvalId = typeof marker?.approvalId === "string" ? marker.approvalId : "";
       if (approvalId) {
+        const targetId = String(marker?.targetId ?? sale.shiftId ?? "");
         try {
-          await this.consumeApproval(
+          await this.validateApproval(
             approvalId,
             ["manualDiscount"],
-            String(marker?.targetId ?? sale.shiftId ?? ""),
+            targetId,
             LATE_APPROVAL_MAX_AGE_MS,
+            id,
           );
+          pendingApprovals.push({ approvalId, actions: ["manualDiscount"], targetId });
         } catch (error) {
           throw new UnprocessableEntityException(
             `Approval diskon manual tidak valid: ${error instanceof Error ? error.message : "?"}`,
@@ -1392,6 +1427,17 @@ export class PosService {
       throw new UnprocessableEntityException("Uang diterima kurang dari total");
     }
     const change = paymentMethod === "cash" ? roundTo(Math.max(0, tendered - total), digits) : 0;
+
+    // P2 #25: konsumsi approval hanya setelah seluruh payload lolos (terikat saleId).
+    for (const pending of pendingApprovals) {
+      await this.consumeApproval(
+        pending.approvalId,
+        pending.actions,
+        pending.targetId,
+        LATE_APPROVAL_MAX_AGE_MS,
+        id,
+      );
+    }
 
     // Potong stok (SoT master). Tanpa izin stok negatif: berhenti di 0 dan catat selisih.
     // Klaim ledger pending sebelum writeStock agar retry setelah gagal simpan nota

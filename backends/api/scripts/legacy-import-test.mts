@@ -62,6 +62,27 @@ async function main() {
   const items = await db.all("inventory");
   const sku1 = items.find((row) => row.sku === "SKU1");
   check("qty toko+gudang", sku1 && Number(sku1.quantity) === 10, sku1?.quantity);
+  const movements = await db.all("stock_movements");
+  const openingSku1 = movements.find(
+    (row: { type?: string; itemId?: string }) =>
+      row.type === "opening_balance" && row.itemId === sku1?.id,
+  );
+  check(
+    "opening_balance SKU1",
+    !!openingSku1 && Number(openingSku1.quantity) === 10 && openingSku1.refNumber === "SALDO-AWAL",
+    openingSku1,
+  );
+  const openingLedger = sku1 ? await db.get("_stock_ledger", `opening-${sku1.id}`) : null;
+  check(
+    "opening ledger SKU1",
+    !!openingLedger && openingLedger.type === "opening_balance" && Number(openingLedger.after) === 10,
+    openingLedger,
+  );
+  const openingSku2 = movements.find(
+    (row: { type?: string; itemId?: string }) =>
+      row.type === "opening_balance" && row.itemId === items.find((r: { sku?: string }) => r.sku === "SKU2")?.id,
+  );
+  check("opening_balance SKU2 qty1", !!openingSku2 && Number(openingSku2.quantity) === 1, openingSku2);
   check("barcode + extra", sku1 && sku1.barcode === "899111" && Array.isArray(sku1.extraBarcodes) && sku1.extraBarcodes.includes("899111-ALT"), sku1);
   check("conversion dus", sku1 && Array.isArray(sku1.conversions) && sku1.conversions.some((c) => c.unit === "DUS" && c.factorToBase === 12));
   check("price level note", String(sku1?.description ?? "").includes("[harga-lain]"));
@@ -84,6 +105,10 @@ async function main() {
     async () => "backup-test-2.db",
   );
   check("idempotent archive", again.salesArchived === 0 && again.salesSkipped === 1 && again.itemsSkipped === 2, again);
+  const openingsAfterSkip = (await db.all("stock_movements")).filter(
+    (row: { type?: string }) => row.type === "opening_balance",
+  );
+  check("opening_balance not duplicated on skip", openingsAfterSkip.length === 2, openingsAfterSkip.length);
   const docCount = await db.query("SELECT COUNT(*) AS n FROM legacy_archive_docs");
   check("docs not duplicated", Number(docCount[0].n) === 2, docCount[0]);
 
