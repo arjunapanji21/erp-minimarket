@@ -65,6 +65,7 @@ ok("koleksi kritis catch-up mencakup impor SQL + GR", () => {
   assert.equal(isCriticalCatchupCollection("customers"), true)
   assert.equal(isCriticalCatchupCollection("goods_receipts"), true)
   assert.equal(isCriticalCatchupCollection("gl"), false)
+  assert.equal(isCriticalCatchupCollection("valuations"), false)
   assert.ok(CRITICAL_CATCHUP_COLLECTIONS.includes("inventory"))
   assert.ok(CRITICAL_CATCHUP_COLLECTIONS.length >= 6)
 })

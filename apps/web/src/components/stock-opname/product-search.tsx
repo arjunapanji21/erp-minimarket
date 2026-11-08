@@ -4,14 +4,20 @@ import { useMemo, useRef, useState } from "react"
 import { AlertCircleIcon, BarcodeIcon, SearchIcon, XIcon } from "lucide-react"
 import { Button } from "@starter/ui/button"
 import { Input } from "@starter/ui/input"
+import type { InventoryItem } from "@/lib/inventory-store"
 import {
-  findInventoryByScanCode,
-  type InventoryItem,
-} from "@/lib/inventory-store"
+  filterInventoryByQuery,
+  findInCatalogByScanCode,
+  type InventoryCatalogIndex,
+} from "@/lib/inventory-search-index"
+import { useInventoryCatalogIndex } from "@/lib/store-snapshots"
 import { cn } from "@/lib/utils"
 
 type StockOpnameProductSearchProps = {
-  items: InventoryItem[]
+  /** @deprecated Phase 4: indeks katalog dipakai; prop diabaikan bila ada. */
+  items?: InventoryItem[]
+  /** Override indeks (tests). Default = useInventoryCatalogIndex. */
+  catalogIndex?: InventoryCatalogIndex
   /** Item IDs already counted — still selectable (re-count / replace). */
   onSelect: (item: InventoryItem) => void
   onScanRequest?: () => void
@@ -23,7 +29,7 @@ type StockOpnameProductSearchProps = {
 }
 
 export function StockOpnameProductSearch({
-  items,
+  catalogIndex: catalogIndexProp,
   onSelect,
   onScanRequest,
   className,
@@ -31,25 +37,18 @@ export function StockOpnameProductSearch({
   disabled = false,
   showStockQty = false,
 }: StockOpnameProductSearchProps) {
+  const liveIndex = useInventoryCatalogIndex()
+  const catalogIndex = catalogIndexProp ?? liveIndex
   const [query, setQuery] = useState("")
   const [error, setError] = useState<string | null>(null)
   const inputRef = useRef<HTMLInputElement>(null)
 
-  const activeItems = useMemo(
-    () => items.filter((i) => i.status !== "archived"),
-    [items],
-  )
-
   const suggestions = useMemo(() => {
-    const q = query.trim().toLowerCase()
-    if (q.length < 2) return []
-    return activeItems
-      .filter((item) => {
-        const hay = `${item.sku} ${item.name} ${item.barcode ?? ""}`.toLowerCase()
-        return hay.includes(q)
-      })
+    if (query.trim().length < 2) return []
+    return filterInventoryByQuery(catalogIndex, query)
+      .filter((i) => i.status !== "archived")
       .slice(0, 8)
-  }, [activeItems, query])
+  }, [catalogIndex, query])
 
   function resolveAndSelect(raw: string): boolean {
     const trimmed = raw.trim()
@@ -57,17 +56,17 @@ export function StockOpnameProductSearch({
       setError("Barcode / SKU tidak boleh kosong")
       return false
     }
-    const hit = findInventoryByScanCode(activeItems, trimmed)
-    if (hit) {
+    const hit = findInCatalogByScanCode(catalogIndex, trimmed)
+    if (hit && hit.item.status !== "archived") {
       onSelect(hit.item)
       setQuery("")
       setError(null)
       return true
     }
-    // Soft match: exact name
-    const byName = activeItems.find(
-      (i) => i.name.trim().toLowerCase() === trimmed.toLowerCase(),
-    )
+    // Soft match: exact name (indeks filter; batas kecil)
+    const byName = filterInventoryByQuery(catalogIndex, trimmed)
+      .filter((i) => i.status !== "archived")
+      .find((i) => i.name.trim().toLowerCase() === trimmed.toLowerCase())
     if (byName) {
       onSelect(byName)
       setQuery("")

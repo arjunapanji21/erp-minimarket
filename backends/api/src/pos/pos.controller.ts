@@ -188,6 +188,12 @@ export class PosController {
     return this.pos.salesDigest(registerCode);
   }
 
+  /** Agregat laporan: omzet/hari + metode bayar (Phase 4 — tanpa unduh nota penuh). */
+  @Get("sales/report-digest")
+  salesReportDigest(@Query("from") from?: string, @Query("to") to?: string) {
+    return this.pos.salesReportDigest({ from, to });
+  }
+
   /** Terbaru dulu, berhalaman (`limit` default 500, `offset`), total di `X-Total-Count`. */
   @Get("sales")
   async listSales(

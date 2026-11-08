@@ -29,6 +29,7 @@ import {
   resourceBaseColumns,
 } from "@/components/resource-data-table"
 import { ShellMainContent } from "@/components/shell-main-content"
+import { pageSlice } from "@/lib/table-page"
 import { Badge } from "@starter/ui/badge"
 import { Button } from "@starter/ui/button"
 import {
@@ -265,6 +266,7 @@ export function VendorManagementPage() {
   const [query, setQuery] = useState("")
   const [statusFilters, setStatusFilters] = useState<string[]>([])
   const [categoryFilters, setCategoryFilters] = useState<string[]>([])
+  const [pagination, setPagination] = useState({ pageIndex: 0, pageSize: 25 })
   const [activeTab, setActiveTab] = useState("vendors")
   const [sheetOpen, setSheetOpen] = useState(false)
   const [editingId, setEditingId] = useState<string | null>(null)
@@ -402,6 +404,15 @@ export function VendorManagementPage() {
       }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [filtered, activityByVendor],
+  )
+
+  const pageRows = useMemo(
+    () => pageSlice(filtered, pagination),
+    [filtered, pagination],
+  )
+  const performancePageRows = useMemo(
+    () => pageSlice(performanceRows, pagination),
+    [performanceRows, pagination],
   )
 
   const editingVendor = editingId
@@ -981,7 +992,7 @@ export function VendorManagementPage() {
                   </p>
                 </div>
                 <ResourceDataTable
-                  data={filtered}
+                  data={pageRows}
                   columns={columns}
                   searchValue={query}
                   onSearchChange={setQuery}
@@ -991,6 +1002,12 @@ export function VendorManagementPage() {
                   addLabel="Pemasok baru"
                   onAddClick={openCreate}
                   filterSlot={filterSlot}
+                  initialPageSize={25}
+                  pageSizes={[10, 25, 50, 100]}
+                  manualPagination
+                  rowCount={filtered.length}
+                  pagination={pagination}
+                  onPaginationChange={setPagination}
                 />
               </div>
             </TabsContent>
@@ -1006,7 +1023,7 @@ export function VendorManagementPage() {
                   </p>
                 </div>
                 <ResourceDataTable
-                  data={performanceRows}
+                  data={performancePageRows}
                   columns={performanceColumns}
                   searchValue={query}
                   onSearchChange={setQuery}
@@ -1016,6 +1033,12 @@ export function VendorManagementPage() {
                   addLabel="Pemasok baru"
                   onAddClick={openCreate}
                   filterSlot={filterSlot}
+                  initialPageSize={25}
+                  pageSizes={[10, 25, 50, 100]}
+                  manualPagination
+                  rowCount={performanceRows.length}
+                  pagination={pagination}
+                  onPaginationChange={setPagination}
                 />
               </div>
             </TabsContent>

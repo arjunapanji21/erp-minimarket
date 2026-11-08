@@ -2,6 +2,8 @@ import { buildCsvPreambleRows } from "@/lib/company-info"
 import { isSeedBlank } from "@/lib/seed-profile"
 
 import { syncStorageKeyToNest } from "@/lib/business-collections"
+import { scheduleCollectionSync } from "@/lib/collection-bridge"
+import { mayPushCollectionToMaster } from "@/lib/collection-write-policy"
 import {
   createSeedInventory,
   type InventoryItem,
@@ -107,6 +109,53 @@ export function persistValuationStore(store: ValuationStore): boolean {
   try {
     localStorage.setItem(VALUATION_STORAGE_KEY, JSON.stringify(store))
     syncStorageKeyToNest(VALUATION_STORAGE_KEY, store)
+  } catch {
+    return false
+  }
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new Event(VALUATION_UPDATED_EVENT))
+  }
+  return true
+}
+
+/**
+ * Phase 4: tulis HPP hanya untuk item yang berubah + dirty Nest upsert
+ * (`vc_<itemId>` + meta), tanpa membangun 28k baris `toRows` tiap edit.
+ */
+export function persistValuationCostPatch(costsByItemId: Record<string, number>): boolean {
+  const store = loadValuationStore()
+  const patch: Record<string, number> = {}
+  for (const [id, raw] of Object.entries(costsByItemId)) {
+    const n = Math.max(0, Number(raw) || 0)
+    if (!id || !Number.isFinite(n)) continue
+    if ((store.costs[id] ?? 0) === n) continue
+    patch[id] = n
+  }
+  if (Object.keys(patch).length === 0) return true
+  const next = mergeItemUnitCosts(store, patch)
+  try {
+    localStorage.setItem(VALUATION_STORAGE_KEY, JSON.stringify(next))
+    if (mayPushCollectionToMaster("valuations")) {
+      const upsertIds = [
+        "valuation_current",
+        ...Object.keys(patch).map((id) => `vc_${id}`),
+      ]
+      const rows = [
+        {
+          id: "valuation_current",
+          method: next.method,
+          updatedAt: next.updatedAt,
+          _kind: "meta",
+        },
+        ...Object.entries(patch).map(([itemId, unitCost]) => ({
+          id: `vc_${itemId}`,
+          itemId,
+          unitCost,
+          _kind: "cost",
+        })),
+      ]
+      void scheduleCollectionSync("valuations", rows, { dirty: { upsertIds } })
+    }
   } catch {
     return false
   }

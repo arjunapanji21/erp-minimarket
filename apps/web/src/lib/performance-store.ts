@@ -849,10 +849,20 @@ function normalizeReview(raw: Partial<PerformanceReview> & { id: string }): Perf
   }
 }
 
+/** Phase 5: retensi review kinerja lokal. */
+export const PERFORMANCE_REVIEW_RETENTION = 500
+
 export function persistPerformanceStore(store: PerformanceStore): boolean {
   try {
-    localStorage.setItem(PERFORMANCE_STORAGE_KEY, JSON.stringify(store))
-    syncStorageKeyToNest(PERFORMANCE_STORAGE_KEY, store)
+    const reviews =
+      store.reviews.length > PERFORMANCE_REVIEW_RETENTION
+        ? [...store.reviews]
+            .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+            .slice(0, PERFORMANCE_REVIEW_RETENTION)
+        : store.reviews
+    const trimmed = { ...store, reviews }
+    localStorage.setItem(PERFORMANCE_STORAGE_KEY, JSON.stringify(trimmed))
+    syncStorageKeyToNest(PERFORMANCE_STORAGE_KEY, trimmed)
   } catch { return false }
   if (typeof window !== "undefined") window.dispatchEvent(new Event(PERFORMANCE_UPDATED_EVENT))
   return true

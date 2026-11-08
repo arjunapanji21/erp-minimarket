@@ -33,19 +33,40 @@ const FLUSH_DELAY_MS = 120
 /** Nilai sebesar ini (karakter) otomatis dipindah ke IDB walau kuncinya belum terdaftar. */
 const AUTO_MOVE_CHARS = 512 * 1024
 
-/** Kunci yang selalu tinggal di IndexedDB. */
+/** Kunci yang selalu tinggal di IndexedDB (web fallback) / SQLite desktop. */
 const BIG_EXACT = new Set([
   "starter.inventory",
+  "starter.inventory.meta",
   "starter.inventory.movements",
+  "starter.inventory.valuation",
+  "starter.inventory.stock-taking",
   "starter.settings.audit-logs",
   "starter.pos.sales",
   "starter.pos.members",
+  "starter.pos.promos",
   "starter.sales.customers",
+  "starter.sales.leads",
+  "starter.sales.quotations",
+  "starter.sales.orders",
+  "starter.sales.delivery-orders",
+  "starter.procurement.vendors",
+  "starter.procurement.gr",
+  "starter.procurement.po",
+  "starter.procurement.pr",
+  "starter.procurement.rfq",
   "starter.finance.gl",
+  "starter.finance.cash-banks",
+  "starter.finance.ap",
+  "starter.finance.ar",
+  "starter.employees",
+  "starter.hr.attendance-leaves",
+  "starter.hr.payroll",
+  "starter.hr.performance",
+  "starter.projects.timesheets",
   "starter.messages",
   "starter.notifications-inbox",
 ])
-const BIG_PREFIXES = ["starter.bridge.base."]
+const BIG_PREFIXES = ["starter.bridge.base.", "starter.inventory.row."]
 
 /** Kunci kecil yang wajib tetap di localStorage (tulis sinkron, dibaca sebelum boot). */
 const NEVER_MOVE = new Set([
@@ -102,6 +123,27 @@ export class TauriSqliteKvBackend implements PersistentKvBackend {
   async loadAll(): Promise<Map<string, string>> {
     const rows = (await this.invoke("local_store_load_all")) as Array<[string, string]>
     return new Map(rows)
+  }
+
+  /** Boot tanpa inventory.row.* (diisi chunked setelahnya agar cold start responsif). */
+  async loadBootKeys(): Promise<Map<string, string>> {
+    try {
+      const rows = (await this.invoke("local_store_load_boot")) as Array<[string, string]>
+      return new Map(rows)
+    } catch {
+      return this.loadAll()
+    }
+  }
+
+  async loadKeyPrefix(prefix: string): Promise<Map<string, string>> {
+    try {
+      const rows = (await this.invoke("local_store_load_prefix", { prefix })) as Array<
+        [string, string]
+      >
+      return new Map(rows)
+    } catch {
+      return new Map()
+    }
   }
   async writeBatch(entries: Array<[string, string | null]>): Promise<void> {
     if (entries.length === 0) return
@@ -339,6 +381,22 @@ export function initBigStorage(custom?: PersistentKvBackend): Promise<boolean> {
   return initPromise
 }
 
+const INVENTORY_ROW_PREFIX = "starter.inventory.row."
+
+async function fillMemChunked(
+  entries: Iterable<[string, string]>,
+  yieldEvery = 400,
+): Promise<void> {
+  let i = 0
+  for (const [k, v] of entries) {
+    mem.set(k, v)
+    i += 1
+    if (i % yieldEvery === 0) {
+      await new Promise<void>((r) => setTimeout(r, 0))
+    }
+  }
+}
+
 async function initSqlite(invoke: TauriInvoke): Promise<boolean> {
   const sqlite = new TauriSqliteKvBackend(invoke)
   const status = await sqlite.status()
@@ -373,7 +431,7 @@ async function initSqlite(invoke: TauriInvoke): Promise<boolean> {
     const missing = [...source.keys()].filter((k) => !verify.has(k))
     if (missing.length) throw new Error(`migrasi SQLite tidak lengkap (${missing.length} kunci)`)
     await sqlite.markMigrated(source.size ? "indexeddb+localstorage" : "fresh")
-    for (const [k, v] of verify) mem.set(k, v)
+    await fillMemChunked(verify)
     // Ledger: shadow localStorage menang bila beda (tulisan terputus / data lama).
     await absorbLedgerShadows(sqlite)
     // Baru hapus salinan lama setelah SQLite terverifikasi.
@@ -387,7 +445,10 @@ async function initSqlite(invoke: TauriInvoke): Promise<boolean> {
     }
     if (source.size) console.info(`[storage] migrasi ${source.size} kunci → SQLite lokal`)
   } else {
-    for (const [k, v] of stored) mem.set(k, v)
+    // Phase 3: muat kunci boot dulu (tanpa inventory.row.*), pasang patch, lalu
+    // isi row katalog berchunk agar WebView tetap bernapas.
+    const boot = await sqlite.loadBootKeys()
+    await fillMemChunked(boot, 500)
     // Sisa tulisan localStorage dari versi lama (seharusnya tidak ada) ikut dipindah.
     const leftovers: Array<[string, string]> = []
     for (let i = 0; i < localStorage.length; i++) {
@@ -404,6 +465,19 @@ async function initSqlite(invoke: TauriInvoke): Promise<boolean> {
       }
     }
     await absorbLedgerShadows(sqlite)
+    backend = sqlite
+    mode = "sqlite"
+    // Prefetch row inventori sebelum return — wajib agar loadInventoryRows sinkron aman.
+    const rows = await sqlite.loadKeyPrefix(INVENTORY_ROW_PREFIX)
+    if (rows.size === 0 && stored.size > boot.size) {
+      // Fallback: binary lama tanpa perintah load_prefix — sisa kunci dari loadAll.
+      for (const [k, v] of stored) {
+        if (k.startsWith(INVENTORY_ROW_PREFIX) && !mem.has(k)) mem.set(k, v)
+      }
+    } else {
+      await fillMemChunked(rows, 500)
+    }
+    return true
   }
   backend = sqlite
   mode = "sqlite"
@@ -503,6 +577,11 @@ function installStoragePatch() {
   proto.setItem = function (this: Storage, key: string, value: string) {
     const k = String(key)
     const v = String(value)
+    if (v.length >= 1_500_000) {
+      void import("@/lib/perf-telemetry").then(({ warnIfPayloadLarge }) => {
+        warnIfPayloadLarge(k, v.length)
+      })
+    }
     if (isLocal(this) && mode === "sqlite" && isPosLedgerKey(k)) {
       // Shadow dulu (selamat bila proses mati sebelum fsync), baru antrean SQLite.
       mem.set(k, v)

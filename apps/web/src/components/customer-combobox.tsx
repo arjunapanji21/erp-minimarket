@@ -29,6 +29,11 @@ import {
   sortCustomersByName,
   type Customer,
 } from "@/lib/customer-store"
+import { useCoalescedStore } from "@/lib/store-snapshots"
+
+/** Tanpa query: jangan mount seluruh party (Phase 2). */
+const PARTY_COMBO_EMPTY_CAP = 0
+const PARTY_COMBO_RESULT_CAP = 40
 
 export type CustomerComboboxValue = {
   customerId: string
@@ -59,37 +64,32 @@ export function CustomerCombobox({
   const tx = useTx()
   const [open, setOpen] = React.useState(false)
   const [query, setQuery] = React.useState("")
-  const [customers, setCustomers] = React.useState<Customer[]>(
+  const customers = useCoalescedStore(
+    "customer-combobox",
     () => loadCustomerStore().customers,
+    { storageKeys: [CUSTOMER_STORAGE_KEY], events: [CUSTOMER_STORE_EVENT] },
   )
-
-  React.useEffect(() => {
-    const refresh = () => setCustomers(loadCustomerStore().customers)
-    window.addEventListener(CUSTOMER_STORE_EVENT, refresh)
-    const onStorage = (event: StorageEvent) => {
-      if (event.key === CUSTOMER_STORAGE_KEY || event.key === null) refresh()
-    }
-    window.addEventListener("storage", onStorage)
-    return () => {
-      window.removeEventListener(CUSTOMER_STORE_EVENT, refresh)
-      window.removeEventListener("storage", onStorage)
-    }
-  }, [])
 
   const options = React.useMemo(() => {
     const list = sortCustomersByName(customers).filter((customer) =>
       activeOnly ? customer.status === "active" : true,
     )
     const q = query.trim().toLowerCase()
-    if (!q) return list
-    return list.filter(
-      (customer) =>
+    if (!q) return list.slice(0, PARTY_COMBO_EMPTY_CAP)
+    const matched: Customer[] = []
+    for (const customer of list) {
+      if (
         customer.name.toLowerCase().includes(q) ||
         customer.code.toLowerCase().includes(q) ||
         customer.phone.toLowerCase().includes(q) ||
         customer.email.toLowerCase().includes(q) ||
-        customer.contactPerson.toLowerCase().includes(q),
-    )
+        customer.contactPerson.toLowerCase().includes(q)
+      ) {
+        matched.push(customer)
+        if (matched.length >= PARTY_COMBO_RESULT_CAP) break
+      }
+    }
+    return matched
   }, [customers, query, activeOnly])
 
   const selected =
@@ -124,7 +124,6 @@ export function CustomerCombobox({
     void import("@/lib/party-bridges").then(({ ensureArCustomerFromMaster }) => {
       ensureArCustomerFromMaster(created)
     })
-    setCustomers(loadCustomerStore().customers)
     toast.success(
       tx(`Customer “${created.name}” created`, `Pelanggan “${created.name}” dibuat`),
     )
@@ -168,9 +167,11 @@ export function CustomerCombobox({
           />
           <CommandList>
             <CommandEmpty>
-              {canCreate
-                ? tx("No match — create below.", "Tidak cocok — buat di bawah.")
-                : tx("No customer found.", "Pelanggan tidak ditemukan.")}
+              {!query.trim()
+                ? tx("Type to search customers…", "Ketik untuk mencari pelanggan…")
+                : canCreate
+                  ? tx("No match — create below.", "Tidak cocok — buat di bawah.")
+                  : tx("No customer found.", "Pelanggan tidak ditemukan.")}
             </CommandEmpty>
             <CommandGroup>
               {options.map((customer) => {

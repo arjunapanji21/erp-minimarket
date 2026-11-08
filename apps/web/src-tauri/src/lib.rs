@@ -381,6 +381,8 @@ pub fn run() {
             print::print_raw,
             html_print::print_html,
             local_store::local_store_load_all,
+            local_store::local_store_load_boot,
+            local_store::local_store_load_prefix,
             local_store::local_store_write_batch,
             local_store::local_store_status,
             local_store::local_store_mark_migrated

@@ -34,6 +34,7 @@ import {
   ResourceDataTable,
   resourceBaseColumns,
 } from "@/components/resource-data-table"
+import { InventoryProductPicker } from "@/components/inventory-product-picker"
 import { ShellMainContent } from "@/components/shell-main-content"
 import { Badge } from "@starter/ui/badge"
 import { Button } from "@starter/ui/button"
@@ -846,15 +847,13 @@ export function SalesQuotationsPage() {
             </div>
 
             {!formReadOnly ? (
-              <div className="flex min-w-0 gap-2">
-                <Select value={inventoryPicker} onValueChange={setInventoryPicker}>
-                  <SelectTrigger className="w-full min-w-0"><SelectValue placeholder="Pilih barang persediaan…" /></SelectTrigger>
-                  <SelectContent className="max-w-[min(24rem,calc(100vw-2rem))]">
-                    {inventoryItems.filter((i) => i.status !== "archived").map((item) => (
-                      <SelectItem key={item.id} value={item.id} title={`${item.sku} · ${item.name} (${item.unit})`}>{truncateLabel(`${item.sku} · ${item.name}`)}</SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
+              <div className="flex min-w-0 flex-col gap-2 sm:flex-row sm:items-end">
+                <InventoryProductPicker
+                  className="min-w-0 flex-1"
+                  value={inventoryPicker}
+                  onValueChange={setInventoryPicker}
+                  placeholder="Cari nama / SKU…"
+                />
                 <Button type="button" variant="outline" className="shrink-0" disabled={!inventoryPicker} onClick={() => addInventoryItem(inventoryPicker)}>Tambah barang</Button>
               </div>
             ) : null}
@@ -870,8 +869,7 @@ export function SalesQuotationsPage() {
                     </Button>
                   ) : null}
                 </div>
-                <Input value={line.description} onChange={(e) => updateLine(line.key, { description: e.target.value })} placeholder="Barang atau deskripsi" disabled={formReadOnly} list={formReadOnly ? undefined : "qt-item-options"} />
-                <datalist id="qt-item-options">{inventoryItems.map((i) => <option key={i.id} value={i.name}>{i.sku}</option>)}</datalist>
+                <Input value={line.description} onChange={(e) => updateLine(line.key, { description: e.target.value })} placeholder="Barang atau deskripsi" disabled={formReadOnly} />
                 <div className="grid grid-cols-4 gap-2 [&>*]:min-w-0">
                   <div className="grid min-w-0 gap-1.5"><Label className="text-xs">Qty</Label><Input type="number" min={0} step="any" inputMode="decimal" value={line.quantity} onChange={(e) => updateLine(line.key, { quantity: e.target.value })} disabled={formReadOnly} /></div>
                   <div className="grid gap-1.5"><Label className="text-xs">Satuan</Label><Input value={line.unit} onChange={(e) => updateLine(line.key, { unit: e.target.value })} placeholder="pcs" disabled={formReadOnly} /></div>

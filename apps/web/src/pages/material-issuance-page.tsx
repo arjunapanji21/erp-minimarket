@@ -23,6 +23,7 @@ import { DataTableToolbarReset } from "@/components/data-table-toolbar-reset"
 import {
   createResourceColumnHelper, ResourceColumnHeader, ResourceDataTable, resourceBaseColumns,
 } from "@/components/resource-data-table"
+import { InventoryProductPicker } from "@/components/inventory-product-picker"
 import { ShellMainContent } from "@/components/shell-main-content"
 import { Badge } from "@starter/ui/badge"
 import { Button } from "@starter/ui/button"
@@ -657,17 +658,14 @@ export function MaterialIssuancePage() {
             <Label className="flex items-center gap-1.5"><WarehouseIcon className="size-3.5 text-muted-foreground" />Line items</Label>
 
             {form.type === "manual" && !formReadOnly ? (
-              <div className="flex min-w-0 gap-2">
-                <Select value={picker || undefined} onValueChange={setPicker}>
-                  <SelectTrigger className="w-full min-w-0"><SelectValue placeholder="Pick an inventory item…" /></SelectTrigger>
-                  <SelectContent className="max-w-[min(24rem,calc(100vw-2rem))]">
-                    {items.filter((i) => i.status !== "archived" && !chosenIds.has(i.id)).map((item) => (
-                      <SelectItem key={item.id} value={item.id} title={`${item.sku} · ${item.name} (${item.unit}) · stock ${item.quantity}`}>
-                        {truncateLabel(`${item.sku} · ${item.name}`)}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
+              <div className="flex min-w-0 flex-col gap-2 sm:flex-row sm:items-end">
+                <InventoryProductPicker
+                  className="min-w-0 flex-1"
+                  value={picker}
+                  onValueChange={setPicker}
+                  excludeIds={[...chosenIds]}
+                  placeholder="Cari nama / SKU…"
+                />
                 <Button type="button" variant="outline" className="shrink-0" disabled={!picker} onClick={() => addManualLine(picker)}>Add</Button>
               </div>
             ) : null}

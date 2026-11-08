@@ -25,6 +25,7 @@ import {
   ResourceDataTable,
   resourceBaseColumns,
 } from "@/components/resource-data-table"
+import { InventoryProductPicker } from "@/components/inventory-product-picker"
 import { ShellMainContent } from "@/components/shell-main-content"
 import { Badge } from "@starter/ui/badge"
 import { Button } from "@starter/ui/button"
@@ -376,14 +377,12 @@ export function BillOfMaterialsPage() {
 
           <div className="grid min-w-0 gap-2">
             <Label>Finished product</Label>
-            <Select value={form.productItemId || undefined} onValueChange={onProductChange} disabled={formReadOnly}>
-              <SelectTrigger className="w-full min-w-0" title={product ? `${product.sku} · ${product.name}` : undefined}><SelectValue placeholder="Select an inventory item…" /></SelectTrigger>
-              <SelectContent className="max-w-[min(24rem,calc(100vw-2rem))]">
-                {items.filter((i) => i.status !== "archived").map((item) => (
-                  <SelectItem key={item.id} value={item.id} title={`${item.sku} · ${item.name} (${item.unit})`}>{truncateLabel(`${item.sku} · ${item.name}`)}</SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
+            <InventoryProductPicker
+              value={form.productItemId}
+              onValueChange={onProductChange}
+              disabled={formReadOnly}
+              placeholder="Cari nama / SKU…"
+            />
             {product ? (
               <div className="flex min-w-0 items-center gap-2.5">
                 <ItemThumb name={product.name} imageUrl={primaryImage(product)} />
@@ -429,15 +428,14 @@ export function BillOfMaterialsPage() {
           <div className="grid min-w-0 gap-3">
             <Label className="flex items-center gap-1.5"><FactoryIcon className="size-3.5 text-muted-foreground" />Components (per batch)</Label>
             {!formReadOnly ? (
-              <div className="flex min-w-0 gap-2">
-                <Select value={picker || undefined} onValueChange={setPicker}>
-                  <SelectTrigger className="w-full min-w-0"><SelectValue placeholder="Pick a component item…" /></SelectTrigger>
-                  <SelectContent className="max-w-[min(24rem,calc(100vw-2rem))]">
-                    {items.filter((i) => i.status !== "archived" && i.id !== form.productItemId && !chosenIds.has(i.id)).map((item) => (
-                      <SelectItem key={item.id} value={item.id} title={`${item.sku} · ${item.name} (${item.unit}) · stock ${item.quantity}`}>{truncateLabel(`${item.sku} · ${item.name}`)}</SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
+              <div className="flex min-w-0 flex-col gap-2 sm:flex-row sm:items-end">
+                <InventoryProductPicker
+                  className="min-w-0 flex-1"
+                  value={picker}
+                  onValueChange={setPicker}
+                  excludeIds={[form.productItemId, ...chosenIds].filter(Boolean)}
+                  placeholder="Cari komponen…"
+                />
                 <Button type="button" variant="outline" className="shrink-0" disabled={!picker} onClick={() => addComponent(picker)}>Add</Button>
               </div>
             ) : null}

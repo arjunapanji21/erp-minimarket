@@ -299,10 +299,20 @@ function normalizeEntry(raw: Partial<TimesheetEntry> & { id: string }): Timeshee
   }
 }
 
+/** Phase 5: retensi entri timesheet lokal. */
+export const TIMESHEET_RETENTION = 2_000
+
 export function persistTimesheetStore(store: TimesheetStore): boolean {
   try {
-    localStorage.setItem(TIMESHEET_STORAGE_KEY, JSON.stringify(store))
-    syncStorageKeyToNest(TIMESHEET_STORAGE_KEY, store)
+    const entries =
+      store.entries.length > TIMESHEET_RETENTION
+        ? [...store.entries]
+            .sort((a, b) => b.date.localeCompare(a.date) || b.updatedAt.localeCompare(a.updatedAt))
+            .slice(0, TIMESHEET_RETENTION)
+        : store.entries
+    const trimmed = { entries }
+    localStorage.setItem(TIMESHEET_STORAGE_KEY, JSON.stringify(trimmed))
+    syncStorageKeyToNest(TIMESHEET_STORAGE_KEY, trimmed)
   } catch { return false }
   if (typeof window !== "undefined") window.dispatchEvent(new Event(TIMESHEET_UPDATED_EVENT))
   return true

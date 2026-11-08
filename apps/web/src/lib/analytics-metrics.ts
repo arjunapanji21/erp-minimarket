@@ -11,6 +11,7 @@ import {
   type PeriodRange,
 } from "@/lib/period-range"
 import { loadPosSales, type PosSaleRecord } from "@/lib/pos-sales-store"
+import type { SalesReportDigest } from "@/lib/pos-master-sync"
 
 /** @deprecated Gunakan PeriodRange; tetap diekspor agar import lama tidak putus. */
 export type AnalyticsRange = PeriodRange
@@ -165,5 +166,47 @@ export function buildDailySeries(
     date,
     desktop: Math.round(v.revenue),
     mobile: v.tx,
+  }))
+}
+
+/** Ringkasan dari digest Nest (tanpa COGS/items/member — isi 0). */
+export function summaryFromReportDigest(digest: SalesReportDigest): AnalyticsSummary {
+  return {
+    transactions: digest.transactions,
+    revenue: digest.revenue,
+    cogs: 0,
+    grossProfit: digest.revenue,
+    avgTicket: digest.transactions ? digest.revenue / digest.transactions : 0,
+    itemsSold: 0,
+    memberTx: 0,
+  }
+}
+
+/** Deret harian dari digest Nest, diisi nol untuk hari tanpa penjualan. */
+export function dailySeriesFromReportDigest(
+  range: PeriodRange,
+  digest: SalesReportDigest,
+): Array<{ date: string; desktop: number; mobile: number }> {
+  const normalized = normalizePeriodRange(range)
+  const byDay = new Map(digest.byDay.map((r) => [r.day, r]))
+  return eachDayKeys(normalized).map((date) => {
+    const row = byDay.get(date)
+    return {
+      date,
+      desktop: Math.round(row?.revenue ?? 0),
+      mobile: row?.transactions ?? 0,
+    }
+  })
+}
+
+/** Channel pembayaran dari digest Nest. */
+export function paymentChannelsFromReportDigest(digest: SalesReportDigest): ChannelRow[] {
+  const total = digest.transactions || 1
+  return digest.byPayment.map((row, i) => ({
+    id: `pay_${i + 1}`,
+    channel: row.paymentMethod,
+    sessions: row.transactions,
+    conversion: (row.transactions / total) * 100,
+    trend: 0,
   }))
 }

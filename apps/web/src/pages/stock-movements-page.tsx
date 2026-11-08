@@ -34,7 +34,10 @@ import {
   ResourceDataTable,
   resourceBaseColumns,
 } from "@/components/resource-data-table"
+import { InventoryProductPicker } from "@/components/inventory-product-picker"
 import { ShellMainContent } from "@/components/shell-main-content"
+import { pageSlice } from "@/lib/table-page"
+import { useCoalescedStore, useInventorySnapshot } from "@/lib/store-snapshots"
 import { Badge } from "@starter/ui/badge"
 import { Button } from "@starter/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@starter/ui/card"
@@ -46,11 +49,6 @@ import { Label } from "@starter/ui/label"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@starter/ui/select"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@starter/ui/tabs"
 import { Textarea } from "@starter/ui/textarea"
-import {
-  INVENTORY_STORAGE_KEY,
-  loadInventory,
-  type InventoryItem,
-} from "@/lib/inventory-store"
 import {
   canCancelTransfer, canDeleteTransfer, canEditTransfer, canReceiveTransfer, canSendTransfer,
   cancelTransfer, createTransfer, deleteTransfer, locationLabel,
@@ -139,8 +137,13 @@ function normalizeOlderMovement(row: Record<string, unknown>): StockMovement | n
 
 export function StockMovementsPage() {
   const tx = useTx()
-  const [store, setStore] = useState<MovementStore>({ transfers: [], movements: [] })
-  const [items, setItems] = useState<InventoryItem[]>([])
+  const coalescedStore = useCoalescedStore(
+    "stock-movements",
+    loadMovementStore,
+    { storageKeys: [MOVEMENT_STORAGE_KEY] },
+  )
+  const [store, setStore] = useState<MovementStore>(coalescedStore)
+  const items = useInventorySnapshot()
   const [activeTab, setActiveTab] = useState("transfers")
   const [query, setQuery] = useState("")
   const [statusFilters, setStatusFilters] = useState<string[]>([])
@@ -149,20 +152,18 @@ export function StockMovementsPage() {
   const [sheetOpen, setSheetOpen] = useState(false)
   const [editingId, setEditingId] = useState<string | null>(null)
   const [form, setForm] = useState<FormState>(() => emptyForm())
+  const [transferPagination, setTransferPagination] = useState({
+    pageIndex: 0,
+    pageSize: 25,
+  })
+  const [movementPagination, setMovementPagination] = useState({
+    pageIndex: 0,
+    pageSize: 25,
+  })
 
   useEffect(() => {
-    setStore(loadMovementStore())
-    setItems(loadInventory())
-  }, [])
-
-  useEffect(() => {
-    const onStorage = (e: StorageEvent) => {
-      if (e.key === MOVEMENT_STORAGE_KEY || e.key === null) setStore(loadMovementStore())
-      if (e.key === INVENTORY_STORAGE_KEY || e.key === null) setItems(loadInventory())
-    }
-    window.addEventListener("storage", onStorage)
-    return () => window.removeEventListener("storage", onStorage)
-  }, [])
+    setStore(coalescedStore)
+  }, [coalescedStore])
 
   const itemById = useMemo(() => new Map(items.map((i) => [i.id, i])), [items])
   const summary = useMemo(() => summarizeMovements(store), [store])
@@ -212,6 +213,15 @@ export function StockMovementsPage() {
     [queryFilteredMovements, typeFilters])
   const isMovementFiltered = movementQuery.trim().length > 0 || typeFilters.length > 0
 
+  const transferPageRows = useMemo(
+    () => pageSlice(filteredTransfers, transferPagination),
+    [filteredTransfers, transferPagination],
+  )
+  const movementPageRows = useMemo(
+    () => pageSlice(filteredMovements, movementPagination),
+    [filteredMovements, movementPagination],
+  )
+
   const editingTransfer = editingId ? store.transfers.find((t) => t.id === editingId) : undefined
   const formReadOnly = Boolean(editingId && editingTransfer && !canEditTransfer(editingTransfer.status))
 
@@ -232,7 +242,6 @@ export function StockMovementsPage() {
 
   function openCreate() {
     setEditingId(null)
-    setItems(loadInventory())
     setForm(emptyForm(nextTransferNumber(store.transfers)))
     setSheetOpen(true)
   }
@@ -485,7 +494,7 @@ export function StockMovementsPage() {
                   <p className="text-sm text-muted-foreground">{tx("Draft → send (in transit) → receive at the destination to complete.", "Draft → kirim (dalam perjalanan) → terima di tujuan untuk menyelesaikan.")}</p>
                 </div>
                 <ResourceDataTable
-                  data={filteredTransfers}
+                  data={transferPageRows}
                   columns={transferColumns}
                   searchValue={query}
                   onSearchChange={setQuery}
@@ -494,6 +503,12 @@ export function StockMovementsPage() {
                   onBatchDelete={onBulkDelete}
                   addLabel={tx("New transfer", "Transfer baru")}
                   onAddClick={openCreate}
+                  initialPageSize={25}
+                  pageSizes={[10, 25, 50, 100]}
+                  manualPagination
+                  rowCount={filteredTransfers.length}
+                  pagination={transferPagination}
+                  onPaginationChange={setTransferPagination}
                   filterSlot={
                     <div className="flex flex-wrap items-center gap-2">
                       <DataTableFacetedFilter title={tx("Status", "Status")} options={TRANSFER_STATUSES} value={statusFilters} onValueChange={setStatusFilters} facets={statusFacets} />
@@ -511,7 +526,7 @@ export function StockMovementsPage() {
                   <p className="text-sm text-muted-foreground">{tx("Read-only ledger — entries are generated when a transfer is sent or received, or a stock taking session is completed.", "Buku stok hanya baca — entri dibuat saat transfer dikirim atau diterima, atau sesi stok opname selesai.")}</p>
                 </div>
                 <ResourceDataTable
-                  data={filteredMovements}
+                  data={movementPageRows}
                   columns={movementColumns}
                   searchValue={movementQuery}
                   onSearchChange={setMovementQuery}
@@ -519,6 +534,10 @@ export function StockMovementsPage() {
                   initialPageSize={25}
                   pageSizes={[10, 25, 50, 100]}
                   getRowId={(row) => row.id}
+                  manualPagination
+                  rowCount={filteredMovements.length}
+                  pagination={movementPagination}
+                  onPaginationChange={setMovementPagination}
                   filterSlot={
                     <div className="flex flex-wrap items-center gap-2">
                       <DataTableFacetedFilter title={tx("Type", "Jenis")} options={MOVEMENT_TYPES} value={typeFilters} onValueChange={setTypeFilters} facets={typeFacets} />
@@ -617,14 +636,12 @@ export function StockMovementsPage() {
                       </Button>
                     ) : null}
                   </div>
-                  <Select value={line.itemId || undefined} onValueChange={(v) => updateLine(line.key, { itemId: v })} disabled={formReadOnly}>
-                    <SelectTrigger className="w-full"><SelectValue placeholder={tx("Select inventory item", "Pilih item persediaan")} /></SelectTrigger>
-                    <SelectContent>
-                      {items.filter((i) => i.status !== "archived").map((i) => (
-                        <SelectItem key={i.id} value={i.id}>{i.sku} · {i.name}</SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
+                  <InventoryProductPicker
+                    value={line.itemId}
+                    onValueChange={(v) => updateLine(line.key, { itemId: v })}
+                    disabled={formReadOnly}
+                    placeholder={tx("Search name / SKU…", "Cari nama / SKU…")}
+                  />
                   <div className="grid grid-cols-2 gap-2">
                     <div className="grid gap-1.5">
                       <Label className="text-xs">{tx("Qty", "Jml")}</Label>

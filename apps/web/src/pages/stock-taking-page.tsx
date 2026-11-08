@@ -42,8 +42,6 @@ import { Textarea } from "@starter/ui/textarea"
 import { formatMoney } from "@/lib/currency-settings"
 import { useTx } from "@/lib/i18n"
 import {
-  INVENTORY_STORAGE_KEY,
-  INVENTORY_UPDATED_EVENT,
   loadInventory,
   persistInventory,
   type InventoryItem,
@@ -148,7 +146,6 @@ export function StockTakingPage() {
   const sessionUser = useSessionUser()
   const canViewStock = canViewStockOpnameSystemQty(sessionUser.role)
   const [store, setStore] = useState<StockTakingStore>({ sessions: [] })
-  const [items, setItems] = useState<InventoryItem[]>([])
   const [query, setQuery] = useState("")
   const [statusFilters, setStatusFilters] = useState<string[]>([])
   const [sheetOpen, setSheetOpen] = useState(false)
@@ -157,20 +154,15 @@ export function StockTakingPage() {
 
   useEffect(() => {
     setStore(loadStockTakingStore())
-    setItems(loadInventory())
   }, [])
 
   useEffect(() => {
     const onStorage = (e: StorageEvent) => {
       if (e.key === STOCK_TAKING_STORAGE_KEY || e.key === null) setStore(loadStockTakingStore())
-      if (e.key === INVENTORY_STORAGE_KEY || e.key === null) setItems(loadInventory())
     }
-    const onInventory = () => setItems(loadInventory())
     window.addEventListener("storage", onStorage)
-    window.addEventListener(INVENTORY_UPDATED_EVENT, onInventory)
     return () => {
       window.removeEventListener("storage", onStorage)
-      window.removeEventListener(INVENTORY_UPDATED_EVENT, onInventory)
     }
   }, [])
 
@@ -197,10 +189,15 @@ export function StockTakingPage() {
   const editingSession = editingId ? store.sessions.find((s) => s.id === editingId) : undefined
   const formReadOnly = Boolean(editingId && editingSession && !canEditSession(editingSession.status))
 
-  function commitStore(next: StockTakingStore, success?: string) {
+  function commitStore(
+    next: StockTakingStore,
+    success?: string,
+    dirty?: { upsertIds?: string[]; deletedIds?: string[] },
+  ) {
     setStore(next)
-    if (!persistStockTakingStore(next)) toast.error(tx("Could not save — storage may be full", "Gagal menyimpan — penyimpanan mungkin penuh"))
-    else if (success) toast.success(success)
+    if (!persistStockTakingStore(next, dirty)) {
+      toast.error(tx("Could not save — storage may be full", "Gagal menyimpan — penyimpanan mungkin penuh"))
+    } else if (success) toast.success(success)
   }
 
   function sessionToForm(session: StockTakingSession): FormState {
@@ -242,14 +239,12 @@ export function StockTakingPage() {
 
   function openCreate() {
     setEditingId(null)
-    setItems(loadInventory())
     setForm(emptyForm(nextStockTakingNumber(store.sessions)))
     setSheetOpen(true)
   }
 
   function openEdit(session: StockTakingSession) {
     setEditingId(session.id)
-    setItems(loadInventory())
     setForm(sessionToForm(session))
     setSheetOpen(true)
   }
@@ -290,10 +285,13 @@ export function StockTakingPage() {
     if ("error" in result) { toast.error(result.error); return }
     const session = result.sessions[0]
     if (!session) { toast.error(tx("Could not create session", "Gagal membuat sesi")); return }
-    commitStore(result, tx("Counting started — scan or search items", "Penghitungan dimulai — scan atau cari item"))
+    commitStore(
+      result,
+      tx("Counting started — scan or search items", "Penghitungan dimulai — scan atau cari item"),
+      { upsertIds: [session.id] },
+    )
     setEditingId(session.id)
     syncFormFromSession(session)
-    setItems(loadInventory())
   }
 
   /** Simpan header sesi (lokasi, catatan, dll) tanpa menutup panel hitung. */
@@ -303,14 +301,14 @@ export function StockTakingPage() {
     const lines = store.sessions.find((s) => s.id === editingId)?.lines ?? []
     const result = updateStockTakingSession(store, editingId, buildMetaInput(lines))
     if ("error" in result) { toast.error(result.error); return }
-    commitStore(result, tx("Session details saved", "Detail sesi disimpan"))
+    commitStore(result, tx("Session details saved", "Detail sesi disimpan"), { upsertIds: [editingId] })
     const session = result.sessions.find((s) => s.id === editingId)
     if (session) syncFormFromSession(session)
   }
 
   function applyCountMutation(result: StockTakingStore | { error: string }) {
     if ("error" in result) { toast.error(result.error); return }
-    commitStore(result)
+    commitStore(result, undefined, editingId ? { upsertIds: [editingId] } : undefined)
     if (!editingId) return
     const session = result.sessions.find((s) => s.id === editingId)
     if (session) syncFormFromSession(session)
@@ -341,14 +339,18 @@ export function StockTakingPage() {
     applyCountMutation(removeStockTakingLine(store, editingId, lineId))
   }
 
-  function applySimple(result: StockTakingStore | { error: string }, success: string): boolean {
+  function applySimple(
+    result: StockTakingStore | { error: string },
+    success: string,
+    dirty?: { upsertIds?: string[]; deletedIds?: string[] },
+  ): boolean {
     if ("error" in result) { toast.error(result.error); return false }
-    commitStore(result, success)
+    commitStore(result, success, dirty)
     return true
   }
 
   function onStart(id: string) {
-    if (applySimple(startCountingSession(store, id), tx("Counting started", "Penghitungan dimulai"))) {
+    if (applySimple(startCountingSession(store, id), tx("Counting started", "Penghitungan dimulai"), { upsertIds: [id] })) {
       const session = loadStockTakingStore().sessions.find((s) => s.id === id)
       if (editingId === id && session) syncFormFromSession(session)
       else if (session) openEdit(session)
@@ -356,13 +358,13 @@ export function StockTakingPage() {
   }
 
   function onCancel(id: string) {
-    if (applySimple(cancelStockTakingSession(store, id), tx("Session cancelled", "Sesi dibatalkan"))) {
+    if (applySimple(cancelStockTakingSession(store, id), tx("Session cancelled", "Sesi dibatalkan"), { upsertIds: [id] })) {
       if (editingId === id) setForm((p) => ({ ...p, status: "cancelled" }))
     }
   }
 
   function onDelete(id: string) {
-    if (applySimple(deleteStockTakingSession(store, id), tx("Session removed", "Sesi dihapus")) && editingId === id) onSheetOpenChange(false)
+    if (applySimple(deleteStockTakingSession(store, id), tx("Session removed", "Sesi dihapus"), { deletedIds: [id] }) && editingId === id) onSheetOpenChange(false)
   }
 
   function onBulkDelete(ids: string[]) {
@@ -380,6 +382,7 @@ export function StockTakingPage() {
         `${removed} sesi dihapus`,
         `${removed} sesi dihapus`,
       ),
+      { deletedIds: ids },
     )
   }
 
@@ -391,9 +394,10 @@ export function StockTakingPage() {
     if ("error" in result) { toast.error(result.error); return }
     if (!persistInventory(result.inventory)) { toast.error(tx("Could not update inventory — storage may be full", "Gagal memperbarui persediaan — penyimpanan mungkin penuh")); return }
     persistMovementStore(result.movements)
-    setItems(result.inventory)
     setStore(result.stockTaking)
-    if (!persistStockTakingStore(result.stockTaking)) toast.error(tx("Session saved locally but storage may be full", "Sesi tersimpan lokal tetapi penyimpanan mungkin penuh"))
+    if (!persistStockTakingStore(result.stockTaking, { upsertIds: [id] })) {
+      toast.error(tx("Session saved locally but storage may be full", "Sesi tersimpan lokal tetapi penyimpanan mungkin penuh"))
+    }
     if (editingId === id) syncFormFromSession(result.session)
     const totals = sessionTotals(result.session)
     toast.success(
@@ -492,7 +496,7 @@ export function StockTakingPage() {
           },
         }),
       ]),
-    [store, items, tx, rowActions, canViewStock],
+    [store, tx, rowActions, canViewStock],
   )
 
   const summaryCards = useMemo(() => {
@@ -706,7 +710,6 @@ export function StockTakingPage() {
               <div className="border-t pt-3">
                 <StockOpnameCountingPanel
                   session={editingSession}
-                  inventory={items}
                   readOnly={formReadOnly}
                   onCount={onCountItem}
                   onUpdateLine={onUpdateCountedLine}

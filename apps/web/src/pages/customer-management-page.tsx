@@ -26,6 +26,7 @@ import {
   ResourceDataTable,
   resourceBaseColumns,
 } from "@/components/resource-data-table"
+import { pageSlice } from "@/lib/table-page"
 import { ShellMainContent } from "@/components/shell-main-content"
 import { Badge } from "@starter/ui/badge"
 import { Button } from "@starter/ui/button"
@@ -392,6 +393,7 @@ export function CustomerManagementPage() {
   const [query, setQuery] = useState("")
   const [statusFilters, setStatusFilters] = useState<string[]>([])
   const [typeFilters, setTypeFilters] = useState<string[]>([])
+  const [pagination, setPagination] = useState({ pageIndex: 0, pageSize: 25 })
   const [activeTab, setActiveTab] = useState("customers")
   const [sheetOpen, setSheetOpen] = useState(false)
   const [editingId, setEditingId] = useState<string | null>(null)
@@ -530,6 +532,11 @@ export function CustomerManagementPage() {
   const isFiltered =
     query.trim().length > 0 || statusFilters.length > 0 || typeFilters.length > 0
 
+  const pageRows = useMemo(
+    () => pageSlice(filtered, pagination),
+    [filtered, pagination],
+  )
+
   const performanceRows = useMemo<PerformanceRow[]>(
     () =>
       filtered.map((customer) => {
@@ -549,6 +556,11 @@ export function CustomerManagementPage() {
       }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [filtered, activityByCustomer, arHints],
+  )
+
+  const performancePageRows = useMemo(
+    () => pageSlice(performanceRows, pagination),
+    [performanceRows, pagination],
   )
 
   /** Won leads not yet customers (matched by company or stored source lead). */
@@ -1099,7 +1111,7 @@ export function CustomerManagementPage() {
                   </p>
                 </div>
                 <ResourceDataTable
-                  data={filtered}
+                  data={pageRows}
                   columns={columns}
                   searchValue={query}
                   onSearchChange={setQuery}
@@ -1109,6 +1121,12 @@ export function CustomerManagementPage() {
                   addLabel="Pelanggan baru"
                   onAddClick={openCreate}
                   filterSlot={filterSlot}
+                  initialPageSize={25}
+                  pageSizes={[10, 25, 50, 100]}
+                  manualPagination
+                  rowCount={filtered.length}
+                  pagination={pagination}
+                  onPaginationChange={setPagination}
                 />
               </div>
             </TabsContent>
@@ -1122,7 +1140,7 @@ export function CustomerManagementPage() {
                   </p>
                 </div>
                 <ResourceDataTable
-                  data={performanceRows}
+                  data={performancePageRows}
                   columns={performanceColumns}
                   searchValue={query}
                   onSearchChange={setQuery}
@@ -1132,6 +1150,12 @@ export function CustomerManagementPage() {
                   addLabel="Pelanggan baru"
                   onAddClick={openCreate}
                   filterSlot={filterSlot}
+                  initialPageSize={25}
+                  pageSizes={[10, 25, 50, 100]}
+                  manualPagination
+                  rowCount={performanceRows.length}
+                  pagination={pagination}
+                  onPaginationChange={setPagination}
                 />
               </div>
             </TabsContent>

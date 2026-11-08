@@ -17,6 +17,63 @@ import {
 import { businessDate } from "@/lib/business-day"
 import { loadCurrencySettings, roundMoney } from "@/lib/currency-settings"
 
+/** Index tag memo jurnal POS/ops — O(1) idempotency (Phase 1 perf). */
+const GL_POSTED_TAGS_KEY = "starter.finance.gl-posted-tags"
+
+let postedTagCache: Set<string> | null = null
+
+function persistPostedTags(tags: Set<string>) {
+  try {
+    localStorage.setItem(
+      GL_POSTED_TAGS_KEY,
+      JSON.stringify({ tags: [...tags] }),
+    )
+  } catch {
+    /* kuota — index hilang; rebuild saat load berikutnya */
+  }
+}
+
+function rebuildPostedTagsFromJournals(store: GlStore): Set<string> {
+  const tags = new Set<string>()
+  for (const journal of store.journals) {
+    const memo = (journal.memo ?? "").toLowerCase()
+    const matches = memo.match(/\[[^\]]+\]/g)
+    if (!matches) continue
+    for (const match of matches) tags.add(match)
+  }
+  persistPostedTags(tags)
+  return tags
+}
+
+function loadPostedTagSet(store?: GlStore): Set<string> {
+  if (postedTagCache) return postedTagCache
+  try {
+    const raw = localStorage.getItem(GL_POSTED_TAGS_KEY)
+    if (raw) {
+      const parsed = JSON.parse(raw) as { tags?: unknown }
+      if (Array.isArray(parsed.tags)) {
+        postedTagCache = new Set(
+          parsed.tags.map((t) => String(t).trim().toLowerCase()).filter(Boolean),
+        )
+        return postedTagCache
+      }
+    }
+  } catch {
+    /* rebuild */
+  }
+  postedTagCache = rebuildPostedTagsFromJournals(store ?? loadGlStore())
+  return postedTagCache
+}
+
+function markPostedTag(tag: string) {
+  const normalized = tag.trim().toLowerCase()
+  if (!normalized) return
+  const tags = loadPostedTagSet()
+  if (tags.has(normalized)) return
+  tags.add(normalized)
+  persistPostedTags(tags)
+}
+
 function today(): string {
   return businessDate(new Date())
 }
@@ -27,7 +84,11 @@ function money(amount: number): number {
 
 function alreadyPosted(store: GlStore, memoTag: string): boolean {
   const tag = memoTag.trim().toLowerCase()
-  return store.journals.some((j) => (j.memo ?? "").toLowerCase().includes(tag))
+  const tags = loadPostedTagSet(store)
+  if (tags.has(tag)) return true
+  const found = store.journals.some((j) => (j.memo ?? "").toLowerCase().includes(tag))
+  if (found) markPostedTag(tag)
+  return found
 }
 
 /** Idempotency helpers — dipakai reconcile penjualan slave di master. */
@@ -90,6 +151,7 @@ export function postPosSaleToGl(input: {
   })
   if (!posted.ok) return { ok: false, error: posted.error }
   persistGlStore(posted.store)
+  markPostedTag(tag)
   return { ok: true }
 }
 
@@ -111,6 +173,7 @@ export function postPosRefundToGl(input: {
   })
   if (!posted.ok) return { ok: false, error: posted.error }
   persistGlStore(posted.store)
+  markPostedTag(tag)
   return { ok: true }
 }
 
@@ -132,6 +195,7 @@ export function postPosCashInToGl(input: {
   })
   if (!posted.ok) return { ok: false, error: posted.error }
   persistGlStore(posted.store)
+  markPostedTag(tag)
   return { ok: true }
 }
 
@@ -157,6 +221,7 @@ export function postPosCashOutToGl(input: {
   })
   if (!posted.ok) return { ok: false, error: posted.error }
   persistGlStore(posted.store)
+  markPostedTag(tag)
   return { ok: true }
 }
 
@@ -177,5 +242,6 @@ export function postGrInventoryApToGl(input: {
   })
   if (!posted.ok) return { ok: false, error: posted.error }
   persistGlStore(posted.store)
+  markPostedTag(tag)
   return { ok: true }
 }

@@ -93,6 +93,49 @@ export function planSyncFromBase(input: {
 }
 
 /**
+ * Rencana sync hanya untuk id kotor (create/update) + deletedIds (remove).
+ * Dipakai saat edit 1 SKU di katalog 10k–30k agar tidak hash seluruh basis.
+ */
+export function planSyncDirtyFromBase(input: {
+  collection: string
+  rowsById: Map<string, SyncRow>
+  base: BaseSnapshot
+  upsertIds: string[]
+  deletedIds: string[]
+  appendOnly?: AppendOnlyPolicy
+}): SyncOp[] {
+  const { collection, rowsById, base, upsertIds, deletedIds, appendOnly } = input
+  const skip = new Set(serverOwnedFields(collection))
+  const ops: SyncOp[] = []
+  const seenUpsert = new Set<string>()
+  for (const id of upsertIds) {
+    if (!id || seenUpsert.has(id)) continue
+    seenUpsert.add(id)
+    const row = rowsById.get(id)
+    if (!row) continue
+    const known = base[id]
+    if (!known) {
+      ops.push({ kind: "create", row })
+      continue
+    }
+    const patch: Record<string, unknown> = {}
+    for (const [key, value] of Object.entries(row)) {
+      if (BASE_META_KEYS.has(key) || skip.has(key)) continue
+      if (known[key] !== hashValue(value)) patch[key] = value
+    }
+    if (Object.keys(patch).length > 0) ops.push({ kind: "update", id, patch })
+  }
+  const seenDelete = new Set<string>()
+  for (const id of deletedIds) {
+    if (!id || seenDelete.has(id) || seenUpsert.has(id)) continue
+    seenDelete.add(id)
+    const known = base[id]
+    if (known && mayRemove(known, appendOnly)) ops.push({ kind: "remove", id })
+  }
+  return ops
+}
+
+/**
  * Sama seperti planSyncFromBase, tetapi yield tiap chunk agar UI tidak freeze
  * saat merencanakan sync katalog ribuan SKU.
  */

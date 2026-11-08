@@ -621,10 +621,20 @@ function normalizeRun(raw: Partial<PayrollRun> & { id: string }): PayrollRun | n
   }
 }
 
+/** Phase 5: simpan ~2 tahun run gaji lokal (plus draft terbaru). */
+export const PAYROLL_RUN_RETENTION = 36
+
 export function persistPayrollStore(store: PayrollStore): boolean {
   try {
-    localStorage.setItem(PAYROLL_STORAGE_KEY, JSON.stringify(store))
-    syncStorageKeyToNest(PAYROLL_STORAGE_KEY, store)
+    const runs =
+      store.runs.length > PAYROLL_RUN_RETENTION
+        ? [...store.runs]
+            .sort((a, b) => b.period.localeCompare(a.period) || b.updatedAt.localeCompare(a.updatedAt))
+            .slice(0, PAYROLL_RUN_RETENTION)
+        : store.runs
+    const trimmed = { ...store, runs }
+    localStorage.setItem(PAYROLL_STORAGE_KEY, JSON.stringify(trimmed))
+    syncStorageKeyToNest(PAYROLL_STORAGE_KEY, trimmed)
   } catch { return false }
   if (typeof window !== "undefined") window.dispatchEvent(new Event(PAYROLL_UPDATED_EVENT))
   return true

@@ -1,4 +1,5 @@
 import { businessDate } from "@/lib/business-day"
+import { SALES_LOCAL_CAP } from "@/lib/store-sync-policy"
 /**
  * Ledger penjualan POS (starter lokal): setiap penjualan selesai menjadi
  * record persisten dengan nomor nota, shift, kasir, baris, dan pembayaran —
@@ -10,8 +11,13 @@ export const POS_CASH_MOVEMENTS_KEY = "starter.pos.cash-movements"
 export const POS_REGISTER_CODE_KEY = "starter.pos.register-code"
 export const POS_SALE_SEQUENCE_KEY = "starter.pos.sale-sequence"
 export const POS_SALES_UPDATED_EVENT = "starter:pos-sales-updated"
-/** Retensi lokal cukup untuk ~1 bulan toko sibuk (laporan omzet/laba). */
-export const POS_SALES_RETENTION = 10_000
+/**
+ * Retensi lokal = batas hydrate master (Phase 1 perf).
+ * UI kasir hanya memegang window lebih kecil (`POS_SALES_UI_WINDOW`).
+ */
+export const POS_SALES_RETENTION = SALES_LOCAL_CAP
+/** Window di memori React POS — bukan seluruh ledger. */
+export const POS_SALES_UI_WINDOW = 500
 
 export type PosSaleLine = {
   productId: string
@@ -121,6 +127,11 @@ export function loadPosSales(): PosSaleRecord[] {
   return readList<PosSaleRecord>(POS_SALES_KEY)
 }
 
+/** Nota terbaru untuk UI POS (hindari memegang 5k+ di React state). */
+export function loadRecentPosSales(limit = POS_SALES_UI_WINDOW): PosSaleRecord[] {
+  return loadPosSales().slice(0, Math.max(1, limit))
+}
+
 export function appendPosSale(sale: PosSaleRecord): PosSaleRecord[] {
   const next = [sale, ...loadPosSales()].slice(0, POS_SALES_RETENTION)
   writeList(POS_SALES_KEY, next)
@@ -132,6 +143,23 @@ export function savePosSales(rows: PosSaleRecord[]): PosSaleRecord[] {
   const next = rows.slice(0, POS_SALES_RETENTION)
   writeList(POS_SALES_KEY, next)
   return next
+}
+
+/**
+ * Patch satu nota di ledger penuh, lalu kembalikan window UI.
+ * Jangan `savePosSales` dari state React window — itu memangkas ledger.
+ */
+export function patchPosSale(
+  saleId: string,
+  patch: Partial<PosSaleRecord> | ((sale: PosSaleRecord) => PosSaleRecord),
+): PosSaleRecord[] {
+  const all = loadPosSales()
+  const next = all.map((sale) => {
+    if (sale.id !== saleId) return sale
+    return typeof patch === "function" ? patch(sale) : { ...sale, ...patch }
+  })
+  savePosSales(next)
+  return next.slice(0, POS_SALES_UI_WINDOW)
 }
 
 /** Merge/upsert banyak nota (migrasi historis) — satu tulis ke storage. */

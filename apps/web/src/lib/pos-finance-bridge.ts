@@ -204,6 +204,7 @@ export function postPosSaleToLedger(input: {
     }),
   )
   if (err) return { ok: false, error: err }
+  rememberPosSaleCashMovement(input.saleNo)
   const kind = paymentMethodKindFromAccount(input.accountId)
   const gl = postPosSaleToGl({
     saleNo: input.saleNo,
@@ -230,6 +231,7 @@ export function postPosRefundToLedger(input: {
     }),
   )
   if (err) return { ok: false, error: err }
+  rememberPosRefundCashMovement(input.saleNo)
   const kind = paymentMethodKindFromAccount(input.accountId)
   const gl = postPosRefundToGl({
     saleNo: input.saleNo,
@@ -248,15 +250,88 @@ function posRefundCashNeedle(saleNo: string): string {
   return `POS retur/refund ${saleNo}`.toLowerCase()
 }
 
+/** Index memo kas POS — O(1) idempotency reconcile (Phase 1 perf). */
+const CASH_POSTED_NEEDLES_KEY = "starter.finance.cash-posted-needles"
+let cashNeedleCache: Set<string> | null = null
+
+function persistCashNeedles(needles: Set<string>) {
+  try {
+    localStorage.setItem(
+      CASH_POSTED_NEEDLES_KEY,
+      JSON.stringify({ needles: [...needles] }),
+    )
+  } catch {
+    /* ignore */
+  }
+}
+
+function rebuildCashNeedles(store: CashBankStore): Set<string> {
+  const needles = new Set<string>()
+  for (const movement of store.movements) {
+    const memo = (movement.memo ?? "").toLowerCase()
+    const sale = memo.match(/pos penjualan\s+(\S+)/i)
+    if (sale?.[1]) needles.add(posSaleCashNeedle(sale[1]))
+    const refund = memo.match(/pos retur\/refund\s+(\S+)/i)
+    if (refund?.[1]) needles.add(posRefundCashNeedle(refund[1]))
+  }
+  persistCashNeedles(needles)
+  return needles
+}
+
+function loadCashNeedleSet(store?: CashBankStore): Set<string> {
+  if (cashNeedleCache) return cashNeedleCache
+  try {
+    const raw = localStorage.getItem(CASH_POSTED_NEEDLES_KEY)
+    if (raw) {
+      const parsed = JSON.parse(raw) as { needles?: unknown }
+      if (Array.isArray(parsed.needles)) {
+        cashNeedleCache = new Set(
+          parsed.needles.map((n) => String(n).trim().toLowerCase()).filter(Boolean),
+        )
+        return cashNeedleCache
+      }
+    }
+  } catch {
+    /* rebuild */
+  }
+  cashNeedleCache = rebuildCashNeedles(store ?? loadCashBankStore())
+  return cashNeedleCache
+}
+
+function markCashNeedle(needle: string) {
+  const normalized = needle.trim().toLowerCase()
+  if (!normalized) return
+  const set = loadCashNeedleSet()
+  if (set.has(normalized)) return
+  set.add(normalized)
+  persistCashNeedles(set)
+}
+
+function hasCashNeedle(needle: string): boolean {
+  const store = loadCashBankStore()
+  const set = loadCashNeedleSet(store)
+  if (set.has(needle)) return true
+  const found = store.movements.some((m) => (m.memo ?? "").toLowerCase().includes(needle))
+  if (found) markCashNeedle(needle)
+  return found
+}
+
 /** Apakah Kas & Bank sudah punya setoran untuk nota ini (anti-duplikat reconcile). */
 export function hasPosSaleCashMovement(saleNo: string): boolean {
-  const needle = posSaleCashNeedle(saleNo)
-  return loadCashBankStore().movements.some((m) => (m.memo ?? "").toLowerCase().includes(needle))
+  return hasCashNeedle(posSaleCashNeedle(saleNo))
 }
 
 export function hasPosRefundCashMovement(saleNo: string): boolean {
-  const needle = posRefundCashNeedle(saleNo)
-  return loadCashBankStore().movements.some((m) => (m.memo ?? "").toLowerCase().includes(needle))
+  return hasCashNeedle(posRefundCashNeedle(saleNo))
+}
+
+/** Dipanggil setelah deposit/withdrawal POS sukses. */
+export function rememberPosSaleCashMovement(saleNo: string) {
+  markCashNeedle(posSaleCashNeedle(saleNo))
+}
+
+export function rememberPosRefundCashMovement(saleNo: string) {
+  markCashNeedle(posRefundCashNeedle(saleNo))
 }
 
 function resolveAccountForHydratedSale(sale: {
@@ -311,6 +386,7 @@ export function reconcilePosSaleToLedger(sale: PosSaleRecord):
         }),
       )
       if (err) return { ok: false, error: err }
+      rememberPosSaleCashMovement(sale.saleNo)
       salePosted = true
     }
     if (needSaleGl) {
@@ -344,6 +420,7 @@ export function reconcilePosSaleToLedger(sale: PosSaleRecord):
           }),
         )
         if (err) return { ok: false, error: err }
+        rememberPosRefundCashMovement(sale.saleNo)
         refundPosted = true
       }
       if (needRefundGl) {

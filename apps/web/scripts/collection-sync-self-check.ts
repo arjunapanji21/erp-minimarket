@@ -6,6 +6,7 @@ import {
   applyRemoteChanges,
   fieldHashes,
   mergePendingLocalRows,
+  planSyncDirtyFromBase,
   planSyncFromBase,
   type BaseSnapshot,
 } from "../src/lib/collection-sync-plan.ts"
@@ -121,6 +122,45 @@ ok("20k item: terapkan 50 perubahan < 300 ms", () => {
   assert.equal(res.rows.length, 20000)
   assert.equal(res.rows[7].sellPrice, 1)
   assert.ok(ms < 300)
+})
+
+ok("dirty plan: 28k base + 1 upsert → 1 op (tanpa scan penuh)", () => {
+  const big = Array.from({ length: 28000 }, (_, i) => ({
+    id: `itm-${i}`,
+    name: `Item ${i}`,
+    sellPrice: 1000 + i,
+    quantity: i,
+  }))
+  const base = baseOf(big)
+  const rowsById = new Map(big.map((r) => [r.id, r]))
+  rowsById.set("itm-7", { ...big[7]!, sellPrice: 42 })
+  const t = performance.now()
+  const ops = planSyncDirtyFromBase({
+    collection: "inventory",
+    rowsById,
+    base,
+    upsertIds: ["itm-7"],
+    deletedIds: [],
+  })
+  const ms = performance.now() - t
+  console.log(`    (dirty plan 1/28k: ${ms.toFixed(1)} ms)`)
+  assert.deepEqual(ops, [{ kind: "update", id: "itm-7", patch: { sellPrice: 42 } }])
+  assert.ok(ms < 50)
+})
+
+ok("dirty plan: delete-only → 1 remove", () => {
+  const rows = [
+    { id: "a", name: "Teh", sellPrice: 1 },
+    { id: "b", name: "Kopi", sellPrice: 2 },
+  ]
+  const ops = planSyncDirtyFromBase({
+    collection: "inventory",
+    rowsById: new Map([["a", rows[0]!]]),
+    base: baseOf(rows),
+    upsertIds: [],
+    deletedIds: ["b"],
+  })
+  assert.deepEqual(ops, [{ kind: "remove", id: "b" }])
 })
 
 console.log(`collection-sync self-check: ${n} lulus`)

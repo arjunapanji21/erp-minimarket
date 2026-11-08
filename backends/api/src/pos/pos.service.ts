@@ -2135,11 +2135,42 @@ export class PosService {
 
   /**
    * Jumlah dan nominal nota non-void untuk satu register.
-   * Dipakai Cek & Perbaiki. Dibatasi 4000 baris agar tidak memindai seluruh arsip.
+   * Dipakai Cek & Perbaiki. Prefer agregat SQL (Phase 4); fallback scan terbatas.
    */
   async salesDigest(registerCode?: string): Promise<{ count: number; nominal: number; partial: boolean }> {
+    const code = registerCode?.trim() || "";
+    if (this.db.query) {
+      try {
+        const params: Array<string | number | null> = [SALES];
+        let regSql = "";
+        if (code) {
+          regSql = " AND json_extract(data, '$.registerCode') = ?";
+          params.push(code);
+        }
+        const rows = await this.db.query(
+          `SELECT
+             COUNT(*) AS count,
+             COALESCE(SUM(
+               CASE WHEN COALESCE(json_extract(data, '$.status'), 'completed') = 'voided' THEN 0
+                    ELSE COALESCE(CAST(json_extract(data, '$.total') AS REAL), 0)
+                       - COALESCE(CAST(json_extract(data, '$.returnedAmount') AS REAL), 0)
+               END
+             ), 0) AS nominal
+           FROM entities
+           WHERE collection = ? AND deleted_at IS NULL${regSql}`,
+          params,
+        );
+        const row = rows[0] ?? {};
+        return {
+          count: Number(row.count) || 0,
+          nominal: Number(row.nominal) || 0,
+          partial: false,
+        };
+      } catch {
+        /* fallback scan */
+      }
+    }
     const where: Record<string, string> = {};
-    const code = registerCode?.trim();
     if (code) where.registerCode = code;
     const total = await this.db.count(SALES, where, { includeDeleted: false });
     const page = 500;
@@ -2165,6 +2196,121 @@ export class PosService {
       }
     }
     return { count, nominal, partial: scanned < total };
+  }
+
+  /**
+   * Agregat laporan penjualan (Phase 4): omzet/hari + metode bayar tanpa unduh nota penuh.
+   */
+  async salesReportDigest(input: {
+    from?: string;
+    to?: string;
+  }): Promise<{
+    transactions: number;
+    revenue: number;
+    byDay: Array<{ day: string; transactions: number; revenue: number }>;
+    byPayment: Array<{ paymentMethod: string; transactions: number; revenue: number }>;
+    source: "sql" | "scan";
+  }> {
+    const from = (input.from || "2000-01-01").slice(0, 10);
+    const to = (input.to || "2100-12-31").slice(0, 10);
+    if (this.db.query) {
+      try {
+        const dayRows = await this.db.query(
+          `SELECT
+             substr(COALESCE(json_extract(data, '$.completedAt'), json_extract(data, '$.businessDate'), ''), 1, 10) AS day,
+             COUNT(*) AS transactions,
+             COALESCE(SUM(
+               COALESCE(CAST(json_extract(data, '$.total') AS REAL), 0)
+               - COALESCE(CAST(json_extract(data, '$.returnedAmount') AS REAL), 0)
+             ), 0) AS revenue
+           FROM entities
+           WHERE collection = ?
+             AND deleted_at IS NULL
+             AND COALESCE(json_extract(data, '$.status'), 'completed') = 'completed'
+             AND substr(COALESCE(json_extract(data, '$.completedAt'), json_extract(data, '$.businessDate'), ''), 1, 10) >= ?
+             AND substr(COALESCE(json_extract(data, '$.completedAt'), json_extract(data, '$.businessDate'), ''), 1, 10) <= ?
+           GROUP BY day
+           ORDER BY day ASC`,
+          [SALES, from, to],
+        );
+        const payRows = await this.db.query(
+          `SELECT
+             COALESCE(json_extract(data, '$.paymentMethod'), '—') AS paymentMethod,
+             COUNT(*) AS transactions,
+             COALESCE(SUM(
+               COALESCE(CAST(json_extract(data, '$.total') AS REAL), 0)
+               - COALESCE(CAST(json_extract(data, '$.returnedAmount') AS REAL), 0)
+             ), 0) AS revenue
+           FROM entities
+           WHERE collection = ?
+             AND deleted_at IS NULL
+             AND COALESCE(json_extract(data, '$.status'), 'completed') = 'completed'
+             AND substr(COALESCE(json_extract(data, '$.completedAt'), json_extract(data, '$.businessDate'), ''), 1, 10) >= ?
+             AND substr(COALESCE(json_extract(data, '$.completedAt'), json_extract(data, '$.businessDate'), ''), 1, 10) <= ?
+           GROUP BY paymentMethod
+           ORDER BY revenue DESC`,
+          [SALES, from, to],
+        );
+        const byDay = dayRows
+          .filter((r) => typeof r.day === "string" && (r.day as string).length === 10)
+          .map((r) => ({
+            day: String(r.day),
+            transactions: Number(r.transactions) || 0,
+            revenue: Number(r.revenue) || 0,
+          }));
+        const byPayment = payRows.map((r) => ({
+          paymentMethod: String(r.paymentMethod ?? "—"),
+          transactions: Number(r.transactions) || 0,
+          revenue: Number(r.revenue) || 0,
+        }));
+        const transactions = byDay.reduce((s, r) => s + r.transactions, 0);
+        const revenue = byDay.reduce((s, r) => s + r.revenue, 0);
+        return { transactions, revenue, byDay, byPayment, source: "sql" };
+      } catch {
+        /* fallback */
+      }
+    }
+    // Fallback: scan berhalaman terbatas.
+    const page = 500;
+    const cap = 5000;
+    const byDayMap = new Map<string, { transactions: number; revenue: number }>();
+    const byPayMap = new Map<string, { transactions: number; revenue: number }>();
+    let scanned = 0;
+    for (let offset = 0; scanned < cap; offset += page) {
+      const rows = await this.db.find(SALES, {}, { includeDeleted: false, order: "desc", limit: page, offset });
+      if (rows.length === 0) break;
+      for (const row of rows) {
+        scanned += 1;
+        if (String(row.status ?? "completed") !== "completed") continue;
+        const day = String(row.completedAt ?? row.businessDate ?? "").slice(0, 10);
+        if (day.length !== 10 || day < from || day > to) continue;
+        const revenue =
+          Math.max(0, (Number(row.total) || 0) - (Number(row.returnedAmount) || 0));
+        const dayAcc = byDayMap.get(day) ?? { transactions: 0, revenue: 0 };
+        dayAcc.transactions += 1;
+        dayAcc.revenue += revenue;
+        byDayMap.set(day, dayAcc);
+        const pay = String(row.paymentMethod ?? "—");
+        const payAcc = byPayMap.get(pay) ?? { transactions: 0, revenue: 0 };
+        payAcc.transactions += 1;
+        payAcc.revenue += revenue;
+        byPayMap.set(pay, payAcc);
+      }
+      if (rows.length < page) break;
+    }
+    const byDay = [...byDayMap.entries()]
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([day, v]) => ({ day, ...v }));
+    const byPayment = [...byPayMap.entries()]
+      .map(([paymentMethod, v]) => ({ paymentMethod, ...v }))
+      .sort((a, b) => b.revenue - a.revenue);
+    return {
+      transactions: byDay.reduce((s, r) => s + r.transactions, 0),
+      revenue: byDay.reduce((s, r) => s + r.revenue, 0),
+      byDay,
+      byPayment,
+      source: "scan",
+    };
   }
 
   /** Terbaru dulu, berhalaman (B31). Default 500 = batas cache lokal kasir. */

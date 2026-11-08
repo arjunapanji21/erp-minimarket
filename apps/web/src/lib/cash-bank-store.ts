@@ -10,6 +10,8 @@ import {
 import { businessDate } from "@/lib/business-day"
 
 export const CASH_BANK_STORAGE_KEY = "starter.finance.cash-banks"
+/** Retensi lokal mutasi kas (Phase 1 perf). Saldo akun tetap di `accounts`. */
+export const CASH_MOVEMENT_RETENTION = 8000
 
 export type CashBankAccountType = "cash" | "bank"
 export type CashBankAccountStatus = "active" | "inactive" | "closed"
@@ -364,9 +366,19 @@ function normalizeMovement(
   }
 }
 
+function trimCashMovements(movements: CashBankMovement[]): CashBankMovement[] {
+  if (movements.length <= CASH_MOVEMENT_RETENTION) return movements
+  // Newest-first (recordDeposit/Withdrawal prepend).
+  return movements.slice(0, CASH_MOVEMENT_RETENTION)
+}
+
 export function persistCashBankStore(store: CashBankStore) {
-  localStorage.setItem(CASH_BANK_STORAGE_KEY, JSON.stringify(store))
-  syncStorageKeyToNest(CASH_BANK_STORAGE_KEY, store)
+  const trimmed: CashBankStore = {
+    accounts: store.accounts,
+    movements: trimCashMovements(store.movements),
+  }
+  localStorage.setItem(CASH_BANK_STORAGE_KEY, JSON.stringify(trimmed))
+  syncStorageKeyToNest(CASH_BANK_STORAGE_KEY, trimmed)
 }
 
 export function loadCashBankStore(): CashBankStore {

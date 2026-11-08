@@ -3,6 +3,7 @@
 import * as React from "react"
 import { PencilIcon, PlusIcon, SearchIcon, TicketPercentIcon, Trash2Icon } from "lucide-react"
 import { toast } from "sonner"
+import { InventoryProductPicker } from "@/components/inventory-product-picker"
 import { ProductSearchSelect } from "@/components/product-search-select"
 import { ShellMainContent } from "@/components/shell-main-content"
 import { Badge } from "@starter/ui/badge"
@@ -1023,26 +1024,47 @@ export function PromotionsPage() {
             </div>
             <div className="grid gap-2">
               <Label>Pengecualian item</Label>
-              <div className="grid max-h-32 gap-1 overflow-y-auto rounded-lg border p-2">
-                {sellableItems.map((item) => (
-                  <label key={item.id} className="flex cursor-pointer items-center gap-2 text-sm">
-                    <input
-                      type="checkbox"
-                      className="size-4 accent-primary"
-                      checked={form.excludedItemIds.includes(item.id)}
-                      onChange={(e) =>
-                        setForm((p) => ({
-                          ...p,
-                          excludedItemIds: e.target.checked
-                            ? [...p.excludedItemIds, item.id]
-                            : p.excludedItemIds.filter((id) => id !== item.id),
-                        }))
-                      }
-                    />
-                    {item.name} ({item.sku})
-                  </label>
-                ))}
-              </div>
+              <InventoryProductPicker
+                value=""
+                excludeIds={form.excludedItemIds}
+                onValueChange={(id) => {
+                  if (!id || form.excludedItemIds.includes(id)) return
+                  setForm((p) => ({
+                    ...p,
+                    excludedItemIds: [...p.excludedItemIds, id],
+                  }))
+                }}
+                placeholder="Cari SKU untuk dikecualikan…"
+              />
+              {form.excludedItemIds.length > 0 ? (
+                <ul className="grid max-h-32 gap-1 overflow-y-auto rounded-lg border p-2 text-sm">
+                  {form.excludedItemIds.map((id) => {
+                    const item = items.find((row) => row.id === id)
+                    return (
+                      <li key={id} className="flex items-center justify-between gap-2">
+                        <span className="min-w-0 truncate">
+                          {item ? `${item.name} (${item.sku})` : id}
+                        </span>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          onClick={() =>
+                            setForm((p) => ({
+                              ...p,
+                              excludedItemIds: p.excludedItemIds.filter((x) => x !== id),
+                            }))
+                          }
+                        >
+                          Hapus
+                        </Button>
+                      </li>
+                    )
+                  })}
+                </ul>
+              ) : (
+                <p className="text-muted-foreground text-xs">Belum ada item dikecualikan.</p>
+              )}
             </div>
             <div className="grid grid-cols-2 gap-3">
               <div className="grid gap-2">

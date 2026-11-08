@@ -26,12 +26,14 @@ import {
   DataTableFacetedFilter,
 } from "@/components/data-table-faceted-filter"
 import { DataTableToolbarReset } from "@/components/data-table-toolbar-reset"
+import { GlAccountPicker } from "@/components/gl-account-picker"
 import {
   createResourceColumnHelper,
   ResourceColumnHeader,
   ResourceDataTable,
   resourceBaseColumns,
 } from "@/components/resource-data-table"
+import { pageSlice } from "@/lib/table-page"
 import { ShellMainContent } from "@/components/shell-main-content"
 import { Badge } from "@starter/ui/badge"
 import { Button } from "@starter/ui/button"
@@ -222,6 +224,18 @@ export function GeneralLedgerPage() {
     [],
   )
   const [trialQuery, setTrialQuery] = useState("")
+  const [accountPagination, setAccountPagination] = useState({
+    pageIndex: 0,
+    pageSize: 25,
+  })
+  const [journalPagination, setJournalPagination] = useState({
+    pageIndex: 0,
+    pageSize: 25,
+  })
+  const [trialPagination, setTrialPagination] = useState({
+    pageIndex: 0,
+    pageSize: 25,
+  })
 
   const [accountSheetOpen, setAccountSheetOpen] = useState(false)
   const [editingAccountId, setEditingAccountId] = useState<string | null>(null)
@@ -398,6 +412,19 @@ export function GeneralLedgerPage() {
         accountTypeLabel(row.type).toLowerCase().includes(q),
     )
   }, [trialRows, trialQuery])
+
+  const accountPageRows = useMemo(
+    () => pageSlice(filteredAccounts, accountPagination),
+    [filteredAccounts, accountPagination],
+  )
+  const journalPageRows = useMemo(
+    () => pageSlice(filteredJournals, journalPagination),
+    [filteredJournals, journalPagination],
+  )
+  const trialPageRows = useMemo(
+    () => pageSlice(filteredTrial, trialPagination),
+    [filteredTrial, trialPagination],
+  )
 
   const journalFormTotals = useMemo(() => {
     let debit = 0
@@ -1119,7 +1146,7 @@ export function GeneralLedgerPage() {
                   </p>
                 </div>
                 <ResourceDataTable
-                  data={filteredAccounts}
+                  data={accountPageRows}
                   columns={accountColumns}
                   searchValue={accountQuery}
                   onSearchChange={setAccountQuery}
@@ -1128,6 +1155,12 @@ export function GeneralLedgerPage() {
                   onBatchDelete={onBulkDeleteAccounts}
                   addLabel="Tambah akun"
                   onAddClick={openCreateAccount}
+                  initialPageSize={25}
+                  pageSizes={[10, 25, 50, 100]}
+                  manualPagination
+                  rowCount={filteredAccounts.length}
+                  pagination={accountPagination}
+                  onPaginationChange={setAccountPagination}
                   filterSlot={
                     <div className="flex flex-wrap items-center gap-2">
                       <DataTableFacetedFilter
@@ -1170,7 +1203,7 @@ export function GeneralLedgerPage() {
                   </p>
                 </div>
                 <ResourceDataTable
-                  data={filteredJournals}
+                  data={journalPageRows}
                   columns={journalColumns}
                   searchValue={journalQuery}
                   onSearchChange={setJournalQuery}
@@ -1179,6 +1212,12 @@ export function GeneralLedgerPage() {
                   onBatchDelete={onBulkDeleteJournals}
                   addLabel="Jurnal baru"
                   onAddClick={openCreateJournal}
+                  initialPageSize={25}
+                  pageSizes={[10, 25, 50, 100]}
+                  manualPagination
+                  rowCount={filteredJournals.length}
+                  pagination={journalPagination}
+                  onPaginationChange={setJournalPagination}
                   filterSlot={
                     <div className="flex flex-wrap items-center gap-2">
                       <DataTableFacetedFilter
@@ -1225,11 +1264,17 @@ export function GeneralLedgerPage() {
                   </Badge>
                 </div>
                 <ResourceDataTable
-                  data={filteredTrial}
+                  data={trialPageRows}
                   columns={trialColumns}
                   searchValue={trialQuery}
                   onSearchChange={setTrialQuery}
                   searchPlaceholder="Cari kode, nama…"
+                  initialPageSize={25}
+                  pageSizes={[10, 25, 50, 100]}
+                  manualPagination
+                  rowCount={filteredTrial.length}
+                  pagination={trialPagination}
+                  onPaginationChange={setTrialPagination}
                 />
                 <div className="flex flex-wrap items-center justify-end gap-4 rounded-lg border bg-muted/30 px-3 py-2 text-sm">
                   <span className="tabular-nums">
@@ -1479,26 +1524,19 @@ export function GeneralLedgerPage() {
                 </div>
                 <div className="grid gap-2">
                   <Label className="sr-only">Akun</Label>
-                  <Select
+                  <GlAccountPicker
                     value={line.accountId}
-                    onValueChange={(value) =>
-                      updateJournalLine(line.key, { accountId: value })
+                    onValueChange={(accountId) =>
+                      updateJournalLine(line.key, { accountId })
                     }
-                  >
-                    <SelectTrigger className="w-full">
-                      <SelectValue placeholder="Pilih akun" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {(activeAccounts.length > 0
-                        ? activeAccounts
-                        : store.accounts
-                      ).map((account) => (
-                        <SelectItem key={account.id} value={account.id}>
-                          {account.code} · {account.name}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
+                    accounts={
+                      activeAccounts.length > 0 ? activeAccounts : store.accounts
+                    }
+                    activeOnly={activeAccounts.length > 0}
+                    placeholder="Cari kode / nama akun…"
+                    emptyText="Akun tidak ditemukan"
+                    limit={40}
+                  />
                 </div>
                 <div className="grid grid-cols-2 gap-2">
                   <div className="grid gap-1.5">

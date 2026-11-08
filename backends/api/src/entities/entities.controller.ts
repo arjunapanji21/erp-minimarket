@@ -120,7 +120,7 @@ export class EntitiesController {
     @Query("includeSecrets") includeSecrets?: string,
   ) {
     assertCollectionReadable(name, requestDevice(request), requestUser(request));
-    const paged = Boolean(limit);
+    // Selalu berhalaman (default limit di service) agar X-Total-Count tersedia.
     const rows = await this.entities.list(name, {
       search,
       includeDeleted: includeDeleted === "true",
@@ -129,11 +129,8 @@ export class EntitiesController {
       order: order === "desc" ? "desc" : "asc",
       includeSecrets: mayReadSecrets(requestDevice(request), includeSecrets === "true"),
     });
-    // Total untuk paging UI (B31) — hanya dihitung bila diminta berhalaman.
-    if (paged) {
-      const total = await this.entities.count(name, { search, includeDeleted: includeDeleted === "true" });
-      response.setHeader("X-Total-Count", String(total));
-    }
+    const total = await this.entities.count(name, { search, includeDeleted: includeDeleted === "true" });
+    response.setHeader("X-Total-Count", String(total));
     return rows;
   }
 

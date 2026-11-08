@@ -272,6 +272,7 @@ export function ValuationsReportsPage() {
   const [reportType, setReportType] = useState<ReportType>("summary")
 
   const [valQuery, setValQuery] = useState("")
+  const [valPagination, setValPagination] = useState({ pageIndex: 0, pageSize: 25 })
   const [categoryFilters, setCategoryFilters] = useState<string[]>([])
   const [summaryQuery, setSummaryQuery] = useState("")
   const [summaryDimension, setSummaryDimension] = useState<"category" | "status">("category")
@@ -368,6 +369,10 @@ export function ValuationsReportsPage() {
       return true
     })
   }, [rows, valQuery, categoryFilters])
+  const valPageRows = useMemo(() => {
+    const start = valPagination.pageIndex * valPagination.pageSize
+    return valFiltered.slice(start, start + valPagination.pageSize)
+  }, [valFiltered, valPagination.pageIndex, valPagination.pageSize])
   const valCategoryFacets = useMemo(() => computeFacetCounts(rows, (r) => r.item.category), [rows])
   const valTotal = useMemo(() => valFiltered.reduce((s, r) => s + r.totalValue, 0), [valFiltered])
 
@@ -747,13 +752,19 @@ export function ValuationsReportsPage() {
                   ) : null}
 
                   <ResourceDataTable
-                    data={valFiltered}
+                    data={valPageRows}
                     columns={valuationColumns}
                     searchValue={valQuery}
                     onSearchChange={setValQuery}
                     searchPlaceholder={tx("Search item, SKU, category…", "Cari item, SKU, kategori…")}
                     batchEntityName="item"
                     showToolbarAddButton={false}
+                    manualPagination
+                    rowCount={valFiltered.length}
+                    pagination={valPagination}
+                    onPaginationChange={setValPagination}
+                    initialPageSize={25}
+                    pageSizes={[10, 25, 50, 100]}
                     filterSlot={
                       <div className="flex flex-wrap items-center gap-2 print:hidden">
                         <DataTableFacetedFilter title={tx("Category", "Kategori")} options={INVENTORY_CATEGORIES} value={categoryFilters} onValueChange={setCategoryFilters} facets={valCategoryFacets} />

@@ -108,6 +108,17 @@ export class SystemController {
   updateSettings(@Headers("x-system-token") token: string, @Body() body: { extraBackupDir?: string | null }) {
     return this.system.updateSettings(this.system.resolveToken(token), body ?? {});
   }
+
+  /** Factory reset: wajib token sesi + PIN pemilik + frasa KOSONGKAN. */
+  @Post("factory-reset")
+  @HttpCode(200)
+  factoryReset(
+    @Headers("x-system-token") token: string,
+    @Body() body: OwnerBody & { confirmPhrase?: string },
+  ) {
+    const actor = this.system.resolveToken(token);
+    return this.system.factoryReset(actor.username, body?.ownerPin, body?.confirmPhrase);
+  }
 }
 
 function assertLoopback(req: unknown): void {
@@ -182,6 +193,19 @@ export class SystemEmergencyController {
     assertLoopback(req);
     const actor = this.system.resolveToken(token);
     return this.system.restore(body?.name, actor.username, body?.ownerPin);
+  }
+
+  /** Factory reset (PC master / loopback): PIN + frasa KOSONGKAN. */
+  @Post("factory-reset")
+  @HttpCode(200)
+  factoryReset(
+    @Req() req: unknown,
+    @Headers("x-system-token") token: string,
+    @Body() body: OwnerBody & { confirmPhrase?: string },
+  ) {
+    assertLoopback(req);
+    const actor = this.system.resolveToken(token);
+    return this.system.factoryReset(actor.username, body?.ownerPin, body?.confirmPhrase);
   }
 
   @Post("reconcile")

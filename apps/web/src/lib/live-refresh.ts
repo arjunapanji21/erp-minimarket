@@ -34,7 +34,8 @@ import {
 
 /**
  * Koleksi yang di-stream inkremental (slave = read-replica Nest).
- * Lebih luas dari katalog saja agar GR, PO, keuangan, dan CRM ikut konsisten.
+ * Phase 3: dipersempit — dokumen sales/PR/RFQ/stock-taking + keuangan
+ * di-hydrate lewat ModuleDataGate saat modul dibuka (bukan live full).
  */
 export const LIVE_COLLECTIONS = [
   "inventory",
@@ -54,22 +55,12 @@ export const LIVE_COLLECTIONS = [
   "outlets",
   "vendors",
   "purchase_orders",
-  "purchase_requisitions",
-  "rfqs",
   "goods_receipts",
   "stock_movements",
   "stock_locations",
-  "valuations",
-  "stock_taking",
   "customers",
-  "leads",
-  "quotations",
-  "sales_orders",
-  "delivery_orders",
-  "cash_bank",
-  "gl",
-  "ap",
-  "ar",
+  // on-demand: gl/cash_bank/ap/ar, leads/quotations/SO/DO, PR/RFQ,
+  // valuations, stock_taking — ModuleDataGate / catch-up kritis.
 ] as const
 
 const CURSOR_KEY = "starter.sync.live-cursor"

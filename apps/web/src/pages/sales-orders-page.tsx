@@ -12,6 +12,7 @@ import { CreateSheet, CreateSheetSubmit } from "@/components/create-sheet"
 import { computeFacetCounts, DataTableFacetedFilter } from "@/components/data-table-faceted-filter"
 import { DataTableToolbarReset } from "@/components/data-table-toolbar-reset"
 import { createResourceColumnHelper, ResourceColumnHeader, ResourceDataTable, resourceBaseColumns } from "@/components/resource-data-table"
+import { InventoryProductPicker } from "@/components/inventory-product-picker"
 import { ShellMainContent } from "@/components/shell-main-content"
 import { Badge } from "@starter/ui/badge"
 import { Button } from "@starter/ui/button"
@@ -402,8 +403,13 @@ export function SalesOrdersPage() {
           <div className="grid min-w-0 gap-3">
             <div className="flex items-center justify-between"><Label>Rincian barang</Label>{isDraftEdit ? <Button type="button" variant="outline" size="sm" onClick={() => setForm((p) => ({ ...p, lines: [...p.lines, emptyLine()] }))}><PlusIcon />Tambah baris</Button> : null}</div>
             {isDraftEdit ? <>
-              <div className="flex min-w-0 gap-2">
-                <Select value={picker} onValueChange={setPicker}><SelectTrigger className="w-full min-w-0"><SelectValue placeholder="Pilih barang persediaan…" /></SelectTrigger><SelectContent className="max-w-[min(24rem,calc(100vw-2rem))]">{inventoryItems.filter((i) => i.status !== "archived").map((item) => <SelectItem key={item.id} value={item.id} title={`${item.sku} · ${item.name} (${item.unit})`}>{truncateLabel(`${item.sku} · ${item.name}`)}</SelectItem>)}</SelectContent></Select>
+              <div className="flex min-w-0 flex-col gap-2 sm:flex-row sm:items-end">
+                <InventoryProductPicker
+                  className="min-w-0 flex-1"
+                  value={picker}
+                  onValueChange={setPicker}
+                  placeholder="Cari nama / SKU…"
+                />
                 <Button type="button" variant="outline" className="shrink-0" disabled={!picker} onClick={() => addInventoryItem(picker)}>Tambah barang</Button>
               </div>
               <p className="truncate text-xs text-muted-foreground">Harga POS bila cocok; selain itu isi harga manual.</p>

@@ -93,30 +93,43 @@ async function boot() {
       startAutoStoreSync()
       if (canHydrate) {
         const live = await import('@/lib/live-refresh')
-        // Master & slave: Nest penuh + cache lokal kosong (impor/restore) → unduh koleksi kritis.
-        try {
-          const catchup = await live.ensureCollectionsCaughtUp()
-          if (!catchup.ok) {
-            console.warn(
-              `[boot] catch-up stale [${catchup.failed.join(',')}] — jadwalkan sync`,
-            )
-            scheduleUnifiedStoreSync('boot-stale-catalog')
-          }
-        } catch (error) {
-          console.warn('[boot] ensure collections gagal:', error)
-        }
-        if (slave) {
+        // Phase 3: stagger catch-up setelah first paint agar tidak bentrok render.
+        const runCatchup = async () => {
           try {
-            const health = await live.checkStoreSyncHealth()
-            if (health.reportStale) {
+            const catchup = await live.ensureCollectionsCaughtUp()
+            if (!catchup.ok) {
               console.warn(
-                `[boot] store slave stale SKU ${health.local}/${health.remote} GR ${health.goodsReceiptsLocal}/${health.goodsReceiptsRemote} sales ${health.salesLocal}/${health.salesRemote} — sync batch sesuai role`,
+                `[boot] catch-up stale [${catchup.failed.join(',')}] — jadwalkan sync`,
               )
-              scheduleUnifiedStoreSync('boot-stale')
+              scheduleUnifiedStoreSync('boot-stale-catalog')
             }
           } catch (error) {
-            console.warn('[boot] store health/resync gagal:', error)
+            console.warn('[boot] ensure collections gagal:', error)
           }
+          if (slave) {
+            try {
+              const health = await live.checkStoreSyncHealth()
+              if (health.reportStale) {
+                console.warn(
+                  `[boot] store slave stale SKU ${health.local}/${health.remote} GR ${health.goodsReceiptsLocal}/${health.goodsReceiptsRemote} sales ${health.salesLocal}/${health.salesRemote} — sync batch sesuai role`,
+                )
+                scheduleUnifiedStoreSync('boot-stale')
+              }
+            } catch (error) {
+              console.warn('[boot] store health/resync gagal:', error)
+            }
+          }
+        }
+        const ric = (
+          window as unknown as {
+            requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number
+          }
+        ).requestIdleCallback
+        if (typeof ric === 'function') {
+          ric(() => void runCatchup(), { timeout: 4000 })
+        } else {
+          await sleep(400)
+          void runCatchup()
         }
         live.startLiveRefresh()
       }
