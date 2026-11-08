@@ -3,7 +3,7 @@
  * instalasi baru & lama, tanpa duplikat, dan lokasi yang dihapus tidak muncul lagi.
  */
 import { spawn, type ChildProcess } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { pbkdf2Sync, randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -45,10 +45,20 @@ async function stop(child: ChildProcess) {
   child.kill();
   await new Promise((r) => child.once("exit", r));
 }
-async function call(method: string, path: string, token: string | null, body?: unknown) {
+async function call(
+  method: string,
+  path: string,
+  token: string | null,
+  body?: unknown,
+  userSession?: string | null,
+) {
   const res = await fetch(`${BASE}${path}`, {
     method,
-    headers: { "content-type": "application/json", ...(token ? { "x-device-token": token } : {}) },
+    headers: {
+      "content-type": "application/json",
+      ...(token ? { "x-device-token": token } : {}),
+      ...(userSession ? { "x-user-session": userSession } : {}),
+    },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   const text = await res.text();
@@ -62,6 +72,22 @@ async function call(method: string, path: string, token: string | null, body?: u
 }
 async function masterToken(): Promise<string> {
   return (await call("POST", "/devices/pair", null, { code: CODE, name: "Master" })).body.token;
+}
+/** Bootstrap owner + sesi manager (P1 #15) untuk pairing-codes. */
+async function ownerSession(token: string): Promise<string> {
+  const salt = randomBytes(16).toString("hex");
+  const hash = pbkdf2Sync("rahasia123", Buffer.from(salt, "utf8"), 100_000, 32, "sha256").toString("hex");
+  await call("POST", "/collections/auth_accounts", token, {
+    id: "acc-owner",
+    email: "owner@toko.id",
+    username: "owner",
+    name: "Owner",
+    role: "owner",
+    salt,
+    hash,
+  });
+  const v = await call("POST", "/auth/verify", token, { login: "owner", password: "rahasia123" });
+  return v.body.sessionToken as string;
 }
 const ids = (rows: any[]) => (Array.isArray(rows) ? rows.map((r) => r.id).sort() : rows);
 
@@ -82,7 +108,8 @@ async function main() {
     const pull = await call("GET", "/sync/pull?cursor=0", token);
     const pulled = (pull.body?.changes ?? []).filter((c: any) => c.entity === "stock_locations");
     check("lokasi default ikut /sync/pull (sampai ke slave)", pulled.length === 2, pull.status);
-    const code = await call("POST", "/devices/pairing-codes", token);
+    const sess = await ownerSession(token);
+    const code = await call("POST", "/devices/pairing-codes", token, undefined, sess);
     const slave = (await call("POST", "/devices/pair", null, { code: code.body.code, name: "Kasir" })).body.token;
     const slaveAdd = await call("POST", "/collections/stock_locations", slave, { id: "loc-x", name: "X" });
     check("kasir slave tanpa sesi manager tidak bisa menambah lokasi", slaveAdd.status === 403, slaveAdd.status);

@@ -5,7 +5,7 @@
  * paket support tanpa rahasia, dan target backup tambahan.
  */
 import { spawn, type ChildProcess } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { pbkdf2Sync, randomBytes } from "node:crypto";
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync, openSync, writeSync, closeSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -61,7 +61,13 @@ async function stop(child: ChildProcess) {
   child.kill();
   await new Promise((r) => child.once("exit", r));
 }
-async function call(method: string, path: string, token: string | null, body?: unknown, headers: Record<string, string> = {}) {
+async function call(
+  method: string,
+  path: string,
+  token: string | null,
+  body?: unknown,
+  headers: Record<string, string> = {},
+) {
   const res = await fetch(`${BASE}${path}`, {
     method,
     headers: { "content-type": "application/json", ...(token ? { "x-device-token": token } : {}), ...headers },
@@ -193,8 +199,24 @@ async function main() {
 
     console.log("Otorisasi pemilik");
     check("tanpa token sistem → 401", (await call("POST", "/system/check", master, {})).status === 401);
-    await call("POST", "/pos/users", master, { username: "owner", name: "Pemilik", role: "owner", pin: OWNER_PIN });
-    await call("POST", "/pos/users", master, { username: "kasir1", name: "Kasir 1", role: "cashier", pin: "1111" });
+    // P1 #15: sesi manager wajib untuk /pos/users & pairing-codes.
+    const salt = randomBytes(16).toString("hex");
+    const hash = pbkdf2Sync("rahasia123", Buffer.from(salt, "utf8"), 100_000, 32, "sha256").toString("hex");
+    await call("POST", "/collections/auth_accounts", master, {
+      id: "acc-owner",
+      email: "owner@toko.id",
+      username: "owner",
+      name: "Pemilik",
+      role: "owner",
+      salt,
+      hash,
+    });
+    const ownerSess = (
+      await call("POST", "/auth/verify", master, { login: "owner", password: "rahasia123" })
+    ).body.sessionToken as string;
+    const mgrHeaders = { "x-user-session": ownerSess };
+    await call("POST", "/pos/users", master, { username: "owner", name: "Pemilik", role: "owner", pin: OWNER_PIN }, mgrHeaders);
+    await call("POST", "/pos/users", master, { username: "kasir1", name: "Kasir 1", role: "cashier", pin: "1111" }, mgrHeaders);
     const wrong = await call("POST", "/system/auth", master, { ownerUsername: "owner", ownerPin: "000000" });
     check("PIN pemilik salah → 401", wrong.status === 401, wrong);
     const cashier = await call("POST", "/system/auth", master, { ownerUsername: "kasir1", ownerPin: "1111" });
@@ -213,7 +235,7 @@ async function main() {
 
     console.log("Antrean idempoten: master mati di tengah penjualan");
     await call("POST", "/collections/inventory", master, { id: "itm-a", sku: "A-1", name: "Barang A", quantity: 50, unit: "pcs", price: 1000 });
-    const pc = await call("POST", "/devices/pairing-codes", master);
+    const pc = await call("POST", "/devices/pairing-codes", master, undefined, mgrHeaders);
     const sl = await call("POST", "/devices/pair", null, { code: pc.body.code, name: "Kasir 1" });
     const slave = sl.body.token as string;
     const reg = sl.body.registerCode as string;

@@ -60,8 +60,8 @@ export class DevicesController {
   @Get()
   @UseGuards(DeviceAuthGuard)
   list(@Req() request: AuthedRequest) {
+    // Baca daftar: cukup token master (monitoring). Cabut/pairing tetap wajib sesi manager.
     assertMasterDevice(request, "Melihat daftar perangkat");
-    assertManagerUser(requestUser(request), "Melihat daftar perangkat");
     return this.devices.list();
   }
 
