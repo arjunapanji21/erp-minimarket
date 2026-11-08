@@ -37,9 +37,9 @@ Checklist mitigasi performa untuk katalog besar dan koleksi yang tumbuh. Status 
 
 ## Wave 3 — wajib server/query
 
-- [ ] GL journals: list/page/q + filter periode di Nest
-- [ ] Stock movements historis: query server, bukan full hydrate
-- [ ] POS sales di luar retention lokal: history API
+- [x] GL journals: list/page/q + filter `kind`/`from`/`to` di Nest + LoadMore di UI
+- [x] Stock movements historis: query server `kind=movement` (+ paging master)
+- [x] POS sales di luar retention lokal: history API (`from`/`to`/`memberId`/`status`/`q`)
 - [x] Analytics / period reports: agregat server (`/pos/sales/report-digest`)
 
 ## Non-goals (sementara)

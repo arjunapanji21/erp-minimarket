@@ -33,7 +33,9 @@ import {
   ResourceDataTable,
   resourceBaseColumns,
 } from "@/components/resource-data-table"
+import { LoadMoreFromMaster, useMasterHistoryPages } from "@/components/load-more-from-master"
 import { pageSlice } from "@/lib/table-page"
+import { mergeById } from "@/lib/master-history"
 import { ShellMainContent } from "@/components/shell-main-content"
 import { Badge } from "@starter/ui/badge"
 import { Button } from "@starter/ui/button"
@@ -68,11 +70,13 @@ import {
   addGlAccount,
   buildAccountRows,
   buildTrialBalance,
+  coerceGlJournalFromRow,
   deleteGlAccount,
   deleteGlJournal,
   formatGlMoney,
   GL_ACCOUNT_STATUSES,
   GL_ACCOUNT_TYPES,
+  GL_JOURNAL_RETENTION,
   GL_JOURNAL_STATUSES,
   journalLineTotals,
   journalStatusLabel,
@@ -354,9 +358,17 @@ export function GeneralLedgerPage() {
     accountTypeFilters.length > 0 ||
     accountStatusFilters.length > 0
 
+  // Wave 3: jurnal di luar retensi lokal — paging master dengan kind=journal.
+  const olderJournals = useMasterHistoryPages<GlJournalEntry>({
+    collection: "gl",
+    startOffset: Math.max(store.journals.length, GL_JOURNAL_RETENTION),
+    query: { kind: "journal" },
+    normalize: (row) => coerceGlJournalFromRow(row, currencySettings.code),
+  })
+
   const journalBase = useMemo(
-    () => sortJournalsNewestFirst(store.journals),
-    [store.journals],
+    () => sortJournalsNewestFirst(mergeById(store.journals, olderJournals.rows)),
+    [store.journals, olderJournals.rows],
   )
 
   const journalQueryFiltered = useMemo(() => {
@@ -1237,6 +1249,13 @@ export function GeneralLedgerPage() {
                       ) : null}
                     </div>
                   }
+                />
+                <LoadMoreFromMaster
+                  shown={journalBase.length}
+                  total={olderJournals.total}
+                  loading={olderJournals.loading}
+                  error={olderJournals.error}
+                  onLoadMore={() => void olderJournals.loadMore()}
                 />
               </div>
             </TabsContent>

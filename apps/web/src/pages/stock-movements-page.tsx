@@ -187,11 +187,12 @@ export function StockMovementsPage() {
     [queryFilteredTransfers, statusFilters])
   const isTransferFiltered = query.trim().length > 0 || statusFilters.length > 0
 
-  // Mutasi lama (di luar cache 5000 baris terbaru) dimuat per halaman dari master (B31).
+  // Mutasi lama (di luar cache) dimuat per halaman dari master — Wave 3: kind=movement.
   const olderMovements = useMasterHistoryPages<StockMovement>({
     collection: "stock_movements",
     startOffset: STOCK_MOVEMENTS_HYDRATE_LIMIT,
     normalize: normalizeOlderMovement,
+    query: { kind: "movement" },
   })
   const sortedMovements = useMemo(
     () => sortMovementsNewestFirst(mergeById(store.movements, olderMovements.rows)),

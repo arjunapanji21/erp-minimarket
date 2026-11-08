@@ -93,7 +93,7 @@ export function MembersPage() {
   const [pointsDraft, setPointsDraft] = React.useState("")
   const currencySettings = React.useMemo(() => loadCurrencySettings(), [])
 
-  // Phase 4: jangan load seluruh POS sales di mount — filter member hanya saat detail dibuka.
+  // Phase 4/Wave 3: sales lokal dulu; bila kurang, lengkapi dari master by memberId.
   React.useEffect(() => {
     if (!detail) {
       setDetailSales([])
@@ -107,6 +107,24 @@ export function MembersPage() {
       if (rows.length >= 10) break
     }
     setDetailSales(rows)
+    if (rows.length >= 10) return
+    let cancelled = false
+    void import("@/lib/pos-master-sync").then(({ fetchPosSalesPage }) =>
+      fetchPosSalesPage({ limit: 10, offset: 0, memberId }),
+    ).then((page) => {
+      if (cancelled || !page?.rows.length) return
+      const seen = new Set(rows.map((r) => r.id))
+      const merged = [...rows]
+      for (const sale of page.rows) {
+        if (seen.has(sale.id)) continue
+        merged.push(sale)
+        if (merged.length >= 10) break
+      }
+      setDetailSales(merged)
+    })
+    return () => {
+      cancelled = true
+    }
   }, [detail])
 
   const filtered = React.useMemo(() => {

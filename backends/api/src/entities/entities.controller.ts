@@ -118,18 +118,36 @@ export class EntitiesController {
     @Query("offset") offset?: string,
     @Query("order") order?: string,
     @Query("includeSecrets") includeSecrets?: string,
+    /** Wave 3: `_kind` (journal / movement / account / …). */
+    @Query("kind") kind?: string,
+    /** Wave 3: YYYY-MM-DD (inklusif) pada `dateField` (default `date`). */
+    @Query("from") from?: string,
+    @Query("to") to?: string,
+    @Query("dateField") dateField?: string,
   ) {
     assertCollectionReadable(name, requestDevice(request), requestUser(request));
     // Selalu berhalaman (default limit di service) agar X-Total-Count tersedia.
-    const rows = await this.entities.list(name, {
+    const filter = {
       search,
       includeDeleted: includeDeleted === "true",
       limit: limit ? Number(limit) : undefined,
       offset: offset ? Number(offset) : undefined,
-      order: order === "desc" ? "desc" : "asc",
+      order: (order === "desc" ? "desc" : "asc") as "asc" | "desc",
       includeSecrets: mayReadSecrets(requestDevice(request), includeSecrets === "true"),
+      kind,
+      from,
+      to,
+      dateField,
+    };
+    const rows = await this.entities.list(name, filter);
+    const total = await this.entities.count(name, {
+      search,
+      includeDeleted: includeDeleted === "true",
+      kind,
+      from,
+      to,
+      dateField,
     });
-    const total = await this.entities.count(name, { search, includeDeleted: includeDeleted === "true" });
     response.setHeader("X-Total-Count", String(total));
     return rows;
   }

@@ -113,6 +113,12 @@ export class EntitiesService {
       offset?: number;
       order?: "asc" | "desc";
       includeSecrets?: boolean;
+      /** Wave 3: filter `_kind` (journal / movement / account / …). */
+      kind?: string;
+      /** Wave 3: rentang tanggal (field default `date`). */
+      from?: string;
+      to?: string;
+      dateField?: string;
     },
   ): Promise<Entity[]> {
     const DEFAULT_LIST_LIMIT = 500;
@@ -120,12 +126,19 @@ export class EntitiesService {
     const rawLimit =
       typeof query.limit === "number" && Number.isFinite(query.limit) ? query.limit : DEFAULT_LIST_LIMIT;
     const limit = Math.min(Math.max(1, Math.floor(rawLimit)), MAX_LIST_LIMIT);
-    let rows = (await this.db.find(collection, {}, {
+    const where: Record<string, string | number | boolean | null> = {};
+    const kind = query.kind?.trim();
+    if (kind) where._kind = kind;
+    const dateField = query.dateField?.trim() || (query.from || query.to ? "date" : undefined);
+    let rows = (await this.db.find(collection, where, {
       includeDeleted: query.includeDeleted,
       search: query.search?.trim() || undefined,
       limit,
       offset: query.offset,
       order: query.order,
+      dateField,
+      dateFrom: query.from?.slice(0, 10),
+      dateTo: query.to?.slice(0, 10),
     })) as Entity[];
     if (collectionHasSecrets(collection) && !query.includeSecrets) {
       rows = rows.map((row) => stripSecretFields(row));
@@ -133,10 +146,27 @@ export class EntitiesService {
     return rows;
   }
 
-  async count(collection: string, query: { search?: string; includeDeleted?: boolean }): Promise<number> {
-    return this.db.count(collection, {}, {
+  async count(
+    collection: string,
+    query: {
+      search?: string;
+      includeDeleted?: boolean;
+      kind?: string;
+      from?: string;
+      to?: string;
+      dateField?: string;
+    },
+  ): Promise<number> {
+    const where: Record<string, string | number | boolean | null> = {};
+    const kind = query.kind?.trim();
+    if (kind) where._kind = kind;
+    const dateField = query.dateField?.trim() || (query.from || query.to ? "date" : undefined);
+    return this.db.count(collection, where, {
       includeDeleted: query.includeDeleted,
       search: query.search?.trim() || undefined,
+      dateField,
+      dateFrom: query.from?.slice(0, 10),
+      dateTo: query.to?.slice(0, 10),
     });
   }
 

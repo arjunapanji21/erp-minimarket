@@ -444,6 +444,16 @@ function normalizeJournal(
   }
 }
 
+/** Wave 3: baris Nest `gl` → jurnal lokal (abaikan akun / kind lain). */
+export function coerceGlJournalFromRow(
+  row: Record<string, unknown>,
+  currency: CurrencyCode,
+): GlJournalEntry | null {
+  if (row._kind != null && row._kind !== "journal") return null
+  if (typeof row.id !== "string") return null
+  return normalizeJournal(row as Partial<GlJournalEntry> & { id: string }, currency)
+}
+
 function trimGlJournals(journals: GlJournalEntry[]): GlJournalEntry[] {
   if (journals.length <= GL_JOURNAL_RETENTION) return journals
   const drafts = journals.filter((j) => j.status === "draft")

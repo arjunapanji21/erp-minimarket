@@ -2317,20 +2317,38 @@ export class PosService {
   async listSales(filter: {
     registerCode?: string;
     shiftId?: string;
+    memberId?: string;
+    status?: string;
+    from?: string;
+    to?: string;
+    search?: string;
     limit?: number;
     offset?: number;
   }): Promise<{ rows: EntityRow[]; total: number }> {
     const where: WhereClause = {};
     if (filter.registerCode) where.registerCode = filter.registerCode;
     if (filter.shiftId) where.shiftId = filter.shiftId;
+    if (filter.memberId) where.memberId = filter.memberId;
+    if (filter.status) where.status = filter.status;
+    const dateOpts =
+      filter.from || filter.to
+        ? {
+            dateField: "completedAt",
+            dateFrom: filter.from?.slice(0, 10),
+            dateTo: filter.to?.slice(0, 10),
+          }
+        : {};
+    const search = filter.search?.trim() || undefined;
     const [rows, total] = await Promise.all([
       this.db.find(SALES, where, {
         includeDeleted: true,
         order: "desc",
         limit: pageLimit(filter.limit, 500),
         offset: filter.offset,
+        search,
+        ...dateOpts,
       }),
-      this.db.count(SALES, where, { includeDeleted: true }),
+      this.db.count(SALES, where, { includeDeleted: true, search, ...dateOpts }),
     ]);
     return { rows, total };
   }
