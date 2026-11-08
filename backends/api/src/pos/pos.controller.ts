@@ -194,18 +194,31 @@ export class PosController {
     return this.pos.salesReportDigest({ from, to });
   }
 
-  /** Terbaru dulu, berhalaman (`limit` default 500, `offset`), total di `X-Total-Count`. */
+  /**
+   * Terbaru dulu, berhalaman (`limit` default 500, `offset`), total di `X-Total-Count`.
+   * Wave 3: `from`/`to` (hari completedAt), `memberId`, `status`, `q` (search).
+   */
   @Get("sales")
   async listSales(
     @Res({ passthrough: true }) response: { setHeader(name: string, value: string): void },
     @Query("registerCode") registerCode?: string,
     @Query("shiftId") shiftId?: string,
+    @Query("memberId") memberId?: string,
+    @Query("status") status?: string,
+    @Query("from") from?: string,
+    @Query("to") to?: string,
+    @Query("q") q?: string,
     @Query("limit") limit?: string,
     @Query("offset") offset?: string,
   ) {
     const { rows, total } = await this.pos.listSales({
       registerCode,
       shiftId,
+      memberId,
+      status,
+      from,
+      to,
+      search: q,
       limit: limit ? Number(limit) : undefined,
       offset: offset ? Number(offset) : undefined,
     });

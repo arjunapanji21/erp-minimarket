@@ -61,6 +61,13 @@ export interface FindOptions {
   order?: "asc" | "desc";
   /** Substring (case-insensitive) pada nilai string tingkat atas. */
   search?: string;
+  /**
+   * Wave 3: rentang tanggal inklusif pada field JSON tingkat atas (YYYY-MM-DD).
+   * Default field di layer service biasanya `date` (GL/movements) atau `completedAt` (POS).
+   */
+  dateField?: string;
+  dateFrom?: string;
+  dateTo?: string;
 }
 
 export interface DataStore {
@@ -68,7 +75,11 @@ export interface DataStore {
   all(collection: string): Promise<EntityRow[]>;
   /** Query terindeks (B31): hindari `all()` + filter JS pada koleksi besar. */
   find(collection: string, where?: WhereClause, opts?: FindOptions): Promise<EntityRow[]>;
-  count(collection: string, where?: WhereClause, opts?: Pick<FindOptions, "includeDeleted" | "search">): Promise<number>;
+  count(
+    collection: string,
+    where?: WhereClause,
+    opts?: Pick<FindOptions, "includeDeleted" | "search" | "dateField" | "dateFrom" | "dateTo">,
+  ): Promise<number>;
   get(collection: string, id: string): Promise<EntityRow | null>;
   put(collection: string, entity: EntityRow): Promise<void>;
   addDevice(id: string, name: string, tokenHash: string): Promise<void>;
@@ -198,6 +209,10 @@ function clampLimit(limit: number | undefined): number | undefined {
   return Math.max(0, Math.floor(Number(limit)));
 }
 
+function dayKey(value: unknown): string {
+  return String(value ?? "").slice(0, 10);
+}
+
 /** Filter generik (dipakai Postgres / fallback) — semantik sama dengan SQL SQLite. */
 export function filterRowsInMemory(rows: EntityRow[], where: WhereClause = {}, opts: FindOptions = {}): EntityRow[] {
   let out = rows;
@@ -209,6 +224,18 @@ export function filterRowsInMemory(rows: EntityRow[], where: WhereClause = {}, o
   if (opts.search) {
     const q = opts.search.toLowerCase();
     out = out.filter((r) => Object.values(r).some((v) => typeof v === "string" && v.toLowerCase().includes(q)));
+  }
+  if (opts.dateField && (opts.dateFrom || opts.dateTo)) {
+    assertField(opts.dateField);
+    const from = opts.dateFrom ? opts.dateFrom.slice(0, 10) : "";
+    const to = opts.dateTo ? opts.dateTo.slice(0, 10) : "";
+    out = out.filter((r) => {
+      const day = dayKey(r[opts.dateField!]);
+      if (day.length !== 10) return false;
+      if (from && day < from) return false;
+      if (to && day > to) return false;
+      return true;
+    });
   }
   if (opts.order === "desc") out = [...out].reverse();
   const offset = clampLimit(opts.offset) ?? 0;
@@ -484,7 +511,7 @@ class SqliteStore implements DataStore {
   private whereSql(
     collection: string,
     where: WhereClause = {},
-    opts: Pick<FindOptions, "includeDeleted" | "search"> = {},
+    opts: Pick<FindOptions, "includeDeleted" | "search" | "dateField" | "dateFrom" | "dateTo"> = {},
   ): { sql: string; params: Array<string | number | null> } {
     const parts = ["collection = ?"];
     const params: Array<string | number | null> = [collection];
@@ -496,6 +523,17 @@ class SqliteStore implements DataStore {
       } else {
         parts.push(`${expr} = ?`);
         params.push(typeof value === "boolean" ? (value ? 1 : 0) : value);
+      }
+    }
+    if (opts.dateField && (opts.dateFrom || opts.dateTo)) {
+      const dayExpr = `substr(COALESCE(json_extract(data, '$.${assertField(opts.dateField)}'), ''), 1, 10)`;
+      if (opts.dateFrom) {
+        parts.push(`${dayExpr} >= ?`);
+        params.push(opts.dateFrom.slice(0, 10));
+      }
+      if (opts.dateTo) {
+        parts.push(`${dayExpr} <= ?`);
+        params.push(opts.dateTo.slice(0, 10));
       }
     }
     if (opts.search) {
@@ -530,7 +568,11 @@ class SqliteStore implements DataStore {
     return rows.map((row) => JSON.parse(row.data) as EntityRow);
   }
 
-  async count(collection: string, where: WhereClause = {}, opts: Pick<FindOptions, "includeDeleted" | "search"> = {}): Promise<number> {
+  async count(
+    collection: string,
+    where: WhereClause = {},
+    opts: Pick<FindOptions, "includeDeleted" | "search" | "dateField" | "dateFrom" | "dateTo"> = {},
+  ): Promise<number> {
     const { sql, params } = this.whereSql(collection, where, opts);
     const row = this.db.prepare(`SELECT COUNT(*) AS n FROM entities WHERE ${sql}`).get(...params) as { n: number };
     return Number(row.n);
@@ -804,7 +846,11 @@ class PostgresStore implements DataStore {
     return filterRowsInMemory(await this.all(collection), where, opts);
   }
 
-  async count(collection: string, where: WhereClause = {}, opts: Pick<FindOptions, "includeDeleted" | "search"> = {}): Promise<number> {
+  async count(
+    collection: string,
+    where: WhereClause = {},
+    opts: Pick<FindOptions, "includeDeleted" | "search" | "dateField" | "dateFrom" | "dateTo"> = {},
+  ): Promise<number> {
     return filterRowsInMemory(await this.all(collection), where, opts).length;
   }
 

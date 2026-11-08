@@ -991,11 +991,29 @@ export function coercePosSale(raw: Record<string, unknown>): PosSaleRecord | nul
 export async function fetchPosSalesPage(input: {
   limit: number
   offset: number
+  registerCode?: string
+  shiftId?: string
+  memberId?: string
+  status?: string
+  /** YYYY-MM-DD pada completedAt. */
+  from?: string
+  to?: string
+  q?: string
 }): Promise<{ rows: PosSaleRecord[]; total: number } | null> {
   const base = apiUrl()
   if (!base) return null
+  const params = new URLSearchParams()
+  params.set("limit", String(input.limit))
+  params.set("offset", String(Math.max(0, input.offset)))
+  if (input.registerCode) params.set("registerCode", input.registerCode)
+  if (input.shiftId) params.set("shiftId", input.shiftId)
+  if (input.memberId) params.set("memberId", input.memberId)
+  if (input.status) params.set("status", input.status)
+  if (input.from) params.set("from", input.from.slice(0, 10))
+  if (input.to) params.set("to", input.to.slice(0, 10))
+  if (input.q?.trim()) params.set("q", input.q.trim())
   try {
-    const res = await fetch(`${base}/pos/sales?limit=${input.limit}&offset=${input.offset}`, {
+    const res = await fetch(`${base}/pos/sales?${params.toString()}`, {
       headers: await authHeaders(),
     })
     if (!res.ok) return null
