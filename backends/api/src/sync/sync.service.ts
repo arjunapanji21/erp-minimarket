@@ -2,6 +2,7 @@ import { Inject, Injectable } from "@nestjs/common";
 import {
   assertCollectionDeletable,
   assertCollectionWritable,
+  assertMasterSensitiveWrite,
   isAppendOnlyForSlave,
   isSoftDeletePayload,
   collectionHasSecrets,
@@ -110,6 +111,9 @@ export class SyncService {
       try {
         const op = change.operation === "delete" ? "delete" : existing ? "update" : "insert";
         assertCollectionWritable(entityName, device, user, op);
+        await assertMasterSensitiveWrite(entityName, device, user, op, () =>
+          this.db.count("auth_accounts"),
+        );
         if (change.operation === "delete" || isSoftDeletePayload(change.payload)) {
           assertCollectionDeletable(entityName, device, user);
         }

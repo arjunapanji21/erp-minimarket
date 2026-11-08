@@ -61,9 +61,14 @@ export class EntitiesController {
     await this.entities.assertClientEpoch(request.headers["x-db-epoch"]);
     // ACL kasar: bila ada remove → butuh delete; bila ada create/update → write.
     const kinds = new Set(raw.map((op) => String(op.kind ?? "")));
-    if (kinds.has("remove")) assertCollectionDeletable(name, device, user);
+    if (kinds.has("remove")) {
+      assertCollectionDeletable(name, device, user);
+      await this.entities.assertSensitiveWrite(name, device, user, "delete");
+    }
     if (kinds.has("create") || kinds.has("update")) {
-      assertCollectionWritable(name, device, user, kinds.has("create") ? "insert" : "update");
+      const op = kinds.has("create") ? "insert" : "update";
+      assertCollectionWritable(name, device, user, op);
+      await this.entities.assertSensitiveWrite(name, device, user, op);
     }
     if (isAppendOnlyForSlave(name)) {
       // Slave tidak boleh batch-mutate log append-only lewat shortcut ini.
@@ -103,7 +108,9 @@ export class EntitiesController {
       assertCollectionWritable(name, device, user, "insert");
       return existing; // log append-only: kirim ulang baris lama = no-op (idempoten)
     }
-    assertCollectionWritable(name, device, user, existing ? "update" : "insert");
+    const op = existing ? "update" : "insert";
+    assertCollectionWritable(name, device, user, op);
+    await this.entities.assertSensitiveWrite(name, device, user, op);
     return this.entities.create(name, body, device.id);
   }
 
@@ -187,6 +194,7 @@ export class EntitiesController {
       return existing;
     }
     assertCollectionWritable(name, device, user, "update");
+    await this.entities.assertSensitiveWrite(name, device, user, "update");
     if (isSoftDeletePayload(body)) assertCollectionDeletable(name, device, user);
     const result = await this.entities.update(name, id, body, device.id);
     if (!result) throw new NotFoundException("Entity not found");
@@ -201,7 +209,9 @@ export class EntitiesController {
   ) {
     await this.entities.assertClientEpoch(request.headers["x-db-epoch"]);
     const device = requestDevice(request);
-    assertCollectionDeletable(name, device, requestUser(request));
+    const user = requestUser(request);
+    assertCollectionDeletable(name, device, user);
+    await this.entities.assertSensitiveWrite(name, device, user, "delete");
     const result = await this.entities.remove(name, id, device.id);
     if (!result) throw new NotFoundException("Entity not found");
     return result;
