@@ -40,7 +40,6 @@ import {
   parseNominalInput,
 } from "@/components/amount-input"
 import { Label } from "@starter/ui/label"
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@starter/ui/select"
 import { Textarea } from "@starter/ui/textarea"
 import { formatMoney } from "@/lib/currency-settings"
 import {
@@ -64,10 +63,6 @@ type FormState = { code: string; productItemId: string; outputQty: string; versi
 
 let seq = 0
 const newKey = () => `line_${++seq}_${Date.now().toString(36)}`
-function truncateLabel(text: string, max = 36): string {
-  const t = text.trim()
-  return t.length > max ? `${t.slice(0, max - 1).trimEnd()}…` : t
-}
 function fmtQty(v: number): string { return Number.isInteger(v) ? String(v) : v.toFixed(2).replace(/\.?0+$/, "") }
 function emptyForm(code = ""): FormState { return { code, productItemId: "", outputQty: "1", version: "v1", notes: "", components: [] } }
 

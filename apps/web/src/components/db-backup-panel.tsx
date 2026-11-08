@@ -2,7 +2,6 @@
 
 import { useCallback, useEffect, useState, type ReactNode } from "react"
 import {
-  DatabaseBackupIcon,
   HardDriveIcon,
   Loader2Icon,
   RotateCcwIcon,

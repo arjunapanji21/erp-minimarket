@@ -26,13 +26,6 @@ import { Badge } from "@starter/ui/badge"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@starter/ui/card"
 import { Input } from "@starter/ui/input"
 import { Label } from "@starter/ui/label"
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@starter/ui/select"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@starter/ui/tabs"
 import { useTx } from "@/lib/i18n"
 import { formatTanggal } from "@/lib/format-date"
