@@ -1,11 +1,15 @@
 /**
- * Idle timeout sesi aplikasi (P1 go-live).
- * Default 45 menit tanpa interaksi → clearSession + arahkan ke /login.
+ * Idle timeout sesi aplikasi.
+ *
+ * Produk: sesi **tidak** berakhir karena tidak aktif — user hanya kembali ke
+ * login saat menekan Keluar. `SESSION_IDLE_MS = 0` = watch no-op (tetap
+ * diekspor agar pemanggilan lama tidak putus).
  */
 
 import { clearSession, isAuthenticated } from "@/lib/auth"
 
-export const SESSION_IDLE_MS = 45 * 60 * 1000
+/** 0 = tidak ada auto-logout idle. */
+export const SESSION_IDLE_MS = 0
 export const SESSION_IDLE_EVENT = "starter:session-idle"
 
 const ACTIVITY_EVENTS: Array<keyof WindowEventMap> = [
@@ -16,12 +20,16 @@ const ACTIVITY_EVENTS: Array<keyof WindowEventMap> = [
   "scroll",
 ]
 
-/** Pasang di shell terautentikasi; kembalikan disposer. */
+/**
+ * Pasang di shell terautentikasi; kembalikan disposer.
+ * Bila `timeoutMs <= 0` (default produk), tidak memasang timer / listener.
+ */
 export function startSessionIdleWatch(
   timeoutMs = SESSION_IDLE_MS,
   onIdle?: () => void,
 ): () => void {
   if (typeof window === "undefined") return () => undefined
+  if (!(timeoutMs > 0)) return () => undefined
 
   let timer: ReturnType<typeof setTimeout> | null = null
 

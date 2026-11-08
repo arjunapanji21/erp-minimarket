@@ -157,6 +157,15 @@ fn spawn_api_sidecar_locked(resource_dir: Option<PathBuf>) -> Option<Child> {
         .env("KIT_PARENT_PID", std::process::id().to_string())
         // R10: versi aplikasi → backup otomatis sebelum migrasi versi baru + paket support.
         .env("KIT_APP_VERSION", env!("CARGO_PKG_VERSION"))
+        // P1 #13: penegakan lisensi di sidecar (public key aman di-bundle; mirror .env.production).
+        .env(
+            "KIT_LICENSE_PUBLIC_KEY_B64URL",
+            std::env::var("KIT_LICENSE_PUBLIC_KEY_B64URL")
+                .ok()
+                .filter(|v| !v.trim().is_empty())
+                .or_else(|| option_env!("KIT_LICENSE_PUBLIC_KEY_B64URL").map(|s| s.to_string()))
+                .unwrap_or_else(|| "qfHW60als1yKvaMWs4a25PI5QvF_EoR10x8DCVyEbG0".to_string()),
+        )
         .stdin(Stdio::piped())
         .stdout(stdout)
         .stderr(stderr)
@@ -372,11 +381,9 @@ pub fn run() {
             save_download,
             http_client::http_post_text,
             db_backup::backup_master_db,
-            db_backup::restore_master_db,
             db_backup::list_master_backups,
             db_backup::get_backups_dir,
-            db_backup::stage_imported_backup,
-            db_backup::stage_imported_backup_from_path,
+            db_backup::stage_imported_backup_via_dialog,
             print::list_printers,
             print::print_raw,
             html_print::print_html,

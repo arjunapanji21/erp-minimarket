@@ -122,8 +122,16 @@ export function assertCollectionWritable(
   if (POS_MANAGED.has(name)) {
     throw new ForbiddenException(`Koleksi ${name} hanya bisa diubah lewat endpoint /pos`);
   }
-  if (MASTER_WRITE_ONLY.has(name) && device.role !== "master") {
-    throw new ForbiddenException(`Koleksi ${name} hanya bisa diubah dari PC master`);
+  if (MASTER_WRITE_ONLY.has(name)) {
+    if (device.role !== "master") {
+      throw new ForbiddenException(`Koleksi ${name} hanya bisa diubah dari PC master`);
+    }
+    // P1 #15: token master tanpa sesi manager ≠ admin penuh.
+    if (!isManagerUser(user)) {
+      throw new ForbiddenException(
+        `Koleksi ${name} hanya bisa diubah oleh owner/admin/manager (login ulang di PC master)`,
+      );
+    }
   }
   if (SLAVE_APPEND_ONLY.has(name) && operation !== "insert") {
     throw new ForbiddenException(`Data ${name} hanya bisa ditambah, tidak bisa diubah/dihapus`);

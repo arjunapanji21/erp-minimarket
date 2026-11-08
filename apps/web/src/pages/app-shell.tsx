@@ -3,7 +3,6 @@ import * as React from "react"
 import { Navigate, Outlet, useLocation, useNavigate } from "react-router-dom"
 import { ModuleDataGate } from "@/components/module-data-gate"
 import { RouteFallback } from "@/components/route-fallback"
-import { toast } from "sonner"
 import {
   AppSidebar,
   CloseSidebarOnNavigate,
@@ -131,7 +130,7 @@ function ShellEntranceEffects() {
 }
 
 export function AppShell() {
-  // Subscribe ke sesi agar logout/idle memicu re-render + redirect (bukan hanya NavUser).
+  // Subscribe ke sesi agar logout memicu re-render + redirect (bukan hanya NavUser).
   const [, setSessionEpoch] = React.useState(0)
   React.useEffect(() => {
     const bump = () => setSessionEpoch((n) => n + 1)
@@ -199,12 +198,9 @@ function AuthenticatedShell() {
     return () => window.removeEventListener("starter:session", onSession)
   }, [navigate])
 
-  React.useEffect(() => {
-    return startSessionIdleWatch(undefined, () => {
-      toast.message("Sesi berakhir karena tidak aktif. Silakan masuk lagi.")
-      navigate("/login", { replace: true })
-    })
-  }, [navigate])
+  // Sesi tidak auto-logout karena idle (SESSION_IDLE_MS=0). Hanya Keluar yang
+  // clearSession → starter:session → redirect /login di effect di atas.
+  React.useEffect(() => startSessionIdleWatch(), [])
 
   return (
     <ShellEntranceProvider>

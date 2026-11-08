@@ -43,13 +43,18 @@ export function saveLanUserSession(input: { token: string; email: string; role: 
   }
 }
 
-/** Token sesi aktif untuk pengguna yang sedang login (null bila beda user/kedaluwarsa). */
+/** Token sesi aktif untuk pengguna yang sedang login (null bila beda user / TTL lama habis). */
 export function activeLanUserSession(): StoredSession | null {
   const stored = read()
   if (!stored) return null
   const current = getSession()?.email?.trim().toLowerCase()
   if (!current || current !== stored.email) return null
-  if (stored.expiresAt && Date.parse(stored.expiresAt) <= Date.now()) return null
+  // expiresAt kosong = no-expiry (sesi baru). ISO lampau = sesi TTL lama, minta login ulang.
+  const exp = stored.expiresAt.trim()
+  if (exp) {
+    const expMs = Date.parse(exp)
+    if (Number.isFinite(expMs) && expMs <= Date.now()) return null
+  }
   return stored
 }
 
@@ -90,6 +95,6 @@ export async function endLanUserSession(): Promise<void> {
       body: "{}",
     })
   } catch {
-    /* master offline — token kedaluwarsa sendiri (24 jam) */
+    /* master offline — cabut lokal sudah cukup; token server tetap sampai logout berhasil */
   }
 }

@@ -13,7 +13,12 @@ import { hashToken } from "../devices/devices.service";
  * `auth_accounts` pada setiap request (akun dihapus/diturunkan → langsung berlaku).
  */
 export const USER_SESSIONS = "_user_sessions";
-const SESSION_TTL_MS = 24 * 60 * 60_000;
+/**
+ * Sesi pengguna master/slave: tidak kedaluwarsa otomatis.
+ * Cabut hanya lewat `/auth/logout` (tombol Keluar di UI).
+ * `expiresAt` kosong = tanpa batas; nilai ISO lama (≤ now) tetap ditolak agar
+ * sesi 24 jam yang sudah terbit sebelum perubahan ini bisa diganti login ulang.
+ */
 
 export type AuthedUser = { accountId: string; role: string };
 
@@ -45,7 +50,8 @@ export class UserSessionsService {
   async issue(deviceId: string, account: EntityRow): Promise<{ token: string; expiresAt: string }> {
     const token = randomBytes(32).toString("base64url");
     const now = new Date();
-    const expiresAt = new Date(now.getTime() + SESSION_TTL_MS).toISOString();
+    // Kosong = no-expiry (client & resolve menganggap tidak ada batas waktu).
+    const expiresAt = "";
     await this.db.put(USER_SESSIONS, {
       id: hashToken(token),
       createdAt: now.toISOString(),
@@ -66,7 +72,11 @@ export class UserSessionsService {
     const row = await this.db.get(USER_SESSIONS, hashToken(token));
     if (!row || row.deletedAt) return null;
     if (row.deviceId !== deviceId) return null;
-    if (Date.parse(String(row.expiresAt ?? "")) <= Date.now()) return null;
+    const expRaw = String(row.expiresAt ?? "").trim();
+    if (expRaw) {
+      const expMs = Date.parse(expRaw);
+      if (Number.isFinite(expMs) && expMs <= Date.now()) return null;
+    }
     const account = await this.db.get("auth_accounts", String(row.accountId ?? ""));
     if (!account || account.deletedAt) return null;
     return { accountId: String(account.id), role: normalizeRole(account.role ?? "cashier") };
