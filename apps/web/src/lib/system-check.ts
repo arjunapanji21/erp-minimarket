@@ -77,7 +77,17 @@ export class SystemApi {
     }
     if (!res.ok) {
       const msg = (parsed as { message?: unknown })?.message
-      const message = typeof msg === "string" ? msg : typeof (msg as { message?: unknown })?.message === "string" ? String((msg as { message: string }).message) : `HTTP ${res.status}`
+      let message =
+        typeof msg === "string"
+          ? msg
+          : typeof (msg as { message?: unknown })?.message === "string"
+            ? String((msg as { message: string }).message)
+            : `HTTP ${res.status}`
+      // Express 404 default ("Cannot POST /…") biasanya berarti sidecar Nest
+      // masih menjalankan build lama — restart app memuat dist terbaru.
+      if (res.status === 404) {
+        message = `Endpoint API tidak ditemukan (${this.prefix()}${path}). Tutup lalu buka ulang aplikasi desktop agar sidecar Nest memuat build terbaru.`
+      }
       throw new SystemApiError(message, res.status, parsed)
     }
     return parsed as T

@@ -5,14 +5,19 @@
  * event. Modul ini:
  * - menaikkan revision sekali per "batch" event (microtask + rAF)
  * - memberi hook yang mem-memo hasil `loadInventory` / `loadPosSales` per revision
+ * - `useCoalescedStore` untuk store ops lain (GR, GL, party, movements)
  */
-import { useEffect, useMemo, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 import {
   INVENTORY_STORAGE_KEY,
   INVENTORY_UPDATED_EVENT,
   loadInventory,
   type InventoryItem,
 } from "@/lib/inventory-store"
+import {
+  buildInventoryCatalogIndex,
+  type InventoryCatalogIndex,
+} from "@/lib/inventory-search-index"
 import {
   loadPosSales,
   POS_SALES_KEY,
@@ -31,11 +36,20 @@ let wired = false
 let flushScheduled = false
 const listeners = new Set<() => void>()
 
+/** Channel generik untuk useCoalescedStore. */
+const channelRev = new Map<string, number>()
+const channelListeners = new Map<string, Set<() => void>>()
+const channelWatch = new Map<
+  string,
+  { storageKeys: Set<string>; events: Set<string> }
+>()
+let channelBusWired = false
+let channelFlushScheduled = false
+const pendingChannelBump = new Set<string>()
+
 function notify() {
   flushScheduled = false
-  const snapshot = { inventoryRev, salesRev }
   for (const listener of listeners) listener()
-  void snapshot
 }
 
 function scheduleNotify() {
@@ -58,6 +72,62 @@ function bumpInventory() {
 function bumpSales() {
   salesRev += 1
   scheduleNotify()
+}
+
+function flushChannelBumps() {
+  channelFlushScheduled = false
+  const ids = [...pendingChannelBump]
+  pendingChannelBump.clear()
+  for (const id of ids) {
+    channelRev.set(id, (channelRev.get(id) ?? 0) + 1)
+    const set = channelListeners.get(id)
+    if (!set) continue
+    for (const listener of set) listener()
+  }
+}
+
+function scheduleChannelBump(id: string) {
+  pendingChannelBump.add(id)
+  if (channelFlushScheduled) return
+  channelFlushScheduled = true
+  queueMicrotask(() => {
+    if (typeof requestAnimationFrame === "function") {
+      requestAnimationFrame(flushChannelBumps)
+    } else {
+      flushChannelBumps()
+    }
+  })
+}
+
+function ensureChannelBus() {
+  if (channelBusWired || typeof window === "undefined") return
+  channelBusWired = true
+  window.addEventListener("storage", (event: StorageEvent) => {
+    for (const [id, watch] of channelWatch) {
+      if (event.key === null || watch.storageKeys.has(event.key)) {
+        scheduleChannelBump(id)
+      }
+    }
+  })
+}
+
+function registerChannel(
+  id: string,
+  opts: { storageKeys?: string[]; events?: string[] },
+) {
+  ensureChannelBus()
+  let watch = channelWatch.get(id)
+  if (!watch) {
+    watch = { storageKeys: new Set(), events: new Set() }
+    channelWatch.set(id, watch)
+  }
+  for (const key of opts.storageKeys ?? []) watch.storageKeys.add(key)
+  for (const eventName of opts.events ?? []) {
+    if (watch.events.has(eventName)) continue
+    watch.events.add(eventName)
+    window.addEventListener(eventName, () => scheduleChannelBump(id))
+  }
+  if (!channelRev.has(id)) channelRev.set(id, 0)
 }
 
 /** Dipanggil sekali saat ada subscriber React (aman di SSR: no-op). */
@@ -102,10 +172,58 @@ export function useInventorySnapshot(): InventoryItem[] {
   }, [inventoryRev])
 }
 
+/** Indeks katalog bersama (haystack + scan map) — Wave 1. */
+export function useInventoryCatalogIndex(): InventoryCatalogIndex {
+  const items = useInventorySnapshot()
+  return useMemo(() => buildInventoryCatalogIndex(items), [items])
+}
+
 export function usePosSalesSnapshot(): PosSaleRecord[] {
   const { salesRev } = useStoreRevisions()
   return useMemo(() => {
     void salesRev
     return loadPosSales()
   }, [salesRev])
+}
+
+/**
+ * Store ops dengan invalidasi coalesced (storage + event kustom).
+ * `loader` boleh inline — dipegang via ref; revision yang memicu reload.
+ */
+export function useCoalescedStore<T>(
+  id: string,
+  loader: () => T,
+  opts: { storageKeys?: string[]; events?: string[] } = {},
+): T {
+  const loaderRef = useRef(loader)
+  loaderRef.current = loader
+  if (typeof window !== "undefined") {
+    registerChannel(id, opts)
+  }
+  const [rev, setRev] = useState(() => channelRev.get(id) ?? 0)
+  useEffect(() => {
+    registerChannel(id, opts)
+    let set = channelListeners.get(id)
+    if (!set) {
+      set = new Set()
+      channelListeners.set(id, set)
+    }
+    const onBump = () => setRev(channelRev.get(id) ?? 0)
+    set.add(onBump)
+    return () => {
+      set!.delete(onBump)
+    }
+    // opts.storageKeys/events registered via registerChannel (idempotent add).
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [id])
+  return useMemo(() => {
+    void rev
+    return loaderRef.current()
+  }, [rev])
+}
+
+/** Paksa refresh channel (setelah persist same-tab tanpa event). */
+export function bumpCoalescedStore(id: string): void {
+  if (typeof window === "undefined") return
+  scheduleChannelBump(id)
 }

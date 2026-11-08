@@ -122,13 +122,20 @@ function saveOutbox(items: OutboxItem[]): void {
   }
 }
 
+/** Cache in-memory — hindari JSON.parse ack 8k id tiap reconcile (Phase 3). */
+let ackedSaleCache: Set<string> | null = null
+
 function loadAckedSaleIds(): Set<string> {
+  if (ackedSaleCache) return ackedSaleCache
   try {
     const parsed = JSON.parse(localStorage.getItem(OUTBOX_ACK_KEY) ?? "[]") as unknown
-    return new Set(Array.isArray(parsed) ? parsed.filter((id) => typeof id === "string") : [])
+    ackedSaleCache = new Set(
+      Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === "string") : [],
+    )
   } catch {
-    return new Set()
+    ackedSaleCache = new Set()
   }
+  return ackedSaleCache
 }
 
 function rememberAckedSale(id: string): void {
@@ -227,6 +234,7 @@ export function reconcileLocalSalesToOutbox(): number {
     try {
       localStorage.setItem(OUTBOX_ACK_KEY, "[]")
       localStorage.setItem(ACK_REPAIR_KEY, "1")
+      ackedSaleCache = new Set()
     } catch {
       /* coba lagi tick berikutnya */
     }
@@ -1004,6 +1012,12 @@ export async function fetchPosSalesPage(input: {
 /** Ledger lokal menyimpan 500 nota terbaru; riwayat lama dibuka per halaman dari master (B31). */
 export const POS_SALES_HYDRATE_LIMIT = SALES_LOCAL_CAP
 
+/**
+ * Batas nota yang di-reconcile ke GL/kas setelah hydrate (Phase 3).
+ * Index posted O(1) membuat skip cepat; window membatasi kasus cold index.
+ */
+const FINANCE_RECONCILE_WINDOW = 800
+
 /** Master: posting Kas & Bank + GL untuk nota yang belum punya jurnal (idempotent). */
 async function reconcileHydratedSalesToFinance(sales: PosSaleRecord[]): Promise<void> {
   if (sales.length === 0 || typeof window === "undefined" || isLanSlaveDevice()) return
@@ -1011,7 +1025,15 @@ async function reconcileHydratedSalesToFinance(sales: PosSaleRecord[]): Promise<
     const { reconcileMasterPosSalesToFinanceAsync } = await import(
       "@/lib/pos-finance-bridge"
     )
-    await reconcileMasterPosSalesToFinanceAsync(sales, { chunkSize: 40 })
+    const windowed =
+      sales.length <= FINANCE_RECONCILE_WINDOW
+        ? sales
+        : [...sales]
+            .sort((a, b) =>
+              String(b.completedAt ?? "").localeCompare(String(a.completedAt ?? "")),
+            )
+            .slice(0, FINANCE_RECONCILE_WINDOW)
+    await reconcileMasterPosSalesToFinanceAsync(windowed, { chunkSize: 40 })
   } catch {
     // finance bridge optional — jangan gagalkan hydrate penjualan
   }
@@ -1161,6 +1183,55 @@ export async function fetchSalesDigest(
       count: Number(body.count) || 0,
       nominal: Number(body.nominal) || 0,
       partial: Boolean(body.partial),
+    }
+  } catch {
+    return null
+  }
+}
+
+export type SalesReportDigest = {
+  transactions: number
+  revenue: number
+  byDay: Array<{ day: string; transactions: number; revenue: number }>
+  byPayment: Array<{ paymentMethod: string; transactions: number; revenue: number }>
+  source: "sql" | "scan"
+}
+
+/** Agregat laporan penjualan dari Nest (Phase 4) — tanpa unduh nota penuh. */
+export async function fetchSalesReportDigest(input?: {
+  from?: string
+  to?: string
+}): Promise<SalesReportDigest | null> {
+  const base = apiUrl()
+  if (!base) return null
+  const params = new URLSearchParams()
+  if (input?.from) params.set("from", input.from.slice(0, 10))
+  if (input?.to) params.set("to", input.to.slice(0, 10))
+  const qs = params.toString()
+  try {
+    const res = await fetch(`${base}/pos/sales/report-digest${qs ? `?${qs}` : ""}`, {
+      headers: await authHeaders(),
+    })
+    if (!res.ok) return null
+    const body = (await res.json()) as Partial<SalesReportDigest>
+    return {
+      transactions: Number(body.transactions) || 0,
+      revenue: Number(body.revenue) || 0,
+      byDay: Array.isArray(body.byDay)
+        ? body.byDay.map((r) => ({
+            day: String(r.day ?? "").slice(0, 10),
+            transactions: Number(r.transactions) || 0,
+            revenue: Number(r.revenue) || 0,
+          }))
+        : [],
+      byPayment: Array.isArray(body.byPayment)
+        ? body.byPayment.map((r) => ({
+            paymentMethod: String(r.paymentMethod ?? "—"),
+            transactions: Number(r.transactions) || 0,
+            revenue: Number(r.revenue) || 0,
+          }))
+        : [],
+      source: body.source === "scan" ? "scan" : "sql",
     }
   } catch {
     return null

@@ -328,6 +328,11 @@ export function ResourceDataTable<
   renderBatchActions,
   initialPageSize = 10,
   pageSizes,
+  /** Parent sudah memotong `data` ke 1 halaman; total baris untuk UI pagination. */
+  manualPagination = false,
+  rowCount,
+  pagination: controlledPagination,
+  onPaginationChange: controlledOnPaginationChange,
 }: {
   data: TData[]
   columns: ColumnDef<ResourceTableFeatures, TData, unknown>[]
@@ -350,6 +355,12 @@ export function ResourceDataTable<
   /** Baris per halaman awal (katalog besar: 25–50). */
   initialPageSize?: number
   pageSizes?: number[]
+  manualPagination?: boolean
+  rowCount?: number
+  pagination?: { pageIndex: number; pageSize: number }
+  onPaginationChange?: React.Dispatch<
+    React.SetStateAction<{ pageIndex: number; pageSize: number }>
+  >
 }) {
   const [rowSelection, setRowSelection] = React.useState({})
   const [columnVisibility, setColumnVisibility] =
@@ -358,10 +369,12 @@ export function ResourceDataTable<
     [],
   )
   const [sorting, setSorting] = React.useState<SortingState>([])
-  const [pagination, setPagination] = React.useState({
+  const [uncontrolledPagination, setUncontrolledPagination] = React.useState({
     pageIndex: 0,
     pageSize: Math.max(5, Math.min(initialPageSize, 200)),
   })
+  const pagination = controlledPagination ?? uncontrolledPagination
+  const setPagination = controlledOnPaginationChange ?? setUncontrolledPagination
   const sortableId = React.useId()
   const sensors = useSensors(
     useSensor(MouseSensor, {}),
@@ -375,12 +388,14 @@ export function ResourceDataTable<
     [data],
   )
 
+  const totalRows = manualPagination ? (rowCount ?? data.length) : data.length
+
   // Filter/cari berubah → kembali ke halaman 1 (hindari halaman kosong).
   React.useEffect(() => {
     setPagination((prev) =>
       prev.pageIndex === 0 ? prev : { ...prev, pageIndex: 0 },
     )
-  }, [searchValue, data.length])
+  }, [searchValue, totalRows, setPagination])
 
   const table = useTable({
     features: resourceTableFeatures,
@@ -395,6 +410,8 @@ export function ResourceDataTable<
     },
     getRowId,
     enableRowSelection: true,
+    manualPagination,
+    rowCount: manualPagination ? totalRows : undefined,
     onRowSelectionChange: setRowSelection,
     onSortingChange: setSorting,
     onColumnFiltersChange: setColumnFilters,

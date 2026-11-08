@@ -25,12 +25,14 @@ import { loadCompanyInfo } from "@/lib/company-info"
 import { formatMoney } from "@/lib/currency-settings"
 import { useTx } from "@/lib/i18n"
 import {
-  INVENTORY_STORAGE_KEY,
-  INVENTORY_UPDATED_EVENT,
   categoryLabel,
-  loadInventory,
   type InventoryItem,
 } from "@/lib/inventory-store"
+import {
+  buildInventorySearchIndex,
+  filterInventoryByQuery,
+} from "@/lib/inventory-search-index"
+import { useInventorySnapshot } from "@/lib/store-snapshots"
 import { getActiveOutletId, loadOutlets } from "@/lib/outlets-store"
 import {
   PRICE_LABEL_LAYOUTS,
@@ -51,7 +53,7 @@ function resolveOutletName(): string {
 
 export function PriceLabelsPage() {
   const tx = useTx()
-  const [items, setItems] = useState<InventoryItem[]>([])
+  const items = useInventorySnapshot()
   const [searchInput, setSearchInput] = useState("")
   const [searchQuery, setSearchQuery] = useState("")
   const [categoryFilter, setCategoryFilter] = useState("all")
@@ -63,23 +65,11 @@ export function PriceLabelsPage() {
   const [printReady, setPrintReady] = useState(false)
 
   useEffect(() => {
-    setItems(loadInventory())
     setOutletName(resolveOutletName())
     setLogoUrl(loadCompanyInfo().logoUrl)
   }, [])
 
-  useEffect(() => {
-    const refresh = () => setItems(loadInventory())
-    const onStorage = (e: StorageEvent) => {
-      if (e.key === INVENTORY_STORAGE_KEY || e.key === null) refresh()
-    }
-    window.addEventListener("storage", onStorage)
-    window.addEventListener(INVENTORY_UPDATED_EVENT, refresh)
-    return () => {
-      window.removeEventListener("storage", onStorage)
-      window.removeEventListener(INVENTORY_UPDATED_EVENT, refresh)
-    }
-  }, [])
+  const searchIndex = useMemo(() => buildInventorySearchIndex(items), [items])
 
   const printableCatalog = useMemo(() => {
     const out: { item: InventoryItem; label: PriceLabelProduct }[] = []
@@ -99,14 +89,15 @@ export function PriceLabelsPage() {
   }, [printableCatalog])
 
   const filtered = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase()
-    return printableCatalog.filter(({ item, label }) => {
+    const matched = new Set(
+      filterInventoryByQuery(searchIndex, searchQuery).map((item) => item.id),
+    )
+    return printableCatalog.filter(({ item }) => {
       if (categoryFilter !== "all" && String(item.category) !== categoryFilter) return false
-      if (!q) return true
-      const hay = `${item.name} ${item.sku} ${item.barcode ?? ""} ${label.uoms.map((u) => u.barcode).join(" ")}`.toLowerCase()
-      return hay.includes(q)
+      if (!searchQuery.trim()) return true
+      return matched.has(item.id)
     })
-  }, [printableCatalog, searchQuery, categoryFilter])
+  }, [printableCatalog, searchIndex, searchQuery, categoryFilter])
 
   const selectedProducts = useMemo(() => {
     return [...selectedIds]

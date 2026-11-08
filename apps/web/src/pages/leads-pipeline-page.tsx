@@ -46,6 +46,7 @@ import {
   resourceBaseColumns,
 } from "@/components/resource-data-table"
 import { ShellMainContent } from "@/components/shell-main-content"
+import { WindowedList } from "@/components/windowed-list"
 import { Badge } from "@starter/ui/badge"
 import { Button } from "@starter/ui/button"
 import {
@@ -105,8 +106,12 @@ import {
   type LeadStore,
   type LeadTemperature,
 } from "@/lib/lead-store"
+import { pageSlice, type TablePaginationState } from "@/lib/table-page"
 import { cn } from "@/lib/utils"
 import { businessDate } from "@/lib/business-day"
+
+/** Cap kartu terlihat per kolom kanban (sisanya di-window). */
+const PIPELINE_COLUMN_MAX_HEIGHT = "max-h-[28rem]"
 
 const columnHelper = createResourceColumnHelper<Lead>()
 
@@ -355,21 +360,29 @@ function PipelineColumn({
       </p>
       <div
         ref={setNodeRef}
-        className="flex min-h-28 flex-1 flex-col gap-2 overflow-y-auto px-2 pb-3"
+        className="flex min-h-28 flex-1 flex-col gap-2 px-2 pb-3"
       >
         {leads.length === 0 ? (
           <p className="rounded-lg border border-dashed px-3 py-4 text-center text-xs text-muted-foreground">
             Belum ada prospek — seret kartu ke sini
           </p>
         ) : (
-          leads.map((lead) => (
-            <DraggableLeadCard
-              key={lead.id}
-              lead={lead}
-              onOpen={onOpen}
-              menu={renderMenu(lead)}
-            />
-          ))
+          <WindowedList
+            items={leads}
+            estimateRowHeight={96}
+            overscan={4}
+            maxHeightClassName={PIPELINE_COLUMN_MAX_HEIGHT}
+            getKey={(lead) => lead.id}
+            renderRow={(lead) => (
+              <div className="pb-2">
+                <DraggableLeadCard
+                  lead={lead}
+                  onOpen={onOpen}
+                  menu={renderMenu(lead)}
+                />
+              </div>
+            )}
+          />
         )}
       </div>
     </div>
@@ -388,6 +401,10 @@ export function LeadsPipelinePage() {
   const [editingId, setEditingId] = useState<string | null>(null)
   const [form, setForm] = useState<LeadFormState>(() => emptyLeadForm())
   const [activeDragId, setActiveDragId] = useState<string | null>(null)
+  const [pagination, setPagination] = useState<TablePaginationState>({
+    pageIndex: 0,
+    pageSize: 25,
+  })
 
   useEffect(() => {
     setStore(loadLeadStore())
@@ -488,6 +505,15 @@ export function LeadsPipelinePage() {
       }),
     [queryFiltered, stageFilters, sourceFilters, temperatureFilters],
   )
+
+  const pagedLeads = useMemo(
+    () => pageSlice(filtered, pagination),
+    [filtered, pagination],
+  )
+
+  useEffect(() => {
+    setPagination((p) => (p.pageIndex === 0 ? p : { ...p, pageIndex: 0 }))
+  }, [query, stageFilters, sourceFilters, temperatureFilters])
 
   const isFiltered =
     query.trim().length > 0 ||
@@ -1032,7 +1058,7 @@ export function LeadsPipelinePage() {
                   </p>
                 </div>
                 <ResourceDataTable
-                  data={filtered}
+                  data={pagedLeads}
                   columns={columns}
                   searchValue={query}
                   onSearchChange={setQuery}
@@ -1042,6 +1068,10 @@ export function LeadsPipelinePage() {
                   addLabel="Prospek baru"
                   onAddClick={openCreate}
                   filterSlot={filterSlot}
+                  manualPagination
+                  rowCount={filtered.length}
+                  pagination={pagination}
+                  onPaginationChange={setPagination}
                 />
               </div>
             </TabsContent>

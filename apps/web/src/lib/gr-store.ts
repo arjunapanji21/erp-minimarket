@@ -12,8 +12,7 @@ import {
 import { marginFromCostAndSell } from "@/lib/gr-pricing"
 import {
   loadValuationStore,
-  persistValuationStore,
-  setItemUnitCost,
+  persistValuationCostPatch,
   unitCostFor,
 } from "@/lib/valuation-store"
 import {
@@ -1063,9 +1062,8 @@ export function createManualGrLine(partial?: {
  * Harga pada baris = per satuan baris; dikonversi ke satuan dasar bila perlu.
  */
 function applyPricingFromReceipt(receipt: GoodsReceipt): { costsUpdated: number; pricesUpdated: number } {
-  let costsUpdated = 0
   let pricesUpdated = 0
-  let valuation = loadValuationStore()
+  const costPatch: Record<string, number> = {}
   let inventory = loadInventory()
   let inventoryDirty = false
 
@@ -1077,8 +1075,7 @@ function applyPricingFromReceipt(receipt: GoodsReceipt): { costsUpdated: number;
 
     if (line.unitCost != null && line.unitCost >= 0 && factor > 0) {
       const costPerBase = line.unitCost / factor
-      valuation = setItemUnitCost(valuation, item, costPerBase)
-      costsUpdated += 1
+      costPatch[item.id] = Math.max(0, costPerBase)
     }
 
     if (line.sellPrice != null && line.sellPrice >= 0) {
@@ -1119,7 +1116,8 @@ function applyPricingFromReceipt(receipt: GoodsReceipt): { costsUpdated: number;
     }
   }
 
-  if (costsUpdated > 0) persistValuationStore(valuation)
+  const costsUpdated = Object.keys(costPatch).length
+  if (costsUpdated > 0) persistValuationCostPatch(costPatch)
   if (inventoryDirty) persistInventory(inventory)
   return { costsUpdated, pricesUpdated }
 }

@@ -12,6 +12,7 @@ import { DataTableToolbarReset } from "@/components/data-table-toolbar-reset"
 import {
   createResourceColumnHelper, ResourceColumnHeader, ResourceDataTable, resourceBaseColumns,
 } from "@/components/resource-data-table"
+import { InventoryProductPicker } from "@/components/inventory-product-picker"
 import { ShellMainContent } from "@/components/shell-main-content"
 import { Badge } from "@starter/ui/badge"
 import { Button } from "@starter/ui/button"
@@ -612,14 +613,12 @@ export function QualityChecksPage() {
           ) : (
             <div className="grid min-w-0 gap-2">
               <Label>Product</Label>
-              <Select value={form.productItemId || undefined} onValueChange={(v) => setForm((p) => ({ ...p, productItemId: v }))} disabled={formReadOnly}>
-                <SelectTrigger className="w-full min-w-0" title={selectedProduct ? `${selectedProduct.sku} · ${selectedProduct.name}` : undefined}><SelectValue placeholder="Select an inventory item…" /></SelectTrigger>
-                <SelectContent className="max-w-[min(24rem,calc(100vw-2rem))]">
-                  {items.filter((i) => i.status !== "archived").map((item) => (
-                    <SelectItem key={item.id} value={item.id} title={`${item.sku} · ${item.name}`}>{truncateLabel(`${item.sku} · ${item.name}`)}</SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+              <InventoryProductPicker
+                value={form.productItemId}
+                onValueChange={(v) => setForm((p) => ({ ...p, productItemId: v }))}
+                disabled={formReadOnly}
+                placeholder="Cari nama / SKU…"
+              />
             </div>
           )}
 

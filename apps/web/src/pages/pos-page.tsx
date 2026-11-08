@@ -23,7 +23,7 @@ import {
   UserRoundIcon,
 } from "lucide-react"
 import { toast } from "sonner"
-import { buildZReport } from "@/lib/pos-z-report"
+import { buildZReport, collectShiftSalesForZReport } from "@/lib/pos-z-report"
 import { createWedgeBuffer, isTypingTarget } from "@/lib/pos-scanner-wedge"
 import { cartWatchKey, diffCartAgainstCatalog, type CartWatchSnapshot } from "@/lib/pos-cart-watch"
 import { setCashierPresence } from "@/lib/cashier-presence"
@@ -234,7 +234,9 @@ import {
   getRegisterCode,
   loadCashMovements,
   loadPosSales,
-  savePosSales,
+  loadRecentPosSales,
+  patchPosSale,
+  POS_SALES_UI_WINDOW,
   type PosCashMovement,
   type PosSaleRecord,
 } from "@/lib/pos-sales-store"
@@ -1226,7 +1228,7 @@ export function PosPage() {
   const [closeReason, setCloseReason] = React.useState<string>(
     CLOSE_VARIANCE_REASONS[0],
   )
-  const [sales, setSales] = React.useState<PosSaleRecord[]>(() => loadPosSales())
+  const [sales, setSales] = React.useState<PosSaleRecord[]>(() => loadRecentPosSales())
   const [movements, setMovements] = React.useState<PosCashMovement[]>(() => loadCashMovements())
   const [historyOpen, setHistoryOpen] = React.useState(false)
   // Riwayat nota: 20 per tampilan dari ledger lokal (500 terbaru), lalu halaman lama dari master (B31).
@@ -2607,11 +2609,7 @@ export function PosPage() {
       // Void (uang belum keluar dari laci berbeda) boleh offline; refund tetap wajib master.
       offlineAllowed: status === "voided",
       execute: (ctx) => {
-        setSales((prev) => {
-          const updated = prev.map((s) => (s.id === sale.id ? { ...s, status } : s))
-          savePosSales(updated)
-          return updated
-        })
+        setSales(patchPosSale(sale.id, { status }))
         // Uang refund keluar dari laci shift yang sedang aktif, termasuk untuk
         // penjualan shift sebelumnya (B24).
         if (sale.paymentMethod === "cash" && shift) {
@@ -2722,11 +2720,7 @@ export function PosPage() {
           returnedAmount: plan.returnedAmount,
           status: plan.fully ? "refunded" : sale.status,
         }
-        setSales((prev) => {
-          const updated = prev.map((s) => (s.id === sale.id ? updatedSale : s))
-          savePosSales(updated)
-          return updated
-        })
+        setSales(patchPosSale(sale.id, () => updatedSale))
         setOlderSales((prev) => prev.map((s) => (s.id === sale.id ? updatedSale : s)))
         // Uang retur tunai keluar dari laci shift aktif (B24/E12); non-tunai bisa kembali ke kartu/QR.
         const refundMethod: RefundMethod = refundIsCash(sale.paymentMethod, returnRefundMethod) ? "cash" : "original"
@@ -3198,9 +3192,12 @@ export function PosPage() {
     if (printShiftReport) {
       // E13: Z-report lengkap (format Rupiah, per metode bayar, void/refund/retur, penyetuju).
       const breakdown = drawerBreakdown(owned, movements)
+      const { rows: shiftSales, truncated: salesTruncated } =
+        collectShiftSalesForZReport(loadPosSales(), owned.id)
       const report = buildZReport({
         shift: { ...owned, registerCode: getRegisterCode() },
-        sales,
+        // Soft-cap scan (Phase 5) — Z-report tetap ringkasan, tanpa daftar nota.
+        sales: shiftSales,
         cashRefunds: breakdown.cashRefunds,
         cashIn: breakdown.cashIn,
         cashOut: breakdown.cashOut,
@@ -3212,6 +3209,7 @@ export function PosPage() {
         approver: closeNeedsApproval ? closeApprover : null,
         formatMoney: (value) => formatMoney(value, currencySettings),
         blindDrawer: !canSeeCashExpectation,
+        salesTruncated,
       })
       try {
         await printJob(
@@ -3617,7 +3615,7 @@ export function PosPage() {
       setPromos(promosAfterSale)
       persistPromos(promosAfterSale)
     }
-    setSales(appendPosSale(sale))
+    setSales(appendPosSale(sale).slice(0, POS_SALES_UI_WINDOW))
     pushSaleToMaster(sale)
     const deducted = adjustStockForLines(sale.lines, -1)
     const ledger = postPosSaleToLedger({

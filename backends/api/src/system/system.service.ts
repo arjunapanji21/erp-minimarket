@@ -563,23 +563,81 @@ export class SystemService implements OnModuleInit, OnModuleDestroy {
     totalAbs: number;
     onlyEmptyLedgers: boolean;
   }> {
-    const items = await this.db.find("inventory", {});
-    const ledger = await this.db.all(STOCK_LEDGER);
     const sums = new Map<string, number>();
-    for (const row of ledger) {
-      if (row.deletedAt || !LEDGER_COUNTED.has(String(row.status ?? ""))) continue;
-      const id = String(row.itemId ?? "");
-      const delta = Number(row.delta ?? 0);
-      if (!id || !Number.isFinite(delta)) continue;
-      sums.set(id, (sums.get(id) ?? 0) + delta);
+    let items: Array<{ id: string; sku: string; name: string; quantity: number }> = [];
+
+    // Phase 4: agregat SQL — jangan load seluruh ledger + inventory JSON ke memori.
+    if (this.db.query) {
+      try {
+        const statusList = [...LEDGER_COUNTED].map((s) => `'${s.replace(/'/g, "''")}'`).join(",");
+        const sumRows = await this.db.query(
+          `SELECT json_extract(data, '$.itemId') AS itemId,
+                  SUM(CAST(json_extract(data, '$.delta') AS REAL)) AS ledgerSum
+           FROM entities
+           WHERE collection = ?
+             AND deleted_at IS NULL
+             AND COALESCE(json_extract(data, '$.status'), '') IN (${statusList})
+           GROUP BY itemId`,
+          [STOCK_LEDGER],
+        );
+        for (const row of sumRows) {
+          const id = String(row.itemId ?? "").trim();
+          const delta = Number(row.ledgerSum);
+          if (!id || !Number.isFinite(delta)) continue;
+          sums.set(id, delta);
+        }
+        const itemRows = await this.db.query(
+          `SELECT json_extract(data, '$.id') AS id,
+                  json_extract(data, '$.sku') AS sku,
+                  json_extract(data, '$.name') AS name,
+                  CAST(json_extract(data, '$.quantity') AS REAL) AS quantity
+           FROM entities
+           WHERE collection = 'inventory' AND deleted_at IS NULL`,
+        );
+        items = itemRows.map((row) => ({
+          id: String(row.id ?? ""),
+          sku: String(row.sku ?? ""),
+          name: String(row.name ?? ""),
+          quantity: Number(row.quantity) || 0,
+        }));
+      } catch {
+        /* fallback JS */
+      }
     }
+
+    if (items.length === 0) {
+      const allItems = await this.db.find("inventory", {});
+      const ledger = await this.db.all(STOCK_LEDGER);
+      for (const row of ledger) {
+        if (row.deletedAt || !LEDGER_COUNTED.has(String(row.status ?? ""))) continue;
+        const id = String(row.itemId ?? "");
+        const delta = Number(row.delta ?? 0);
+        if (!id || !Number.isFinite(delta)) continue;
+        sums.set(id, (sums.get(id) ?? 0) + delta);
+      }
+      items = allItems.map((item) => ({
+        id: String(item.id),
+        sku: String(item.sku ?? ""),
+        name: String(item.name ?? ""),
+        quantity: Number(item.quantity ?? 0) || 0,
+      }));
+    }
+
     const lines: ReconcileLine[] = [];
     for (const item of items) {
-      const qty = Number(item.quantity ?? 0) || 0;
-      const sum = Math.round((sums.get(String(item.id)) ?? 0) * 1e6) / 1e6;
+      if (!item.id) continue;
+      const qty = item.quantity;
+      const sum = Math.round((sums.get(item.id) ?? 0) * 1e6) / 1e6;
       const diff = Math.round((qty - sum) * 1e6) / 1e6;
       if (Math.abs(diff) > 1e-6) {
-        lines.push({ itemId: String(item.id), sku: String(item.sku ?? ""), name: String(item.name ?? ""), quantity: qty, ledgerSum: sum, diff });
+        lines.push({
+          itemId: item.id,
+          sku: item.sku,
+          name: item.name,
+          quantity: qty,
+          ledgerSum: sum,
+          diff,
+        });
       }
     }
     const totalAbs = lines.reduce((s, l) => s + Math.abs(l.diff), 0);

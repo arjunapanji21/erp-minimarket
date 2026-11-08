@@ -29,6 +29,11 @@ import {
   VENDOR_STORE_EVENT,
   type Vendor,
 } from "@/lib/vendor-store"
+import { useCoalescedStore } from "@/lib/store-snapshots"
+
+/** Tanpa query: jangan mount seluruh party (Phase 2). */
+const PARTY_COMBO_EMPTY_CAP = 0
+const PARTY_COMBO_RESULT_CAP = 40
 
 export type VendorComboboxValue = {
   vendorId: string
@@ -60,34 +65,31 @@ export function VendorCombobox({
   const tx = useTx()
   const [open, setOpen] = React.useState(false)
   const [query, setQuery] = React.useState("")
-  const [vendors, setVendors] = React.useState<Vendor[]>(() => loadVendorStore().vendors)
-
-  React.useEffect(() => {
-    const refresh = () => setVendors(loadVendorStore().vendors)
-    window.addEventListener(VENDOR_STORE_EVENT, refresh)
-    const onStorage = (event: StorageEvent) => {
-      if (event.key === VENDOR_STORAGE_KEY || event.key === null) refresh()
-    }
-    window.addEventListener("storage", onStorage)
-    return () => {
-      window.removeEventListener(VENDOR_STORE_EVENT, refresh)
-      window.removeEventListener("storage", onStorage)
-    }
-  }, [])
+  const vendors = useCoalescedStore(
+    "vendor-combobox",
+    () => loadVendorStore().vendors,
+    { storageKeys: [VENDOR_STORAGE_KEY], events: [VENDOR_STORE_EVENT] },
+  )
 
   const options = React.useMemo(() => {
     const list = sortVendorsByName(vendors).filter((vendor) =>
       activeOnly ? vendor.status === "active" : true,
     )
     const q = query.trim().toLowerCase()
-    if (!q) return list
-    return list.filter(
-      (vendor) =>
+    if (!q) return list.slice(0, PARTY_COMBO_EMPTY_CAP)
+    const matched: Vendor[] = []
+    for (const vendor of list) {
+      if (
         vendor.name.toLowerCase().includes(q) ||
         vendor.code.toLowerCase().includes(q) ||
         vendor.city.toLowerCase().includes(q) ||
-        vendor.contactPerson.toLowerCase().includes(q),
-    )
+        vendor.contactPerson.toLowerCase().includes(q)
+      ) {
+        matched.push(vendor)
+        if (matched.length >= PARTY_COMBO_RESULT_CAP) break
+      }
+    }
+    return matched
   }, [vendors, query, activeOnly])
 
   const selected =
@@ -122,7 +124,6 @@ export function VendorCombobox({
     void import("@/lib/party-bridges").then(({ ensureApVendorFromMaster }) => {
       ensureApVendorFromMaster(created)
     })
-    setVendors(loadVendorStore().vendors)
     toast.success(tx(`Vendor “${created.name}” created`, `Pemasok “${created.name}” dibuat`))
     selectVendor(created)
   }
@@ -164,9 +165,11 @@ export function VendorCombobox({
           />
           <CommandList>
             <CommandEmpty>
-              {canCreate
-                ? tx("No match — create below.", "Tidak cocok — buat di bawah.")
-                : tx("No vendor found.", "Pemasok tidak ditemukan.")}
+              {!query.trim()
+                ? tx("Type to search vendors…", "Ketik untuk mencari pemasok…")
+                : canCreate
+                  ? tx("No match — create below.", "Tidak cocok — buat di bawah.")
+                  : tx("No vendor found.", "Pemasok tidak ditemukan.")}
             </CommandEmpty>
             <CommandGroup>
               {options.map((vendor) => {

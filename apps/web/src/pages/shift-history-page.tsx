@@ -496,6 +496,14 @@ export function ShiftHistoryPage() {
                           ))}
                         </TableBody>
                       </Table>
+                      {selectedSales.length > 50 ? (
+                        <p className="border-t px-3 py-2 text-xs text-muted-foreground">
+                          {tx(
+                            `Showing 50 of ${selectedSales.length} sales — use Sales Reports for the full list.`,
+                            `Menampilkan 50 dari ${selectedSales.length} nota — pakai Laporan Penjualan untuk daftar penuh.`,
+                          )}
+                        </p>
+                      ) : null}
                     </div>
                   )}
                 </div>

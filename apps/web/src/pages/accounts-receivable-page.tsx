@@ -33,6 +33,7 @@ import {
   resourceBaseColumns,
 } from "@/components/resource-data-table"
 import { ShellMainContent } from "@/components/shell-main-content"
+import { pageSlice } from "@/lib/table-page"
 import { Badge } from "@starter/ui/badge"
 import { Button } from "@starter/ui/button"
 import {
@@ -278,6 +279,14 @@ export function AccountsReceivablePage() {
   const [invoiceStatusFilters, setInvoiceStatusFilters] = useState<string[]>(
     [],
   )
+  const [customerPagination, setCustomerPagination] = useState({
+    pageIndex: 0,
+    pageSize: 25,
+  })
+  const [invoicePagination, setInvoicePagination] = useState({
+    pageIndex: 0,
+    pageSize: 25,
+  })
 
   const [customerSheetOpen, setCustomerSheetOpen] = useState(false)
   const [editingCustomerId, setEditingCustomerId] = useState<string | null>(
@@ -424,6 +433,15 @@ export function AccountsReceivablePage() {
         return invoiceStatusFilters.includes(deriveInvoiceStatus(invoice))
       }),
     [invoiceQueryFiltered, invoiceStatusFilters],
+  )
+
+  const customerPageRows = useMemo(
+    () => pageSlice(filteredCustomers, customerPagination),
+    [filteredCustomers, customerPagination],
+  )
+  const invoicePageRows = useMemo(
+    () => pageSlice(filteredInvoices, invoicePagination),
+    [filteredInvoices, invoicePagination],
   )
 
   const invoicesFiltered =
@@ -1203,7 +1221,7 @@ export function AccountsReceivablePage() {
                   </p>
                 </div>
                 <ResourceDataTable
-                  data={filteredCustomers}
+                  data={customerPageRows}
                   columns={customerColumns}
                   searchValue={customerQuery}
                   onSearchChange={setCustomerQuery}
@@ -1212,6 +1230,12 @@ export function AccountsReceivablePage() {
                   onBatchDelete={onBulkDeleteCustomers}
                   addLabel="Tambah pelanggan"
                   onAddClick={openCreateCustomer}
+                  initialPageSize={25}
+                  pageSizes={[10, 25, 50, 100]}
+                  manualPagination
+                  rowCount={filteredCustomers.length}
+                  pagination={customerPagination}
+                  onPaginationChange={setCustomerPagination}
                   filterSlot={
                     <div className="flex flex-wrap items-center gap-2">
                       <DataTableFacetedFilter
@@ -1259,7 +1283,7 @@ export function AccountsReceivablePage() {
                   ) : null}
                 </div>
                 <ResourceDataTable
-                  data={filteredInvoices}
+                  data={invoicePageRows}
                   columns={invoiceColumns}
                   searchValue={invoiceQuery}
                   onSearchChange={setInvoiceQuery}
@@ -1268,6 +1292,12 @@ export function AccountsReceivablePage() {
                   onBatchDelete={onBulkDeleteInvoices}
                   addLabel="Faktur baru"
                   onAddClick={() => openCreateInvoice()}
+                  initialPageSize={25}
+                  pageSizes={[10, 25, 50, 100]}
+                  manualPagination
+                  rowCount={filteredInvoices.length}
+                  pagination={invoicePagination}
+                  onPaginationChange={setInvoicePagination}
                   filterSlot={
                     <div className="flex flex-wrap items-center gap-2">
                       <DataTableFacetedFilter

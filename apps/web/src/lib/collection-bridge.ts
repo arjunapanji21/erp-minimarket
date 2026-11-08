@@ -20,6 +20,7 @@ import {
   BASE_META_KEYS,
   fieldHashes,
   hashValue,
+  planSyncDirtyFromBase,
   planSyncFromBaseAsync,
   type AppendOnlyPolicy,
   type BaseSnapshot,
@@ -38,6 +39,11 @@ import {
 } from "@/lib/collection-write-policy"
 import { isStaleEpochMessage } from "@/lib/db-epoch"
 import { snapshotsMayPush } from "@/lib/db-epoch-client"
+import {
+  inventoryUsesRowStorage,
+  loadInventoryRows,
+  persistInventoryRowsFull,
+} from "@/lib/inventory-row-storage"
 
 /** Maks. op per batch (selaras maxSyncBatchSize kontrak / server). */
 export const COLLECTION_SYNC_BATCH_SIZE = 100
@@ -99,11 +105,48 @@ export function saveServerBase(name: string, base: BaseSnapshot): void {
   saveBase(name, base)
 }
 
-/** Catat data server terbaru sebagai basis merge (dipanggil setelah hydrate). */
-export function rememberServerBase(name: string, rows: Array<Record<string, unknown>>): void {
-  const base: BaseSnapshot = {}
+/**
+ * Catat data server terbaru sebagai basis merge (dipanggil setelah hydrate).
+ * `merge`: update/tambah id dari `rows` tanpa membuang id lain (hydrate terbatas).
+ */
+export function rememberServerBase(
+  name: string,
+  rows: Array<Record<string, unknown>>,
+  opts?: { merge?: boolean },
+): void {
+  const base: BaseSnapshot = opts?.merge ? { ...(loadBase(name) ?? {}) } : {}
   for (const row of rows) {
-    if (typeof row.id === "string" && !row.deletedAt) base[row.id] = fieldHashes(row)
+    if (typeof row.id !== "string" || !row.id) continue
+    if (row.deletedAt) {
+      if (opts?.merge) delete base[row.id]
+      continue
+    }
+    base[row.id] = fieldHashes(row)
+  }
+  saveBase(name, base)
+}
+
+/**
+ * Sama seperti rememberServerBase, tetapi yield tiap chunk agar hydrate katalog
+ * besar tidak memblok UI saat hash field (Phase 3).
+ */
+export async function rememberServerBaseAsync(
+  name: string,
+  rows: Array<Record<string, unknown>>,
+  opts?: { merge?: boolean; chunkSize?: number },
+): Promise<void> {
+  const chunk = Math.max(50, opts?.chunkSize ?? 250)
+  const base: BaseSnapshot = opts?.merge ? { ...(loadBase(name) ?? {}) } : {}
+  const { yieldEvery } = await import("@/lib/heavy-work")
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i]!
+    if (typeof row.id !== "string" || !row.id) continue
+    if (row.deletedAt) {
+      if (opts?.merge) delete base[row.id]
+    } else {
+      base[row.id] = fieldHashes(row)
+    }
+    await yieldEvery(i + 1, chunk)
   }
   saveBase(name, base)
 }
@@ -275,7 +318,60 @@ export async function hydrateCollection(
   }
 }
 
-type SyncOptions = { appendOnly?: AppendOnlyPolicy }
+export type CollectionDirtyHint = {
+  upsertIds?: string[]
+  deletedIds?: string[]
+}
+
+type SyncOptions = {
+  appendOnly?: AppendOnlyPolicy
+  dirty?: CollectionDirtyHint
+}
+
+/** Dirty-set per koleksi — digabung lintas schedule yang di-coalesce. */
+const collectionDirty = new Map<
+  string,
+  { upsertIds: Set<string>; deletedIds: Set<string> }
+>()
+
+export function markCollectionDirty(
+  name: string,
+  hint: CollectionDirtyHint,
+): void {
+  let entry = collectionDirty.get(name)
+  if (!entry) {
+    entry = { upsertIds: new Set(), deletedIds: new Set() }
+    collectionDirty.set(name, entry)
+  }
+  for (const id of hint.upsertIds ?? []) {
+    if (!id) continue
+    entry.upsertIds.add(id)
+    entry.deletedIds.delete(id)
+  }
+  for (const id of hint.deletedIds ?? []) {
+    if (!id) continue
+    entry.deletedIds.add(id)
+    entry.upsertIds.delete(id)
+  }
+}
+
+function takeCollectionDirty(name: string): CollectionDirtyHint | null {
+  const entry = collectionDirty.get(name)
+  if (!entry) return null
+  if (entry.upsertIds.size === 0 && entry.deletedIds.size === 0) return null
+  const hint: CollectionDirtyHint = {
+    upsertIds: [...entry.upsertIds],
+    deletedIds: [...entry.deletedIds],
+  }
+  collectionDirty.delete(name)
+  return hint
+}
+
+/** Kembalikan dirty yang gagal terkirim agar sync ulang tetap O(dirty). */
+function restoreCollectionDirty(name: string, hint: CollectionDirtyHint | null): void {
+  if (!hint) return
+  markCollectionDirty(name, hint)
+}
 
 function repoFor(name: string) {
   return getKitDataClient().collection<CollectionEntity>(name)
@@ -518,6 +614,11 @@ export async function syncCollectionSnapshot(
           percent: 0,
         })
       : null
+  // Ambil dirty sebelum try agar bisa di-restore di catch bila sync gagal.
+  const queuedDirty = takeCollectionDirty(name)
+  const dirtyHint = queuedDirty ?? options.dirty ?? null
+  const dirtyUpserts = dirtyHint?.upsertIds?.filter(Boolean) ?? []
+  const dirtyDeletes = dirtyHint?.deletedIds?.filter(Boolean) ?? []
   try {
     await prepareKitDataClient()
     const repo = getKitDataClient().collection<CollectionEntity>(name)
@@ -529,11 +630,34 @@ export async function syncCollectionSnapshot(
         `[collection-bridge] menolak sync kosong ${name} — akan menghapus ${Object.keys(base).length} baris di master`,
       )
       if (heavy) endHeavyWork(heavy)
+      restoreCollectionDirty(name, dirtyHint)
       return "skipped"
     }
     let ops: SyncOp[]
     let plannedBase: BaseSnapshot
-    if (base) {
+    const useDirtyPlan =
+      Boolean(base) && (dirtyUpserts.length > 0 || dirtyDeletes.length > 0)
+    if (base && useDirtyPlan) {
+      if (heavy) {
+        updateHeavyWork(heavy, {
+          detail: `Menghitung ${dirtyUpserts.length + dirtyDeletes.length} perubahan lokal…`,
+          percent: 5,
+        })
+      }
+      const rowsById = new Map<string, SyncRow>()
+      for (const row of rows) {
+        if (row?.id) rowsById.set(row.id, row)
+      }
+      ops = planSyncDirtyFromBase({
+        collection: name,
+        rowsById,
+        base,
+        upsertIds: dirtyUpserts,
+        deletedIds: dirtyDeletes,
+        appendOnly: options.appendOnly,
+      })
+      plannedBase = base
+    } else if (base) {
       if (heavy) {
         updateHeavyWork(heavy, {
           detail: `Menghitung perubahan lokal (${rows.length.toLocaleString("id-ID")} baris)…`,
@@ -617,7 +741,12 @@ export async function syncCollectionSnapshot(
       await reconcileDbEpochFromMaster()
       return "skipped"
     }
-    if (isForbiddenSyncError(error) || isPayloadTooLargeError(error)) return "skipped"
+    if (isForbiddenSyncError(error) || isPayloadTooLargeError(error)) {
+      // Kebijakan/payload: jangan retry dirty yang sama tanpa perubahan.
+      return "skipped"
+    }
+    // Dirty sudah di-take; kembalikan agar retry tetap O(dirty).
+    restoreCollectionDirty(name, dirtyHint)
     return "failed"
   }
 }
@@ -633,6 +762,7 @@ const syncRetry = new Map<string, ReturnType<typeof setTimeout>>()
 function forgetPendingSync(name: string): void {
   syncPending.delete(name)
   syncLatest.delete(name)
+  collectionDirty.delete(name)
 }
 
 export function scheduleCollectionSync(name: string, rows: SyncRow[], options: SyncOptions = {}): Promise<void> {
@@ -642,6 +772,7 @@ export function scheduleCollectionSync(name: string, rows: SyncRow[], options: S
   if (!mayPushCollectionToMaster(name)) {
     syncPending.delete(name)
     syncLatest.delete(name)
+    collectionDirty.delete(name)
     const timer = syncRetry.get(name)
     if (timer) {
       clearTimeout(timer)
@@ -649,6 +780,7 @@ export function scheduleCollectionSync(name: string, rows: SyncRow[], options: S
     }
     return Promise.resolve()
   }
+  if (options.dirty) markCollectionDirty(name, options.dirty)
   syncPending.set(name, { rows, options })
   syncLatest.set(name, { rows, options })
   const timer = syncRetry.get(name)
@@ -690,6 +822,15 @@ export function scheduleCollectionSync(name: string, rows: SyncRow[], options: S
  */
 export function writeLocalCache(key: string, value: unknown): boolean {
   try {
+    // Inventori: simpan per-id, bukan satu blob array.
+    if (key === "starter.inventory" && Array.isArray(value)) {
+      return persistInventoryRowsFull(
+        value.filter(
+          (row): row is Record<string, unknown> & { id: string } =>
+            Boolean(row && typeof row === "object" && typeof (row as { id?: unknown }).id === "string"),
+        ),
+      )
+    }
     const serialized = JSON.stringify(value)
     localStorage.setItem(key, serialized)
     const raw = localStorage.getItem(key)
@@ -730,6 +871,10 @@ export async function writeLocalCacheReliable(key: string, value: unknown): Prom
 
 export function readLocalCache<T>(key: string, fallback: T): T {
   try {
+    if (key === "starter.inventory" && inventoryUsesRowStorage()) {
+      const rows = loadInventoryRows()
+      return (rows ?? fallback) as T
+    }
     const raw = localStorage.getItem(key)
     if (!raw) return fallback
     return JSON.parse(raw) as T

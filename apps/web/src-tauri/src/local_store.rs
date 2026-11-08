@@ -68,6 +68,35 @@ impl LocalStore {
         })
     }
 
+    /// Boot: semua kunci kecuali `starter.inventory.row.*` (katalog besar diisi terpisah).
+    pub(crate) fn load_boot(&self) -> Result<Vec<(String, String)>, String> {
+        self.with_conn(|c| {
+            let mut stmt = c
+                .prepare("SELECT key, value FROM kv WHERE key NOT LIKE 'starter.inventory.row.%'")
+                .map_err(err)?;
+            let rows = stmt
+                .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+                .map_err(err)?;
+            rows.collect::<Result<Vec<_>, _>>().map_err(err)
+        })
+    }
+
+    pub(crate) fn load_prefix(&self, prefix: &str) -> Result<Vec<(String, String)>, String> {
+        if !prefix.starts_with(KEY_PREFIX) || prefix.len() > MAX_KEY_LEN {
+            return Err("prefix tidak valid".into());
+        }
+        let like = format!("{prefix}%");
+        self.with_conn(|c| {
+            let mut stmt = c
+                .prepare("SELECT key, value FROM kv WHERE key LIKE ?1")
+                .map_err(err)?;
+            let rows = stmt
+                .query_map(params![like], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+                .map_err(err)?;
+            rows.collect::<Result<Vec<_>, _>>().map_err(err)
+        })
+    }
+
     pub(crate) fn write_batch(&self, entries: &[KvEntry]) -> Result<usize, String> {
         validate(entries)?;
         self.with_conn(|c| {
@@ -207,6 +236,19 @@ pub fn local_store_load_all(store: tauri::State<'_, LocalStore>) -> Result<Vec<(
 }
 
 #[tauri::command]
+pub fn local_store_load_boot(store: tauri::State<'_, LocalStore>) -> Result<Vec<(String, String)>, String> {
+    store.load_boot()
+}
+
+#[tauri::command]
+pub fn local_store_load_prefix(
+    store: tauri::State<'_, LocalStore>,
+    prefix: String,
+) -> Result<Vec<(String, String)>, String> {
+    store.load_prefix(&prefix)
+}
+
+#[tauri::command]
 pub fn local_store_write_batch(store: tauri::State<'_, LocalStore>, entries: Vec<KvEntry>) -> Result<usize, String> {
     store.write_batch(&entries)
 }
@@ -252,6 +294,26 @@ mod tests {
         store.mark_migrated("indexeddb+localstorage").unwrap();
         assert!(store.status().unwrap().migrated_from.unwrap().starts_with("indexeddb+localstorage@"));
         assert!(store.mark_migrated("../evil").is_err());
+    }
+
+    #[test]
+    fn load_boot_skips_inventory_rows() {
+        let store = LocalStore::at(tmp("boot"));
+        store
+            .write_batch(&[
+                kv("starter.inventory.meta", Some("{}")),
+                kv("starter.inventory.row.sku1", Some("{\"id\":\"sku1\"}")),
+                kv("starter.pos.sales", Some("[]")),
+            ])
+            .unwrap();
+        let boot = store.load_boot().unwrap();
+        let keys: Vec<_> = boot.iter().map(|(k, _)| k.as_str()).collect();
+        assert!(keys.contains(&"starter.inventory.meta"));
+        assert!(keys.contains(&"starter.pos.sales"));
+        assert!(!keys.iter().any(|k| k.starts_with("starter.inventory.row.")));
+        let rows = store.load_prefix("starter.inventory.row.").unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].0, "starter.inventory.row.sku1");
     }
 
     #[test]

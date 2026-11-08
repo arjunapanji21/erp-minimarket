@@ -18,6 +18,10 @@ import {
   findInventoryByScanCode,
   type InventoryItem,
 } from "@/lib/inventory-store"
+import {
+  buildInventorySearchIndex,
+  filterInventoryByQuery,
+} from "@/lib/inventory-search-index"
 import { useTx } from "@/lib/i18n"
 import { cn } from "@/lib/utils"
 
@@ -55,6 +59,9 @@ function colIndex(col: GrLineNavCol): number {
   return GR_LINE_NAV_COLS.indexOf(col)
 }
 
+let grSearchItems: InventoryItem[] | null = null
+let grSearchIndex: ReturnType<typeof buildInventorySearchIndex> | null = null
+
 function searchInventory(
   items: InventoryItem[],
   query: string,
@@ -65,22 +72,17 @@ function searchInventory(
   if (mode === "sku") {
     const scan = findInventoryByScanCode(items, q)
     if (scan) return [scan.item]
-    const upper = q.toUpperCase()
-    return items
-      .filter(
-        (item) =>
-          item.sku.toUpperCase().includes(upper) ||
-          (item.barcode && item.barcode.toUpperCase().includes(upper)) ||
-          item.conversions.some(
-            (c) => c.barcode && c.barcode.toUpperCase().includes(upper),
-          ),
-      )
-      .slice(0, 40)
   }
-  const lower = q.toLowerCase()
-  return items
-    .filter((item) => item.name.toLowerCase().includes(lower))
-    .slice(0, 40)
+  if (grSearchItems !== items || !grSearchIndex) {
+    grSearchItems = items
+    grSearchIndex = buildInventorySearchIndex(items)
+  }
+  const matched = filterInventoryByQuery(grSearchIndex, q)
+  if (mode === "name") {
+    const lower = q.toLowerCase()
+    return matched.filter((item) => item.name.toLowerCase().includes(lower)).slice(0, 40)
+  }
+  return matched.slice(0, 40)
 }
 
 export function GrLinesKeyboardTable({

@@ -33,6 +33,7 @@ import {
   resourceBaseColumns,
 } from "@/components/resource-data-table"
 import { ShellMainContent } from "@/components/shell-main-content"
+import { pageSlice } from "@/lib/table-page"
 import { Badge } from "@starter/ui/badge"
 import { Button } from "@starter/ui/button"
 import {
@@ -277,6 +278,14 @@ export function AccountsPayablePage() {
   const [billStatusFilters, setBillStatusFilters] = useState<string[]>(
     [],
   )
+  const [vendorPagination, setVendorPagination] = useState({
+    pageIndex: 0,
+    pageSize: 25,
+  })
+  const [billPagination, setBillPagination] = useState({
+    pageIndex: 0,
+    pageSize: 25,
+  })
 
   const [vendorSheetOpen, setVendorSheetOpen] = useState(false)
   const [editingVendorId, setEditingVendorId] = useState<string | null>(
@@ -422,6 +431,15 @@ export function AccountsPayablePage() {
         return billStatusFilters.includes(deriveBillStatus(bill))
       }),
     [billQueryFiltered, billStatusFilters],
+  )
+
+  const vendorPageRows = useMemo(
+    () => pageSlice(filteredVendors, vendorPagination),
+    [filteredVendors, vendorPagination],
+  )
+  const billPageRows = useMemo(
+    () => pageSlice(filteredBills, billPagination),
+    [filteredBills, billPagination],
   )
 
   const billsFiltered =
@@ -1202,7 +1220,7 @@ export function AccountsPayablePage() {
                   </p>
                 </div>
                 <ResourceDataTable
-                  data={filteredVendors}
+                  data={vendorPageRows}
                   columns={vendorColumns}
                   searchValue={vendorQuery}
                   onSearchChange={setVendorQuery}
@@ -1211,6 +1229,12 @@ export function AccountsPayablePage() {
                   onBatchDelete={onBulkDeleteVendors}
                   addLabel="Tambah pemasok"
                   onAddClick={openCreateVendor}
+                  initialPageSize={25}
+                  pageSizes={[10, 25, 50, 100]}
+                  manualPagination
+                  rowCount={filteredVendors.length}
+                  pagination={vendorPagination}
+                  onPaginationChange={setVendorPagination}
                   filterSlot={
                     <div className="flex flex-wrap items-center gap-2">
                       <DataTableFacetedFilter
@@ -1258,7 +1282,7 @@ export function AccountsPayablePage() {
                   ) : null}
                 </div>
                 <ResourceDataTable
-                  data={filteredBills}
+                  data={billPageRows}
                   columns={billColumns}
                   searchValue={billQuery}
                   onSearchChange={setBillQuery}
@@ -1267,6 +1291,12 @@ export function AccountsPayablePage() {
                   onBatchDelete={onBulkDeleteBills}
                   addLabel="Tagihan baru"
                   onAddClick={() => openCreateBill()}
+                  initialPageSize={25}
+                  pageSizes={[10, 25, 50, 100]}
+                  manualPagination
+                  rowCount={filteredBills.length}
+                  pagination={billPagination}
+                  onPaginationChange={setBillPagination}
                   filterSlot={
                     <div className="flex flex-wrap items-center gap-2">
                       <DataTableFacetedFilter

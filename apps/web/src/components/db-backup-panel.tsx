@@ -13,17 +13,13 @@ import { toast } from "sonner"
 import { formatRestoreFailure } from "@/lib/db-epoch"
 import { reloadAppAfterFactoryReset } from "@/lib/factory-reset-client"
 import { Button } from "@starter/ui/button"
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@starter/ui/dialog"
 import { Input } from "@starter/ui/input"
 import { Label } from "@starter/ui/label"
 import { LegacyImportPanel } from "@/components/legacy-import-panel"
+import {
+  OwnerCredentialsDialog,
+  type OwnerCredentials,
+} from "@/components/owner-credentials-dialog"
 import { SystemCheckSettings } from "@/components/system-check-settings"
 import { buildSqliteBackupFileName } from "@/lib/cloud-publish"
 import { resolveLanDeviceRole } from "@/lib/lan-role-store"
@@ -86,11 +82,9 @@ export function DbBackupPanel() {
   const [files, setFiles] = useState<string[]>([])
   const [backupsDir, setBackupsDir] = useState("")
   const [selectedBackup, setSelectedBackup] = useState("")
-  const [ownerUsername, setOwnerUsername] = useState("owner")
-  const [ownerPin, setOwnerPin] = useState("")
   const [externalDbPath, setExternalDbPath] = useState("")
+  const [restoreOpen, setRestoreOpen] = useState(false)
   const [resetOpen, setResetOpen] = useState(false)
-  const [resetPin, setResetPin] = useState("")
   const [resetPhrase, setResetPhrase] = useState("")
   const [resetBusy, setResetBusy] = useState(false)
 
@@ -117,11 +111,11 @@ export function DbBackupPanel() {
     void refresh()
   }, [refresh])
 
-  async function ensureApiAuthed(): Promise<SystemApi> {
+  async function ensureApiAuthed(credentials: OwnerCredentials): Promise<SystemApi> {
     const api = SystemApi.forThisDevice()
     if (!api) throw new Error("API master tidak tersedia")
-    if (!ownerPin.trim()) throw new Error("PIN pemilik wajib diisi")
-    if (!api.token) await api.auth(ownerUsername.trim() || "owner", ownerPin.trim())
+    if (!credentials.pin.trim()) throw new Error("PIN pemilik wajib diisi")
+    if (!api.token) await api.auth(credentials.username, credentials.pin)
     return api
   }
 
@@ -150,28 +144,27 @@ export function DbBackupPanel() {
     }
   }
 
-  async function onRestore() {
+  function requestRestore() {
     const name = selectedBackup.trim()
     if (!name) {
       toast.error(tx("Select a backup first", "Pilih file backup dulu"))
       return
     }
-    if (
-      !window.confirm(
-        tx(
-          `Restore database from ${name}? Current data is saved as a pre_restore copy first. The app may need a moment to reload.`,
-          `Pulihkan database dari ${name}? Data saat ini disimpan dulu sebagai cadangan pre_restore. Aplikasi mungkin perlu muat ulang sebentar.`,
-        ),
-      )
-    ) {
+    setRestoreOpen(true)
+  }
+
+  async function onRestore(credentials: OwnerCredentials) {
+    const name = selectedBackup.trim()
+    if (!name) {
+      toast.error(tx("Select a backup first", "Pilih file backup dulu"))
       return
     }
     setBusy(true)
     try {
       const api = SystemApi.forThisDevice()
       if (api) {
-        const authed = await ensureApiAuthed()
-        const out = await authed.restore(name, ownerPin.trim())
+        const authed = await ensureApiAuthed(credentials)
+        const out = await authed.restore(name, credentials.pin)
         if (out.ok !== true) {
           toast.error(formatRestoreFailure(out))
           return
@@ -184,14 +177,13 @@ export function DbBackupPanel() {
           ),
         )
       } else if (isTauri()) {
-        if (!ownerPin.trim()) throw new Error("PIN pemilik wajib diisi")
         const { invoke } = await import("@tauri-apps/api/core")
         await invoke<string>("restore_master_db", { filename: name })
         toast.success(tx("Database restored — reloading…", "Database dipulihkan — memuat ulang…"))
       } else {
         throw new Error("Pemulihan hanya di PC master desktop")
       }
-      setOwnerPin("")
+      setRestoreOpen(false)
       const { reloadAppAfterRestore } = await import("@/lib/db-epoch-client")
       await reloadAppAfterRestore()
       return
@@ -233,8 +225,8 @@ export function DbBackupPanel() {
       setExternalDbPath("")
       toast.success(
         tx(
-          `File staged as ${staged}. Enter owner PIN and press Restore.`,
-          `File disiapkan sebagai ${staged}. Isi PIN pemilik lalu tekan Pulihkan.`,
+          `File staged as ${staged}. Press Restore and enter the owner PIN.`,
+          `File disiapkan sebagai ${staged}. Tekan Pulihkan lalu isi PIN pemilik.`,
         ),
       )
       await refresh()
@@ -245,13 +237,8 @@ export function DbBackupPanel() {
     }
   }
 
-  async function onFactoryReset() {
-    const pin = resetPin.trim()
+  async function onFactoryReset(credentials: OwnerCredentials) {
     const phrase = resetPhrase.trim().toUpperCase().replace(/\s+/g, "")
-    if (!/^\d{4,6}$/.test(pin)) {
-      toast.error(tx("Enter the owner / superadmin PIN", "Isi PIN owner / superadmin"))
-      return
-    }
     if (phrase !== "KOSONGKAN") {
       toast.error(
         tx('Type KOSONGKAN to confirm', 'Ketik KOSONGKAN untuk mengonfirmasi'),
@@ -262,8 +249,8 @@ export function DbBackupPanel() {
     try {
       const api = SystemApi.forThisDevice()
       if (!api) throw new Error("API master tidak tersedia — factory reset hanya di PC master")
-      await api.auth(ownerUsername.trim() || "owner", pin)
-      const out = await api.factoryReset(ownerUsername.trim() || "owner", pin, "KOSONGKAN")
+      await api.auth(credentials.username, credentials.pin)
+      const out = await api.factoryReset(credentials.username, credentials.pin, "KOSONGKAN")
       if (!out.ok) throw new Error(out.message || "Pengosongan gagal")
       toast.success(
         tx(
@@ -272,9 +259,7 @@ export function DbBackupPanel() {
         ),
       )
       setResetOpen(false)
-      setResetPin("")
       setResetPhrase("")
-      setOwnerPin("")
       await reloadAppAfterFactoryReset()
     } catch (error) {
       toast.error(error instanceof Error ? error.message : String(error))
@@ -284,6 +269,7 @@ export function DbBackupPanel() {
   }
 
   const selectable = files.filter((n) => !n.startsWith("pre_restore_"))
+  const restoreName = selectedBackup.trim()
 
   return (
     <div className="mx-auto max-w-3xl space-y-6">
@@ -301,38 +287,6 @@ export function DbBackupPanel() {
 
       {isMaster ? (
         <>
-          <div className="grid gap-3 rounded-xl border bg-muted/30 p-4 sm:grid-cols-2">
-            <div className="grid gap-1.5">
-              <Label htmlFor="bk-user">{tx("Owner username", "Username pemilik")}</Label>
-              <Input
-                id="bk-user"
-                value={ownerUsername}
-                onChange={(e) => setOwnerUsername(e.target.value)}
-                autoComplete="username"
-                disabled={busy || resetBusy}
-              />
-            </div>
-            <div className="grid gap-1.5">
-              <Label htmlFor="bk-pin">{tx("Owner PIN", "PIN pemilik")}</Label>
-              <Input
-                id="bk-pin"
-                type="password"
-                inputMode="numeric"
-                value={ownerPin}
-                onChange={(e) => setOwnerPin(e.target.value)}
-                autoComplete="current-password"
-                disabled={busy || resetBusy}
-                placeholder="••••"
-              />
-            </div>
-            <p className="text-muted-foreground sm:col-span-2 text-xs leading-relaxed">
-              {tx(
-                "Used once for restore and legacy import on this page. Factory reset asks for the PIN again in its own dialog.",
-                "Dipakai sekali untuk pemulihan dan impor di halaman ini. Factory reset meminta PIN lagi di dialognya sendiri.",
-              )}
-            </p>
-          </div>
-
           <PanelCard
             step="1"
             title={tx("Backup now", "Cadangkan sekarang")}
@@ -365,8 +319,8 @@ export function DbBackupPanel() {
             step="2"
             title={tx("Restore", "Pulihkan")}
             description={tx(
-              "Pick a verified backup on this PC, or stage a .db from USB / another master.",
-              "Pilih backup terverifikasi di PC ini, atau siapkan .db dari USB / master lain.",
+              "Pick a verified backup on this PC, or stage a .db from USB / another master. Owner PIN is asked when you restore.",
+              "Pilih backup terverifikasi di PC ini, atau siapkan .db dari USB / master lain. PIN pemilik diminta saat memulihkan.",
             )}
           >
             <div className="grid gap-1.5">
@@ -421,7 +375,7 @@ export function DbBackupPanel() {
                 type="button"
                 variant="destructive"
                 disabled={busy || !selectedBackup}
-                onClick={() => void onRestore()}
+                onClick={requestRestore}
               >
                 {busy ? <Loader2Icon className="size-4 animate-spin" /> : <RotateCcwIcon className="size-4" />}
                 {tx("Restore selected", "Pulihkan yang dipilih")}
@@ -436,16 +390,11 @@ export function DbBackupPanel() {
             step="3"
             title={tx("Import from a previous app", "Impor dari aplikasi lama")}
             description={tx(
-              "Software Minimarket (.sql), iPOS5, or a LUNAKERAS pack. Catalog goes to the master; old sales stay in the read-only archive.",
-              "Software Minimarket (.sql), iPOS5, atau pack LUNAKERAS. Katalog masuk master; penjualan lama tetap di arsip baca-saja.",
+              "Software Minimarket (.sql), iPOS5, or a LUNAKERAS pack. Catalog goes to the master; old sales stay in the read-only archive. Owner PIN is asked when you apply.",
+              "Software Minimarket (.sql), iPOS5, atau pack LUNAKERAS. Katalog masuk master; penjualan lama tetap di arsip baca-saja. PIN pemilik diminta saat menerapkan.",
             )}
           >
-            <LegacyImportPanel
-              ownerUsername={ownerUsername}
-              ownerPin={ownerPin}
-              busy={busy}
-              setBusy={setBusy}
-            />
+            <LegacyImportPanel busy={busy} setBusy={setBusy} />
           </PanelCard>
         </>
       ) : (
@@ -491,7 +440,6 @@ export function DbBackupPanel() {
               variant="destructive"
               disabled={busy || resetBusy}
               onClick={() => {
-                setResetPin("")
                 setResetPhrase("")
                 setResetOpen(true)
               }}
@@ -503,84 +451,53 @@ export function DbBackupPanel() {
         </PanelCard>
       ) : null}
 
-      <Dialog
+      <OwnerCredentialsDialog
+        open={restoreOpen}
+        onOpenChange={setRestoreOpen}
+        title={tx("Confirm restore", "Konfirmasi pemulihan")}
+        description={tx(
+          `Restore database from ${restoreName}? Current data is saved as a pre_restore copy first. The app may need a moment to reload.`,
+          `Pulihkan database dari ${restoreName}? Data saat ini disimpan dulu sebagai cadangan pre_restore. Aplikasi mungkin perlu muat ulang sebentar.`,
+        )}
+        confirmLabel={tx("Restore now", "Pulihkan sekarang")}
+        confirmVariant="destructive"
+        confirmTestId="backup-restore-confirm"
+        busy={busy}
+        onConfirm={onRestore}
+      />
+
+      <OwnerCredentialsDialog
         open={resetOpen}
         onOpenChange={(open) => {
           if (resetBusy) return
           setResetOpen(open)
+          if (!open) setResetPhrase("")
         }}
+        title={tx("Confirm factory reset", "Konfirmasi factory reset")}
+        description={tx(
+          "All business data on this master will be erased. Type KOSONGKAN and enter the owner/superadmin PIN.",
+          "Semua data bisnis di PC master ini akan dihapus. Ketik KOSONGKAN dan masukkan PIN owner/superadmin.",
+        )}
+        confirmLabel={tx("Erase everything", "Hapus semuanya")}
+        confirmVariant="destructive"
+        confirmTestId="factory-reset-confirm"
+        contentTestId="factory-reset-dialog"
+        busy={resetBusy}
+        onConfirm={onFactoryReset}
       >
-        <DialogContent className="sm:max-w-md" data-testid="factory-reset-dialog">
-          <DialogHeader>
-            <DialogTitle>{tx("Confirm factory reset", "Konfirmasi factory reset")}</DialogTitle>
-            <DialogDescription>
-              {tx(
-                "All business data on this master will be erased. Type KOSONGKAN and enter the owner/superadmin PIN.",
-                "Semua data bisnis di PC master ini akan dihapus. Ketik KOSONGKAN dan masukkan PIN owner/superadmin.",
-              )}
-            </DialogDescription>
-          </DialogHeader>
-          <div className="grid gap-3 py-1">
-            <div className="grid gap-1.5">
-              <Label htmlFor="reset-phrase">
-                {tx('Type KOSONGKAN', "Ketik KOSONGKAN")}
-              </Label>
-              <Input
-                id="reset-phrase"
-                value={resetPhrase}
-                onChange={(e) => setResetPhrase(e.target.value)}
-                autoComplete="off"
-                disabled={resetBusy}
-                placeholder="KOSONGKAN"
-                className="font-mono uppercase"
-              />
-            </div>
-            <div className="grid gap-1.5">
-              <Label htmlFor="reset-user">{tx("Owner username", "Username pemilik")}</Label>
-              <Input
-                id="reset-user"
-                value={ownerUsername}
-                onChange={(e) => setOwnerUsername(e.target.value)}
-                autoComplete="username"
-                disabled={resetBusy}
-              />
-            </div>
-            <div className="grid gap-1.5">
-              <Label htmlFor="reset-pin">{tx("Owner / superadmin PIN", "PIN owner / superadmin")}</Label>
-              <Input
-                id="reset-pin"
-                type="password"
-                inputMode="numeric"
-                value={resetPin}
-                onChange={(e) => setResetPin(e.target.value)}
-                autoComplete="current-password"
-                disabled={resetBusy}
-                placeholder="••••"
-              />
-            </div>
-          </div>
-          <DialogFooter>
-            <Button
-              type="button"
-              variant="outline"
-              disabled={resetBusy}
-              onClick={() => setResetOpen(false)}
-            >
-              {tx("Cancel", "Batal")}
-            </Button>
-            <Button
-              type="button"
-              variant="destructive"
-              disabled={resetBusy}
-              data-testid="factory-reset-confirm"
-              onClick={() => void onFactoryReset()}
-            >
-              {resetBusy ? <Loader2Icon className="size-4 animate-spin" /> : <Trash2Icon className="size-4" />}
-              {tx("Erase everything", "Hapus semuanya")}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+        <div className="grid gap-1.5">
+          <Label htmlFor="reset-phrase">{tx("Type KOSONGKAN", "Ketik KOSONGKAN")}</Label>
+          <Input
+            id="reset-phrase"
+            value={resetPhrase}
+            onChange={(e) => setResetPhrase(e.target.value)}
+            autoComplete="off"
+            disabled={resetBusy}
+            placeholder="KOSONGKAN"
+            className="font-mono uppercase"
+          />
+        </div>
+      </OwnerCredentialsDialog>
     </div>
   )
 }

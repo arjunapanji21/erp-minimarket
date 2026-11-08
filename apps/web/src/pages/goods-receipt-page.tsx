@@ -26,6 +26,8 @@ import {
   resourceBaseColumns,
 } from "@/components/resource-data-table"
 import { ShellMainContent } from "@/components/shell-main-content"
+import { pageSlice } from "@/lib/table-page"
+import { useCoalescedStore } from "@/lib/store-snapshots"
 import { Badge } from "@starter/ui/badge"
 import { Button } from "@starter/ui/button"
 import {
@@ -118,10 +120,14 @@ function StatusBadge({ status }: { status: GrStatus }) {
 export function GoodsReceiptPage() {
   const tx = useTx()
   const navigate = useNavigate()
-  const [store, setStore] = useState<GrStore>({ receipts: [] })
+  const coalescedStore = useCoalescedStore("goods-receipts", loadGrStore, {
+    storageKeys: [GR_STORAGE_KEY],
+  })
+  const [store, setStore] = useState<GrStore>(coalescedStore)
   const [query, setQuery] = useState("")
   const [statusFilters, setStatusFilters] = useState<string[]>([])
   const [pendingPoCount, setPendingPoCount] = useState(0)
+  const [pagination, setPagination] = useState({ pageIndex: 0, pageSize: 25 })
 
   function refreshMeta() {
     try {
@@ -136,11 +142,11 @@ export function GoodsReceiptPage() {
   }
 
   useEffect(() => {
-    setStore(loadGrStore())
-    refreshMeta()
-  }, [])
+    setStore(coalescedStore)
+  }, [coalescedStore])
 
   useEffect(() => {
+    refreshMeta()
     const onStorage = (event: StorageEvent) => {
       if (
         event.key === PO_STORAGE_KEY ||
@@ -148,9 +154,6 @@ export function GoodsReceiptPage() {
         event.key === null
       ) {
         refreshMeta()
-        if (event.key === GR_STORAGE_KEY || event.key === null) {
-          setStore(loadGrStore())
-        }
       }
     }
     window.addEventListener("storage", onStorage)
@@ -199,6 +202,11 @@ export function GoodsReceiptPage() {
         return statusFilters.includes(item.status)
       }),
     [queryFiltered, statusFilters],
+  )
+
+  const pageRows = useMemo(
+    () => pageSlice(filtered, pagination),
+    [filtered, pagination],
   )
 
   const isFiltered = query.trim().length > 0 || statusFilters.length > 0
@@ -523,7 +531,7 @@ export function GoodsReceiptPage() {
               </p>
             </div>
             <ResourceDataTable
-              data={filtered}
+              data={pageRows}
               columns={columns}
               searchValue={query}
               onSearchChange={setQuery}
@@ -533,6 +541,10 @@ export function GoodsReceiptPage() {
               )}
               initialPageSize={25}
               pageSizes={[10, 25, 50, 100]}
+              manualPagination
+              rowCount={filtered.length}
+              pagination={pagination}
+              onPaginationChange={setPagination}
               batchEntityName="penerimaan"
               onBatchDelete={onBulkDelete}
               addLabel={tx("New receipt", "Penerimaan baru")}

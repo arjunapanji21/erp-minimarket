@@ -10,6 +10,8 @@ import {
 import { businessDate } from "@/lib/business-day"
 
 export const GL_STORAGE_KEY = "starter.finance.gl"
+/** Retensi lokal jurnal (Phase 1 perf) — draft selalu dipertahankan. */
+export const GL_JOURNAL_RETENTION = 8000
 
 export type GlAccountType =
   | "asset"
@@ -442,9 +444,22 @@ function normalizeJournal(
   }
 }
 
+function trimGlJournals(journals: GlJournalEntry[]): GlJournalEntry[] {
+  if (journals.length <= GL_JOURNAL_RETENTION) return journals
+  const drafts = journals.filter((j) => j.status === "draft")
+  const posted = journals.filter((j) => j.status !== "draft")
+  const budget = Math.max(0, GL_JOURNAL_RETENTION - drafts.length)
+  // Newest-first (upsert prepend).
+  return [...drafts, ...posted.slice(0, budget)]
+}
+
 export function persistGlStore(store: GlStore) {
-  localStorage.setItem(GL_STORAGE_KEY, JSON.stringify(store))
-  syncStorageKeyToNest(GL_STORAGE_KEY, store)
+  const trimmed: GlStore = {
+    accounts: store.accounts,
+    journals: trimGlJournals(store.journals),
+  }
+  localStorage.setItem(GL_STORAGE_KEY, JSON.stringify(trimmed))
+  syncStorageKeyToNest(GL_STORAGE_KEY, trimmed)
 }
 
 export function loadGlStore(): GlStore {

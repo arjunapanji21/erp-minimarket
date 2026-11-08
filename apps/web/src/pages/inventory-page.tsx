@@ -2,6 +2,12 @@
 
 import { formatTanggal } from "@/lib/format-date"
 import { useDeferredValue, useEffect, useMemo, useState, type FormEvent } from "react"
+import { useInventorySnapshot } from "@/lib/store-snapshots"
+import {
+  buildInventorySearchIndex,
+  filterInventoryByQuery,
+} from "@/lib/inventory-search-index"
+import { printHtmlBody } from "@/lib/browser-print"
 import {
   AmountInput,
   formatNominalDisplay,
@@ -80,11 +86,9 @@ import {
   formatStockWithConversions,
   INVENTORY_CSV_HEADERS,
   INVENTORY_STATUSES,
-  INVENTORY_UPDATED_EVENT,
   buildPersediaanReportRows,
   inventoryCsvTemplateText,
   inventoryToCsvRows,
-  loadInventory,
   normalizeConversions,
   parseLegacyCatalogCsv,
   parseInventoryCsv,
@@ -101,8 +105,6 @@ import {
   type InventoryStatus,
   type InventoryUnitConversion,
 } from "@/lib/inventory-store"
-import { CompanyPrintHeader } from "@/components/company-print-header"
-import { printPrintRootAfterPaint } from "@/lib/browser-print"
 import { formatMoney } from "@/lib/currency-settings"
 import { UnitCombobox } from "@/components/unit-combobox"
 import { recordAudit } from "@/lib/audit-store"
@@ -123,8 +125,7 @@ import { useTx } from "@/lib/i18n"
 import {
   downloadCsv,
   loadValuationStore,
-  mergeItemUnitCosts,
-  persistValuationStore,
+  persistValuationCostPatch,
   unitCostFor,
 } from "@/lib/valuation-store"
 import { businessDate } from "@/lib/business-day"
@@ -313,11 +314,12 @@ function resolveFormCategory(form: ItemFormState): string {
 
 export function InventoryPage() {
   const tx = useTx()
-  const [items, setItems] = useState<InventoryItem[]>([])
+  const items = useInventorySnapshot()
   const [query, setQuery] = useState("")
   const [categoryFilters, setCategoryFilters] = useState<string[]>([])
   const [statusFilters, setStatusFilters] = useState<string[]>([])
   const [stockFilters, setStockFilters] = useState<string[]>([])
+  const [pagination, setPagination] = useState({ pageIndex: 0, pageSize: 25 })
   const [sheetOpen, setSheetOpen] = useState(false)
   const [editingId, setEditingId] = useState<string | null>(null)
   const [form, setForm] = useState<ItemFormState>(EMPTY_FORM)
@@ -337,37 +339,13 @@ export function InventoryPage() {
   } | null>(null)
   const [importFileText, setImportFileText] = useState<string | null>(null)
 
-  useEffect(() => {
-    const sync = () => setItems(loadInventory())
-    sync()
-    window.addEventListener(INVENTORY_UPDATED_EVENT, sync)
-    window.addEventListener("storage", sync)
-    return () => {
-      window.removeEventListener(INVENTORY_UPDATED_EVENT, sync)
-      window.removeEventListener("storage", sync)
-    }
-  }, [])
-
-  // Katalog 5k+ SKU: defer filter agar ketikan tidak memblok UI.
+  // Katalog 10k+: defer query + indeks haystack (bukan toLowerCase per field).
   const deferredQuery = useDeferredValue(query)
-  const queryFiltered = useMemo(() => {
-    const q = deferredQuery.trim().toLowerCase()
-    if (!q) return items
-    return items.filter((item) => {
-      if (item.name.toLowerCase().includes(q)) return true
-      if (item.sku.toLowerCase().includes(q)) return true
-      if (categoryLabel(item.category).toLowerCase().includes(q)) return true
-      if (item.barcode?.toLowerCase().includes(q)) return true
-      if (item.extraBarcodes?.some((code) => code.toLowerCase().includes(q))) return true
-      if (item.brand?.toLowerCase().includes(q)) return true
-      if (
-        item.conversions.some((c) => c.barcode?.toLowerCase().includes(q))
-      ) {
-        return true
-      }
-      return false
-    })
-  }, [items, deferredQuery])
+  const searchIndex = useMemo(() => buildInventorySearchIndex(items), [items])
+  const queryFiltered = useMemo(
+    () => filterInventoryByQuery(searchIndex, deferredQuery),
+    [searchIndex, deferredQuery],
+  )
 
   const [catalogTick, setCatalogTick] = useState(0)
   useEffect(() => {
@@ -422,34 +400,40 @@ export function InventoryPage() {
     return map
   }, [queryFiltered])
 
-  const filtered = useMemo(
-    () =>
-      queryFiltered.filter((item) => {
-        if (
-          categoryFilters.length > 0 &&
-          !categoryFilters.includes(item.category)
-        ) {
-          return false
-        }
-        if (
-          statusFilters.length > 0 &&
-          !statusFilters.includes(item.status)
-        ) {
-          return false
-        }
-        if (stockFilters.length > 0) {
-          const attention =
-            item.status === "low_stock" || item.status === "out_of_stock"
-          const matchesAttention =
-            stockFilters.includes("attention") && attention
-          const matchesHealthy =
-            stockFilters.includes("healthy") && !attention
-          if (!matchesAttention && !matchesHealthy) return false
-        }
-        return true
-      }),
-    [queryFiltered, categoryFilters, statusFilters, stockFilters],
-  )
+  const filtered = useMemo(() => {
+    if (
+      categoryFilters.length === 0 &&
+      statusFilters.length === 0 &&
+      stockFilters.length === 0
+    ) {
+      return queryFiltered
+    }
+    return queryFiltered.filter((item) => {
+      if (
+        categoryFilters.length > 0 &&
+        !categoryFilters.includes(item.category)
+      ) {
+        return false
+      }
+      if (statusFilters.length > 0 && !statusFilters.includes(item.status)) {
+        return false
+      }
+      if (stockFilters.length > 0) {
+        const attention =
+          item.status === "low_stock" || item.status === "out_of_stock"
+        const matchesAttention =
+          stockFilters.includes("attention") && attention
+        const matchesHealthy = stockFilters.includes("healthy") && !attention
+        if (!matchesAttention && !matchesHealthy) return false
+      }
+      return true
+    })
+  }, [queryFiltered, categoryFilters, statusFilters, stockFilters])
+
+  const pageRows = useMemo(() => {
+    const start = pagination.pageIndex * pagination.pageSize
+    return filtered.slice(start, start + pagination.pageSize)
+  }, [filtered, pagination.pageIndex, pagination.pageSize])
 
   const isFiltered =
     query.trim().length > 0 ||
@@ -465,25 +449,20 @@ export function InventoryPage() {
   }
 
   const counts = useMemo(() => {
-    return {
-      total: items.length,
-      low: items.filter((item) => item.status === "low_stock").length,
-      out: items.filter((item) => item.status === "out_of_stock").length,
+    let low = 0
+    let out = 0
+    for (const item of items) {
+      if (item.status === "low_stock") low += 1
+      else if (item.status === "out_of_stock") out += 1
     }
+    return { total: items.length, low, out }
   }, [items])
 
-  const persediaanReportRows = useMemo(
-    () => buildPersediaanReportRows(items),
-    [items],
-  )
-  const persediaanSummary = useMemo(
-    () => summarizePersediaanReport(persediaanReportRows),
-    [persediaanReportRows],
-  )
-
-  function updateItems(next: InventoryItem[]) {
-    setItems(next)
-    if (!persistInventory(next)) {
+  function updateItems(
+    next: InventoryItem[],
+    dirty?: { dirtyIds?: string[]; deletedIds?: string[] },
+  ) {
+    if (!persistInventory(next, dirty)) {
       toast.error(
         tx(
           "Storage is full — picture may be too large. Try a smaller image or remove some pictures.",
@@ -672,12 +651,9 @@ export function InventoryPage() {
               }
             : item,
       )
-      updateItems(nextItems)
+      updateItems(nextItems, { dirtyIds: [editingId] })
       if (hppRaw !== null) {
-        const store = mergeItemUnitCosts(loadValuationStore(), {
-          [editingId]: hppRaw,
-        })
-        persistValuationStore(store)
+        persistValuationCostPatch({ [editingId]: hppRaw })
       }
       // E06: qty diubah di form → mutasi penyesuaian agar stok master ikut berubah.
       recordStockAdjustments({
@@ -709,12 +685,9 @@ export function InventoryPage() {
         brand: form.brand.trim(),
         description: form.description.trim(),
       })
-      updateItems([item, ...items])
+      updateItems([item, ...items], { dirtyIds: [item.id] })
       if (hppRaw !== null) {
-        const store = mergeItemUnitCosts(loadValuationStore(), {
-          [item.id]: hppRaw,
-        })
-        persistValuationStore(store)
+        persistValuationCostPatch({ [item.id]: hppRaw })
       }
       toast.success(tx("Item added", "Item ditambahkan"))
       recordAudit({
@@ -743,7 +716,7 @@ export function InventoryPage() {
 
   function confirmDelete(id: string) {
     const removed = items.find((item) => item.id === id)
-    updateItems(items.filter((item) => item.id !== id))
+    updateItems(items.filter((item) => item.id !== id), { deletedIds: [id] })
     toast.success(tx("Item removed", "Item dihapus"))
     if (removed) {
       recordAudit({
@@ -762,7 +735,7 @@ export function InventoryPage() {
     }
     const idSet = new Set(ids)
     const removed = ids.length
-    updateItems(items.filter((item) => !idSet.has(item.id)))
+    updateItems(items.filter((item) => !idSet.has(item.id)), { deletedIds: ids })
     toast.success(tx(`Removed ${removed} item${removed > 1 ? "s" : ""}`, `${removed} item dihapus`))
     recordAudit({
       action: "delete",
@@ -831,10 +804,69 @@ export function InventoryPage() {
   }
 
   async function onPrintPersediaanReport() {
+    toast.message(tx("Building stock report…", "Menyusun laporan persediaan…"))
+    // Jangan render 28k <tr> di React — bangun HTML sekali lalu print.
+    await new Promise<void>((resolve) => {
+      window.setTimeout(resolve, 0)
+    })
+    const rows = buildPersediaanReportRows(items)
+    const summary = summarizePersediaanReport(rows)
+    if (rows.length === 0) {
+      toast.dismiss()
+      toast.error(tx("No items to print", "Tidak ada item untuk dicetak"))
+      return
+    }
+    const escape = (value: string) =>
+      value
+        .replaceAll("&", "&amp;")
+        .replaceAll("<", "&lt;")
+        .replaceAll(">", "&gt;")
+        .replaceAll('"', "&quot;")
+    const bodyRows = rows
+      .map(
+        (row) =>
+          `<tr>
+            <td style="border:1px solid #ccc;padding:2px 4px;font-family:monospace">${escape(row.sku)}</td>
+            <td style="border:1px solid #ccc;padding:2px 4px">${escape(row.name)}</td>
+            <td style="border:1px solid #ccc;padding:2px 4px">${escape(row.category)}</td>
+            <td style="border:1px solid #ccc;padding:2px 4px;text-align:right">${row.quantity}</td>
+            <td style="border:1px solid #ccc;padding:2px 4px">${escape(row.unit)}</td>
+            <td style="border:1px solid #ccc;padding:2px 4px;text-align:right;white-space:nowrap">${escape(formatMoney(row.sellPrice))}</td>
+            <td style="border:1px solid #ccc;padding:2px 4px;text-align:right;white-space:nowrap;font-weight:600">${escape(formatMoney(row.stockValue))}</td>
+            <td style="border:1px solid #ccc;padding:2px 4px">${escape(row.status)}</td>
+          </tr>`,
+      )
+      .join("")
+    const html = `
+      <h1 style="font-size:16px;margin:0 0 8px">${escape(tx("Merchandise Stock Report", "Laporan Persediaan"))}</h1>
+      <p style="font-size:11px;margin:0 0 10px">${escape(
+        tx(
+          `${summary.skuCount} SKUs · ${summary.totalUnits} units · sell value ${formatMoney(summary.totalSellValue)}`,
+          `${summary.skuCount} SKU · ${summary.totalUnits} unit · nilai jual ${formatMoney(summary.totalSellValue)}`,
+        ),
+      )}</p>
+      <table style="width:100%;border-collapse:collapse;font-size:10px;line-height:1.3">
+        <thead>
+          <tr>
+            ${PERSEDIAAN_REPORT_HEADERS.map(
+              (h) =>
+                `<th style="border:1px solid #ccc;padding:2px 4px;text-align:${
+                  h === "Stok" || h === "Harga Jual" || h === "Nilai Stok" ? "right" : "left"
+                }">${escape(h)}</th>`,
+            ).join("")}
+          </tr>
+        </thead>
+        <tbody>${bodyRows}</tbody>
+      </table>
+      <p style="font-size:11px;margin-top:8px;font-weight:600">
+        ${escape(tx("Total sell value", "Total nilai jual"))}
+        ${escape(formatMoney(summary.totalSellValue))}
+        · ${summary.totalUnits} ${escape(tx("units", "unit"))} · ${summary.skuCount} SKU
+      </p>
+    `
     toast.message(tx("Opening print dialog…", "Membuka dialog cetak…"))
-    const result = await printPrintRootAfterPaint({
+    const result = await printHtmlBody(html, {
       title: tx("Merchandise Stock Report", "Laporan Persediaan"),
-      getRoot: () => document.querySelector("[data-print-root='persediaan']"),
     })
     toast.dismiss()
     if (!result.ok) toast.error(result.error)
@@ -969,11 +1001,8 @@ export function InventoryPage() {
         return
       }
       if (Object.keys(result.costsByItemId).length > 0) {
-        persistValuationStore(
-          mergeItemUnitCosts(loadValuationStore(), result.costsByItemId),
-        )
+        persistValuationCostPatch(result.costsByItemId)
       }
-      setItems(result.items)
       // E06: SKU yang diperbarui dengan qty berbeda → mutasi penyesuaian.
       recordStockAdjustments({
         refNumber: "ADJ-IMPORT",
@@ -1041,6 +1070,7 @@ export function InventoryPage() {
     const next = adjustInventoryQuantity(adjustItem, delta)
     updateItems(
       items.map((item) => (item.id === adjustItem.id ? next : item)),
+      { dirtyIds: [adjustItem.id] },
     )
     // E06: kirim delta ke master sebagai mutasi penyesuaian (qty snapshot diabaikan server).
     recordStockAdjustments({
@@ -1249,7 +1279,7 @@ export function InventoryPage() {
             <DropdownMenuContent align="end" className="w-64">
               <DropdownMenuItem
                 onClick={onExportPersediaanReport}
-                disabled={persediaanReportRows.length === 0}
+                disabled={items.length === 0}
               >
                 <DownloadIcon className="size-3.5" />
                 {tx("Stock report (sell value)", "Laporan Persediaan (nilai jual)")}
@@ -1264,7 +1294,7 @@ export function InventoryPage() {
             type="button"
             variant="outline"
             size="sm"
-            disabled={persediaanReportRows.length === 0}
+            disabled={items.length === 0}
             onClick={() => void onPrintPersediaanReport()}
           >
             <PrinterIcon data-icon="inline-start" />
@@ -1273,61 +1303,8 @@ export function InventoryPage() {
         </div>
       </div>
 
-      <div data-print-root="persediaan" className="hidden print:block">
-        <CompanyPrintHeader
-          title={tx("Merchandise Stock Report", "Laporan Persediaan")}
-          subtitle={tx(
-            `${persediaanSummary.skuCount} SKUs · ${persediaanSummary.totalUnits} units · sell value ${formatMoney(persediaanSummary.totalSellValue)}`,
-            `${persediaanSummary.skuCount} SKU · ${persediaanSummary.totalUnits} unit · nilai jual ${formatMoney(persediaanSummary.totalSellValue)}`,
-          )}
-        />
-        <table className="mt-3 w-full border-collapse text-[10px] leading-snug">
-          <thead className="[display:table-header-group]">
-            <tr>
-              {PERSEDIAAN_REPORT_HEADERS.map((h) => (
-                <th
-                  key={h}
-                  className={cn(
-                    "border px-1.5 py-1 font-semibold",
-                    h === "Stok" || h === "Harga Jual" || h === "Nilai Stok"
-                      ? "text-right"
-                      : "text-left",
-                  )}
-                >
-                  {h}
-                </th>
-              ))}
-            </tr>
-          </thead>
-          <tbody>
-            {persediaanReportRows.map((row) => (
-              <tr key={row.sku}>
-                <td className="border px-1.5 py-1 font-mono">{row.sku}</td>
-                <td className="border px-1.5 py-1">{row.name}</td>
-                <td className="border px-1.5 py-1">{row.category}</td>
-                <td className="border px-1.5 py-1 text-right tabular-nums">{row.quantity}</td>
-                <td className="border px-1.5 py-1">{row.unit}</td>
-                <td className="border px-1.5 py-1 text-right tabular-nums whitespace-nowrap">
-                  {formatMoney(row.sellPrice)}
-                </td>
-                <td className="border px-1.5 py-1 text-right tabular-nums whitespace-nowrap font-medium">
-                  {formatMoney(row.stockValue)}
-                </td>
-                <td className="border px-1.5 py-1">{row.status}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-        <p className="mt-2 text-xs font-medium">
-          {tx("Total sell value", "Total nilai jual")}{" "}
-          <span className="tabular-nums">{formatMoney(persediaanSummary.totalSellValue)}</span>
-          {" · "}
-          {persediaanSummary.totalUnits} {tx("units", "unit")} · {persediaanSummary.skuCount} SKU
-        </p>
-      </div>
-
       <ResourceDataTable
-        data={filtered}
+        data={pageRows}
         columns={columns}
         searchValue={query}
         onSearchChange={setQuery}
@@ -1337,6 +1314,10 @@ export function InventoryPage() {
         )}
         initialPageSize={25}
         pageSizes={[10, 25, 50, 100]}
+        manualPagination
+        rowCount={filtered.length}
+        pagination={pagination}
+        onPaginationChange={setPagination}
         batchEntityName="item"
         onBatchDelete={onBulkDelete}
         addLabel={tx("Add item", "Tambah Item")}

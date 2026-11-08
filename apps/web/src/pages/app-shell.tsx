@@ -168,6 +168,24 @@ function AuthenticatedShell() {
     }
   }, [])
 
+  // Phase 5: ukur p95 buka rute (aktifkan KIT_PERF_GUARD=1).
+  React.useEffect(() => {
+    let cancelled = false
+    void import("@/lib/perf-telemetry").then(({ markPageOpen }) => {
+      if (cancelled) return
+      markPageOpen(location.pathname)
+      // Selesai setelah paint berikutnya.
+      requestAnimationFrame(() => {
+        requestAnimationFrame(() => {
+          if (!cancelled) markPageOpen(location.pathname)
+        })
+      })
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [location.pathname])
+
   React.useEffect(() => {
     const onSession = () => {
       if (!isAuthenticated()) {

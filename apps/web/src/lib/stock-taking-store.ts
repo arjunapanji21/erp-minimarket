@@ -24,6 +24,10 @@ import { businessDate } from "@/lib/business-day"
  * (`starter.inventory.movements`, ref = session number).
  */
 export const STOCK_TAKING_STORAGE_KEY = "starter.inventory.stock-taking"
+/** Soft cap baris per sesi — hindari blob sesi ≈ katalog penuh (Phase 4). */
+export const STOCK_TAKING_MAX_LINES = 2_000
+/** Batas baris yang dirender di panel hitung (sisanya "muat lagi"). */
+export const STOCK_TAKING_UI_LINE_STEP = 80
 
 export type StockTakingStatus = "draft" | "counting" | "completed" | "cancelled"
 
@@ -206,7 +210,8 @@ export function lineFromInventoryItem(item: InventoryItem): StockTakingLine {
     sku: item.sku,
     name: item.name,
     unit: item.unit,
-    imageUrl: primaryImage(item),
+    // Phase 4: jangan embed URL gambar di setiap baris sesi (blob membengkak).
+    imageUrl: "",
     systemQty: item.quantity,
     countedQty: null,
     unitCost: 0,
@@ -342,10 +347,13 @@ function normalizeSession(
   }
 }
 
-export function persistStockTakingStore(store: StockTakingStore): boolean {
+export function persistStockTakingStore(
+  store: StockTakingStore,
+  dirty?: { upsertIds?: string[]; deletedIds?: string[] },
+): boolean {
   try {
     localStorage.setItem(STOCK_TAKING_STORAGE_KEY, JSON.stringify(store))
-    syncStorageKeyToNest(STOCK_TAKING_STORAGE_KEY, store)
+    syncStorageKeyToNest(STOCK_TAKING_STORAGE_KEY, store, dirty)
   } catch {
     return false
   }
@@ -580,6 +588,11 @@ export function upsertStockTakingCount(
         : l,
     )
   } else {
+    if (existing.lines.length >= STOCK_TAKING_MAX_LINES) {
+      return {
+        error: `Maksimal ${STOCK_TAKING_MAX_LINES.toLocaleString("id-ID")} baris per sesi — buat sesi baru untuk lokasi/area lain`,
+      }
+    }
     const line = lineFromInventoryItem(input.item)
     line.countedQty = qty
     if (input.unitCost != null) line.unitCost = Math.max(0, input.unitCost)

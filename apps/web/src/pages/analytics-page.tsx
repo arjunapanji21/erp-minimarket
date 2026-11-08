@@ -1,6 +1,6 @@
 "use client"
 
-import { useMemo, useState } from "react"
+import { useEffect, useMemo, useState } from "react"
 import { Bar, BarChart, CartesianGrid, XAxis, YAxis } from "recharts"
 import {
   ChartBarIcon,
@@ -35,10 +35,17 @@ import {
   buildDailySeries,
   buildPaymentChannels,
   buildRetailFunnel,
+  dailySeriesFromReportDigest,
+  paymentChannelsFromReportDigest,
+  summaryFromReportDigest,
   type ChannelRow,
 } from "@/lib/analytics-metrics"
 import { useTx } from "@/lib/i18n"
-import { monthToDateRange, type PeriodRange } from "@/lib/period-range"
+import { monthToDateRange, toDateKey, type PeriodRange } from "@/lib/period-range"
+import {
+  fetchSalesReportDigest,
+  type SalesReportDigest,
+} from "@/lib/pos-master-sync"
 import { usePosSalesSnapshot } from "@/lib/store-snapshots"
 
 const funnelConfig = {
@@ -66,12 +73,43 @@ export function AnalyticsPage() {
   const tx = useTx()
   const [range, setRange] = useState<PeriodRange>(() => monthToDateRange())
   const [channelQuery, setChannelQuery] = useState("")
+  const [digest, setDigest] = useState<SalesReportDigest | null>(null)
   const sales = usePosSalesSnapshot()
 
-  const summary = useMemo(() => buildAnalyticsSummary(range, sales), [range, sales])
+  useEffect(() => {
+    let cancelled = false
+    void fetchSalesReportDigest({
+      from: toDateKey(range.from),
+      to: toDateKey(range.to),
+    }).then((row) => {
+      if (!cancelled) setDigest(row)
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [range])
+
+  const localSummary = useMemo(() => buildAnalyticsSummary(range, sales), [range, sales])
+  const summary = useMemo(() => {
+    if (!digest) return localSummary
+    const fromDigest = summaryFromReportDigest(digest)
+    return {
+      ...localSummary,
+      transactions: fromDigest.transactions,
+      revenue: fromDigest.revenue,
+      avgTicket: fromDigest.avgTicket,
+      grossProfit: fromDigest.revenue - localSummary.cogs,
+    }
+  }, [digest, localSummary])
   const funnel = useMemo(() => buildRetailFunnel(range, sales), [range, sales])
-  const channelRows = useMemo(() => buildPaymentChannels(range, sales), [range, sales])
-  const series = useMemo(() => buildDailySeries(range, sales), [range, sales])
+  const channelRows = useMemo(
+    () => (digest ? paymentChannelsFromReportDigest(digest) : buildPaymentChannels(range, sales)),
+    [digest, range, sales],
+  )
+  const series = useMemo(
+    () => (digest ? dailySeriesFromReportDigest(range, digest) : buildDailySeries(range, sales)),
+    [digest, range, sales],
+  )
 
   const channels = useMemo(() => {
     const q = channelQuery.trim().toLowerCase()

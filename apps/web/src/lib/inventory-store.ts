@@ -8,7 +8,15 @@ import { syncStorageKeyToNest } from "@/lib/business-collections"
 import { businessDate } from "@/lib/business-day"
 
 
-export const INVENTORY_STORAGE_KEY = "starter.inventory"
+import {
+  INVENTORY_META_KEY,
+  INVENTORY_STORAGE_KEY as INVENTORY_ROW_STORAGE_KEY,
+  loadInventoryRows,
+  persistInventoryRows,
+  type InventoryPersistDirty as RowPersistDirty,
+} from "@/lib/inventory-row-storage"
+
+export const INVENTORY_STORAGE_KEY = INVENTORY_ROW_STORAGE_KEY
 /** Dispatched (same-tab) whenever inventory is persisted, so POS / public views can refresh. */
 export const INVENTORY_UPDATED_EVENT = "starter:inventory-updated"
 
@@ -669,49 +677,55 @@ function extraBarcodeFields(raw: { extraBarcodes?: unknown; priceLevels?: unknow
 }
 
 /**
- * Cache parse terakhir: katalog 20k item ≈ 8 MB JSON; dashboard/POS memanggil
- * loadInventory berkali-kali per render. Selama string tersimpan sama, pakai
- * hasil normalisasi yang sama (array baru, objek item tidak boleh dimutasi).
+ * Cache parse terakhir: katalog 20k+ item. Token = isi meta rows (bukan blob).
+ * Jangan mutasi item di tempat.
  */
-let parsedCache: { raw: string; items: InventoryItem[] } | null = null
+let parsedCache: { token: string; items: InventoryItem[] } | null = null
+
+function inventoryCacheToken(): string {
+  try {
+    return localStorage.getItem(INVENTORY_META_KEY) ?? ""
+  } catch {
+    return ""
+  }
+}
+
+/** Dipanggil setelah hydrate/tulis row di luar persistInventoryLocal. */
+export function invalidateInventoryParsedCache(): void {
+  parsedCache = null
+}
 
 export function loadInventory(): InventoryItem[] {
   try {
-    const raw = localStorage.getItem(INVENTORY_STORAGE_KEY)
-    if (raw && parsedCache && parsedCache.raw === raw) return [...parsedCache.items]
-    if (!raw) {
-      if (isSeedBlank()) return []
-      const seed = createSeedInventory()
-      persistInventory(seed)
-      return seed
+    const token = inventoryCacheToken()
+    // Cache hit: kembalikan referensi yang sama (jangan dimutasi di tempat).
+    if (parsedCache && parsedCache.token === token && token) return parsedCache.items
+
+    const fromRows = loadInventoryRows<Partial<InventoryItem> & { id: string }>()
+    if (fromRows) {
+      const items = fromRows
+        .map((row) => normalizeItem(row))
+        .filter((item): item is InventoryItem => Boolean(item))
+      if (items.length === 0) {
+        if (isSeedBlank()) return []
+        const seed = createSeedInventory()
+        persistInventory(seed)
+        return seed
+      }
+      const unitCodes = new Set<string>()
+      for (const item of items) {
+        unitCodes.add(item.unit)
+        for (const conversion of item.conversions) unitCodes.add(conversion.unit)
+      }
+      ensureUnitsExist([...unitCodes])
+      parsedCache = { token: inventoryCacheToken(), items }
+      return items
     }
-    const parsed = JSON.parse(raw) as unknown
-    if (!Array.isArray(parsed)) {
-      if (isSeedBlank()) return []
-      const seed = createSeedInventory()
-      persistInventory(seed)
-      return seed
-    }
-    const items = parsed
-      .map((row) =>
-        normalizeItem(row as Partial<InventoryItem> & { id: string }),
-      )
-      .filter((item): item is InventoryItem => Boolean(item))
-    if (items.length === 0) {
-      if (isSeedBlank()) return []
-      const seed = createSeedInventory()
-      persistInventory(seed)
-      return seed
-    }
-    // Daftarkan satuan legacy ke master tanpa menimpa label yang sudah disetel.
-    const unitCodes = new Set<string>()
-    for (const item of items) {
-      unitCodes.add(item.unit)
-      for (const conversion of item.conversions) unitCodes.add(conversion.unit)
-    }
-    ensureUnitsExist([...unitCodes])
-    parsedCache = { raw, items }
-    return [...items]
+
+    if (isSeedBlank()) return []
+    const seed = createSeedInventory()
+    persistInventory(seed)
+    return seed
   } catch {
     if (isSeedBlank()) return []
     const seed = createSeedInventory()
@@ -720,16 +734,19 @@ export function loadInventory(): InventoryItem[] {
   }
 }
 
+export type InventoryPersistDirty = RowPersistDirty
+
 /**
  * Persist inventory ke localStorage saja (tanpa push Nest).
  * Dipakai POS sale/void: Nest `submitSale` adalah penulis SoT qty — hindari double-deduct.
+ * Fase 2b: tulis per-id (dirty) — bukan rewrite blob 8MB.
  */
-export function persistInventoryLocal(items: InventoryItem[]): boolean {
-  try {
-    localStorage.setItem(INVENTORY_STORAGE_KEY, JSON.stringify(items))
-  } catch {
-    return false
-  }
+export function persistInventoryLocal(
+  items: InventoryItem[],
+  dirty?: InventoryPersistDirty,
+): boolean {
+  if (!persistInventoryRows(items, dirty)) return false
+  parsedCache = { token: inventoryCacheToken(), items }
   const unitCodes = new Set<string>()
   for (const item of items) {
     unitCodes.add(item.unit)
@@ -743,9 +760,21 @@ export function persistInventoryLocal(items: InventoryItem[]): boolean {
 }
 
 /** Persist inventory + sync ke Nest. Returns `false` on quota / storage errors so callers can toast. */
-export function persistInventory(items: InventoryItem[]): boolean {
-  if (!persistInventoryLocal(items)) return false
-  syncStorageKeyToNest(INVENTORY_STORAGE_KEY, items)
+export function persistInventory(
+  items: InventoryItem[],
+  dirty?: InventoryPersistDirty,
+): boolean {
+  if (!persistInventoryLocal(items, dirty)) return false
+  syncStorageKeyToNest(
+    INVENTORY_STORAGE_KEY,
+    items,
+    dirty
+      ? {
+          upsertIds: dirty.dirtyIds,
+          deletedIds: dirty.deletedIds,
+        }
+      : undefined,
+  )
   return true
 }
 
@@ -798,31 +827,42 @@ export function createInventoryItem(input: {
   }
 }
 
+/** Cache scan map per referensi array inventori (Wave 1 — O(1) setelah build). */
+let scanIndexItems: InventoryItem[] | null = null
+let scanIndexMap: Map<string, { item: InventoryItem; unit: string }> | null = null
+
+function ensureInventoryScanIndex(
+  items: InventoryItem[],
+): Map<string, { item: InventoryItem; unit: string }> {
+  if (scanIndexItems === items && scanIndexMap) return scanIndexMap
+  // Lazy import dihindari — duplikasi ringan put agar tidak circular.
+  const map = new Map<string, { item: InventoryItem; unit: string }>()
+  const put = (raw: string | undefined, hit: { item: InventoryItem; unit: string }) => {
+    const key = String(raw ?? "").trim().toUpperCase()
+    if (!key || map.has(key)) return
+    map.set(key, hit)
+  }
+  for (const item of items) {
+    put(item.sku, { item, unit: item.unit })
+    put(item.barcode, { item, unit: item.unit })
+    for (const code of item.extraBarcodes ?? []) put(code, { item, unit: item.unit })
+    for (const conv of item.conversions) {
+      put(conv.barcode, { item, unit: conv.unit })
+    }
+  }
+  scanIndexItems = items
+  scanIndexMap = map
+  return map
+}
+
 /** Cari item + satuan jual dari SKU atau barcode (dasar / konversi). */
 export function findInventoryByScanCode(
   items: InventoryItem[],
   rawCode: string,
 ): { item: InventoryItem; unit: string } | null {
-  const code = rawCode.trim()
+  const code = rawCode.trim().toUpperCase()
   if (!code) return null
-  const upper = code.toUpperCase()
-  for (const item of items) {
-    if (item.sku.trim().toUpperCase() === upper) {
-      return { item, unit: item.unit }
-    }
-    if (item.barcode && item.barcode.trim().toUpperCase() === upper) {
-      return { item, unit: item.unit }
-    }
-    if (item.extraBarcodes?.some((code) => code.trim().toUpperCase() === upper)) {
-      return { item, unit: item.unit }
-    }
-    for (const conv of item.conversions) {
-      if (conv.barcode && conv.barcode.trim().toUpperCase() === upper) {
-        return { item, unit: conv.unit }
-      }
-    }
-  }
-  return null
+  return ensureInventoryScanIndex(items).get(code) ?? null
 }
 
 export function adjustInventoryQuantity(

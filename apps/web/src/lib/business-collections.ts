@@ -8,7 +8,6 @@ import {
   loadBase,
   peekCollectionTotal,
   readLocalCache,
-  rememberServerBase,
   saveServerBase,
   writeLocalCache,
   writeLocalCacheReliable,
@@ -46,6 +45,8 @@ export type CollectionBinding = {
 /** Batas baris yang di-cache lokal untuk koleksi riwayat besar (B31). */
 export const AUDIT_HYDRATE_LIMIT = 500
 export const STOCK_MOVEMENTS_HYDRATE_LIMIT = 5000
+/** GR dokumen bisa besar; batasi cache lokal (riwayat lama tetap di Nest). */
+export const GOODS_RECEIPTS_HYDRATE_LIMIT = 500
 
 function wrapBinding(collection: string, storageKey: string, wrapKey: string): CollectionBinding {
   return { collection, storageKey, shape: "wrap", wrapKey }
@@ -192,7 +193,10 @@ export const ACTIVE_COLLECTION_BINDINGS: CollectionBinding[] = [
   wrapBinding("purchase_orders", "starter.procurement.po", "orders"),
   wrapBinding("purchase_requisitions", "starter.procurement.pr", "requisitions"),
   wrapBinding("rfqs", "starter.procurement.rfq", "rfqs"),
-  wrapBinding("goods_receipts", "starter.procurement.gr", "receipts"),
+  {
+    ...wrapBinding("goods_receipts", "starter.procurement.gr", "receipts"),
+    hydrateLimit: GOODS_RECEIPTS_HYDRATE_LIMIT,
+  },
   {
     collection: "stock_movements",
     storageKey: "starter.inventory.movements",
@@ -241,16 +245,58 @@ export const ACTIVE_COLLECTION_BINDINGS: CollectionBinding[] = [
     collection: "valuations",
     storageKey: "starter.inventory.valuation",
     shape: "raw",
+    /**
+     * Phase 4: meta + satu baris per itemId (dirty patch HPP),
+     * plus kompatibilitas blob legacy `valuation_current.costs`.
+     */
     toRows: (cached) => {
-      const v = (cached ?? {}) as Record<string, unknown>
-      return [{ id: "valuation_current", ...v }]
+      const v = (cached ?? {}) as {
+        method?: string
+        costs?: Record<string, number>
+        updatedAt?: string
+      }
+      const method = typeof v.method === "string" ? v.method : "average"
+      const updatedAt =
+        typeof v.updatedAt === "string" ? v.updatedAt : new Date().toISOString()
+      const costs = v.costs && typeof v.costs === "object" ? v.costs : {}
+      const rows: Array<Record<string, unknown>> = [
+        { id: "valuation_current", method, updatedAt, _kind: "meta" },
+      ]
+      for (const [itemId, unitCost] of Object.entries(costs)) {
+        const n = Number(unitCost)
+        if (!itemId || !Number.isFinite(n) || n < 0) continue
+        rows.push({
+          id: `vc_${itemId}`,
+          itemId,
+          unitCost: n,
+          _kind: "cost",
+        })
+      }
+      return rows
     },
     fromRows: (rows) => {
-      const row = rows[0]
-      if (!row) return { method: "average", costs: {}, updatedAt: new Date().toISOString() }
-      const rest = stripBase(row)
-      delete rest.id
-      return { ...rest, updatedAt: row.updatedAt ?? new Date().toISOString() }
+      const costs: Record<string, number> = {}
+      let method = "average"
+      let updatedAt = new Date().toISOString()
+      for (const row of rows) {
+        const kind = String(row._kind ?? "")
+        if (kind === "cost" || (row.itemId != null && row.unitCost != null && kind !== "meta")) {
+          const itemId = String(row.itemId ?? "").trim()
+          const n = Number(row.unitCost)
+          if (itemId && Number.isFinite(n) && n >= 0) costs[itemId] = n
+          continue
+        }
+        // Legacy blob: satu dokumen berisi map costs.
+        if (row.costs && typeof row.costs === "object") {
+          for (const [key, value] of Object.entries(row.costs as Record<string, unknown>)) {
+            const n = Number(value)
+            if (key && Number.isFinite(n) && n >= 0) costs[key] = n
+          }
+        }
+        if (typeof row.method === "string") method = row.method
+        if (typeof row.updatedAt === "string") updatedAt = row.updatedAt
+      }
+      return { method, costs, updatedAt }
     },
   },
 ]
@@ -333,6 +379,8 @@ export const REST_COLLECTION_BINDINGS: CollectionBinding[] = [
     collection: "gl",
     storageKey: "starter.finance.gl",
     shape: "raw",
+    // Retensi lokal memangkas jurnal — jangan kirim remove ke Nest (mirip audit_logs).
+    appendOnly: { removableKinds: ["account"] },
     toRows: (c) => {
       const s = (c ?? {}) as { accounts?: { id: string }[]; journals?: { id: string }[] }
       return [
@@ -357,6 +405,8 @@ export const REST_COLLECTION_BINDINGS: CollectionBinding[] = [
     collection: "cash_bank",
     storageKey: "starter.finance.cash-banks",
     shape: "raw",
+    // Retensi lokal memangkas mutasi — jangan hapus riwayat di Nest.
+    appendOnly: { removableKinds: ["account"] },
     toRows: (c) => {
       const s = (c ?? {}) as { accounts?: { id: string }[]; movements?: { id: string }[] }
       return [
@@ -636,6 +686,18 @@ export function localCollectionRowCount(collection: string): number {
 
 function localCacheNonEmpty(storageKey: string): boolean {
   try {
+    if (storageKey === "starter.inventory") {
+      // Dynamic import sync dihindari; cek meta/pointer langsung.
+      const meta = localStorage.getItem("starter.inventory.meta")
+      if (meta) {
+        try {
+          const parsed = JSON.parse(meta) as { ids?: unknown }
+          return Array.isArray(parsed.ids) && parsed.ids.length > 0
+        } catch {
+          /* fall through */
+        }
+      }
+    }
     const raw = localStorage.getItem(storageKey)
     if (!raw) return false
     const parsed = JSON.parse(raw) as unknown
@@ -707,13 +769,30 @@ async function hydrateBusinessCollectionDetailed(
   collection: string,
   opts: HydrateBusinessOpts = {},
 ): Promise<HydrateOutcome> {
+  const hydrateStarted = typeof performance !== "undefined" ? performance.now() : 0
   const binding = ALL_COLLECTION_BINDINGS.find((b) => b.collection === collection)
-  if (!binding) return "skipped"
+  const finishHydrate = (outcome: HydrateOutcome, rows = 0): HydrateOutcome => {
+    if (hydrateStarted) {
+      void import("@/lib/perf-telemetry").then(({ recordHydrateDuration, warnIfPayloadLarge }) => {
+        recordHydrateDuration(collection, performance.now() - hydrateStarted, {
+          outcome,
+          rows,
+        })
+        if (!binding?.hydrateLimit && rows > 5_000) {
+          warnIfPayloadLarge(`hydrate:${collection}`, rows * 256)
+        }
+      })
+    }
+    return outcome
+  }
+  if (!binding) return finishHydrate("skipped")
   // Layar POS: jangan unduh GR/keuangan/riwayat — payload besar menjatuhkan WebView.
-  if (limitsSyncToCashierData() && !isCashierLiveCollection(binding.collection)) return "skipped"
+  if (limitsSyncToCashierData() && !isCashierLiveCollection(binding.collection)) {
+    return finishHydrate("skipped")
+  }
   // E14: akun & audit log hanya dibuka master untuk owner/admin/manager di PC kasir.
   if (MANAGER_READ_COLLECTIONS.has(binding.collection) && isLanSlaveDevice() && !hasManagerLanSession()) {
-    return "skipped"
+    return finishHydrate("skipped")
   }
   const previousBase = loadBase(binding.collection)
   const remoteTotal = binding.hydrateLimit ? null : await peekCollectionTotal(binding.collection)
@@ -723,10 +802,39 @@ async function hydrateBusinessCollectionDetailed(
     pageSize: opts.pageSize,
   }
   if (!binding.hydrateLimit && PROGRESSIVE_HYDRATE.has(binding.collection)) {
+    let inventoryHydratedLen = 0
+    let crmPageCount = 0
+    /** CRM wrap blob: jangan fsync SQLite tiap page (O(n²) I/O). */
+    const CRM_FLUSH_EVERY = 5
+    const isCrmProgressive =
+      binding.collection === "customers" ||
+      binding.collection === "vendors" ||
+      binding.collection === "members"
     hydrateOpts.onPage = async (_page, accumulated) => {
+      // Inventori: tulis hanya page rows (hindari rewrite blob/array tumbuh O(n²)).
+      if (binding.collection === "inventory") {
+        const pageRows = accumulated.slice(inventoryHydratedLen) as Array<
+          Record<string, unknown> & { id: string }
+        >
+        inventoryHydratedLen = accumulated.length
+        const { writeInventoryHydratePage } = await import("@/lib/inventory-row-storage")
+        writeInventoryHydratePage(
+          pageRows.map((row) => stripBase(row) as Record<string, unknown> & { id: string }),
+        )
+        try {
+          const { flushBigStorage } = await import("@/lib/big-storage")
+          await flushBigStorage(true)
+        } catch {
+          /* halaman berikutnya mencoba lagi */
+        }
+        return
+      }
       const partial = defaultFromRows(binding, accumulated)
       if (partial === null || partial === undefined) return
       await writeLocalCacheReliable(binding.storageKey, partial)
+      crmPageCount += 1
+      const shouldFlush = !isCrmProgressive || crmPageCount % CRM_FLUSH_EVERY === 0
+      if (!shouldFlush) return
       try {
         const { flushBigStorage } = await import("@/lib/big-storage")
         await flushBigStorage(true)
@@ -737,14 +845,14 @@ async function hydrateBusinessCollectionDetailed(
   }
 
   const fetched = await hydrateCollection(binding.collection, hydrateOpts)
-  if (fetched === null) return "failed"
+  if (fetched === null) return finishHydrate("failed")
 
   // Nest penuh tapi unduhan 0 / jauh di bawah total → jangan anggap sukses / jangan kunci [].
   if (isIncompleteHydrateFetch(fetched.length, remoteTotal)) {
     console.warn(
       `[hydrate] ${collection} tidak lengkap ${fetched.length}/${remoteTotal ?? "?"} — dianggap gagal`,
     )
-    if (fetched.length === 0) return "failed"
+    if (fetched.length === 0) return finishHydrate("failed")
     // Partial sudah tertulis lewat onPage; tetap "failed" agar catch-up mengulang.
   }
 
@@ -764,25 +872,30 @@ async function hydrateBusinessCollectionDetailed(
     console.warn(
       `[hydrate] Nest ${collection} kosong — mempertahankan cache lokal ${binding.storageKey}`,
     )
-    return "skipped"
+    return finishHydrate("skipped")
   }
   // Nest melaporkan isi tapi hasil unduhan kosong — jangan timpa cache dengan [].
   if (rows.length === 0 && remoteTotal != null && remoteTotal > 0) {
     console.warn(`[hydrate] menolak tulis kosong untuk ${collection} (Nest ${remoteTotal})`)
-    return "failed"
+    return finishHydrate("failed")
   }
   const next = defaultFromRows(binding, mergeLocalVerifiers(binding, rows))
   // Jangan timpa cache lokal dengan null/undefined dari koleksi Nest kosong.
-  if (next === null || next === undefined) return "skipped"
+  if (next === null || next === undefined) return finishHydrate("skipped")
   if (!(await writeLocalCacheReliable(binding.storageKey, next))) {
     console.warn(
       `[hydrate] gagal menulis cache ${binding.storageKey} (${rows.length} baris) — kuota/penyimpanan`,
     )
-    return "failed"
+    return finishHydrate("failed", rows.length)
   }
   // Basis sync hanya setelah cache lokal tertulis — hindari planSync menghapus Nest
   // bila tulis gagal / cache masih kosong setelah drop epoch.
-  rememberServerBase(binding.collection, fetched)
+  // Katalog besar: hash berchunk + merge bila hydrateLimit (jangan buang id di luar window).
+  const { rememberServerBaseAsync } = await import("@/lib/collection-bridge")
+  await rememberServerBaseAsync(binding.collection, fetched, {
+    merge: Boolean(binding.hydrateLimit),
+    chunkSize: fetched.length >= 2000 ? 200 : 400,
+  })
   if (keepPending && rows.length !== fetched.length) {
     scheduleCollectionSync(
       binding.collection,
@@ -797,7 +910,9 @@ async function hydrateBusinessCollectionDetailed(
   } catch {
     /* best-effort */
   }
-  if (isIncompleteHydrateFetch(fetched.length, remoteTotal)) return "failed"
+  if (isIncompleteHydrateFetch(fetched.length, remoteTotal)) {
+    return finishHydrate("failed", fetched.length)
+  }
   const eventName = HYDRATE_EVENTS[binding.storageKey]
   if (eventName && typeof window !== "undefined") {
     try {
@@ -806,7 +921,7 @@ async function hydrateBusinessCollectionDetailed(
       /* ignore */
     }
   }
-  return "written"
+  return finishHydrate("written", fetched.length)
 }
 
 /** Event "data berubah" per kunci cache (literal: hindari circular import). */
@@ -1062,9 +1177,14 @@ export async function forceHydrateBusinessCollections(
   return reports
 }
 
-export function scheduleBindingSync(binding: CollectionBinding, cached: unknown): void {
+export function scheduleBindingSync(
+  binding: CollectionBinding,
+  cached: unknown,
+  dirty?: { upsertIds?: string[]; deletedIds?: string[] },
+): void {
   void scheduleCollectionSync(binding.collection, defaultToRows(binding, cached), {
     appendOnly: binding.appendOnly,
+    dirty,
   })
 }
 
@@ -1073,10 +1193,14 @@ export function bindingByStorageKey(key: string): CollectionBinding | undefined 
 }
 
 /** Dual-write: setelah persist localStorage, sync snapshot ke Nest. */
-export function syncStorageKeyToNest(storageKey: string, cached: unknown): void {
+export function syncStorageKeyToNest(
+  storageKey: string,
+  cached: unknown,
+  dirty?: { upsertIds?: string[]; deletedIds?: string[] },
+): void {
   const binding = bindingByStorageKey(storageKey)
   if (!binding) return
   // E14: slave kasir tidak push gl/keuangan/stok/dll (403 di master).
   if (!mayPushCollectionToMaster(binding.collection)) return
-  scheduleBindingSync(binding, cached)
+  scheduleBindingSync(binding, cached, dirty)
 }

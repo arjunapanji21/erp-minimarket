@@ -100,8 +100,9 @@ export class EntitiesService {
   }
 
   /**
-   * Daftar berhalaman + filter di SQL (B31). Tanpa `limit` tetap mengembalikan
-   * semua baris (kompatibel dengan hydrate katalog), tetapi tanpa scan JS.
+   * Daftar berhalaman + filter di SQL (B31).
+   * Default limit 500 bila klien tidak mengirim `limit` (hindari unduhan
+   * unbounded). Hydrate katalog/desktop selalu mengirim limit eksplisit.
    */
   async list(
     collection: string,
@@ -114,10 +115,15 @@ export class EntitiesService {
       includeSecrets?: boolean;
     },
   ): Promise<Entity[]> {
+    const DEFAULT_LIST_LIMIT = 500;
+    const MAX_LIST_LIMIT = 5000;
+    const rawLimit =
+      typeof query.limit === "number" && Number.isFinite(query.limit) ? query.limit : DEFAULT_LIST_LIMIT;
+    const limit = Math.min(Math.max(1, Math.floor(rawLimit)), MAX_LIST_LIMIT);
     let rows = (await this.db.find(collection, {}, {
       includeDeleted: query.includeDeleted,
       search: query.search?.trim() || undefined,
-      limit: typeof query.limit === "number" && Number.isFinite(query.limit) ? Math.min(query.limit, 5000) : undefined,
+      limit,
       offset: query.offset,
       order: query.order,
     })) as Entity[];

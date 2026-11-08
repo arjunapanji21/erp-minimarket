@@ -438,10 +438,31 @@ function normalizeEntitlement(raw: Partial<LeaveEntitlement>): LeaveEntitlement 
   return { employeeId: String(raw.employeeId), annualEntitlement: days }
 }
 
+/** Phase 5: retensi lokal absensi / cuti agar blob HR tidak tumbuh tanpa batas. */
+export const ATTENDANCE_RETENTION = 2_500
+export const LEAVE_RETENTION = 800
+
+function trimAttendanceStore(store: AttendanceLeavesStore): AttendanceLeavesStore {
+  const attendance =
+    store.attendance.length > ATTENDANCE_RETENTION
+      ? [...store.attendance]
+          .sort((a, b) => b.date.localeCompare(a.date) || b.updatedAt.localeCompare(a.updatedAt))
+          .slice(0, ATTENDANCE_RETENTION)
+      : store.attendance
+  const leaves =
+    store.leaves.length > LEAVE_RETENTION
+      ? [...store.leaves]
+          .sort((a, b) => b.startDate.localeCompare(a.startDate) || b.updatedAt.localeCompare(a.updatedAt))
+          .slice(0, LEAVE_RETENTION)
+      : store.leaves
+  return { ...store, attendance, leaves }
+}
+
 export function persistAttendanceStore(store: AttendanceLeavesStore): boolean {
   try {
-    localStorage.setItem(ATTENDANCE_STORAGE_KEY, JSON.stringify(store))
-    syncStorageKeyToNest(ATTENDANCE_STORAGE_KEY, store)
+    const trimmed = trimAttendanceStore(store)
+    localStorage.setItem(ATTENDANCE_STORAGE_KEY, JSON.stringify(trimmed))
+    syncStorageKeyToNest(ATTENDANCE_STORAGE_KEY, trimmed)
   } catch { return false }
   if (typeof window !== "undefined") window.dispatchEvent(new Event(ATTENDANCE_UPDATED_EVENT))
   return true

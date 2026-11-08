@@ -7,6 +7,10 @@ import { toast } from "sonner"
 import { Button } from "@starter/ui/button"
 import { Input } from "@starter/ui/input"
 import { Label } from "@starter/ui/label"
+import {
+  OwnerCredentialsDialog,
+  type OwnerCredentials,
+} from "@/components/owner-credentials-dialog"
 import { SystemApi } from "@/lib/system-check"
 import { useTx } from "@/lib/i18n"
 
@@ -62,13 +66,9 @@ const SOURCES: Array<{ id: SourceId; label: string }> = [
 ]
 
 export function LegacyImportPanel({
-  ownerUsername,
-  ownerPin,
   busy,
   setBusy,
 }: {
-  ownerUsername: string
-  ownerPin: string
   busy: boolean
   setBusy: (value: boolean) => void
 }) {
@@ -81,6 +81,7 @@ export function LegacyImportPanel({
   const [kantor, setKantor] = useState<string[]>(["*"])
   const [progress, setProgress] = useState("")
   const [result, setResult] = useState<ApplyResult | null>(null)
+  const [applyOpen, setApplyOpen] = useState(false)
 
   async function browse() {
     try {
@@ -157,28 +158,22 @@ export function LegacyImportPanel({
   const previewKey = [...previewedKantor].sort().join(",")
   const kantorStale = Boolean(preview?.kantor.length) && kantorKey !== previewKey
 
-  async function onApply() {
-    const api = SystemApi.forThisDevice()
-    if (!api) {
+  function requestApply() {
+    if (!SystemApi.forThisDevice()) {
       toast.error(tx("Master API is not reachable", "API master tidak terjangkau"))
-      return
-    }
-    if (!ownerUsername.trim() || !ownerPin.trim()) {
-      toast.error(tx("Enter the owner username and PIN", "Isi username dan PIN pemilik"))
       return
     }
     if (source === "ipos5" && kantor.length === 0) {
       toast.error(tx("Pick at least one office, or all of them", "Pilih minimal satu kantor, atau semua"))
       return
     }
-    if (
-      !window.confirm(
-        tx(
-          "Import this backup? A database backup is created first. Sales and purchases go to the read-only archive, not the live register or stock ledger.",
-          "Impor backup ini? Backup database dibuat lebih dulu. Penjualan dan pembelian masuk arsip baca-saja, bukan ke kasir atau kartu stok.",
-        ),
-      )
-    ) {
+    setApplyOpen(true)
+  }
+
+  async function onApply(credentials: OwnerCredentials) {
+    const api = SystemApi.forThisDevice()
+    if (!api) {
+      toast.error(tx("Master API is not reachable", "API master tidak terjangkau"))
       return
     }
     setBusy(true)
@@ -188,13 +183,14 @@ export function LegacyImportPanel({
         source,
         mode,
         kantorIds: kantor,
-        ownerUsername: ownerUsername.trim(),
-        ownerPin,
+        ownerUsername: credentials.username,
+        ownerPin: credentials.pin,
       })
       const job = await waitJob(api, started.jobId)
       if (job.error || !job.result || !("itemsCreated" in job.result)) throw new Error(job.error || tx("Import failed", "Impor gagal"))
       const applied = job.result as ApplyResult
       setResult(applied)
+      setApplyOpen(false)
       toast.message(
         tx(
           `Import finished (${applied.itemsCreated} new, ${applied.itemsUpdated} updated). Downloading catalog to this PC…`,
@@ -292,13 +288,31 @@ export function LegacyImportPanel({
           {busy ? <Loader2Icon className="size-4 animate-spin" /> : null}
           {tx("Preview", "Pratinjau")}
         </Button>
-        <Button type="button" variant="secondary" disabled={busy || !preview || kantorStale || (source === "ipos5" && kantor.length === 0)} onClick={() => void onApply()}>
+        <Button
+          type="button"
+          variant="secondary"
+          disabled={busy || !preview || kantorStale || (source === "ipos5" && kantor.length === 0)}
+          onClick={requestApply}
+        >
           {tx("Import", "Impor")}
         </Button>
         <Button type="button" variant="ghost" asChild>
           <Link to="/sales/legacy-archive">{tx("Open archive report", "Buka laporan arsip")}</Link>
         </Button>
       </div>
+      <OwnerCredentialsDialog
+        open={applyOpen}
+        onOpenChange={setApplyOpen}
+        title={tx("Confirm import", "Konfirmasi impor")}
+        description={tx(
+          "Import this backup? A database backup is created first. Sales and purchases go to the read-only archive, not the live register or stock ledger.",
+          "Impor backup ini? Backup database dibuat lebih dulu. Penjualan dan pembelian masuk arsip baca-saja, bukan ke kasir atau kartu stok.",
+        )}
+        confirmLabel={tx("Import now", "Impor sekarang")}
+        confirmTestId="legacy-import-confirm"
+        busy={busy}
+        onConfirm={onApply}
+      />
       {progress ? <p className="text-muted-foreground text-sm">{progress}</p> : null}
       {preview ? (
         <div className="bg-muted/40 space-y-1 rounded-md p-3 text-sm">

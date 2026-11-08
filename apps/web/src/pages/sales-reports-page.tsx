@@ -37,7 +37,7 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@starter/ui/tabs"
 import { formatMoney } from "@/lib/currency-settings"
 import { useTx } from "@/lib/i18n"
-import { formatPeriodRangeLabel, monthToDateRange, type PeriodRange } from "@/lib/period-range"
+import { formatPeriodRangeLabel, monthToDateRange, toDateKey, type PeriodRange } from "@/lib/period-range"
 import {
   buildSalesByCashier,
   buildSalesByCategory,
@@ -49,8 +49,9 @@ import {
   listPosPaymentMethods,
   summarizeSalesReport,
 } from "@/lib/sales-report"
-import { buildAnalyticsSummary } from "@/lib/analytics-metrics"
+import { buildAnalyticsSummary, summaryFromReportDigest } from "@/lib/analytics-metrics"
 import { POS_SALES_KEY, POS_SALES_UPDATED_EVENT, loadPosSales } from "@/lib/pos-sales-store"
+import { fetchSalesReportDigest, type SalesReportDigest } from "@/lib/pos-master-sync"
 import { SALES_ORDER_STORAGE_KEY } from "@/lib/sales-order-store"
 import { downloadCsv } from "@/lib/valuation-store"
 import { businessDate } from "@/lib/business-day"
@@ -79,6 +80,7 @@ export function SalesReportsPage() {
   const [productLimit, setProductLimit] = useState(REPORT_UI_STEP)
   const [groupLimit, setGroupLimit] = useState(REPORT_UI_STEP)
   const [categoryLimit, setCategoryLimit] = useState(REPORT_UI_STEP)
+  const [digest, setDigest] = useState<SalesReportDigest | null>(null)
 
   const cashiers = useMemo(() => listPosCashiers(), [tick])
   const payments = useMemo(() => listPosPaymentMethods(), [tick])
@@ -95,6 +97,23 @@ export function SalesReportsPage() {
       window.removeEventListener(POS_SALES_UPDATED_EVENT, bump)
     }
   }, [])
+
+  useEffect(() => {
+    if (allTime) {
+      setDigest(null)
+      return
+    }
+    let cancelled = false
+    void fetchSalesReportDigest({
+      from: toDateKey(period.from),
+      to: toDateKey(period.to),
+    }).then((row) => {
+      if (!cancelled) setDigest(row)
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [period, allTime, tick])
 
   useEffect(() => {
     setTxnLimit(REPORT_UI_STEP)
@@ -125,8 +144,17 @@ export function SalesReportsPage() {
     const range = allTime
       ? { from: new Date(2000, 0, 1), to: new Date(2100, 0, 1) }
       : period
-    return buildAnalyticsSummary(range, loadPosSales())
-  }, [allTime, period, tick])
+    const local = buildAnalyticsSummary(range, loadPosSales())
+    if (!digest || allTime) return local
+    const fromDigest = summaryFromReportDigest(digest)
+    return {
+      ...local,
+      transactions: fromDigest.transactions,
+      revenue: fromDigest.revenue,
+      avgTicket: fromDigest.avgTicket,
+      grossProfit: fromDigest.revenue - local.cogs,
+    }
+  }, [allTime, period, tick, digest])
 
   const periodLabel = allTime
     ? tx("All time", "Semua waktu")

@@ -83,7 +83,7 @@ export function MembersPage() {
     })
     return list
   })
-  const [sales, setSales] = React.useState<PosSaleRecord[]>(() => loadPosSales())
+  const [detailSales, setDetailSales] = React.useState<PosSaleRecord[]>([])
   const [query, setQuery] = React.useState("")
   const [formOpen, setFormOpen] = React.useState(false)
   const [editingId, setEditingId] = React.useState<string | null>(null)
@@ -92,6 +92,22 @@ export function MembersPage() {
   const [detail, setDetail] = React.useState<Member | null>(null)
   const [pointsDraft, setPointsDraft] = React.useState("")
   const currencySettings = React.useMemo(() => loadCurrencySettings(), [])
+
+  // Phase 4: jangan load seluruh POS sales di mount — filter member hanya saat detail dibuka.
+  React.useEffect(() => {
+    if (!detail) {
+      setDetailSales([])
+      return
+    }
+    const memberId = detail.id
+    const rows: PosSaleRecord[] = []
+    for (const sale of loadPosSales()) {
+      if (sale.memberId !== memberId) continue
+      rows.push(sale)
+      if (rows.length >= 10) break
+    }
+    setDetailSales(rows)
+  }, [detail])
 
   const filtered = React.useMemo(() => {
     const q = query.trim().toLowerCase()
@@ -177,10 +193,6 @@ export function MembersPage() {
     }
     setFormOpen(false)
   }
-
-  const detailSales = detail
-    ? sales.filter((sale) => sale.memberId === detail.id).slice(0, 10)
-    : []
 
   return (
     <ShellMainContent className="flex flex-1 flex-col gap-4 py-4 md:gap-6 md:py-6">
@@ -396,7 +408,6 @@ export function MembersPage() {
                       return
                     }
                     save(adjustMemberPoints(members, detail.id, delta))
-                    setSales(loadPosSales())
                     recordAudit({
                       action: "update",
                       module: "Sales & CRM",

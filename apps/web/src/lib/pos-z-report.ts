@@ -11,6 +11,9 @@ export type ZReportSale = {
   returnedAmount?: number
 }
 
+/** Soft cap nota yang di-scan untuk Z-report (Phase 5) — agregat tetap akurat hingga cap. */
+export const Z_REPORT_SALES_SCAN_CAP = 5_000
+
 export type ZReportInput = {
   shift: { id: string; registerCode?: string | null; cashierName: string; openedAt: string; openingCash: number }
   sales: ZReportSale[]
@@ -30,6 +33,8 @@ export type ZReportInput = {
    * menyesuaikan hitungan laci dengan angka sistem (blind count).
    */
   blindDrawer?: boolean
+  /** true bila daftar sales dipotong sebelum agregat (lihat Z_REPORT_SALES_SCAN_CAP). */
+  salesTruncated?: boolean
 }
 
 export type ZReportJob = {
@@ -136,6 +141,14 @@ export function buildZReport(input: ZReportInput): ZReportJob {
           { label: "Selisih", value: input.variance === null ? "-" : fmt(input.variance) },
         ]),
     ...(input.approver ? [{ label: "Penyetuju selisih", value: input.approver }] : []),
+    ...(input.salesTruncated
+      ? [
+          {
+            label: "Catatan",
+            value: `Agregat dipotong setelah ${Z_REPORT_SALES_SCAN_CAP.toLocaleString("id-ID")} nota (cek master)`,
+          },
+        ]
+      : []),
   ]
 
   return {
@@ -147,7 +160,26 @@ export function buildZReport(input: ZReportInput): ZReportJob {
     // Baris total = penjualan bersih (ekspektasi kas sudah ada di blok KAS LACI — tidak dicetak dua kali).
     totalLabel: "PENJUALAN BERSIH",
     total: gross - partialReturns,
-    // Laporan internal: tanpa footer struk pelanggan.
+    // Laporan internal: tanpa footer struk pelanggan. Tanpa daftar nota per baris (Phase 5).
     footerLines: ["Tanda tangan kasir: ________", "Tanda tangan supervisor: ________"],
   }
+}
+
+/** Ambil nota satu shift untuk Z-report dengan soft cap (hindari scan 10k+ di main thread). */
+export function collectShiftSalesForZReport<T extends ZReportSale>(
+  sales: T[],
+  shiftId: string,
+  cap = Z_REPORT_SALES_SCAN_CAP,
+): { rows: T[]; truncated: boolean } {
+  const rows: T[] = []
+  let truncated = false
+  for (const sale of sales) {
+    if (sale.shiftId !== shiftId) continue
+    if (rows.length >= cap) {
+      truncated = true
+      break
+    }
+    rows.push(sale)
+  }
+  return { rows, truncated }
 }

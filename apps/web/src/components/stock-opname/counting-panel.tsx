@@ -10,21 +10,23 @@ import { StockOpnameQuantityDialog } from "@/components/stock-opname/quantity-in
 import { StockOpnameSessionSummary } from "@/components/stock-opname/session-summary"
 import { useSessionUser } from "@/hooks/use-session-user"
 import { canViewStockOpnameSystemQty } from "@/lib/access-control"
+import { Button } from "@starter/ui/button"
+import type { InventoryItem } from "@/lib/inventory-store"
+import { findInCatalogByScanCode } from "@/lib/inventory-search-index"
 import {
-  findInventoryByScanCode,
-  type InventoryItem,
-} from "@/lib/inventory-store"
-import {
+  STOCK_TAKING_UI_LINE_STEP,
   stockOpnameStatistics,
   type StockTakingLine,
   type StockTakingSession,
 } from "@/lib/stock-taking-store"
+import { useInventoryCatalogIndex } from "@/lib/store-snapshots"
 import { Switch } from "@starter/ui/switch"
 import { Label } from "@starter/ui/label"
 
 type StockOpnameCountingPanelProps = {
   session: StockTakingSession
-  inventory: InventoryItem[]
+  /** @deprecated Phase 4: katalog via indeks bersama, bukan array penuh di page state. */
+  inventory?: InventoryItem[]
   readOnly?: boolean
   onCount: (item: InventoryItem, quantity: number, opts?: { accumulate?: boolean }) => void
   onUpdateLine: (lineId: string, quantity: number) => void
@@ -33,7 +35,6 @@ type StockOpnameCountingPanelProps = {
 
 export function StockOpnameCountingPanel({
   session,
-  inventory,
   readOnly = false,
   onCount,
   onUpdateLine,
@@ -41,11 +42,13 @@ export function StockOpnameCountingPanel({
 }: StockOpnameCountingPanelProps) {
   const sessionUser = useSessionUser()
   const canViewStock = canViewStockOpnameSystemQty(sessionUser.role)
+  const catalogIndex = useInventoryCatalogIndex()
   const [showScanner, setShowScanner] = useState(false)
   const [qtyOpen, setQtyOpen] = useState(false)
   const [selectedItem, setSelectedItem] = useState<InventoryItem | null>(null)
   const [editLine, setEditLine] = useState<StockTakingLine | null>(null)
   const [onlyVariances, setOnlyVariances] = useState(false)
+  const [lineLimit, setLineLimit] = useState(STOCK_TAKING_UI_LINE_STEP)
   const [duplicateConfirm, setDuplicateConfirm] = useState<{
     item: InventoryItem
     existing: StockTakingLine
@@ -53,19 +56,19 @@ export function StockOpnameCountingPanel({
   } | null>(null)
 
   const stats = useMemo(() => stockOpnameStatistics(session), [session])
-  const itemById = useMemo(
-    () => new Map(inventory.map((i) => [i.id, i])),
-    [inventory],
-  )
 
   const visibleLines = useMemo(() => {
     return session.lines.filter((line) => {
-      // Filter "hanya selisih" hanya untuk yang boleh lihat saldo sistem.
       if (!canViewStock || !onlyVariances) return true
       if (line.countedQty === null) return false
       return line.countedQty !== line.systemQty
     })
   }, [session.lines, onlyVariances, canViewStock])
+
+  const shownLines = useMemo(
+    () => visibleLines.slice(0, lineLimit),
+    [visibleLines, lineLimit],
+  )
 
   function openQuantityFor(item: InventoryItem, existing?: StockTakingLine) {
     setSelectedItem(item)
@@ -97,11 +100,8 @@ export function StockOpnameCountingPanel({
   }
 
   function handleScan(code: string): boolean {
-    const hit = findInventoryByScanCode(
-      inventory.filter((i) => i.status !== "archived"),
-      code,
-    )
-    if (!hit) {
+    const hit = findInCatalogByScanCode(catalogIndex, code)
+    if (!hit || hit.item.status === "archived") {
       toast.error("Barcode tidak ditemukan", { description: code })
       return false
     }
@@ -114,7 +114,7 @@ export function StockOpnameCountingPanel({
     <div className="grid gap-4">
       {!readOnly ? (
         <StockOpnameProductSearch
-          items={inventory}
+          catalogIndex={catalogIndex}
           onSelect={handleSelectProduct}
           onScanRequest={() => setShowScanner(true)}
           autoFocus
@@ -151,7 +151,7 @@ export function StockOpnameCountingPanel({
         </p>
       ) : (
         <div className="grid gap-3">
-          {visibleLines.map((line) => (
+          {shownLines.map((line) => (
             <StockOpnameItemRow
               key={line.id}
               line={line}
@@ -167,6 +167,16 @@ export function StockOpnameCountingPanel({
               }}
             />
           ))}
+          {visibleLines.length > shownLines.length ? (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => setLineLimit((n) => n + STOCK_TAKING_UI_LINE_STEP)}
+            >
+              Muat lagi ({visibleLines.length - shownLines.length} tersisa)
+            </Button>
+          ) : null}
         </div>
       )}
 
@@ -192,7 +202,6 @@ export function StockOpnameCountingPanel({
         showSystemQuantity={canViewStock}
       />
 
-      {/* Duplicate confirm — replace vs accumulate */}
       {duplicateConfirm ? (
         <StockOpnameQuantityDialog
           open
@@ -200,9 +209,7 @@ export function StockOpnameCountingPanel({
             if (!open) setDuplicateConfirm(null)
           }}
           item={duplicateConfirm.item}
-          unitLabel={
-            itemById.get(duplicateConfirm.item.id)?.unit ?? duplicateConfirm.item.unit
-          }
+          unitLabel={duplicateConfirm.item.unit}
           initialQuantity={duplicateConfirm.existing.countedQty}
           showSystemQuantity={canViewStock}
           onSubmit={(quantity) => {

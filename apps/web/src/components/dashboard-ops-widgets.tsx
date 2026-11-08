@@ -86,17 +86,23 @@ export function DashboardOpsWidgets() {
     }
   }, [])
 
-  const lowStock = useMemo(
-    () =>
-      inventory
-        .filter(
-          (item) =>
-            item.status === "low_stock" || item.status === "out_of_stock",
-        )
-        .sort((a, b) => a.quantity - b.quantity)
-        .slice(0, 6),
-    [inventory],
-  )
+  const stockAttention = useMemo(() => {
+    let low = 0
+    let out = 0
+    const rows: typeof inventory = []
+    for (const item of inventory) {
+      if (item.status === "out_of_stock") {
+        out += 1
+        rows.push(item)
+      } else if (item.status === "low_stock") {
+        low += 1
+        rows.push(item)
+      }
+    }
+    rows.sort((a, b) => a.quantity - b.quantity)
+    return { low, out, preview: rows.slice(0, 6) }
+  }, [inventory])
+  const lowStock = stockAttention.preview
 
   const recentSales = useMemo(
     () => sales.filter((sale) => sale.status === "completed").slice(0, 6),
@@ -122,6 +128,11 @@ export function DashboardOpsWidgets() {
                 "Low and out-of-stock SKUs from Master Item.",
                 "SKU menipis dan habis dari Master Item.",
               )}
+              {" · "}
+              <span className="tabular-nums">
+                {stockAttention.low} {tx("low", "menipis")} / {stockAttention.out}{" "}
+                {tx("out", "habis")}
+              </span>
             </CardDescription>
           </div>
           <Button asChild variant="outline" size="sm">

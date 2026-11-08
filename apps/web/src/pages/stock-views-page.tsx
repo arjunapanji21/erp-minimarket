@@ -18,6 +18,9 @@ import {
   ResourceColumnHeader,
   ResourceDataTable,
 } from "@/components/resource-data-table"
+import { InventoryProductPicker } from "@/components/inventory-product-picker"
+import { pageSlice } from "@/lib/table-page"
+import { useInventorySnapshot } from "@/lib/store-snapshots"
 import { ShellMainContent } from "@/components/shell-main-content"
 import { Badge } from "@starter/ui/badge"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@starter/ui/card"
@@ -33,12 +36,7 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@starter/ui/tabs"
 import { useTx } from "@/lib/i18n"
 import { formatTanggal } from "@/lib/format-date"
-import {
-  INVENTORY_STORAGE_KEY,
-  INVENTORY_UPDATED_EVENT,
-  loadInventory,
-  type InventoryItem,
-} from "@/lib/inventory-store"
+import { type InventoryItem } from "@/lib/inventory-store"
 import {
   loadMovementStore,
   MOVEMENT_STORAGE_KEY,
@@ -90,31 +88,25 @@ export function StockViewsPage() {
   const tx = useTx()
   const [searchParams, setSearchParams] = useSearchParams()
   const activeTab = parseTab(searchParams.get("tab"))
-  const [items, setItems] = useState<InventoryItem[]>(() => loadInventory())
+  const items = useInventorySnapshot()
   const [movements, setMovements] = useState<StockMovement[]>(() =>
     sortMovementsNewestFirst(loadMovementStore().movements),
   )
   const [itemFilter, setItemFilter] = useState<string>("__all__")
+  const [balancePagination, setBalancePagination] = useState({ pageIndex: 0, pageSize: 25 })
+  const [cardPagination, setCardPagination] = useState({ pageIndex: 0, pageSize: 25 })
+  const [batchPagination, setBatchPagination] = useState({ pageIndex: 0, pageSize: 25 })
   const [query, setQuery] = useState("")
 
   useEffect(() => {
     const refresh = () => {
-      setItems(loadInventory())
       setMovements(sortMovementsNewestFirst(loadMovementStore().movements))
     }
     const onStorage = (event: StorageEvent) => {
-      if (
-        event.key === INVENTORY_STORAGE_KEY ||
-        event.key === MOVEMENT_STORAGE_KEY ||
-        event.key === null
-      ) {
-        refresh()
-      }
+      if (event.key === MOVEMENT_STORAGE_KEY || event.key === null) refresh()
     }
-    window.addEventListener(INVENTORY_UPDATED_EVENT, refresh)
     window.addEventListener("storage", onStorage)
     return () => {
-      window.removeEventListener(INVENTORY_UPDATED_EVENT, refresh)
       window.removeEventListener("storage", onStorage)
     }
   }, [])
@@ -123,15 +115,6 @@ export function StockViewsPage() {
     const next = parseTab(tab)
     setSearchParams(next === "card" ? {} : { tab: next }, { replace: true })
   }
-
-  const itemOptions = useMemo(
-    () =>
-      [...items].sort((a, b) => a.name.localeCompare(b.name)).map((item) => ({
-        id: item.id,
-        label: `${item.name} (${item.sku})`,
-      })),
-    [items],
-  )
 
   const cardRows = useMemo(() => {
     const scoped = movements.filter((m) =>
@@ -254,6 +237,19 @@ export function StockViewsPage() {
       })
       .sort((a, b) => a.name.localeCompare(b.name))
   }, [items, movements, itemFilter, query])
+
+  const balancePageRows = useMemo(
+    () => pageSlice(balanceRows, balancePagination),
+    [balanceRows, balancePagination],
+  )
+  const cardPageRows = useMemo(
+    () => pageSlice(cardRows, cardPagination),
+    [cardRows, cardPagination],
+  )
+  const batchPageRows = useMemo(
+    () => pageSlice(batchRows, batchPagination),
+    [batchRows, batchPagination],
+  )
 
   const summary = useMemo(() => {
     const skuCount = items.length
@@ -521,21 +517,22 @@ export function StockViewsPage() {
                 placeholder={tx("SKU, name, ref…", "SKU, nama, ref…")}
               />
             </div>
-            <div className="grid w-full gap-1.5 sm:w-72">
+            <div className="grid w-full gap-1.5 sm:w-80">
               <Label>{tx("Item filter", "Filter barang")}</Label>
-              <Select value={itemFilter} onValueChange={setItemFilter}>
-                <SelectTrigger className="w-full">
-                  <SelectValue placeholder={tx("All items", "Semua barang")} />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="__all__">{tx("All items", "Semua barang")}</SelectItem>
-                  {itemOptions.map((opt) => (
-                    <SelectItem key={opt.id} value={opt.id}>
-                      {opt.label}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+              <InventoryProductPicker
+                value={itemFilter === "__all__" ? "" : itemFilter}
+                onValueChange={(id) => setItemFilter(id || "__all__")}
+                placeholder={tx("Search item (empty = all)", "Cari barang (kosong = semua)")}
+              />
+              {itemFilter !== "__all__" ? (
+                <button
+                  type="button"
+                  className="text-muted-foreground text-left text-xs underline-offset-2 hover:underline"
+                  onClick={() => setItemFilter("__all__")}
+                >
+                  {tx("Clear filter (all items)", "Hapus filter (semua barang)")}
+                </button>
+              ) : null}
             </div>
           </div>
 
@@ -574,10 +571,16 @@ export function StockViewsPage() {
                 </p>
               </div>
               <ResourceDataTable
-                data={cardRows}
+                data={cardPageRows}
                 columns={cardColumns}
                 showToolbarAddButton={false}
                 batchEntityName="mutasi"
+                initialPageSize={25}
+                pageSizes={[10, 25, 50, 100]}
+                manualPagination
+                rowCount={cardRows.length}
+                pagination={cardPagination}
+                onPaginationChange={setCardPagination}
               />
             </TabsContent>
 
@@ -594,10 +597,16 @@ export function StockViewsPage() {
                 </p>
               </div>
               <ResourceDataTable
-                data={batchRows}
+                data={batchPageRows}
                 columns={batchColumns}
                 showToolbarAddButton={false}
                 batchEntityName="batch"
+                initialPageSize={25}
+                pageSizes={[10, 25, 50, 100]}
+                manualPagination
+                rowCount={batchRows.length}
+                pagination={batchPagination}
+                onPaginationChange={setBatchPagination}
               />
             </TabsContent>
 
@@ -614,10 +623,16 @@ export function StockViewsPage() {
                 </p>
               </div>
               <ResourceDataTable
-                data={balanceRows}
+                data={balancePageRows}
                 columns={balanceColumns}
                 showToolbarAddButton={false}
                 batchEntityName="saldo"
+                manualPagination
+                rowCount={balanceRows.length}
+                pagination={balancePagination}
+                onPaginationChange={setBalancePagination}
+                initialPageSize={25}
+                pageSizes={[10, 25, 50, 100]}
               />
             </TabsContent>
           </Tabs>
