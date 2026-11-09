@@ -40,7 +40,7 @@ import {
 import { formatMoney } from "@/lib/currency-settings"
 import { useTx } from "@/lib/i18n"
 import { formatPeriodRangeLabel, monthToDateRange, type PeriodRange } from "@/lib/period-range"
-import { fetchMasterShiftLedger, loadCachedStorePolicy } from "@/lib/pos-master-sync"
+import { fetchMasterShiftLedger, fetchPosSalesPage, loadCachedStorePolicy } from "@/lib/pos-master-sync"
 import { loadPosSales, type PosSaleRecord } from "@/lib/pos-sales-store"
 import {
   buildShiftLedgerRows,
@@ -79,6 +79,24 @@ function varianceTone(variance: number | null, tolerance: number | null): string
   return "text-emerald-700 dark:text-emerald-400"
 }
 
+function scheduleIdle(task: () => void): () => void {
+  if (typeof window === "undefined") return () => {}
+  const ric = (
+    window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number
+      cancelIdleCallback?: (id: number) => void
+    }
+  ).requestIdleCallback
+  if (typeof ric === "function") {
+    const id = ric(task, { timeout: 1200 })
+    return () => window.cancelIdleCallback?.(id)
+  }
+  const id = window.setTimeout(task, 0)
+  return () => window.clearTimeout(id)
+}
+
+const SHIFT_SALES_LIMIT = 50
+
 export function ShiftHistoryPage() {
   const tx = useTx()
   const [period, setPeriod] = useState<PeriodRange>(() => monthToDateRange())
@@ -92,6 +110,8 @@ export function ShiftHistoryPage() {
   const [masterState, setMasterState] = useState<"loading" | "ok" | "offline">("loading")
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [tick, setTick] = useState(0)
+  const [selectedSales, setSelectedSales] = useState<PosSaleRecord[]>([])
+  const [selectedSalesLoading, setSelectedSalesLoading] = useState(false)
 
   const tolerance = useMemo(() => loadCachedStorePolicy().cashVarianceTolerance, [tick])
 
@@ -140,12 +160,46 @@ export function ShiftHistoryPage() {
     [selectedId, filtered, allRows],
   )
 
-  const selectedSales = useMemo(() => {
-    if (!selected) return [] as PosSaleRecord[]
-    return loadPosSales()
-      .filter((s) => s.shiftId === selected.id)
-      .sort((a, b) => String(b.completedAt).localeCompare(String(a.completedAt)))
-  }, [selected])
+  // Sales for selected shift: prefer API by shiftId; fallback local parse-cache on idle.
+  useEffect(() => {
+    if (!selectedId) {
+      setSelectedSales([])
+      setSelectedSalesLoading(false)
+      return
+    }
+    let cancelled = false
+    let cancelIdle: (() => void) | undefined
+    setSelectedSales([])
+    setSelectedSalesLoading(true)
+
+    const applyLocal = () => {
+      if (cancelled) return
+      const rows = loadPosSales()
+        .filter((s) => s.shiftId === selectedId)
+        .sort((a, b) => String(b.completedAt).localeCompare(String(a.completedAt)))
+      setSelectedSales(rows)
+      setSelectedSalesLoading(false)
+    }
+
+    void fetchPosSalesPage({ shiftId: selectedId, limit: SHIFT_SALES_LIMIT, offset: 0 }).then((page) => {
+      if (cancelled) return
+      if (page && page.rows.length > 0) {
+        const rows = [...page.rows].sort((a, b) =>
+          String(b.completedAt).localeCompare(String(a.completedAt)),
+        )
+        setSelectedSales(rows)
+        setSelectedSalesLoading(false)
+        return
+      }
+      // API unavailable / empty: filter cached local ledger off the critical path.
+      cancelIdle = scheduleIdle(applyLocal)
+    })
+
+    return () => {
+      cancelled = true
+      cancelIdle?.()
+    }
+  }, [selectedId])
 
   const periodLabel = allTime
     ? tx("All time", "Semua waktu")
@@ -462,9 +516,14 @@ export function ShiftHistoryPage() {
 
                 <div>
                   <p className="mb-2 text-sm font-medium">
-                    {tx("Sales on this shift", "Penjualan pada shift ini")} ({selectedSales.length})
+                    {tx("Sales on this shift", "Penjualan pada shift ini")}
+                    {selectedSalesLoading ? "" : ` (${selectedSales.length})`}
                   </p>
-                  {selectedSales.length === 0 ? (
+                  {selectedSalesLoading ? (
+                    <p className="text-sm text-muted-foreground">
+                      {tx("Loading sales…", "Memuat penjualan…")}
+                    </p>
+                  ) : selectedSales.length === 0 ? (
                     <p className="text-sm text-muted-foreground">
                       {tx(
                         "No local sales ledger rows for this shift (may exist only on master).",
@@ -482,7 +541,7 @@ export function ShiftHistoryPage() {
                           </TableRow>
                         </TableHeader>
                         <TableBody>
-                          {selectedSales.slice(0, 50).map((sale) => (
+                          {selectedSales.slice(0, SHIFT_SALES_LIMIT).map((sale) => (
                             <TableRow key={sale.id}>
                               <TableCell className="ps-3">
                                 <p className="font-mono text-xs">{sale.saleNo}</p>
@@ -496,11 +555,11 @@ export function ShiftHistoryPage() {
                           ))}
                         </TableBody>
                       </Table>
-                      {selectedSales.length > 50 ? (
+                      {selectedSales.length > SHIFT_SALES_LIMIT ? (
                         <p className="border-t px-3 py-2 text-xs text-muted-foreground">
                           {tx(
-                            `Showing 50 of ${selectedSales.length} sales — use Sales Reports for the full list.`,
-                            `Menampilkan 50 dari ${selectedSales.length} nota — pakai Laporan Penjualan untuk daftar penuh.`,
+                            `Showing ${SHIFT_SALES_LIMIT} of ${selectedSales.length} sales — use Sales Reports for the full list.`,
+                            `Menampilkan ${SHIFT_SALES_LIMIT} dari ${selectedSales.length} nota — pakai Laporan Penjualan untuk daftar penuh.`,
                           )}
                         </p>
                       ) : null}

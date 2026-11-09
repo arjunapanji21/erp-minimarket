@@ -34,6 +34,7 @@ import {
   resourceBaseColumns,
 } from "@/components/resource-data-table"
 import { ShellMainContent } from "@/components/shell-main-content"
+import { pageSlice } from "@/lib/table-page"
 import { Badge } from "@starter/ui/badge"
 import { Button } from "@starter/ui/button"
 import {
@@ -256,6 +257,7 @@ export function PurchaseOrdersPage() {
   )
   const [query, setQuery] = useState("")
   const [statusFilters, setStatusFilters] = useState<string[]>([])
+  const [pagination, setPagination] = useState({ pageIndex: 0, pageSize: 25 })
   const [sheetOpen, setSheetOpen] = useState(false)
   const [editingId, setEditingId] = useState<string | null>(null)
   const [form, setForm] = useState<PoFormState>(() => emptyPoForm("USD"))
@@ -333,6 +335,11 @@ export function PurchaseOrdersPage() {
         return statusFilters.includes(item.status)
       }),
     [queryFiltered, statusFilters],
+  )
+
+  const pageRows = useMemo(
+    () => pageSlice(filtered, pagination),
+    [filtered, pagination],
   )
 
   const isFiltered = query.trim().length > 0 || statusFilters.length > 0
@@ -973,11 +980,17 @@ export function PurchaseOrdersPage() {
               </p>
             </div>
             <ResourceDataTable
-              data={filtered}
+              data={pageRows}
               columns={columns}
               searchValue={query}
               onSearchChange={setQuery}
               searchPlaceholder="Cari PO, pemasok, PR, RFQ, item…"
+              initialPageSize={25}
+              pageSizes={[10, 25, 50, 100]}
+              manualPagination
+              rowCount={filtered.length}
+              pagination={pagination}
+              onPaginationChange={setPagination}
               batchEntityName="PO"
               onBatchDelete={onBulkDelete}
               addLabel="PO baru"

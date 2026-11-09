@@ -10,14 +10,16 @@ import {
   findInCatalogByScanCode,
   type InventoryCatalogIndex,
 } from "@/lib/inventory-search-index"
-import { useInventoryCatalogIndex } from "@/lib/store-snapshots"
+import { useDeferredInventoryCatalogIndex } from "@/lib/store-snapshots"
 import { cn } from "@/lib/utils"
 
 type StockOpnameProductSearchProps = {
   /** @deprecated Phase 4: indeks katalog dipakai; prop diabaikan bila ada. */
   items?: InventoryItem[]
-  /** Override indeks (tests). Default = useInventoryCatalogIndex. */
+  /** Override indeks (tests). Default = useDeferredInventoryCatalogIndex. */
   catalogIndex?: InventoryCatalogIndex
+  /** Parent already deferred-loading; when false, search stays disabled. */
+  catalogReady?: boolean
   /** Item IDs already counted — still selectable (re-count / replace). */
   onSelect: (item: InventoryItem) => void
   onScanRequest?: () => void
@@ -30,6 +32,7 @@ type StockOpnameProductSearchProps = {
 
 export function StockOpnameProductSearch({
   catalogIndex: catalogIndexProp,
+  catalogReady: catalogReadyProp,
   onSelect,
   onScanRequest,
   className,
@@ -37,20 +40,27 @@ export function StockOpnameProductSearch({
   disabled = false,
   showStockQty = false,
 }: StockOpnameProductSearchProps) {
-  const liveIndex = useInventoryCatalogIndex()
-  const catalogIndex = catalogIndexProp ?? liveIndex
+  const live = useDeferredInventoryCatalogIndex()
+  const catalogIndex = catalogIndexProp ?? live.index
+  const catalogReady = catalogReadyProp ?? live.ready
   const [query, setQuery] = useState("")
   const [error, setError] = useState<string | null>(null)
   const inputRef = useRef<HTMLInputElement>(null)
+  const searchDisabled = disabled || !catalogReady
 
   const suggestions = useMemo(() => {
-    if (query.trim().length < 2) return []
-    return filterInventoryByQuery(catalogIndex, query)
-      .filter((i) => i.status !== "archived")
-      .slice(0, 8)
-  }, [catalogIndex, query])
+    if (!catalogReady || query.trim().length < 2) return []
+    return filterInventoryByQuery(catalogIndex, query, {
+      limit: 8,
+      accept: (i) => i.status !== "archived",
+    })
+  }, [catalogIndex, catalogReady, query])
 
   function resolveAndSelect(raw: string): boolean {
+    if (!catalogReady) {
+      setError("Katalog masih dimuat…")
+      return false
+    }
     const trimmed = raw.trim()
     if (!trimmed) {
       setError("Barcode / SKU tidak boleh kosong")
@@ -64,9 +74,10 @@ export function StockOpnameProductSearch({
       return true
     }
     // Soft match: exact name (indeks filter; batas kecil)
-    const byName = filterInventoryByQuery(catalogIndex, trimmed)
-      .filter((i) => i.status !== "archived")
-      .find((i) => i.name.trim().toLowerCase() === trimmed.toLowerCase())
+    const byName = filterInventoryByQuery(catalogIndex, trimmed, {
+      limit: 24,
+      accept: (i) => i.status !== "archived",
+    }).find((i) => i.name.trim().toLowerCase() === trimmed.toLowerCase())
     if (byName) {
       onSelect(byName)
       setQuery("")
@@ -92,7 +103,11 @@ export function StockOpnameProductSearch({
           <Input
             ref={inputRef}
             type="text"
-            placeholder="Scan atau ketik barcode / SKU / nama…"
+            placeholder={
+              catalogReady
+                ? "Scan atau ketik barcode / SKU / nama…"
+                : "Memuat katalog…"
+            }
             value={query}
             onChange={(e) => {
               setQuery(e.target.value)
@@ -100,10 +115,10 @@ export function StockOpnameProductSearch({
             }}
             onKeyDown={handleKeyDown}
             autoFocus={autoFocus}
-            disabled={disabled}
+            disabled={searchDisabled}
             className="pr-10 pl-11 font-mono text-base"
           />
-          {query && !disabled ? (
+          {query && !searchDisabled ? (
             <Button
               type="button"
               variant="ghost"
@@ -126,7 +141,7 @@ export function StockOpnameProductSearch({
             variant="outline"
             size="icon"
             onClick={onScanRequest}
-            disabled={disabled}
+            disabled={searchDisabled}
             className="shrink-0"
             title="Buka kamera scanner"
           >
@@ -138,7 +153,7 @@ export function StockOpnameProductSearch({
           type="button"
           variant="outline"
           size="icon"
-          disabled={disabled || !query.trim()}
+          disabled={searchDisabled || !query.trim()}
           onClick={() => resolveAndSelect(query)}
           className="shrink-0"
           title="Cari"

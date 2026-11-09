@@ -107,6 +107,7 @@ import {
 } from "@/lib/currency-settings"
 import { cn } from "@/lib/utils"
 import { businessDate } from "@/lib/business-day"
+import { pageSlice } from "@/lib/table-page"
 import { useLatestHandlers } from "@/lib/use-latest-handlers"
 
 const accountColumnHelper = createResourceColumnHelper<CashBankAccount>()
@@ -216,6 +217,10 @@ export function CashBankPage() {
     emptyMovementForm(),
   )
   const [movementQuery, setMovementQuery] = useState("")
+  const [movementPagination, setMovementPagination] = useState({
+    pageIndex: 0,
+    pageSize: 25,
+  })
 
   useEffect(() => {
     const loaded = loadCashBankStore()
@@ -328,6 +333,17 @@ export function CashBankPage() {
       )
     })
   }, [store.movements, selectedAccountId, movementQuery, accountById])
+
+  useEffect(() => {
+    setMovementPagination((prev) =>
+      prev.pageIndex === 0 ? prev : { ...prev, pageIndex: 0 },
+    )
+  }, [selectedAccountId, movementQuery])
+
+  const movementPageRows = useMemo(
+    () => pageSlice(filteredMovements, movementPagination),
+    [filteredMovements, movementPagination],
+  )
 
   function commitStore(next: CashBankStore) {
     setStore(next)
@@ -1038,12 +1054,18 @@ export function CashBankPage() {
                   ) : null}
                 </div>
                 <ResourceDataTable
-                  data={filteredMovements}
+                  data={movementPageRows}
                   columns={movementColumns}
                   searchValue={movementQuery}
                   onSearchChange={setMovementQuery}
                   searchPlaceholder="Cari memo atau jenis…"
                   getRowId={(row) => row.id}
+                  initialPageSize={25}
+                  pageSizes={[10, 25, 50, 100]}
+                  manualPagination
+                  rowCount={filteredMovements.length}
+                  pagination={movementPagination}
+                  onPaginationChange={setMovementPagination}
                 />
               </div>
             </TabsContent>

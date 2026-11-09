@@ -21,6 +21,11 @@ export const CASHIER_LIVE_COLLECTIONS = [
   "product_groups",
   "product_categories",
   "loyalty_config",
+  /** #58 — konfigurasi toko yang harus seragam di setiap PC kasir */
+  "company_profile",
+  "tax_settings",
+  "currency_settings",
+  "pos_payment_accounts",
 ] as const
 
 const CASHIER_LIVE = new Set<string>(CASHIER_LIVE_COLLECTIONS)

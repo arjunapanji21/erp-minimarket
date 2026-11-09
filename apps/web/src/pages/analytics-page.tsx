@@ -46,7 +46,11 @@ import {
   fetchSalesReportDigest,
   type SalesReportDigest,
 } from "@/lib/pos-master-sync"
-import { usePosSalesSnapshot } from "@/lib/store-snapshots"
+import {
+  loadPosSales,
+  POS_SALES_UPDATED_EVENT,
+  type PosSaleRecord,
+} from "@/lib/pos-sales-store"
 
 const funnelConfig = {
   value: {
@@ -69,12 +73,29 @@ function formatMoney(value: number) {
   }).format(value)
 }
 
+function scheduleIdle(task: () => void): () => void {
+  if (typeof window === "undefined") return () => {}
+  const ric = (
+    window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number
+      cancelIdleCallback?: (id: number) => void
+    }
+  ).requestIdleCallback
+  if (typeof ric === "function") {
+    const id = ric(task, { timeout: 1500 })
+    return () => window.cancelIdleCallback?.(id)
+  }
+  const id = window.setTimeout(task, 0)
+  return () => window.clearTimeout(id)
+}
+
 export function AnalyticsPage() {
   const tx = useTx()
   const [range, setRange] = useState<PeriodRange>(() => monthToDateRange())
   const [channelQuery, setChannelQuery] = useState("")
   const [digest, setDigest] = useState<SalesReportDigest | null>(null)
-  const sales = usePosSalesSnapshot()
+  const [localSales, setLocalSales] = useState<PosSaleRecord[]>([])
+  const [localSalesReady, setLocalSalesReady] = useState(false)
 
   useEffect(() => {
     let cancelled = false
@@ -89,26 +110,69 @@ export function AnalyticsPage() {
     }
   }, [range])
 
-  const localSummary = useMemo(() => buildAnalyticsSummary(range, sales), [range, sales])
-  const summary = useMemo(() => {
-    if (!digest) return localSummary
-    const fromDigest = summaryFromReportDigest(digest)
-    return {
-      ...localSummary,
-      transactions: fromDigest.transactions,
-      revenue: fromDigest.revenue,
-      avgTicket: fromDigest.avgTicket,
-      grossProfit: fromDigest.revenue - localSummary.cogs,
+  // Funnel / COGS / offline fallback: load POS sales after mount on idle — never block first paint.
+  useEffect(() => {
+    let cancelled = false
+    let cancelIdle: (() => void) | undefined
+
+    const applyLocal = () => {
+      if (cancelled) return
+      setLocalSales(loadPosSales())
+      setLocalSalesReady(true)
     }
-  }, [digest, localSummary])
-  const funnel = useMemo(() => buildRetailFunnel(range, sales), [range, sales])
+
+    const schedule = () => {
+      cancelIdle?.()
+      setLocalSalesReady(false)
+      cancelIdle = scheduleIdle(applyLocal)
+    }
+
+    schedule()
+    window.addEventListener(POS_SALES_UPDATED_EVENT, schedule)
+    return () => {
+      cancelled = true
+      cancelIdle?.()
+      window.removeEventListener(POS_SALES_UPDATED_EVENT, schedule)
+    }
+  }, [])
+
+  const localSummary = useMemo(
+    () => buildAnalyticsSummary(range, localSales),
+    [range, localSales],
+  )
+
+  const summary = useMemo(() => {
+    if (digest) {
+      const fromDigest = summaryFromReportDigest(digest)
+      // Digest owns primary metrics; local sales fill COGS / items when ready.
+      return {
+        ...fromDigest,
+        cogs: localSalesReady ? localSummary.cogs : 0,
+        grossProfit: fromDigest.revenue - (localSalesReady ? localSummary.cogs : 0),
+        itemsSold: localSalesReady ? localSummary.itemsSold : 0,
+        memberTx: localSalesReady ? localSummary.memberTx : 0,
+      }
+    }
+    return localSummary
+  }, [digest, localSalesReady, localSummary])
+
+  const funnel = useMemo(
+    () => buildRetailFunnel(range, localSales),
+    [range, localSales],
+  )
   const channelRows = useMemo(
-    () => (digest ? paymentChannelsFromReportDigest(digest) : buildPaymentChannels(range, sales)),
-    [digest, range, sales],
+    () =>
+      digest
+        ? paymentChannelsFromReportDigest(digest)
+        : buildPaymentChannels(range, localSales),
+    [digest, range, localSales],
   )
   const series = useMemo(
-    () => (digest ? dailySeriesFromReportDigest(range, digest) : buildDailySeries(range, sales)),
-    [digest, range, sales],
+    () =>
+      digest
+        ? dailySeriesFromReportDigest(range, digest)
+        : buildDailySeries(range, localSales),
+    [digest, range, localSales],
   )
 
   const channels = useMemo(() => {

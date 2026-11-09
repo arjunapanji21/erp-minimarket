@@ -14,6 +14,7 @@ import {
 } from "@/components/resource-data-table"
 import { InventoryProductPicker } from "@/components/inventory-product-picker"
 import { ShellMainContent } from "@/components/shell-main-content"
+import { pageSlice } from "@/lib/table-page"
 import { Badge } from "@starter/ui/badge"
 import { Button } from "@starter/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@starter/ui/card"
@@ -26,10 +27,10 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@starter/ui/tabs"
 import { Textarea } from "@starter/ui/textarea"
 import {
-  INVENTORY_STORAGE_KEY, INVENTORY_UPDATED_EVENT, loadInventory, persistInventory, primaryImage,
-  type InventoryItem,
+  loadInventoryAsync, persistInventory, primaryImage,
 } from "@/lib/inventory-store"
 import { loadMovementStore, persistMovementStore } from "@/lib/movement-store"
+import { useDeferredInventorySnapshot } from "@/lib/store-snapshots"
 import {
   canCancelQualityCheck, canDeleteQualityCheck, canEditQualityCheck, canFinalizeQualityCheck,
   cancelQualityCheck, createQualityCheck,   defectAnalysis, defaultChecklist, deleteQualityCheck,
@@ -115,33 +116,31 @@ function ItemThumb({ name, imageUrl }: { name: string; imageUrl: string }) {
 
 export function QualityChecksPage() {
   const [store, setStore] = useState<QualityCheckStore>({ checks: [] })
-  const [items, setItems] = useState<InventoryItem[]>([])
+  const { items } = useDeferredInventorySnapshot()
   const [workOrders, setWorkOrders] = useState<WorkOrder[]>([])
   const [activeTab, setActiveTab] = useState("inspections")
   const [query, setQuery] = useState("")
   const [statusFilters, setStatusFilters] = useState<string[]>([])
+  const [pagination, setPagination] = useState({ pageIndex: 0, pageSize: 25 })
   const [resultFilters, setResultFilters] = useState<string[]>([])
   const [sheetOpen, setSheetOpen] = useState(false)
   const [editingId, setEditingId] = useState<string | null>(null)
   const [form, setForm] = useState<FormState>(() => emptyForm())
 
   useEffect(() => {
-    setStore(loadQualityCheckStore()); setItems(loadInventory()); setWorkOrders(loadWorkOrdersSafe())
+    setStore(loadQualityCheckStore())
+    setWorkOrders(loadWorkOrdersSafe())
   }, [])
   useEffect(() => {
     const onStorage = (e: StorageEvent) => {
       if (e.key === QUALITY_CHECK_STORAGE_KEY || e.key === null) setStore(loadQualityCheckStore())
-      if (e.key === INVENTORY_STORAGE_KEY || e.key === null) setItems(loadInventory())
       if (e.key === WORK_ORDER_STORAGE_KEY || e.key === null) setWorkOrders(loadWorkOrdersSafe())
     }
-    const onInv = () => setItems(loadInventory())
     const onWo = () => setWorkOrders(loadWorkOrdersSafe())
     window.addEventListener("storage", onStorage)
-    window.addEventListener(INVENTORY_UPDATED_EVENT, onInv)
     window.addEventListener(WORK_ORDER_UPDATED_EVENT, onWo)
     return () => {
       window.removeEventListener("storage", onStorage)
-      window.removeEventListener(INVENTORY_UPDATED_EVENT, onInv)
       window.removeEventListener(WORK_ORDER_UPDATED_EVENT, onWo)
     }
   }, [])
@@ -178,6 +177,7 @@ export function QualityChecksPage() {
       (resultFilters.length === 0 || resultFilters.includes(qcResult(c)))),
     [queryFiltered, statusFilters, resultFilters],
   )
+  const pageRows = useMemo(() => pageSlice(filtered, pagination), [filtered, pagination])
   const isFiltered = query.trim().length > 0 || statusFilters.length > 0 || resultFilters.length > 0
 
   const editingCheck = editingId ? store.checks.find((c) => c.id === editingId) ?? null : null
@@ -197,7 +197,7 @@ export function QualityChecksPage() {
   }
   function resetForm() { setForm(emptyForm()); setEditingId(null) }
   function onSheetOpenChange(open: boolean) { setSheetOpen(open); if (!open) resetForm() }
-  function refreshSources() { setItems(loadInventory()); setWorkOrders(loadWorkOrdersSafe()) }
+  function refreshSources() { setWorkOrders(loadWorkOrdersSafe()) }
 
   function openCreate() {
     refreshSources(); setEditingId(null); setForm(emptyForm()); setSheetOpen(true)
@@ -280,7 +280,7 @@ export function QualityChecksPage() {
   }
 
   /** Finalize (optionally saving sheet edits first) + the guarded scrap stock adjustment. */
-  function onFinalize(id: string) {
+  async function onFinalize(id: string) {
     let working = store
     if (sheetOpen && editingId === id && !formReadOnly) {
       const saved = updateQualityCheck(store, id, buildInput())
@@ -289,12 +289,12 @@ export function QualityChecksPage() {
     }
     const check = working.checks.find((c) => c.id === id)
     const wo = check?.workOrderId ? woById.get(check.workOrderId) : undefined
-    const result = finalizeQualityCheck(working, id, loadInventory(), loadMovementStore(), wo ? woEffectiveOutput(wo) : null)
+    const inventory = await loadInventoryAsync()
+    const result = finalizeQualityCheck(working, id, inventory, loadMovementStore(), wo ? woEffectiveOutput(wo) : null)
     if ("error" in result) { toast.error(result.error); return }
     if (result.stockAdjusted) {
       if (!persistInventory(result.inventory)) { toast.error("Could not update inventory — storage may be full"); return }
       persistMovementStore(result.movements)
-      setItems(result.inventory)
     }
     commit(result.qualityChecks)
     toast.success(
@@ -518,9 +518,15 @@ export function QualityChecksPage() {
               <div className="flex flex-col gap-3">
                 <p className="text-sm text-muted-foreground">Draft → finalize to lock the result; Scrap deducts failed units from stock once.</p>
                 <ResourceDataTable
-                  data={filtered} columns={columns}
+                  data={pageRows} columns={columns}
                   searchValue={query} onSearchChange={setQuery}
                   searchPlaceholder="Search QC, work order, product, SKU, inspector…"
+                  initialPageSize={25}
+                  pageSizes={[10, 25, 50, 100]}
+                  manualPagination
+                  rowCount={filtered.length}
+                  pagination={pagination}
+                  onPaginationChange={setPagination}
                   batchEntityName="quality check" onBatchDelete={onBulkDelete}
                   addLabel="New Quality Check" onAddClick={openCreate}
                   filterSlot={

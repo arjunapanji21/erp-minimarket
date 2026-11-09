@@ -137,6 +137,9 @@ export function saveCurrencySettings(settings: CurrencySettings) {
     settings.locale.trim() || defaultLocaleForCode(code)
   const next: CurrencySettings = { code, locale }
   localStorage.setItem(CURRENCY_SETTINGS_KEY, JSON.stringify(next))
+  void import("@/lib/business-collections").then(({ syncStorageKeyToNest }) => {
+    syncStorageKeyToNest(CURRENCY_SETTINGS_KEY, next)
+  })
   window.dispatchEvent(new Event(CURRENCY_SETTINGS_EVENT))
   return next
 }

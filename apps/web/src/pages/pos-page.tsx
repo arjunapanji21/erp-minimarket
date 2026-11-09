@@ -43,6 +43,7 @@ import {
   resolvePosPaymentOption,
   type PosPaymentOption,
 } from "@/lib/pos-finance-bridge"
+import { POS_PAYMENT_ACCOUNTS_EVENT } from "@/lib/pos-payment-accounts"
 import { BarcodeScannerDialog } from "@/components/barcode-scanner-dialog"
 import { ShellMainContent } from "@/components/shell-main-content"
 import {
@@ -129,7 +130,7 @@ import {
   toBaseQuantity,
   type InventoryItem,
 } from "@/lib/inventory-store"
-import { useInventorySnapshot } from "@/lib/store-snapshots"
+import { useDeferredInventorySnapshot } from "@/lib/store-snapshots"
 import { unitLabel } from "@/lib/unit-master-store"
 import { cn } from "@/lib/utils"
 import { useTx } from "@/lib/i18n"
@@ -903,6 +904,8 @@ type PosProductGridProps = {
   onShowMore: () => void
   activeIndex: number
   onColumnsChange?: (cols: number) => void
+  /** Cold-load katalog (deferred inventory) — jangan tampilkan "tidak ditemukan". */
+  catalogLoading?: boolean
 }
 
 const PosProductGrid = React.memo(function PosProductGrid({
@@ -914,6 +917,7 @@ const PosProductGrid = React.memo(function PosProductGrid({
   onShowMore,
   activeIndex,
   onColumnsChange,
+  catalogLoading = false,
 }: PosProductGridProps) {
   const gridRef = React.useRef<HTMLDivElement>(null)
 
@@ -949,6 +953,18 @@ const PosProductGrid = React.memo(function PosProductGrid({
   }, [activeIndex])
 
   if (products.length === 0) {
+    if (catalogLoading) {
+      return (
+        <Card>
+          <CardHeader>
+            <CardTitle>Memuat katalog…</CardTitle>
+            <CardDescription>
+              Menyiapkan daftar produk dari Item Master.
+            </CardDescription>
+          </CardHeader>
+        </Card>
+      )
+    }
     return (
       <Card>
         <CardHeader>
@@ -1350,8 +1366,9 @@ export function PosPage() {
     observer.observe(node)
     cartButtonObserverRef.current = observer
   }, [])
-  // Item Master = SoT gambar/harga/stok; snapshot di-coalesce (perf Fase 2).
-  const inventoryItems = useInventorySnapshot()
+  // Item Master = SoT gambar/harga/stok; deferred agar first paint tidak freeze (issue #46).
+  const { items: inventoryItems, ready: inventoryReady } =
+    useDeferredInventorySnapshot()
   const searchInputRef = React.useRef<HTMLInputElement>(null)
   const reducedMotion = usePrefersReducedMotion()
 
@@ -1622,52 +1639,117 @@ export function PosPage() {
   // Katalog POS = Item Master: harga jual (sellPrice) dan stok (quantity)
   // berasal dari Inventory sebagai satu-satunya sumber kebenaran. Item
   // terarsip atau tanpa harga jual tidak dijual di POS.
-  // Item dengan harga dasar 0 tetap masuk jika ada konversi berharga jual.
-  const catalog = React.useMemo<Product[]>(
-    () =>
-      inventoryItems
-        .filter((item) => {
-          if (item.status === "archived") return false
-          if (item.sellPrice > 0) return true
-          return item.conversions.some((c) => (c.sellPrice ?? 0) > 0)
-        })
-        .map((item) => {
-          const sellPrice = Number(item.sellPrice)
-          const quantity = Number(item.quantity)
-          const price = Number.isFinite(sellPrice) ? Math.max(0, sellPrice) : 0
-          const stock = Number.isFinite(quantity) ? quantity : 0
-          return {
-            id: item.id,
-            name: item.name,
-            category: item.category,
-            price,
-            sellPrice: price,
-            sku: item.sku,
-            barcode: optionalBarcode(item),
-            stock,
-            quantity: stock,
-            unit: item.unit,
-            conversions: item.conversions,
-            image: item.imageUrl || undefined,
-          }
-        }),
-    [inventoryItems],
+  // Bangun catalog+index berchunk (yield) agar tidak freeze satu commit sync.
+  const POS_CATALOG_CHUNK = 400
+  const [catalog, setCatalog] = React.useState<Product[]>([])
+  const [catalogIndex, setCatalogIndex] = React.useState(() =>
+    buildCatalogIndex<Product>([]),
   )
+  const [catalogReady, setCatalogReady] = React.useState(false)
+
+  React.useEffect(() => {
+    if (!inventoryReady) {
+      // Keep previous catalogReady/catalog while deferred snapshot reloads (SWR).
+      return
+    }
+    let cancelled = false
+
+    const yieldToMain = () =>
+      new Promise<void>((resolve) => {
+        window.setTimeout(resolve, 0)
+      })
+
+    void (async () => {
+      const products: Product[] = []
+      for (let i = 0; i < inventoryItems.length; i++) {
+        if (cancelled) return
+        const item = inventoryItems[i]!
+        if (item.status === "archived") continue
+        const sellable =
+          item.sellPrice > 0 ||
+          item.conversions.some((c) => (c.sellPrice ?? 0) > 0)
+        if (!sellable) continue
+        const sellPrice = Number(item.sellPrice)
+        const quantity = Number(item.quantity)
+        const price = Number.isFinite(sellPrice) ? Math.max(0, sellPrice) : 0
+        const stock = Number.isFinite(quantity) ? quantity : 0
+        products.push({
+          id: item.id,
+          name: item.name,
+          category: item.category,
+          price,
+          sellPrice: price,
+          sku: item.sku,
+          barcode: optionalBarcode(item),
+          stock,
+          quantity: stock,
+          unit: item.unit,
+          conversions: item.conversions,
+          image: item.imageUrl || undefined,
+        })
+        if (products.length % POS_CATALOG_CHUNK === 0) await yieldToMain()
+      }
+      if (cancelled) return
+
+      // Bangun indeks juga berchunk agar map/hay tidak satu burst panjang.
+      const byId = new Map<string, Product>()
+      const byCode = new Map<string, Product>()
+      const hay: string[] = new Array(products.length)
+      for (let i = 0; i < products.length; i++) {
+        if (cancelled) return
+        const p = products[i]!
+        byId.set(p.id, p)
+        const sku = p.sku?.trim().toUpperCase()
+        if (sku && !byCode.has(sku)) byCode.set(sku, p)
+        const barcode = p.barcode?.trim().toUpperCase()
+        if (barcode && !byCode.has(barcode)) byCode.set(barcode, p)
+        const convCodes: string[] = []
+        for (const conv of p.conversions ?? []) {
+          const cb = conv.barcode?.trim().toUpperCase()
+          if (cb && !byCode.has(cb)) {
+            byCode.set(cb, p)
+            convCodes.push(cb)
+          }
+        }
+        hay[i] =
+          `${p.name}\u0001${p.sku}\u0001${p.barcode ?? ""}\u0001${convCodes.join("\u0001")}`.toLowerCase()
+        if ((i + 1) % POS_CATALOG_CHUNK === 0) await yieldToMain()
+      }
+      if (cancelled) return
+      setCatalog(products)
+      setCatalogIndex({ products, byId, byCode, hay })
+      setCatalogReady(true)
+    })()
+
+    return () => {
+      cancelled = true
+    }
+  }, [inventoryReady, inventoryItems])
 
   React.useEffect(() => {
     const refreshTax = () => setTaxSettings(loadTaxSettings())
     const refreshCurrency = () => setCurrencySettings(loadCurrencySettings())
+    const refreshPay = () => {
+      const next = listPosPaymentOptions()
+      setPaymentOptions(next)
+      setPaymentAccountId((prev) =>
+        next.some((o) => o.accountId === prev) ? prev : (next[0]?.accountId ?? ""),
+      )
+    }
     const onStorage = (event: StorageEvent) => {
       if (event.key === TAX_SETTINGS_KEY || event.key === null) refreshTax()
       if (event.key === CURRENCY_SETTINGS_KEY || event.key === null)
         refreshCurrency()
+      if (event.key === "starter.pos.payment-accounts" || event.key === null) refreshPay()
     }
     window.addEventListener(TAX_SETTINGS_EVENT, refreshTax)
     window.addEventListener(CURRENCY_SETTINGS_EVENT, refreshCurrency)
+    window.addEventListener(POS_PAYMENT_ACCOUNTS_EVENT, refreshPay)
     window.addEventListener("storage", onStorage)
     return () => {
       window.removeEventListener(TAX_SETTINGS_EVENT, refreshTax)
       window.removeEventListener(CURRENCY_SETTINGS_EVENT, refreshCurrency)
+      window.removeEventListener(POS_PAYMENT_ACCOUNTS_EVENT, refreshPay)
       window.removeEventListener("storage", onStorage)
     }
   }, [])
@@ -1683,8 +1765,6 @@ export function PosPage() {
   const showFloatingCartBanner =
     !cartButtonInView && !cartOpen && !checkoutOpen
 
-  // Indeks sekali per perubahan katalog; ketikan memakai nilai tertunda (2f).
-  const catalogIndex = React.useMemo(() => buildCatalogIndex(catalog), [catalog])
   const categoryOptions = React.useMemo(() => {
     const seen = new Set(
       PRESET_CATEGORIES.map((c) => c.value).filter((v) => v !== "all"),
@@ -2562,7 +2642,7 @@ export function PosPage() {
     }
     if (matched > 0) {
       // Lokal saja — Nest submitSale/updateSaleStatus yang menulis SoT qty.
-      // Event INVENTORY_UPDATED memicu useInventorySnapshot (coalesced).
+      // Event INVENTORY_UPDATED memicu useDeferredInventorySnapshot (coalesced).
       persistInventoryLocal(next)
     }
     return matched
@@ -4256,6 +4336,7 @@ export function PosPage() {
               onShowMore={showMoreProducts}
               activeIndex={highlightIndex}
               onColumnsChange={onGridColumnsChange}
+              catalogLoading={!catalogReady}
             />
           </FadeScrollArea>
         </div>

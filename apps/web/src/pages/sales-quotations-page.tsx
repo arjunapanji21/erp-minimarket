@@ -36,6 +36,7 @@ import {
 } from "@/components/resource-data-table"
 import { InventoryProductPicker } from "@/components/inventory-product-picker"
 import { ShellMainContent } from "@/components/shell-main-content"
+import { pageSlice } from "@/lib/table-page"
 import { Badge } from "@starter/ui/badge"
 import { Button } from "@starter/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@starter/ui/card"
@@ -69,7 +70,13 @@ import {
   type CurrencyCode,
   type CurrencySettings,
 } from "@/lib/currency-settings"
-import { INVENTORY_STORAGE_KEY, loadInventory, type InventoryItem } from "@/lib/inventory-store"
+import {
+  INVENTORY_STORAGE_KEY,
+  INVENTORY_UPDATED_EVENT,
+  loadInventoryAsync,
+  loadInventoryRowsByIds,
+  type InventoryItem,
+} from "@/lib/inventory-store"
 import { useTx } from "@/lib/i18n"
 import { LEAD_STORAGE_KEY, leadStageLabel, type Lead } from "@/lib/lead-store"
 import {
@@ -306,6 +313,7 @@ export function SalesQuotationsPage() {
   const [currencySettings, setCurrencySettings] = useState<CurrencySettings>(() => loadCurrencySettings())
   const [query, setQuery] = useState("")
   const [statusFilters, setStatusFilters] = useState<string[]>([])
+  const [pagination, setPagination] = useState({ pageIndex: 0, pageSize: 25 })
   const [sheetOpen, setSheetOpen] = useState(false)
   const [editingId, setEditingId] = useState<string | null>(null)
   const [form, setForm] = useState<QuotationFormState>(() => emptyForm("USD"))
@@ -316,16 +324,40 @@ export function SalesQuotationsPage() {
     setStore(loadQuotationStore())
     try { setSalesOrders(loadSalesOrderStore().orders) } catch { setSalesOrders([]) }
     setLeads(listLeadsForQuotation())
-    setInventoryItems(loadInventory())
     setCurrencySettings(loadCurrencySettings())
   }, [])
+
+  // Inventory only when create/edit sheet is open (picker already defers; array used for suggested price).
+  useEffect(() => {
+    if (!sheetOpen) {
+      setInventoryItems([])
+      return
+    }
+    let cancelled = false
+    const load = () => {
+      void loadInventoryAsync().then((items) => {
+        if (!cancelled) setInventoryItems(items)
+      })
+    }
+    load()
+    const onInventory = () => load()
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === INVENTORY_STORAGE_KEY || event.key === null) load()
+    }
+    window.addEventListener(INVENTORY_UPDATED_EVENT, onInventory)
+    window.addEventListener("storage", onStorage)
+    return () => {
+      cancelled = true
+      window.removeEventListener(INVENTORY_UPDATED_EVENT, onInventory)
+      window.removeEventListener("storage", onStorage)
+    }
+  }, [sheetOpen])
 
   useEffect(() => {
     const refreshCurrency = () => setCurrencySettings(loadCurrencySettings())
     const onStorage = (event: StorageEvent) => {
       if (event.key === CURRENCY_SETTINGS_KEY || event.key === null) refreshCurrency()
       if (event.key === LEAD_STORAGE_KEY || event.key === null) setLeads(listLeadsForQuotation())
-      if (event.key === INVENTORY_STORAGE_KEY || event.key === null) setInventoryItems(loadInventory())
       if (event.key === QUOTATION_STORAGE_KEY || event.key === null) setStore(loadQuotationStore())
       if (event.key === SALES_ORDER_STORAGE_KEY || event.key === null) { try { setSalesOrders(loadSalesOrderStore().orders) } catch { /* keep */ } }
     }
@@ -358,6 +390,7 @@ export function SalesQuotationsPage() {
     () => queryFiltered.filter((i) => statusFilters.length === 0 || statusFilters.includes(effectiveQuotationStatus(i))),
     [queryFiltered, statusFilters],
   )
+  const pageRows = useMemo(() => pageSlice(filtered, pagination), [filtered, pagination])
   const isFiltered = query.trim().length > 0 || statusFilters.length > 0
 
   const formTotals = useMemo(() => quotationTotals({
@@ -396,7 +429,6 @@ export function SalesQuotationsPage() {
   }
   function refreshSources() {
     setLeads(listLeadsForQuotation())
-    setInventoryItems(loadInventory())
   }
   function openCreate() {
     setEditingId(null)
@@ -438,7 +470,9 @@ export function SalesQuotationsPage() {
   }
 
   function addInventoryItem(itemId: string) {
-    const item = inventoryItems.find((i) => i.id === itemId)
+    const item =
+      inventoryItems.find((i) => i.id === itemId) ??
+      loadInventoryRowsByIds<InventoryItem>([itemId])[0]
     if (!item) return
     const price = suggestedSellPrice(item)
     setForm((prev) => {
@@ -721,11 +755,17 @@ export function SalesQuotationsPage() {
               </p>
             </div>
             <ResourceDataTable
-              data={filtered}
+              data={pageRows}
               columns={columns}
               searchValue={query}
               onSearchChange={setQuery}
               searchPlaceholder="Cari nomor, pelanggan, perusahaan, prospek, item…"
+              initialPageSize={25}
+              pageSizes={[10, 25, 50, 100]}
+              manualPagination
+              rowCount={filtered.length}
+              pagination={pagination}
+              onPaginationChange={setPagination}
               batchEntityName="penawaran"
               onBatchDelete={onBulkDelete}
               addLabel="Penawaran baru"

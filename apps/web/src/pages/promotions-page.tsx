@@ -4,7 +4,6 @@ import * as React from "react"
 import { PencilIcon, PlusIcon, SearchIcon, TicketPercentIcon, Trash2Icon } from "lucide-react"
 import { toast } from "sonner"
 import { InventoryProductPicker } from "@/components/inventory-product-picker"
-import { ProductSearchSelect } from "@/components/product-search-select"
 import { ShellMainContent } from "@/components/shell-main-content"
 import { Badge } from "@starter/ui/badge"
 import { Button } from "@starter/ui/button"
@@ -43,7 +42,7 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@starter/ui/tabs"
 import { recordAudit } from "@/lib/audit-store"
 import { useTx } from "@/lib/i18n"
-import { loadPosSales, type PosSaleRecord } from "@/lib/pos-sales-store"
+import { loadPosSales } from "@/lib/pos-sales-store"
 import {
   createVoucherProgram,
   loadVoucherPrograms,
@@ -53,7 +52,10 @@ import {
   type VoucherProgramInput,
 } from "@/lib/voucher-store"
 import { formatMoney, loadCurrencySettings } from "@/lib/currency-settings"
-import { INVENTORY_CATEGORIES, loadInventory, type InventoryItem } from "@/lib/inventory-store"
+import {
+  INVENTORY_CATEGORIES,
+  loadInventoryLabelsByIds,
+} from "@/lib/inventory-store"
 import {
   createPromo,
   loadPromos,
@@ -134,29 +136,36 @@ const EMPTY_FORM: PromoFormState = {
   redeemItemId: "",
 }
 
-function scopeLabel(promo: Promo, items: InventoryItem[]): string {
+function scopeLabel(
+  promo: Promo,
+  labels: Map<string, { id: string; name: string; sku: string }>,
+): string {
   if (promo.kind === "redeem-cheap" || promo.kind === "free-gift") {
-    const reward = items.find((item) => item.id === promo.redeemItemId)?.name ?? promo.redeemItemId
+    const reward = labels.get(promo.redeemItemId)?.name ?? promo.redeemItemId
     return `Imbalan: ${reward}`
   }
   if (promo.scope === "all") return "Semua item"
   if (promo.scope === "category") {
     return INVENTORY_CATEGORIES.find((c) => c.value === promo.scopeValue)?.label ?? promo.scopeValue
   }
-  return items.find((item) => item.id === promo.scopeValue)?.name ?? promo.scopeValue
+  return labels.get(promo.scopeValue)?.name ?? promo.scopeValue
+}
+
+function emptyPromoReport() {
+  return { rows: [] as Array<{ promo: Promo; count: number; discount: number }>, transactions: 0, totalDiscount: 0 }
 }
 
 export function PromotionsPage() {
   const tx = useTx()
   const [promos, setPromos] = React.useState<Promo[]>(() => loadPromos())
-  const [items] = React.useState<InventoryItem[]>(() => loadInventory())
   const [query, setQuery] = React.useState("")
   const [activeTab, setActiveTab] = React.useState("promos")
   const [formOpen, setFormOpen] = React.useState(false)
   const [editingId, setEditingId] = React.useState<string | null>(null)
   const [form, setForm] = React.useState<PromoFormState>(EMPTY_FORM)
   const [deleting, setDeleting] = React.useState<Promo | null>(null)
-  const [sales] = React.useState<PosSaleRecord[]>(() => loadPosSales())
+  const [promoReport, setPromoReport] = React.useState(emptyPromoReport)
+  const [reportReady, setReportReady] = React.useState(false)
   const [programs, setPrograms] = React.useState<VoucherProgram[]>(() => loadVoucherPrograms())
   const [programFormOpen, setProgramFormOpen] = React.useState(false)
   const [editingProgramId, setEditingProgramId] = React.useState<string | null>(null)
@@ -170,9 +179,24 @@ export function PromotionsPage() {
   })
   const currencySettings = React.useMemo(() => loadCurrencySettings(), [])
 
-  const sellableItems = React.useMemo(
-    () => items.filter((item) => item.status !== "archived" && item.sellPrice > 0),
-    [items],
+  const itemLabelIds = React.useMemo(() => {
+    const ids = new Set<string>()
+    for (const promo of promos) {
+      if (promo.scopeValue) ids.add(promo.scopeValue)
+      if (promo.redeemItemId) ids.add(promo.redeemItemId)
+      for (const id of promo.bundleItemIds) ids.add(id)
+      for (const id of promo.excludedItemIds) ids.add(id)
+    }
+    for (const id of form.bundleItemIds) ids.add(id)
+    for (const id of form.excludedItemIds) ids.add(id)
+    if (form.scopeValue) ids.add(form.scopeValue)
+    if (form.redeemItemId) ids.add(form.redeemItemId)
+    return [...ids]
+  }, [promos, form.bundleItemIds, form.excludedItemIds, form.scopeValue, form.redeemItemId])
+
+  const itemLabels = React.useMemo(
+    () => loadInventoryLabelsByIds(itemLabelIds),
+    [itemLabelIds],
   )
 
   const filtered = React.useMemo(() => {
@@ -194,30 +218,49 @@ export function PromotionsPage() {
     [promos],
   )
 
-  const promoReport = React.useMemo(() => {
-    const completed = sales.filter((sale) => sale.status === "completed" && sale.promoId)
-    const byPromo = new Map<string, { count: number; discount: number }>()
-    for (const sale of completed) {
-      const key = sale.promoId as string
-      const entry = byPromo.get(key) ?? { count: 0, discount: 0 }
-      entry.count += 1
-      entry.discount += sale.promoDiscount ?? 0
-      byPromo.set(key, entry)
+  // Laporan: scan ledger hanya saat tab aktif (idle) — jangan di mount.
+  React.useEffect(() => {
+    if (activeTab !== "report") return
+    let cancelled = false
+    setReportReady(false)
+    const run = () => {
+      if (cancelled) return
+      const sales = loadPosSales()
+      const completed = sales.filter((sale) => sale.status === "completed" && sale.promoId)
+      const byPromo = new Map<string, { count: number; discount: number }>()
+      for (const sale of completed) {
+        const key = sale.promoId as string
+        const entry = byPromo.get(key) ?? { count: 0, discount: 0 }
+        entry.count += 1
+        entry.discount += sale.promoDiscount ?? 0
+        byPromo.set(key, entry)
+      }
+      const rows = promos
+        .map((promo) => ({
+          promo,
+          count: byPromo.get(promo.id)?.count ?? 0,
+          discount: byPromo.get(promo.id)?.discount ?? 0,
+        }))
+        .filter((row) => row.count > 0 || row.promo.usedCount > 0)
+        .sort((a, b) => b.discount - a.discount)
+      if (cancelled) return
+      setPromoReport({
+        rows,
+        transactions: completed.length,
+        totalDiscount: rows.reduce((sum, row) => sum + row.discount, 0),
+      })
+      setReportReady(true)
     }
-    const rows = promos
-      .map((promo) => ({
-        promo,
-        count: byPromo.get(promo.id)?.count ?? 0,
-        discount: byPromo.get(promo.id)?.discount ?? 0,
-      }))
-      .filter((row) => row.count > 0 || row.promo.usedCount > 0)
-      .sort((a, b) => b.discount - a.discount)
-    return {
-      rows,
-      transactions: completed.length,
-      totalDiscount: rows.reduce((sum, row) => sum + row.discount, 0),
+    const useIdle = typeof window.requestIdleCallback === "function"
+    const idleId = useIdle
+      ? window.requestIdleCallback(run, { timeout: 1500 })
+      : window.setTimeout(run, 0)
+    return () => {
+      cancelled = true
+      if (useIdle) window.cancelIdleCallback(idleId as number)
+      else window.clearTimeout(idleId as number)
     }
-  }, [sales, promos])
+  }, [activeTab, promos])
 
   function savePrograms(next: VoucherProgram[]) {
     setPrograms(next)
@@ -418,7 +461,7 @@ export function PromotionsPage() {
           <TabsTrigger value="report">
             Laporan
             <Badge variant="secondary" className="ms-1 h-5 px-1.5 text-[10px]">
-              {promoReport.rows.length}
+              {reportReady ? promoReport.rows.length : "…"}
             </Badge>
           </TabsTrigger>
         </TabsList>
@@ -500,7 +543,7 @@ export function PromotionsPage() {
                                 <p className="text-xs text-muted-foreground">Min. {promo.minQty} item</p>
                               ) : null}
                             </TableCell>
-                            <TableCell>{scopeLabel(promo, items)}</TableCell>
+                            <TableCell>{scopeLabel(promo, itemLabels)}</TableCell>
                             <TableCell className="text-sm text-muted-foreground">
                               {promo.startsAt || "—"} s/d {promo.endsAt || "—"}
                               <p className="text-xs">{promoScheduleLabel(promo)}</p>
@@ -636,8 +679,9 @@ export function PromotionsPage() {
             <div>
               <h3 className="text-base font-semibold tracking-tight">Laporan Efektivitas Promo</h3>
               <p className="text-sm text-muted-foreground">
-                Dari ledger penjualan lokal perangkat ini (status selesai): {promoReport.transactions} transaksi memakai promo,
-                total diskon promo {formatMoney(promoReport.totalDiscount, currencySettings)}.
+                {!reportReady
+                  ? "Memuat laporan dari ledger penjualan…"
+                  : `Dari ledger penjualan lokal perangkat ini (status selesai): ${promoReport.transactions} transaksi memakai promo, total diskon promo ${formatMoney(promoReport.totalDiscount, currencySettings)}.`}
               </p>
             </div>
             <Card>
@@ -652,7 +696,13 @@ export function PromotionsPage() {
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {promoReport.rows.length === 0 ? (
+                    {!reportReady ? (
+                      <TableRow>
+                        <TableCell colSpan={4} className="py-8 text-center text-sm text-muted-foreground">
+                          Memuat laporan…
+                        </TableCell>
+                      </TableRow>
+                    ) : promoReport.rows.length === 0 ? (
                       <TableRow>
                         <TableCell colSpan={4} className="py-8 text-center text-sm text-muted-foreground">
                           Belum ada pemakaian promo pada ledger penjualan perangkat ini.
@@ -826,21 +876,20 @@ export function PromotionsPage() {
               </div>
             )}
             {form.kind === "buy-x-get-y" || form.kind === "multi-buy" || form.kind === "special-price" ? (
-              <ProductSearchSelect
+              <InventoryProductPicker
                 id="promo-scope-item-kind"
                 label="Item sasaran"
                 value={form.scopeValue}
-                options={sellableItems}
                 onValueChange={(value) => setForm((p) => ({ ...p, scope: "item", scopeValue: value }))}
               />
             ) : null}
             {form.kind === "bundle" ? (
               <div className="grid gap-2">
                 <Label>Item penyusun paket (minimal 2)</Label>
-                <ProductSearchSelect
+                <InventoryProductPicker
                   id="promo-bundle-add"
                   value=""
-                  options={sellableItems.filter((item) => !form.bundleItemIds.includes(item.id))}
+                  excludeIds={form.bundleItemIds}
                   placeholder="Cari lalu klik untuk menambah ke paket…"
                   onValueChange={(id) =>
                     setForm((p) =>
@@ -853,7 +902,7 @@ export function PromotionsPage() {
                 {form.bundleItemIds.length > 0 ? (
                   <ul className="grid max-h-36 gap-1 overflow-y-auto rounded-lg border p-2">
                     {form.bundleItemIds.map((id) => {
-                      const item = sellableItems.find((row) => row.id === id)
+                      const item = itemLabels.get(id)
                       if (!item) return null
                       return (
                         <li key={id} className="flex items-center justify-between gap-2 text-sm">
@@ -884,11 +933,10 @@ export function PromotionsPage() {
             ) : null}
             {form.kind === "redeem-cheap" || form.kind === "free-gift" ? (
               <div className="grid gap-3">
-                <ProductSearchSelect
+                <InventoryProductPicker
                   id="promo-redeem-item"
                   label="Item imbalan"
                   value={form.redeemItemId}
-                  options={sellableItems}
                   onValueChange={(value) => setForm((p) => ({ ...p, redeemItemId: value }))}
                 />
                 <p className="text-xs text-muted-foreground">
@@ -921,11 +969,10 @@ export function PromotionsPage() {
               </div>
             ) : null}
             {form.scope === "item" && (form.kind === "percent" || form.kind === "fixed") ? (
-              <ProductSearchSelect
+              <InventoryProductPicker
                 id="promo-scope-item"
                 label="Barang"
                 value={form.scopeValue}
-                options={sellableItems}
                 onValueChange={(value) => setForm((p) => ({ ...p, scopeValue: value }))}
               />
             ) : null}
@@ -1039,7 +1086,7 @@ export function PromotionsPage() {
               {form.excludedItemIds.length > 0 ? (
                 <ul className="grid max-h-32 gap-1 overflow-y-auto rounded-lg border p-2 text-sm">
                   {form.excludedItemIds.map((id) => {
-                    const item = items.find((row) => row.id === id)
+                    const item = itemLabels.get(id)
                     return (
                       <li key={id} className="flex items-center justify-between gap-2">
                         <span className="min-w-0 truncate">

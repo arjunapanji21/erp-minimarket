@@ -42,6 +42,7 @@ import {
   SheetTitle,
 } from "@starter/ui/sheet"
 import { PeriodDateRangePicker } from "@/components/period-date-range-picker"
+import { pageSlice } from "@/lib/table-page"
 import { cn } from "@/lib/utils"
 import {
   isMonthToDate,
@@ -143,6 +144,7 @@ export function AuditLogsPanel() {
   const [query, setQuery] = useState("")
   const [actionFilters, setActionFilters] = useState<string[]>([])
   const [moduleFilters, setModuleFilters] = useState<string[]>([])
+  const [pagination, setPagination] = useState({ pageIndex: 0, pageSize: 25 })
   const [range, setRange] = useState<PeriodRange | null>(() => monthToDateRange())
   const [selected, setSelected] = useState<AuditEntry | null>(null)
   const [clearOpen, setClearOpen] = useState(false)
@@ -174,6 +176,7 @@ export function AuditLogsPanel() {
       }),
     [entries, query, actionFilters, moduleFilters, range],
   )
+  const pageRows = useMemo(() => pageSlice(filtered, pagination), [filtered, pagination])
 
   const actionOptions = useMemo(
     () =>
@@ -399,11 +402,17 @@ export function AuditLogsPanel() {
       </div>
 
       <ResourceDataTable
-        data={filtered}
+        data={pageRows}
         columns={columns}
         searchValue={query}
         onSearchChange={setQuery}
         searchPlaceholder="Cari pelaku, entitas, detail…"
+        initialPageSize={25}
+        pageSizes={[10, 25, 50, 100]}
+        manualPagination
+        rowCount={filtered.length}
+        pagination={pagination}
+        onPaginationChange={setPagination}
         batchEntityName="kejadian"
         onBatchDelete={onBatchDelete}
         showToolbarAddButton={false}

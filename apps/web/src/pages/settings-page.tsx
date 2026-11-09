@@ -87,11 +87,13 @@ import {
   type TaxSettings,
 } from "@/lib/tax-settings";
 import {
+  COMPANY_PROFILE_EVENT,
   DEFAULT_COMPANY_PROFILE,
   loadCompanyProfile,
   saveCompanyProfile,
   type CompanyProfile,
 } from "@/lib/company-info";
+import { isLanSlaveDevice } from "@/lib/lan-role-store";
 import { CloudBillingPanel } from "@/components/licensing/cloud-billing-panel";
 import { LicenseSettingsPanel } from "@/components/licensing/license-settings-panel";
 import { ThemeSettingsPanel } from "@/components/theme-settings-panel";
@@ -540,6 +542,7 @@ export function SettingsPage() {
     DEFAULT_COMPANY_PROFILE,
   );
   const logoInputRef = useRef<HTMLInputElement>(null);
+  const storeConfigReadOnly = isLanSlaveDevice();
 
   useEffect(() => {
     setSettings(loadSettings());
@@ -554,6 +557,21 @@ export function SettingsPage() {
       setName(current.name);
       setEmail(current.email);
     }
+  }, []);
+
+  // Slave: ikuti hydrate master untuk pajak / mata uang / profil (#58).
+  useEffect(() => {
+    const refreshTax = () => setTaxSettings(loadTaxSettings());
+    const refreshCurrency = () => setCurrencySettings(loadCurrencySettings());
+    const refreshCompany = () => setCompanyProfile(loadCompanyProfile());
+    window.addEventListener("starter:tax-settings", refreshTax);
+    window.addEventListener("starter:currency-settings", refreshCurrency);
+    window.addEventListener(COMPANY_PROFILE_EVENT, refreshCompany);
+    return () => {
+      window.removeEventListener("starter:tax-settings", refreshTax);
+      window.removeEventListener("starter:currency-settings", refreshCurrency);
+      window.removeEventListener(COMPANY_PROFILE_EVENT, refreshCompany);
+    };
   }, []);
 
   useEffect(() => {
@@ -625,12 +643,28 @@ export function SettingsPage() {
   }
 
   function persistTaxSettings() {
+    if (storeConfigReadOnly) {
+      toast.error(
+        lang === "id"
+          ? "Pajak hanya bisa diubah dari PC master"
+          : "Tax settings can only be changed on the master PC",
+      );
+      return;
+    }
     const saved = saveTaxSettings(taxSettings);
     setTaxSettings(saved);
     toast.success(lang === "id" ? "Pengaturan pajak disimpan" : "Tax settings saved");
   }
 
   function persistCurrencySettings() {
+    if (storeConfigReadOnly) {
+      toast.error(
+        lang === "id"
+          ? "Mata uang hanya bisa diubah dari PC master"
+          : "Currency settings can only be changed on the master PC",
+      );
+      return;
+    }
     const saved = saveCurrencySettings(currencySettings);
     setCurrencySettings(saved);
     toast.success(lang === "id" ? "Pengaturan mata uang disimpan" : "Currency settings saved");
@@ -640,11 +674,20 @@ export function SettingsPage() {
     key: K,
     value: CompanyProfile[K],
   ) {
+    if (storeConfigReadOnly) return;
     setCompanyProfile((prev) => ({ ...prev, [key]: value }));
   }
 
   function persistCompanyProfile(event: FormEvent) {
     event.preventDefault();
+    if (storeConfigReadOnly) {
+      toast.error(
+        lang === "id"
+          ? "Profil perusahaan hanya bisa diubah dari PC master"
+          : "Company profile can only be changed on the master PC",
+      );
+      return;
+    }
     saveCompanyProfile(companyProfile);
     toast.success(lang === "id" ? "Profil perusahaan disimpan" : "Company profile saved");
   }
@@ -1303,6 +1346,12 @@ export function SettingsPage() {
                     ? "Logo dan data badan usaha untuk struk, dokumen, dan tampilan aplikasi."
                     : "Logo and legal entity details used on receipts, documents, and the app."}
                 </p>
+                {storeConfigReadOnly ? (
+                  <p className="text-muted-foreground rounded-lg border border-dashed p-3 text-sm">
+                    Perangkat ini kasir (slave): nama/alamat toko mengikuti PC master.
+                    Logo tetap bisa diatur per PC. Printer juga per perangkat.
+                  </p>
+                ) : null}
               </div>
               <Separator />
 
@@ -1362,6 +1411,7 @@ export function SettingsPage() {
                   <Input
                     id="company-legal-name"
                     value={companyProfile.legalName}
+                    disabled={storeConfigReadOnly}
                     onChange={(e) =>
                       updateCompanyField("legalName", e.target.value)
                     }
@@ -1374,6 +1424,7 @@ export function SettingsPage() {
                   <Input
                     id="company-trading-name"
                     value={companyProfile.tradingName}
+                    disabled={storeConfigReadOnly}
                     onChange={(e) =>
                       updateCompanyField("tradingName", e.target.value)
                     }
@@ -1386,6 +1437,7 @@ export function SettingsPage() {
                   <Input
                     id="company-tax-id"
                     value={companyProfile.taxId}
+                    disabled={storeConfigReadOnly}
                     onChange={(e) =>
                       updateCompanyField("taxId", e.target.value)
                     }
@@ -1400,6 +1452,7 @@ export function SettingsPage() {
                       id="company-email"
                       type="email"
                       value={companyProfile.email}
+                      disabled={storeConfigReadOnly}
                       onChange={(e) =>
                         updateCompanyField("email", e.target.value)
                       }
@@ -1411,6 +1464,7 @@ export function SettingsPage() {
                     <Input
                       id="company-phone"
                       value={companyProfile.phone}
+                      disabled={storeConfigReadOnly}
                       onChange={(e) =>
                         updateCompanyField("phone", e.target.value)
                       }
@@ -1424,6 +1478,7 @@ export function SettingsPage() {
                   <Input
                     id="company-website"
                     value={companyProfile.website}
+                    disabled={storeConfigReadOnly}
                     onChange={(e) =>
                       updateCompanyField("website", e.target.value)
                     }
@@ -1436,6 +1491,7 @@ export function SettingsPage() {
                   <Textarea
                     id="company-address"
                     value={companyProfile.address}
+                    disabled={storeConfigReadOnly}
                     onChange={(e) =>
                       updateCompanyField("address", e.target.value)
                     }
@@ -1444,9 +1500,11 @@ export function SettingsPage() {
                   />
                 </div>
 
-                <Button type="submit">
-                  {lang === "id" ? "Simpan profil" : "Save profile"}
-                </Button>
+                {!storeConfigReadOnly ? (
+                  <Button type="submit">
+                    {lang === "id" ? "Simpan profil" : "Save profile"}
+                  </Button>
+                ) : null}
               </form>
             </div>
           ) : null}
@@ -1612,6 +1670,11 @@ export function SettingsPage() {
                         include/exclude/none untuk pembelian ada di form Penerimaan
                         Barang.
                       </p>
+                      {storeConfigReadOnly ? (
+                        <p className="text-muted-foreground rounded-lg border border-dashed p-3 text-sm">
+                          Perangkat kasir: pajak mengikuti PC master (tidak bisa diubah di sini).
+                        </p>
+                      ) : null}
                     </div>
 
                     <div className="flex max-w-xl items-center justify-between gap-4 rounded-lg border p-3">
@@ -1624,6 +1687,7 @@ export function SettingsPage() {
                       <Switch
                         id="tax-enabled"
                         checked={taxSettings.enabled}
+                        disabled={storeConfigReadOnly}
                         onCheckedChange={(checked) =>
                           updateTaxSetting("enabled", checked)
                         }
@@ -1639,7 +1703,7 @@ export function SettingsPage() {
                         min={0}
                         max={100}
                         step={0.01}
-                        disabled={!taxSettings.enabled}
+                        disabled={storeConfigReadOnly || !taxSettings.enabled}
                         value={taxSettings.ratePercent}
                         onChange={(e) => {
                           const next = Number(e.target.value);
@@ -1658,7 +1722,7 @@ export function SettingsPage() {
                       <Label htmlFor="tax-label">Label</Label>
                       <Input
                         id="tax-label"
-                        disabled={!taxSettings.enabled}
+                        disabled={storeConfigReadOnly || !taxSettings.enabled}
                         value={taxSettings.label}
                         onChange={(e) =>
                           updateTaxSetting("label", e.target.value)
@@ -1670,9 +1734,11 @@ export function SettingsPage() {
                       </p>
                     </div>
 
-                    <Button type="button" onClick={persistTaxSettings}>
-                      Perbarui pajak
-                    </Button>
+                    {!storeConfigReadOnly ? (
+                      <Button type="button" onClick={persistTaxSettings}>
+                        Perbarui pajak
+                      </Button>
+                    ) : null}
                   </div>
                 }
                 currency={
@@ -1681,12 +1747,18 @@ export function SettingsPage() {
                       <p className="text-muted-foreground text-sm">
                         Atur format nominal uang di Kasir (POS) dan bagian lain aplikasi.
                       </p>
+                      {storeConfigReadOnly ? (
+                        <p className="text-muted-foreground rounded-lg border border-dashed p-3 text-sm">
+                          Perangkat kasir: mata uang mengikuti PC master (tidak bisa diubah di sini).
+                        </p>
+                      ) : null}
                     </div>
 
                     <div className="grid max-w-xl gap-2">
                       <Label htmlFor="currency-code">Mata uang</Label>
                       <Select
                         value={currencySettings.code}
+                        disabled={storeConfigReadOnly}
                         onValueChange={(value) => {
                           const code = value as CurrencyCode;
                           setCurrencySettings((prev) => ({
@@ -1718,6 +1790,7 @@ export function SettingsPage() {
                       <Label htmlFor="currency-locale">Lokal</Label>
                       <Select
                         value={currencySettings.locale}
+                        disabled={storeConfigReadOnly}
                         onValueChange={(value) =>
                           updateCurrencySetting("locale", value)
                         }
@@ -1753,9 +1826,11 @@ export function SettingsPage() {
                       </p>
                     </div>
 
-                    <Button type="button" onClick={persistCurrencySettings}>
-                      Perbarui mata uang
-                    </Button>
+                    {!storeConfigReadOnly ? (
+                      <Button type="button" onClick={persistCurrencySettings}>
+                        Perbarui mata uang
+                      </Button>
+                    ) : null}
                   </div>
                 }
               />

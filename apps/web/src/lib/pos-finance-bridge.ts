@@ -19,6 +19,10 @@ import { loadCurrencySettings } from "@/lib/currency-settings"
 import { businessDate } from "@/lib/business-day"
 import { isLanSlaveDevice } from "@/lib/lan-role-store"
 import {
+  activePosPaymentAccounts,
+  persistPosPaymentAccounts,
+} from "@/lib/pos-payment-accounts"
+import {
   isPosRefundPostedToGl,
   isPosSalePostedToGl,
   postPosCashInToGl,
@@ -81,24 +85,15 @@ export function ensurePosDrawerAccount(): CashBankAccount {
   return account
 }
 
-/** Akun aktif untuk tombol metode bayar POS. */
-export function listPosPaymentOptions(): PosPaymentOption[] {
-  ensurePosDrawerAccount()
-  const store = loadCashBankStore()
-  const active = store.accounts.filter((a) => a.status === "active")
-  if (active.length === 0) {
-    const drawer = ensurePosDrawerAccount()
-    return [
-      {
-        accountId: drawer.id,
-        label: drawer.name,
-        kind: "cash",
-        currency: drawer.currency,
-      },
-    ]
-  }
-  // Kas dulu, lalu bank — urut nama.
-  return [...active]
+function optionsFromAccounts(
+  accounts: Array<{
+    id: string
+    name: string
+    type: "cash" | "bank"
+    currency: CashBankAccount["currency"]
+  }>,
+): PosPaymentOption[] {
+  return [...accounts]
     .sort((a, b) => {
       if (a.type !== b.type) return a.type === "cash" ? -1 : 1
       return a.name.localeCompare(b.name)
@@ -109,6 +104,34 @@ export function listPosPaymentOptions(): PosPaymentOption[] {
       kind: a.type === "cash" ? ("cash" as const) : ("bank" as const),
       currency: a.currency,
     }))
+}
+
+/** Akun aktif untuk tombol metode bayar POS. */
+export function listPosPaymentOptions(): PosPaymentOption[] {
+  // Prefer subset tersinkron dari master (#58) — slave kasir sering tanpa full cash_bank.
+  const synced = activePosPaymentAccounts()
+  if (synced.length > 0) return optionsFromAccounts(synced)
+
+  ensurePosDrawerAccount()
+  const store = loadCashBankStore()
+  const active = store.accounts.filter((a) => a.status === "active")
+  // Master upgrade path: publikasikan subset sekali agar slave baru mendapat metode bayar.
+  if (!isLanSlaveDevice() && active.length > 0) {
+    persistPosPaymentAccounts(store.accounts)
+  }
+  if (active.length === 0) {
+    const drawer = ensurePosDrawerAccount()
+    if (!isLanSlaveDevice()) persistPosPaymentAccounts([drawer])
+    return [
+      {
+        accountId: drawer.id,
+        label: drawer.name,
+        kind: "cash",
+        currency: drawer.currency,
+      },
+    ]
+  }
+  return optionsFromAccounts(active)
 }
 
 export function resolvePosPaymentOption(

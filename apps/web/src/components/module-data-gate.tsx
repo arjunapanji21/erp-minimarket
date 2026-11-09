@@ -1,46 +1,144 @@
-import { useEffect, useState, type ReactNode } from "react"
+import { useCallback, useEffect, useState, type ReactNode } from "react"
 import { useLocation } from "react-router-dom"
-import { Loader2Icon } from "lucide-react"
-import { pendingModuleHydration } from "@/lib/business-collections"
+import { AlertCircleIcon, Loader2Icon, RefreshCwIcon } from "lucide-react"
+import { Button } from "@starter/ui/button"
+import {
+  pendingModuleHydration,
+  resetHydrationSession,
+  bindingsForModules,
+} from "@/lib/business-collections"
 import { getModuleIdsForPath } from "@/lib/erp-modules"
 
 const GATE_TIMEOUT_MS = 5000
 
+type GateStatus = "loading" | "ready" | "failed"
+
+function moduleKeyForPath(pathname: string): string {
+  // POS hanya butuh data inti (sudah dimuat saat boot) — jangan pernah ditahan.
+  return pathname.startsWith("/pos") ? "" : getModuleIdsForPath(pathname).join(",")
+}
+
 /**
  * B30: data modul dimuat saat dibutuhkan. Saat rute modul dibuka dan datanya
- * belum ter-hydrate di sesi ini, tunggu sebentar (maks. 5 dtk, mis. master
- * offline) agar halaman tidak menampilkan cache basi lalu "melompat".
+ * belum ter-hydrate di sesi ini, tunggu sebentar (maks. 5 dtk). Timeout/gagal
+ * menampilkan error + Retry — bukan unlock diam-diam sebagai sukses.
  */
 export function ModuleDataGate({ children }: { children: ReactNode }) {
   const { pathname } = useLocation()
-  const [readyFor, setReadyFor] = useState<string | null>(null)
-  // POS hanya butuh data inti (sudah dimuat saat boot) — jangan pernah ditahan.
-  const moduleKey = pathname.startsWith("/pos") ? "" : getModuleIdsForPath(pathname).join(",")
+  const moduleKey = moduleKeyForPath(pathname)
+  // POS: siap di first frame (hindari spinner satu frame).
+  const [readyFor, setReadyFor] = useState<string | null>(() =>
+    moduleKey === "" ? "" : null,
+  )
+  const [status, setStatus] = useState<GateStatus>(() =>
+    moduleKey === "" ? "ready" : "loading",
+  )
+  const [retryToken, setRetryToken] = useState(0)
 
-  useEffect(() => {
-    let cancelled = false
-    const pending = moduleKey ? pendingModuleHydration(moduleKey.split(",")) : null
-    if (!pending) {
-      setReadyFor(moduleKey)
-      return
+  const runHydration = useCallback((key: string, isRetry: boolean) => {
+    if (!key) {
+      setReadyFor("")
+      setStatus("ready")
+      return () => {}
     }
-    const timer = setTimeout(() => !cancelled && setReadyFor(moduleKey), GATE_TIMEOUT_MS)
-    void pending.finally(() => {
-      clearTimeout(timer)
-      if (!cancelled) setReadyFor(moduleKey)
-    })
+    let cancelled = false
+    setStatus("loading")
+    setReadyFor(null)
+
+    const moduleIds = key.split(",").filter(Boolean)
+    if (isRetry) {
+      const collections = bindingsForModules(moduleIds).map((b) => b.collection)
+      resetHydrationSession(collections)
+    }
+
+    const pending = pendingModuleHydration(moduleIds)
+    if (!pending) {
+      setReadyFor(key)
+      setStatus("ready")
+      return () => {
+        cancelled = true
+      }
+    }
+
+    const timer = setTimeout(() => {
+      if (cancelled) return
+      setStatus("failed")
+    }, GATE_TIMEOUT_MS)
+
+    void pending
+      .then(() => {
+        if (cancelled) return
+        clearTimeout(timer)
+        setReadyFor(key)
+        setStatus("ready")
+      })
+      .catch(() => {
+        if (cancelled) return
+        clearTimeout(timer)
+        setStatus("failed")
+      })
+
     return () => {
       cancelled = true
       clearTimeout(timer)
     }
-  }, [moduleKey])
+  }, [])
 
-  if (readyFor !== moduleKey) {
+  useEffect(() => {
+    return runHydration(moduleKey, retryToken > 0)
+  }, [moduleKey, retryToken, runHydration])
+
+  if (status === "failed") {
     return (
-      <div className="flex min-h-[40vh] items-center justify-center gap-2 text-sm text-muted-foreground" data-testid="module-data-gate">
+      <div
+        className="flex min-h-[40vh] flex-col items-center justify-center gap-3 px-4 text-center"
+        data-testid="module-data-gate"
+        data-status="failed"
+      >
+        <AlertCircleIcon className="size-8 text-destructive" />
+        <div className="space-y-1">
+          <p className="text-sm font-medium">Gagal memuat data modul</p>
+          <p className="max-w-sm text-xs text-muted-foreground">
+            Server mungkin offline atau lambat. Coba lagi, atau lanjut dengan data lokal yang
+            sudah ada.
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center justify-center gap-2">
+          <Button
+            type="button"
+            size="sm"
+            onClick={() => setRetryToken((n) => n + 1)}
+          >
+            <RefreshCwIcon data-icon="inline-start" />
+            Coba lagi
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            onClick={() => {
+              setReadyFor(moduleKey)
+              setStatus("ready")
+            }}
+          >
+            Lanjut dengan cache
+          </Button>
+        </div>
+      </div>
+    )
+  }
+
+  if (status === "loading" || readyFor !== moduleKey) {
+    return (
+      <div
+        className="flex min-h-[40vh] items-center justify-center gap-2 text-sm text-muted-foreground"
+        data-testid="module-data-gate"
+        data-status="loading"
+      >
         <Loader2Icon className="size-4 animate-spin" /> Memuat data modul…
       </div>
     )
   }
+
   return <>{children}</>
 }

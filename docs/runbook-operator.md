@@ -14,6 +14,23 @@ Panduan singkat untuk pemilik/admin toko agar sebagian besar masalah bisa dibere
 4. Seminggu sekali buka **Pengaturan → Cek & Perbaiki Sistem** dan tekan **Mulai Cek & Perbaiki**.
 5. Bila ada pita pembaruan: pasang dulu di **PC master**, baru di PC kasir (bagian 10).
 
+## 1b. Apa yang otomatis dari PC master vs wajib set per PC kasir
+
+Setelah pairing + login kasir, **tidak perlu** mengisi ulang di setiap PC kasir:
+
+- Pajak (PPN), mata uang, nama/alamat toko (profil perusahaan)
+- Metode bayar POS (akun Kas & Bank aktif dari master)
+- Katalog, harga, promo, member, satuan/kategori, kebijakan keamanan POS, lisensi
+
+**Tetap per perangkat** (sengaja tidak disalin):
+
+- Printer / lebar kertas / footer cetak
+- Tema & bahasa tampilan, logo kustom (opsional)
+- Alamat IP / pairing LAN, autorun Windows
+- Kode register (otomatis saat pairing; jangan diganti sembarangan)
+
+Ubah pajak/mata uang/profil/akun bayar **hanya di PC master** — PC kasir menampilkan nilai ikut master (form Settings terkunci).
+
 ## 2. Cek & Perbaiki Sistem
 
 Lokasi: **Pengaturan → Perangkat Ini → Cek & Perbaiki Sistem** (hanya pemilik/admin).

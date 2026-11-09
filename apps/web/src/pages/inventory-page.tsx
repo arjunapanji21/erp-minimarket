@@ -2,10 +2,10 @@
 
 import { formatTanggal } from "@/lib/format-date"
 import { useDeferredValue, useEffect, useMemo, useState, type FormEvent } from "react"
-import { useInventorySnapshot } from "@/lib/store-snapshots"
+import { useDeferredInventorySnapshot } from "@/lib/store-snapshots"
 import {
-  buildInventorySearchIndex,
   filterInventoryByQuery,
+  type InventorySearchIndex,
 } from "@/lib/inventory-search-index"
 import { printHtmlBody } from "@/lib/browser-print"
 import {
@@ -25,6 +25,7 @@ import {
   FileUpIcon,
   GlobeIcon,
   ImagePlusIcon,
+  Loader2Icon,
   PackageIcon,
   PackageXIcon,
   PlusIcon,
@@ -312,9 +313,12 @@ function resolveFormCategory(form: ItemFormState): string {
   return ensureCategoryExists(form.category, form.groupId)
 }
 
+const EMPTY_SEARCH_INDEX: InventorySearchIndex = { items: [], hay: [] }
+const INDEX_BUILD_CHUNK = 500
+
 export function InventoryPage() {
   const tx = useTx()
-  const items = useInventorySnapshot()
+  const { items, ready: inventoryReady } = useDeferredInventorySnapshot()
   const [query, setQuery] = useState("")
   const [categoryFilters, setCategoryFilters] = useState<string[]>([])
   const [statusFilters, setStatusFilters] = useState<string[]>([])
@@ -339,12 +343,57 @@ export function InventoryPage() {
   } | null>(null)
   const [importFileText, setImportFileText] = useState<string | null>(null)
 
-  // Katalog 10k+: defer query + indeks haystack (bukan toLowerCase per field).
+  // Katalog 10k+: defer query + indeks haystack berchunk (hanya saat items ready).
   const deferredQuery = useDeferredValue(query)
-  const searchIndex = useMemo(() => buildInventorySearchIndex(items), [items])
+  const [searchIndex, setSearchIndex] =
+    useState<InventorySearchIndex>(EMPTY_SEARCH_INDEX)
+  const [indexReady, setIndexReady] = useState(false)
+
+  useEffect(() => {
+    if (!inventoryReady) {
+      // First load only — keep previous index while deferred reload runs (SWR).
+      return
+    }
+    let cancelled = false
+    const yieldToMain = () =>
+      new Promise<void>((resolve) => {
+        window.setTimeout(resolve, 0)
+      })
+    void (async () => {
+      const hay = new Array<string>(items.length)
+      for (let i = 0; i < items.length; i++) {
+        if (cancelled) return
+        const item = items[i]!
+        const parts = [
+          item.name,
+          item.sku,
+          item.barcode ?? "",
+          item.brand ?? "",
+          categoryLabel(item.category),
+          ...(item.extraBarcodes ?? []),
+        ]
+        for (const conversion of item.conversions) {
+          if (conversion.barcode) parts.push(conversion.barcode)
+        }
+        hay[i] = parts.join("\u0001").toLowerCase()
+        if ((i + 1) % INDEX_BUILD_CHUNK === 0) await yieldToMain()
+      }
+      if (cancelled) return
+      setSearchIndex({ items, hay })
+      setIndexReady(true)
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [inventoryReady, items])
+
+  const catalogUiReady = inventoryReady && indexReady
   const queryFiltered = useMemo(
-    () => filterInventoryByQuery(searchIndex, deferredQuery),
-    [searchIndex, deferredQuery],
+    () =>
+      catalogUiReady
+        ? filterInventoryByQuery(searchIndex, deferredQuery)
+        : [],
+    [searchIndex, deferredQuery, catalogUiReady],
   )
 
   const [catalogTick, setCatalogTick] = useState(0)
@@ -1303,6 +1352,12 @@ export function InventoryPage() {
         </div>
       </div>
 
+      {!catalogUiReady ? (
+        <div className="flex min-h-[30vh] flex-col items-center justify-center gap-2 rounded-lg border border-dashed text-sm text-muted-foreground">
+          <Loader2Icon className="size-5 animate-spin" />
+          <p>{tx("Loading catalog…", "Memuat katalog…")}</p>
+        </div>
+      ) : (
       <ResourceDataTable
         data={pageRows}
         columns={columns}
@@ -1351,8 +1406,9 @@ export function InventoryPage() {
           </div>
         }
       />
+      )}
 
-      {items.length === 0 && !isFiltered ? (
+      {catalogUiReady && items.length === 0 && !isFiltered ? (
         <p className="text-muted-foreground -mt-2 text-center text-sm">
           {tx(
             "No products yet — add one manually or import CSV/XLSX (use the template).",

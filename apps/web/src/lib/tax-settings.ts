@@ -55,6 +55,9 @@ export function saveTaxSettings(settings: TaxSettings) {
     label: settings.label.trim() || DEFAULT_TAX_SETTINGS.label,
   }
   localStorage.setItem(TAX_SETTINGS_KEY, JSON.stringify(next))
+  void import("@/lib/business-collections").then(({ syncStorageKeyToNest }) => {
+    syncStorageKeyToNest(TAX_SETTINGS_KEY, next)
+  })
   window.dispatchEvent(new Event(TAX_SETTINGS_EVENT))
   return next
 }

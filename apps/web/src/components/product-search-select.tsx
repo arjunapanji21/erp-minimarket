@@ -20,12 +20,22 @@ type ProductSearchSelectProps = {
   label?: string
   value: string
   options: ProductSearchOption[]
+  /** Resolved selected row when not present in `options` (index-backed pickers). */
+  selectedOption?: ProductSearchOption | null
   placeholder?: string
   emptyText?: string
+  hint?: string
   limit?: number
   disabled?: boolean
   className?: string
   onValueChange: (id: string) => void
+  /** Parent rebuilds `options` from catalog index when query changes. */
+  onQueryChange?: (query: string) => void
+  /**
+   * Bila true, `options` sudah hasil pencarian parent — jangan filter ulang
+   * (hindari alokasi katalog penuh di parent).
+   */
+  optionsAreSearchResults?: boolean
 }
 
 export function ProductSearchSelect({
@@ -33,19 +43,33 @@ export function ProductSearchSelect({
   label,
   value,
   options,
+  selectedOption,
   placeholder = "Cari nama / SKU…",
   emptyText = "Tidak ada hasil",
+  hint,
   limit = 40,
   disabled,
   className,
   onValueChange,
+  onQueryChange,
+  optionsAreSearchResults = false,
 }: ProductSearchSelectProps) {
   const [query, setQuery] = useState("")
-  const selected = useMemo(
-    () => options.find((o) => o.id === value) ?? null,
-    [options, value],
-  )
+  const selected = useMemo(() => {
+    if (selectedOption && selectedOption.id === value) return selectedOption
+    return options.find((o) => o.id === value) ?? selectedOption ?? null
+  }, [options, value, selectedOption])
   const filtered = useMemo(() => {
+    if (optionsAreSearchResults) {
+      if (!query.trim()) {
+        return selected ? [selected] : []
+      }
+      const head = options.slice(0, limit)
+      if (selected && !head.some((o) => o.id === selected.id)) {
+        return [selected, ...head.slice(0, limit - 1)]
+      }
+      return head
+    }
     const q = query.trim().toLowerCase()
     if (!q) {
       // Tanpa query: tampilkan item terpilih + sample awal (bukan seluruh katalog).
@@ -66,7 +90,7 @@ export function ProductSearchSelect({
       }
     }
     return out
-  }, [options, query, limit, selected])
+  }, [options, query, limit, selected, optionsAreSearchResults])
 
   return (
     <div className={cn("grid gap-2", className)}>
@@ -82,7 +106,11 @@ export function ProductSearchSelect({
         value={query}
         disabled={disabled}
         placeholder={placeholder}
-        onChange={(e) => setQuery(e.target.value)}
+        onChange={(e) => {
+          const next = e.target.value
+          setQuery(next)
+          onQueryChange?.(next)
+        }}
         autoComplete="off"
       />
       <div className="max-h-40 overflow-y-auto rounded-lg border">
@@ -104,6 +132,7 @@ export function ProductSearchSelect({
                     onClick={() => {
                       onValueChange(item.id)
                       setQuery("")
+                      onQueryChange?.("")
                     }}
                   >
                     <span className="font-medium">{item.name}</span>
@@ -115,7 +144,9 @@ export function ProductSearchSelect({
           </ul>
         )}
       </div>
-      {options.length > limit ? (
+      {hint ? (
+        <p className="text-muted-foreground text-[11px]">{hint}</p>
+      ) : options.length > limit ? (
         <p className="text-muted-foreground text-[11px]">
           Menampilkan maks. {limit} hasil — ketik untuk menyaring dari {options.length.toLocaleString("id-ID")} item.
         </p>

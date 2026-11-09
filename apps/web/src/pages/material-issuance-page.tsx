@@ -25,6 +25,7 @@ import {
 } from "@/components/resource-data-table"
 import { InventoryProductPicker } from "@/components/inventory-product-picker"
 import { ShellMainContent } from "@/components/shell-main-content"
+import { pageSlice } from "@/lib/table-page"
 import { Badge } from "@starter/ui/badge"
 import { Button } from "@starter/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@starter/ui/card"
@@ -35,7 +36,8 @@ import { Input } from "@starter/ui/input"
 import { Label } from "@starter/ui/label"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@starter/ui/select"
 import { Textarea } from "@starter/ui/textarea"
-import { INVENTORY_STORAGE_KEY, INVENTORY_UPDATED_EVENT, loadInventory, type InventoryItem } from "@/lib/inventory-store"
+import { loadInventoryAsync } from "@/lib/inventory-store"
+import { useDeferredInventorySnapshot } from "@/lib/store-snapshots"
 import {
   canCancelIssuance, canDeleteIssuance, canEditIssuance, canPostIssuance,
   cancelIssuance, createIssuance, deleteIssuance, fmtMiQty, issuanceQtySummary,
@@ -165,11 +167,12 @@ function IssuancePrintDocument({ doc }: { doc: MaterialIssuance }) {
 
 export function MaterialIssuancePage() {
   const [store, setStore] = useState<MaterialIssuanceStore>({ issuances: [] })
-  const [items, setItems] = useState<InventoryItem[]>([])
+  const { items } = useDeferredInventorySnapshot()
   const [workOrders, setWorkOrders] = useState<WorkOrder[]>([])
   const [woAvailable, setWoAvailable] = useState(false)
   const [query, setQuery] = useState("")
   const [statusFilters, setStatusFilters] = useState<string[]>([])
+  const [pagination, setPagination] = useState({ pageIndex: 0, pageSize: 25 })
   const [sheetOpen, setSheetOpen] = useState(false)
   const [editingId, setEditingId] = useState<string | null>(null)
   const [form, setForm] = useState<FormState>(() => emptyForm())
@@ -177,7 +180,6 @@ export function MaterialIssuancePage() {
   const [printing, setPrinting] = useState<MaterialIssuance | null>(null)
 
   function refreshSources() {
-    setItems(loadInventory())
     try {
       setWorkOrders(loadWorkOrderStore().orders)
       setWoAvailable(true)
@@ -188,20 +190,18 @@ export function MaterialIssuancePage() {
   useEffect(() => {
     const onStorage = (e: StorageEvent) => {
       if (e.key === MATERIAL_ISSUANCE_STORAGE_KEY || e.key === null) setStore(loadMaterialIssuanceStore())
-      if (e.key === INVENTORY_STORAGE_KEY || e.key === WORK_ORDER_STORAGE_KEY || e.key === null) refreshSources()
+      if (e.key === WORK_ORDER_STORAGE_KEY || e.key === null) refreshSources()
     }
-    const onLocal = () => refreshSources()
+    const onWo = () => refreshSources()
     const onMi = () => setStore(loadMaterialIssuanceStore())
     const onAfterPrint = () => setPrinting(null)
     window.addEventListener("storage", onStorage)
-    window.addEventListener(INVENTORY_UPDATED_EVENT, onLocal)
-    window.addEventListener(WORK_ORDER_UPDATED_EVENT, onLocal)
+    window.addEventListener(WORK_ORDER_UPDATED_EVENT, onWo)
     window.addEventListener(MATERIAL_ISSUANCE_UPDATED_EVENT, onMi)
     window.addEventListener("afterprint", onAfterPrint)
     return () => {
       window.removeEventListener("storage", onStorage)
-      window.removeEventListener(INVENTORY_UPDATED_EVENT, onLocal)
-      window.removeEventListener(WORK_ORDER_UPDATED_EVENT, onLocal)
+      window.removeEventListener(WORK_ORDER_UPDATED_EVENT, onWo)
       window.removeEventListener(MATERIAL_ISSUANCE_UPDATED_EVENT, onMi)
       window.removeEventListener("afterprint", onAfterPrint)
     }
@@ -234,6 +234,7 @@ export function MaterialIssuancePage() {
     () => queryFiltered.filter((d) => statusFilters.length === 0 || statusFilters.includes(d.status)),
     [queryFiltered, statusFilters],
   )
+  const pageRows = useMemo(() => pageSlice(filtered, pagination), [filtered, pagination])
   const isFiltered = query.trim().length > 0 || statusFilters.length > 0
 
   const editing = editingId ? store.issuances.find((d) => d.id === editingId) ?? null : null
@@ -353,9 +354,10 @@ export function MaterialIssuancePage() {
     }
   }
 
-  function onPost(id: string): boolean {
+  async function onPost(id: string): Promise<boolean> {
     // Fresh stock snapshot so the availability block uses current global qty.
-    const freshStock = new Map(loadInventory().map((i) => [i.id, Math.max(0, i.quantity)]))
+    const inventory = await loadInventoryAsync()
+    const freshStock = new Map(inventory.map((i) => [i.id, Math.max(0, i.quantity)]))
     return apply(
       postIssuance(store, id, freshStock),
       "Issuance posted — handover recorded. Stock is consumed when the Work Order completes.",
@@ -549,9 +551,15 @@ export function MaterialIssuancePage() {
               </p>
             </div>
             <ResourceDataTable
-              data={filtered} columns={columns}
+              data={pageRows} columns={columns}
               searchValue={query} onSearchChange={setQuery}
               searchPlaceholder="Search MI, WO, product, item, PIC…"
+              initialPageSize={25}
+              pageSizes={[10, 25, 50, 100]}
+              manualPagination
+              rowCount={filtered.length}
+              pagination={pagination}
+              onPaginationChange={setPagination}
               batchEntityName="issuance" onBatchDelete={onBulkDelete}
               addLabel="New issuance" onAddClick={openCreate}
               filterSlot={

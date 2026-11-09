@@ -1,7 +1,7 @@
 "use client"
 
 import { useMemo, useState } from "react"
-import { PackageIcon } from "lucide-react"
+import { Loader2Icon, PackageIcon } from "lucide-react"
 import { toast } from "sonner"
 import { BarcodeScannerDialog } from "@/components/barcode-scanner-dialog"
 import { StockOpnameItemRow } from "@/components/stock-opname/item-row"
@@ -19,7 +19,7 @@ import {
   type StockTakingLine,
   type StockTakingSession,
 } from "@/lib/stock-taking-store"
-import { useInventoryCatalogIndex } from "@/lib/store-snapshots"
+import { useDeferredInventoryCatalogIndex } from "@/lib/store-snapshots"
 import { Switch } from "@starter/ui/switch"
 import { Label } from "@starter/ui/label"
 
@@ -42,7 +42,8 @@ export function StockOpnameCountingPanel({
 }: StockOpnameCountingPanelProps) {
   const sessionUser = useSessionUser()
   const canViewStock = canViewStockOpnameSystemQty(sessionUser.role)
-  const catalogIndex = useInventoryCatalogIndex()
+  const { index: catalogIndex, ready: catalogReady } =
+    useDeferredInventoryCatalogIndex()
   const [showScanner, setShowScanner] = useState(false)
   const [qtyOpen, setQtyOpen] = useState(false)
   const [selectedItem, setSelectedItem] = useState<InventoryItem | null>(null)
@@ -110,11 +111,21 @@ export function StockOpnameCountingPanel({
     return true
   }
 
+  if (!catalogReady) {
+    return (
+      <div className="flex min-h-[20vh] items-center justify-center gap-2 text-sm text-muted-foreground">
+        <Loader2Icon className="size-4 animate-spin" />
+        Memuat katalog…
+      </div>
+    )
+  }
+
   return (
     <div className="grid gap-4">
       {!readOnly ? (
         <StockOpnameProductSearch
           catalogIndex={catalogIndex}
+          catalogReady={catalogReady}
           onSelect={handleSelectProduct}
           onScanRequest={() => setShowScanner(true)}
           autoFocus

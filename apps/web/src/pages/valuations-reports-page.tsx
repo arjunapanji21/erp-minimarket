@@ -43,11 +43,12 @@ import {
   INVENTORY_STATUSES,
   INVENTORY_STORAGE_KEY,
   INVENTORY_UPDATED_EVENT,
-  loadInventory,
+  loadInventoryAsync,
   primaryImage,
   statusLabel,
   type InventoryItem,
 } from "@/lib/inventory-store"
+import { pageSlice } from "@/lib/table-page"
 import { locationLabel, loadMovementStore, MOVEMENT_STORAGE_KEY, type MovementStore } from "@/lib/movement-store"
 import {
   loadStockTakingStore,
@@ -264,6 +265,7 @@ function PrintSection({ title, subtitle, headers, rows, footer, emptyText, align
 export function ValuationsReportsPage() {
   const tx = useTx()
   const [items, setItems] = useState<InventoryItem[]>([])
+  const [itemsReady, setItemsReady] = useState(false)
   const [valuation, setValuation] = useState<ValuationStore>(() => loadValuationStore())
   const [movements, setMovements] = useState<MovementStore>({ transfers: [], movements: [] })
   const [stockTaking, setStockTaking] = useState<StockTakingStore>({ sessions: [] })
@@ -277,26 +279,41 @@ export function ValuationsReportsPage() {
   const [summaryQuery, setSummaryQuery] = useState("")
   const [summaryDimension, setSummaryDimension] = useState<"category" | "status">("category")
   const [lowQuery, setLowQuery] = useState("")
+  const [lowPagination, setLowPagination] = useState({ pageIndex: 0, pageSize: 25 })
   const [lowStatusFilters, setLowStatusFilters] = useState<string[]>([])
   const [moveQuery, setMoveQuery] = useState("")
+  const [movePagination, setMovePagination] = useState({ pageIndex: 0, pageSize: 25 })
   const [movePeriod, setMovePeriod] = useState<PeriodRange | null>(() =>
     monthToDateRange(),
   )
   const [varQuery, setVarQuery] = useState("")
+  const [varPagination, setVarPagination] = useState({ pageIndex: 0, pageSize: 25 })
 
-  function refresh() {
-    setItems(loadInventory())
+  function refreshStores() {
     setValuation(loadValuationStore())
     setMovements(loadMovementStore())
     setStockTaking(loadStockTakingStore())
   }
+
+  function refreshInventory() {
+    void loadInventoryAsync().then((next) => {
+      setItems(next)
+      setItemsReady(true)
+    })
+  }
+
+  function refresh() {
+    refreshInventory()
+    refreshStores()
+  }
+
   useEffect(refresh, [])
 
   useEffect(() => {
     const onStorage = (e: StorageEvent) => {
       if ([INVENTORY_STORAGE_KEY, MOVEMENT_STORAGE_KEY, STOCK_TAKING_STORAGE_KEY, VALUATION_STORAGE_KEY].includes(e.key ?? "") || e.key === null) refresh()
     }
-    const onInventory = () => setItems(loadInventory())
+    const onInventory = () => refreshInventory()
     const onValuation = () => setValuation(loadValuationStore())
     window.addEventListener("storage", onStorage)
     window.addEventListener(INVENTORY_UPDATED_EVENT, onInventory)
@@ -369,10 +386,10 @@ export function ValuationsReportsPage() {
       return true
     })
   }, [rows, valQuery, categoryFilters])
-  const valPageRows = useMemo(() => {
-    const start = valPagination.pageIndex * valPagination.pageSize
-    return valFiltered.slice(start, start + valPagination.pageSize)
-  }, [valFiltered, valPagination.pageIndex, valPagination.pageSize])
+  const valPageRows = useMemo(
+    () => pageSlice(valFiltered, valPagination),
+    [valFiltered, valPagination],
+  )
   const valCategoryFacets = useMemo(() => computeFacetCounts(rows, (r) => r.item.category), [rows])
   const valTotal = useMemo(() => valFiltered.reduce((s, r) => s + r.totalValue, 0), [valFiltered])
 
@@ -398,6 +415,10 @@ export function ValuationsReportsPage() {
       return true
     })
   }, [lowStockRows, lowQuery, lowStatusFilters])
+  const lowPageRows = useMemo(
+    () => pageSlice(lowFiltered, lowPagination),
+    [lowFiltered, lowPagination],
+  )
   const lowStatusFacets = useMemo(() => computeFacetCounts(lowStockRows, (r) => r.item.status), [lowStockRows])
 
   const movementRows = useMemo(() => buildMovementRows(movements, movePeriod), [movements, movePeriod])
@@ -405,11 +426,19 @@ export function ValuationsReportsPage() {
     const q = moveQuery.trim().toLowerCase()
     return q ? movementRows.filter((r) => `${r.name} ${r.sku}`.toLowerCase().includes(q)) : movementRows
   }, [movementRows, moveQuery])
+  const movementPageRows = useMemo(
+    () => pageSlice(movementFiltered, movePagination),
+    [movementFiltered, movePagination],
+  )
 
   const varianceFiltered = useMemo(() => {
     const q = varQuery.trim().toLowerCase()
     return q ? varianceReport.filter((r) => `${r.name} ${r.sku} ${r.sessionNumber} ${locationLabel(r.locationId)}`.toLowerCase().includes(q)) : varianceReport
   }, [varianceReport, varQuery])
+  const variancePageRows = useMemo(
+    () => pageSlice(varianceFiltered, varPagination),
+    [varianceFiltered, varPagination],
+  )
 
   /* ── Columns ──────────────────────────────────────────────────── */
   const valuationColumns = useMemo(() => valuationHelper.columns([
@@ -692,14 +721,20 @@ export function ValuationsReportsPage() {
             </div>
           </div>
 
+          {!itemsReady ? (
+            <p className="rounded-lg border border-dashed px-4 py-6 text-center text-sm text-muted-foreground print:hidden">
+              {tx("Loading inventory…", "Memuat persediaan…")}
+            </p>
+          ) : null}
+
           <div className="grid grid-cols-1 gap-4 print:hidden @xl/main:grid-cols-2 @4xl/main:grid-cols-4">
             {summaryCards.map((card) => (
               <Card key={card.label}>
                 <CardHeader className="pb-2">
                   <CardDescription className="flex items-center gap-1.5"><card.icon className="size-3.5" />{card.label}</CardDescription>
-                  <CardTitle className="text-2xl tabular-nums">{card.value}</CardTitle>
+                  <CardTitle className="text-2xl tabular-nums">{itemsReady ? card.value : "…"}</CardTitle>
                 </CardHeader>
-                <CardContent><p className="text-sm text-muted-foreground">{card.hint}</p></CardContent>
+                <CardContent><p className="text-sm text-muted-foreground">{itemsReady ? card.hint : tx("Loading…", "Memuat…")}</p></CardContent>
               </Card>
             ))}
           </div>
@@ -835,8 +870,19 @@ export function ValuationsReportsPage() {
                         <p className="text-sm text-muted-foreground">{tx("Items at or below their reorder threshold. Suggested reorder tops stock up to twice the threshold.", "Item pada atau di bawah ambang reorder. Saran reorder mengisi stok hingga dua kali ambang.")}</p>
                       </div>
                       <ResourceDataTable
-                        data={lowFiltered} columns={lowStockColumns} searchValue={lowQuery} onSearchChange={setLowQuery}
-                        searchPlaceholder={tx("Search item, SKU, category…", "Cari item, SKU, kategori…")} batchEntityName="item" showToolbarAddButton={false}
+                        data={lowPageRows}
+                        columns={lowStockColumns}
+                        searchValue={lowQuery}
+                        onSearchChange={setLowQuery}
+                        searchPlaceholder={tx("Search item, SKU, category…", "Cari item, SKU, kategori…")}
+                        batchEntityName="item"
+                        showToolbarAddButton={false}
+                        manualPagination
+                        rowCount={lowFiltered.length}
+                        pagination={lowPagination}
+                        onPaginationChange={setLowPagination}
+                        initialPageSize={25}
+                        pageSizes={[10, 25, 50, 100]}
                         filterSlot={
                           <div className="flex flex-wrap items-center gap-2 print:hidden">
                             <DataTableFacetedFilter title={tx("Status", "Status")} options={INVENTORY_STATUSES.filter((s) => s.value === "low_stock" || s.value === "out_of_stock")} value={lowStatusFilters} onValueChange={setLowStatusFilters} facets={lowStatusFacets} />
@@ -867,7 +913,21 @@ export function ValuationsReportsPage() {
                           />
                         </div>
                       </div>
-                      <ResourceDataTable data={movementFiltered} columns={movementColumns} searchValue={moveQuery} onSearchChange={setMoveQuery} searchPlaceholder={tx("Search item or SKU…", "Cari item atau SKU…")} batchEntityName="item" showToolbarAddButton={false} />
+                      <ResourceDataTable
+                        data={movementPageRows}
+                        columns={movementColumns}
+                        searchValue={moveQuery}
+                        onSearchChange={setMoveQuery}
+                        searchPlaceholder={tx("Search item or SKU…", "Cari item atau SKU…")}
+                        batchEntityName="item"
+                        showToolbarAddButton={false}
+                        manualPagination
+                        rowCount={movementFiltered.length}
+                        pagination={movePagination}
+                        onPaginationChange={setMovePagination}
+                        initialPageSize={25}
+                        pageSizes={[10, 25, 50, 100]}
+                      />
                     </div>
                   </TabsContent>
 
@@ -877,7 +937,21 @@ export function ValuationsReportsPage() {
                         <h3 className="text-base font-semibold tracking-tight">{tx("Stock Taking Variance Report", "Laporan Selisih Stok Opname")}</h3>
                         <p className="text-sm text-muted-foreground">{tx("Every counted line where physical count differed from system qty. Completed sessions are posted to inventory; counting sessions are shown for review.", "Setiap baris hitung di mana jumlah fisik berbeda dari qty sistem. Sesi selesai diposting ke persediaan; sesi sedang dihitung ditampilkan untuk ditinjau.")}</p>
                       </div>
-                      <ResourceDataTable data={varianceFiltered} columns={varianceColumns} searchValue={varQuery} onSearchChange={setVarQuery} searchPlaceholder={tx("Search item, SKU, session, location…", "Cari item, SKU, sesi, lokasi…")} batchEntityName="line" showToolbarAddButton={false} />
+                      <ResourceDataTable
+                        data={variancePageRows}
+                        columns={varianceColumns}
+                        searchValue={varQuery}
+                        onSearchChange={setVarQuery}
+                        searchPlaceholder={tx("Search item, SKU, session, location…", "Cari item, SKU, sesi, lokasi…")}
+                        batchEntityName="line"
+                        showToolbarAddButton={false}
+                        manualPagination
+                        rowCount={varianceFiltered.length}
+                        pagination={varPagination}
+                        onPaginationChange={setVarPagination}
+                        initialPageSize={25}
+                        pageSizes={[10, 25, 50, 100]}
+                      />
                       <div className="flex flex-wrap justify-end gap-x-4 rounded-lg border bg-muted/30 px-4 py-3 text-sm">
                         <span className="text-muted-foreground">{tx(`${varianceFiltered.length} variance lines`, `${varianceFiltered.length} baris selisih`)}</span>
                         <span>{tx("Completed Absolute Variance", "Selisih Absolut Selesai")} <span className="ms-1 font-semibold tabular-nums">{fmtQty(completedVariance.units)} {tx("units", "unit")} · {formatMoney(completedVariance.value)}</span></span>

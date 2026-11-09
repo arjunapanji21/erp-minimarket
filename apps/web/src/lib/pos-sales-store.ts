@@ -112,11 +112,18 @@ function readList<T>(key: string): T[] {
   }
 }
 
+/** Cache parse ledger POS — blob 5k nota mahal diulang di banyak hook Dasbor. */
+let salesParsedCache: { raw: string; rows: PosSaleRecord[] } | null = null
+
 function writeList<T>(key: string, rows: T[]): void {
   try {
-    localStorage.setItem(key, JSON.stringify(rows))
-    if (key === POS_SALES_KEY && typeof window !== "undefined") {
-      window.dispatchEvent(new Event(POS_SALES_UPDATED_EVENT))
+    const serialized = JSON.stringify(rows)
+    localStorage.setItem(key, serialized)
+    if (key === POS_SALES_KEY) {
+      salesParsedCache = { raw: serialized, rows: rows as PosSaleRecord[] }
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new Event(POS_SALES_UPDATED_EVENT))
+      }
     }
   } catch {
     // storage unavailable
@@ -124,7 +131,16 @@ function writeList<T>(key: string, rows: T[]): void {
 }
 
 export function loadPosSales(): PosSaleRecord[] {
-  return readList<PosSaleRecord>(POS_SALES_KEY)
+  try {
+    const raw = localStorage.getItem(POS_SALES_KEY) ?? "[]"
+    if (salesParsedCache && salesParsedCache.raw === raw) return salesParsedCache.rows
+    const parsed = JSON.parse(raw) as unknown
+    const rows = Array.isArray(parsed) ? (parsed as PosSaleRecord[]) : []
+    salesParsedCache = { raw, rows }
+    return rows
+  } catch {
+    return []
+  }
 }
 
 /** Nota terbaru untuk UI POS (hindari memegang 5k+ di React state). */

@@ -29,7 +29,14 @@ import { useSidebar } from "@starter/ui/sidebar"
 import { Textarea } from "@starter/ui/textarea"
 import { formatMoney, loadCurrencySettings } from "@/lib/currency-settings"
 import { useTx } from "@/lib/i18n"
-import { loadInventory, type InventoryItem } from "@/lib/inventory-store"
+import {
+  factorToBase,
+  INVENTORY_STORAGE_KEY,
+  INVENTORY_UPDATED_EVENT,
+  loadInventoryAsync,
+  priceForUnit,
+  type InventoryItem,
+} from "@/lib/inventory-store"
 import {
   canCancelGr,
   canEditGr,
@@ -78,7 +85,6 @@ import {
   type GrPurchaseTaxMode,
 } from "@/lib/gr-purchase-tax"
 import { loadTaxSettings } from "@/lib/tax-settings"
-import { factorToBase, priceForUnit } from "@/lib/inventory-store"
 import {
   loadValuationStore,
   unitCostFor,
@@ -125,7 +131,9 @@ export function GoodsReceiptFormPage() {
 
   const [store, setStore] = useState<GrStore>({ receipts: [] })
   const [receivablePos, setReceivablePos] = useState<PurchaseOrder[]>([])
+  // Deferred: start empty so first paint is not blocked by 25k+ SKU sync parse.
   const [inventoryItems, setInventoryItems] = useState<InventoryItem[]>([])
+  const [inventoryReady, setInventoryReady] = useState(false)
   const [form, setForm] = useState<GrFormState>(() => emptyGrForm())
   const [hydrated, setHydrated] = useState(false)
 
@@ -151,11 +159,14 @@ export function GoodsReceiptFormPage() {
     setReceivablePos(listReceivablePos())
   }
 
-  function refreshInventory() {
+  async function refreshInventory() {
     try {
-      setInventoryItems(loadInventory().filter((item) => item.status !== "archived"))
+      const items = await loadInventoryAsync()
+      setInventoryItems(items.filter((item) => item.status !== "archived"))
     } catch {
       setInventoryItems([])
+    } finally {
+      setInventoryReady(true)
     }
   }
 
@@ -169,7 +180,7 @@ export function GoodsReceiptFormPage() {
     const nextStore = loadGrStore()
     setStore(nextStore)
     refreshPos()
-    refreshInventory()
+    void refreshInventory()
 
     if (isCreate) {
       const base = emptyGrForm(nextGrNumber(nextStore.receipts))
@@ -252,9 +263,19 @@ export function GoodsReceiptFormPage() {
         refreshPos()
         if (event.key === GR_STORAGE_KEY || event.key === null) setStore(loadGrStore())
       }
+      if (event.key === INVENTORY_STORAGE_KEY || event.key === null) {
+        void refreshInventory()
+      }
+    }
+    const onInventoryUpdated = () => {
+      void refreshInventory()
     }
     window.addEventListener("storage", onStorage)
-    return () => window.removeEventListener("storage", onStorage)
+    window.addEventListener(INVENTORY_UPDATED_EVENT, onInventoryUpdated)
+    return () => {
+      window.removeEventListener("storage", onStorage)
+      window.removeEventListener(INVENTORY_UPDATED_EVENT, onInventoryUpdated)
+    }
   }, [])
 
   const editingReceipt = editingId
@@ -661,7 +682,7 @@ export function GoodsReceiptFormPage() {
       return
     }
     commitStore(result.store)
-    refreshInventory()
+    void refreshInventory()
     const posted = result.store.receipts.find((r) => r.id === id)
     let apNote = ""
     if (posted) {
@@ -697,7 +718,7 @@ export function GoodsReceiptFormPage() {
       return
     }
     commitStore(result.store)
-    refreshInventory()
+    void refreshInventory()
     const posted = result.store.receipts.find((r) => r.id === id)
     if (posted) postGrToAccountsPayable(posted)
     toast.success(tx("Goods receipt posted", "Penerimaan diposting"))
@@ -724,7 +745,7 @@ export function GoodsReceiptFormPage() {
       return
     }
     commitStore(result.store)
-    refreshInventory()
+    void refreshInventory()
     toast.success(tx("Posted receipt reversed", "Penerimaan ter-post dibatalkan"))
     navigate("/procurement/goods-receipt")
   }
@@ -1062,6 +1083,7 @@ export function GoodsReceiptFormPage() {
                 <GrLinesKeyboardTable
                   lines={form.lines}
                   inventoryItems={inventoryItems}
+                  inventoryReady={inventoryReady}
                   isDirectReceipt={isDirectReceipt}
                   readOnly={formReadOnly}
                   onUpdateLine={updateLine}

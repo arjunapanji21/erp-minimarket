@@ -379,6 +379,10 @@ export function persistCashBankStore(store: CashBankStore) {
   }
   localStorage.setItem(CASH_BANK_STORAGE_KEY, JSON.stringify(trimmed))
   syncStorageKeyToNest(CASH_BANK_STORAGE_KEY, trimmed)
+  // Subset untuk metode bayar POS di slave kasir (#58) — tanpa mutasi/saldo.
+  void import("@/lib/pos-payment-accounts").then(({ persistPosPaymentAccounts }) => {
+    persistPosPaymentAccounts(trimmed.accounts)
+  })
 }
 
 export function loadCashBankStore(): CashBankStore {

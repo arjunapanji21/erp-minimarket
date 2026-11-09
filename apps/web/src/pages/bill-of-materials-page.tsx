@@ -27,6 +27,7 @@ import {
 } from "@/components/resource-data-table"
 import { InventoryProductPicker } from "@/components/inventory-product-picker"
 import { ShellMainContent } from "@/components/shell-main-content"
+import { pageSlice } from "@/lib/table-page"
 import { Badge } from "@starter/ui/badge"
 import { Button } from "@starter/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@starter/ui/card"
@@ -42,9 +43,8 @@ import {
 import { Label } from "@starter/ui/label"
 import { Textarea } from "@starter/ui/textarea"
 import { formatMoney } from "@/lib/currency-settings"
-import {
-  INVENTORY_STORAGE_KEY, INVENTORY_UPDATED_EVENT, loadInventory, primaryImage, type InventoryItem,
-} from "@/lib/inventory-store"
+import { primaryImage } from "@/lib/inventory-store"
+import { useDeferredInventorySnapshot } from "@/lib/store-snapshots"
 import { loadValuationStore, unitCostFor, VALUATION_STORAGE_KEY, type ValuationStore } from "@/lib/valuation-store"
 import { downloadCsv } from "@/lib/valuation-store"
 import {
@@ -80,28 +80,27 @@ function ItemThumb({ name, imageUrl }: { name: string; imageUrl: string }) {
 
 export function BillOfMaterialsPage() {
   const [store, setStore] = useState<BomStore>({ boms: [] })
-  const [items, setItems] = useState<InventoryItem[]>([])
+  const { items } = useDeferredInventorySnapshot()
   const [valuation, setValuation] = useState<ValuationStore | null>(null)
   const [query, setQuery] = useState("")
   const [statusFilters, setStatusFilters] = useState<string[]>([])
+  const [pagination, setPagination] = useState({ pageIndex: 0, pageSize: 25 })
   const [sheetOpen, setSheetOpen] = useState(false)
   const [editingId, setEditingId] = useState<string | null>(null)
   const [form, setForm] = useState<FormState>(() => emptyForm())
   const [picker, setPicker] = useState("")
 
   useEffect(() => {
-    setStore(loadBomStore()); setItems(loadInventory()); setValuation(loadValuationStore())
+    setStore(loadBomStore())
+    setValuation(loadValuationStore())
   }, [])
   useEffect(() => {
     const onStorage = (e: StorageEvent) => {
       if (e.key === BOM_STORAGE_KEY || e.key === null) setStore(loadBomStore())
-      if (e.key === INVENTORY_STORAGE_KEY || e.key === null) setItems(loadInventory())
       if (e.key === VALUATION_STORAGE_KEY || e.key === null) setValuation(loadValuationStore())
     }
-    const onInv = () => setItems(loadInventory())
     window.addEventListener("storage", onStorage)
-    window.addEventListener(INVENTORY_UPDATED_EVENT, onInv)
-    return () => { window.removeEventListener("storage", onStorage); window.removeEventListener(INVENTORY_UPDATED_EVENT, onInv) }
+    return () => { window.removeEventListener("storage", onStorage) }
   }, [])
 
   const itemById = useMemo(() => new Map(items.map((i) => [i.id, i])), [items])
@@ -114,6 +113,7 @@ export function BillOfMaterialsPage() {
   }, [sorted, query])
   const statusFacets = useMemo(() => computeFacetCounts(queryFiltered, (b) => b.status), [queryFiltered])
   const filtered = useMemo(() => queryFiltered.filter((b) => statusFilters.length === 0 || statusFilters.includes(b.status)), [queryFiltered, statusFilters])
+  const pageRows = useMemo(() => pageSlice(filtered, pagination), [filtered, pagination])
   const isFiltered = query.trim().length > 0 || statusFilters.length > 0
 
   const editingBom = editingId ? store.boms.find((b) => b.id === editingId) ?? null : null
@@ -138,7 +138,7 @@ export function BillOfMaterialsPage() {
   }
   function resetForm() { setForm(emptyForm(nextBomCode(store.boms))); setEditingId(null); setPicker("") }
   function onSheetOpenChange(open: boolean) { setSheetOpen(open); if (!open) resetForm() }
-  function refreshSources() { setItems(loadInventory()); setValuation(loadValuationStore()) }
+  function refreshSources() { setValuation(loadValuationStore()) }
   function openCreate() { refreshSources(); setEditingId(null); setForm(emptyForm(nextBomCode(store.boms))); setPicker(""); setSheetOpen(true) }
   function openEdit(bom: Bom) {
     refreshSources(); setEditingId(bom.id); setPicker("")
@@ -328,9 +328,15 @@ export function BillOfMaterialsPage() {
               <p className="text-sm text-muted-foreground">Open a row to view or edit. Draft → Activate when the recipe is ready; Archive retires a BoM (duplicate it to revive it as a draft).</p>
             </div>
             <ResourceDataTable
-              data={filtered} columns={columns}
+              data={pageRows} columns={columns}
               searchValue={query} onSearchChange={setQuery}
               searchPlaceholder="Search code, product, SKU, component…"
+              initialPageSize={25}
+              pageSizes={[10, 25, 50, 100]}
+              manualPagination
+              rowCount={filtered.length}
+              pagination={pagination}
+              onPaginationChange={setPagination}
               batchEntityName="BoM" onBatchDelete={onBulkDelete}
               addLabel="New BoM" onAddClick={openCreate}
               filterSlot={

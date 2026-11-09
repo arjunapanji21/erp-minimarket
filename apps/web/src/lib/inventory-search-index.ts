@@ -85,13 +85,33 @@ function matchesTerms(hay: string, terms: string[]): boolean {
 export function filterInventoryByQuery(
   index: InventorySearchIndex,
   query: string,
+  opts?: {
+    limit?: number
+    /** Skip item (mis. archived / excludeIds). */
+    accept?: (item: InventoryItem) => boolean
+  },
 ): InventoryItem[] {
   const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean)
-  if (terms.length === 0) return index.items
+  const limit = opts?.limit
+  const accept = opts?.accept
+  if (terms.length === 0) {
+    if (limit == null && !accept) return index.items
+    const out: InventoryItem[] = []
+    for (const item of index.items) {
+      if (accept && !accept(item)) continue
+      out.push(item)
+      if (limit != null && out.length >= limit) break
+    }
+    return out
+  }
   const out: InventoryItem[] = []
   const { items, hay } = index
   for (let i = 0; i < items.length; i++) {
-    if (matchesTerms(hay[i]!, terms)) out.push(items[i]!)
+    if (!matchesTerms(hay[i]!, terms)) continue
+    const item = items[i]!
+    if (accept && !accept(item)) continue
+    out.push(item)
+    if (limit != null && out.length >= limit) break
   }
   return out
 }

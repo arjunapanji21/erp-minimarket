@@ -78,6 +78,22 @@ const MONTHS = [
   { value: 12, label: "Desember" },
 ]
 
+function scheduleIdle(task: () => void): () => void {
+  if (typeof window === "undefined") return () => {}
+  const ric = (
+    window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number
+      cancelIdleCallback?: (id: number) => void
+    }
+  ).requestIdleCallback
+  if (typeof ric === "function") {
+    const id = ric(task, { timeout: 1500 })
+    return () => window.cancelIdleCallback?.(id)
+  }
+  const id = window.setTimeout(task, 0)
+  return () => window.clearTimeout(id)
+}
+
 function StatementTable({
   title,
   subtitle,
@@ -181,6 +197,7 @@ function StatementTable({
 
 export function FinancialStatementsPage() {
   const [store, setStore] = useState<GlStore>({ accounts: [], journals: [] })
+  const [storeReady, setStoreReady] = useState(false)
   const [currencySettings, setCurrencySettings] = useState<CurrencySettings>(
     () => loadCurrencySettings(),
   )
@@ -189,14 +206,32 @@ export function FinancialStatementsPage() {
   )
   const [activeTab, setActiveTab] = useState("income")
 
+  // Defer GL + journal scan off first paint — heavy stringify/parse + scans.
   useEffect(() => {
-    setStore(loadStatementsGlStore())
+    let cancelled = false
     setCurrencySettings(loadCurrencySettings())
+    const cancelIdle = scheduleIdle(() => {
+      if (cancelled) return
+      setStore(loadStatementsGlStore())
+      setStoreReady(true)
+    })
+    return () => {
+      cancelled = true
+      cancelIdle()
+    }
   }, [])
 
   useEffect(() => {
     const refreshCurrency = () => setCurrencySettings(loadCurrencySettings())
-    const refreshGl = () => setStore(loadStatementsGlStore())
+    const refreshGl = () => {
+      setStoreReady(false)
+      const cancelIdle = scheduleIdle(() => {
+        setStore(loadStatementsGlStore())
+        setStoreReady(true)
+      })
+      return cancelIdle
+    }
+    let cancelIdle: (() => void) | undefined
     const onStorage = (event: StorageEvent) => {
       if (
         event.key === CURRENCY_SETTINGS_KEY ||
@@ -204,12 +239,14 @@ export function FinancialStatementsPage() {
         event.key === null
       ) {
         refreshCurrency()
-        refreshGl()
+        cancelIdle?.()
+        cancelIdle = refreshGl()
       }
     }
     window.addEventListener(CURRENCY_SETTINGS_EVENT, refreshCurrency)
     window.addEventListener("storage", onStorage)
     return () => {
+      cancelIdle?.()
       window.removeEventListener(CURRENCY_SETTINGS_EVENT, refreshCurrency)
       window.removeEventListener("storage", onStorage)
     }
@@ -220,6 +257,7 @@ export function FinancialStatementsPage() {
     [store, period.year],
   )
 
+  // Empty store until idle load finishes — cheap; avoids blocking first paint on GL parse.
   const summary = useMemo(
     () => summarizeStatements(store, period, currencySettings.code),
     [store, period, currencySettings.code],
@@ -264,11 +302,17 @@ export function FinancialStatementsPage() {
                 Laba rugi, neraca, dan arus kas dari Buku Besar.
               </p>
             </div>
-            <Button variant="outline" size="sm" onClick={onPrint}>
+            <Button variant="outline" size="sm" onClick={onPrint} disabled={!storeReady}>
               <PrinterIcon />
               Cetak / Ekspor
             </Button>
           </div>
+
+          {!storeReady ? (
+            <p className="text-sm text-muted-foreground print:hidden">
+              Memuat buku besar dan jurnal…
+            </p>
+          ) : null}
 
           <div className="grid grid-cols-1 gap-3 print:hidden sm:grid-cols-2 sm:items-end lg:grid-cols-4">
             <div className="grid gap-1.5">

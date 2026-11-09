@@ -27,6 +27,7 @@ import {
   resourceBaseColumns,
 } from "@/components/resource-data-table"
 import { pageSlice } from "@/lib/table-page"
+import { yieldToUi } from "@/lib/heavy-work"
 import { ShellMainContent } from "@/components/shell-main-content"
 import { Badge } from "@starter/ui/badge"
 import { Button } from "@starter/ui/button"
@@ -424,35 +425,53 @@ export function CustomerManagementPage() {
   }
 
   useEffect(() => {
+    let cancelled = false
     void import("@/lib/party-bridges").then(
-      ({ syncCustomersFromMembers, syncCustomersWithAccountsReceivable }) => {
+      async ({ syncCustomersFromMembers, syncCustomersWithAccountsReceivable }) => {
         syncCustomersFromMembers()
         syncCustomersWithAccountsReceivable()
+        if (cancelled) return
+        // Paint customer table first; wholesale QT/SO/DO/lead/AR parse after idle.
         setStore(loadCustomerStore())
+        await yieldToUi()
+        if (cancelled) return
         refreshRelated()
       },
     )
+    return () => {
+      cancelled = true
+    }
   }, [])
 
   useEffect(() => {
-    const keys = new Set([
-      CUSTOMER_STORAGE_KEY,
+    const customerKeys = new Set([CUSTOMER_STORAGE_KEY])
+    const relatedKeys = new Set([
       QUOTATION_STORAGE_KEY,
       SALES_ORDER_STORAGE_KEY,
       DO_STORAGE_KEY,
       LEAD_STORAGE_KEY,
       AR_STORAGE_KEY,
     ])
+    let relatedTimer: number | null = null
     const onStorage = (event: StorageEvent) => {
-      if (event.key === null || keys.has(event.key)) {
-        if (event.key === CUSTOMER_STORAGE_KEY || event.key === null) {
+      if (event.key === null || customerKeys.has(event.key) || relatedKeys.has(event.key)) {
+        if (event.key === null || customerKeys.has(event.key)) {
           setStore(loadCustomerStore())
         }
-        refreshRelated()
+        if (event.key === null || relatedKeys.has(event.key)) {
+          if (relatedTimer != null) window.clearTimeout(relatedTimer)
+          relatedTimer = window.setTimeout(() => {
+            relatedTimer = null
+            void yieldToUi().then(() => refreshRelated())
+          }, 0)
+        }
       }
     }
     window.addEventListener("storage", onStorage)
-    return () => window.removeEventListener("storage", onStorage)
+    return () => {
+      window.removeEventListener("storage", onStorage)
+      if (relatedTimer != null) window.clearTimeout(relatedTimer)
+    }
   }, [])
 
   const activityByCustomer = useMemo(

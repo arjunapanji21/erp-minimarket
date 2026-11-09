@@ -56,7 +56,20 @@ ok("penerimaan barang dan keuangan tidak masuk tarikan kasir", () => {
   assert.equal(isCashierLiveCollection("goods_receipts"), false)
   assert.equal(isCashierLiveCollection("stock_movements"), false)
   assert.equal(isCashierLiveCollection("gl"), false)
+  assert.equal(isCashierLiveCollection("cash_bank"), false)
   assert.equal(CASHIER_LIVE_COLLECTIONS.length > 0, true)
+})
+
+ok("kasir mewarisi konfigurasi toko dari master (#58)", () => {
+  for (const name of [
+    "company_profile",
+    "tax_settings",
+    "currency_settings",
+    "pos_payment_accounts",
+    "loyalty_config",
+  ] as const) {
+    assert.equal(isCashierLiveCollection(name), true, name)
+  }
 })
 
 ok("koleksi kritis catch-up mencakup impor SQL + GR", () => {

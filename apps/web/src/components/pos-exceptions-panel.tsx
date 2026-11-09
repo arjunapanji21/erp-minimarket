@@ -14,7 +14,7 @@ import {
 } from "@starter/ui/table"
 import { loadEntries, type AuditEntry } from "@/lib/audit-store"
 import { formatMoney, loadCurrencySettings } from "@/lib/currency-settings"
-import { loadPosSales } from "@/lib/pos-sales-store"
+import { loadRecentPosSales, type PosSaleRecord } from "@/lib/pos-sales-store"
 import { loadShiftHistory } from "@/lib/pos-security-store"
 import { businessDate } from "@/lib/business-day"
 import {
@@ -44,6 +44,22 @@ function amountOf(entry: AuditEntry): number {
   return typeof amount === "number" ? amount : 0
 }
 
+function scheduleIdle(task: () => void): () => void {
+  if (typeof window === "undefined") return () => {}
+  const ric = (
+    window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number
+      cancelIdleCallback?: (id: number) => void
+    }
+  ).requestIdleCallback
+  if (typeof ric === "function") {
+    const id = ric(task, { timeout: 1200 })
+    return () => window.cancelIdleCallback?.(id)
+  }
+  const id = window.setTimeout(task, 0)
+  return () => window.clearTimeout(id)
+}
+
 /**
  * Dashboard anomali owner: membaca audit POS + ledger penjualan + histori
  * shift, menerapkan aturan sederhana, dan memberi status tinjauan.
@@ -55,9 +71,9 @@ export function PosExceptionsPanel() {
   const [tolerance] = useState(() => loadCachedStorePolicy().cashVarianceTolerance)
   const [reviews, setReviews] = useState<Record<string, ReviewStatus>>(loadReviews)
   const [showAll, setShowAll] = useState(false)
+  const [todaySales, setTodaySales] = useState<PosSaleRecord[]>([])
 
   const entries = useMemo(() => loadEntries().filter((e) => e.module === "Point of Sale"), [])
-  const sales = useMemo(() => loadPosSales(), [])
   const shiftHistory = useMemo(() => loadShiftHistory(), [])
   // E16: data lintas register dari master (stok kurang, selisih kas, review penjualan).
   const [master, setMaster] = useState<{ exceptions: MasterPosException[]; closedShifts: MasterClosedShift[] } | null>(null)
@@ -74,8 +90,20 @@ export function PosExceptionsPanel() {
     }
   }, [])
 
+  // Recent window + today filter after idle — avoid implying full ledger work on panel open.
+  useEffect(() => {
+    let cancelled = false
+    const cancelIdle = scheduleIdle(() => {
+      if (cancelled) return
+      setTodaySales(loadRecentPosSales().filter((s) => isToday(s.completedAt)))
+    })
+    return () => {
+      cancelled = true
+      cancelIdle()
+    }
+  }, [])
+
   const todayEntries = entries.filter((e) => isToday(e.at))
-  const todaySales = sales.filter((s) => isToday(s.completedAt))
   const deletes = todayEntries.filter((e) => e.action === "delete")
   const deletedValue = deletes.reduce((sum, e) => sum + amountOf(e), 0)
   const offlineApprovals = todayEntries.filter((e) => e.metadata?.approvalSource === "offline-local")

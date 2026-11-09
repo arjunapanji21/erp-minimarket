@@ -20,7 +20,7 @@ import {
 } from "@/components/resource-data-table"
 import { InventoryProductPicker } from "@/components/inventory-product-picker"
 import { pageSlice } from "@/lib/table-page"
-import { useInventorySnapshot } from "@/lib/store-snapshots"
+import { useDeferredInventorySnapshot } from "@/lib/store-snapshots"
 import { ShellMainContent } from "@/components/shell-main-content"
 import { Badge } from "@starter/ui/badge"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@starter/ui/card"
@@ -81,7 +81,7 @@ export function StockViewsPage() {
   const tx = useTx()
   const [searchParams, setSearchParams] = useSearchParams()
   const activeTab = parseTab(searchParams.get("tab"))
-  const items = useInventorySnapshot()
+  const { items } = useDeferredInventorySnapshot()
   const [movements, setMovements] = useState<StockMovement[]>(() =>
     sortMovementsNewestFirst(loadMovementStore().movements),
   )

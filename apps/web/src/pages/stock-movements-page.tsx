@@ -37,7 +37,7 @@ import {
 import { InventoryProductPicker } from "@/components/inventory-product-picker"
 import { ShellMainContent } from "@/components/shell-main-content"
 import { pageSlice } from "@/lib/table-page"
-import { useCoalescedStore, useInventorySnapshot } from "@/lib/store-snapshots"
+import { useCoalescedStore, useDeferredInventorySnapshot } from "@/lib/store-snapshots"
 import { Badge } from "@starter/ui/badge"
 import { Button } from "@starter/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@starter/ui/card"
@@ -142,7 +142,7 @@ export function StockMovementsPage() {
     { storageKeys: [MOVEMENT_STORAGE_KEY] },
   )
   const [store, setStore] = useState<MovementStore>(coalescedStore)
-  const items = useInventorySnapshot()
+  const { items, ready: inventoryReady } = useDeferredInventorySnapshot()
   const [activeTab, setActiveTab] = useState("transfers")
   const [query, setQuery] = useState("")
   const [statusFilters, setStatusFilters] = useState<string[]>([])
@@ -164,7 +164,10 @@ export function StockMovementsPage() {
     setStore(coalescedStore)
   }, [coalescedStore])
 
-  const itemById = useMemo(() => new Map(items.map((i) => [i.id, i])), [items])
+  const itemById = useMemo(() => {
+    if (!inventoryReady) return new Map<string, (typeof items)[number]>()
+    return new Map(items.map((i) => [i.id, i]))
+  }, [items, inventoryReady])
   const summary = useMemo(() => summarizeMovements(store), [store])
 
   const sortedTransfers = useMemo(() => sortTransfersNewestFirst(store.transfers), [store.transfers])

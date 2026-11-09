@@ -1,6 +1,5 @@
 "use client"
 
-import { useMemo } from "react"
 import { Badge } from "@starter/ui/badge"
 import {
   Card,
@@ -10,16 +9,13 @@ import {
   CardHeader,
   CardTitle,
 } from "@starter/ui/card"
-import { buildAnalyticsSummary } from "@/lib/analytics-metrics"
+import type { AnalyticsSummary } from "@/lib/analytics-metrics"
 import {
   formatPeriodRangeLabel,
   monthToDateRange,
   type PeriodRange,
 } from "@/lib/period-range"
-import {
-  useInventorySnapshot,
-  usePosSalesSnapshot,
-} from "@/lib/store-snapshots"
+import type { DashboardStockAttention } from "@/hooks/use-dashboard-overview"
 import { useLanguage, useTx } from "@/lib/i18n"
 import { cn } from "@/lib/utils"
 import { MinusIcon, TrendingDownIcon, TrendingUpIcon } from "lucide-react"
@@ -59,98 +55,103 @@ function TrendBadge({ change }: { change: number }) {
 
 type SectionCardsProps = {
   range?: PeriodRange
+  summary: AnalyticsSummary
+  stock: DashboardStockAttention
+  salesReady?: boolean
 }
 
-export function SectionCards({ range = monthToDateRange() }: SectionCardsProps) {
+export function SectionCards({
+  range = monthToDateRange(),
+  summary,
+  stock,
+  salesReady = true,
+}: SectionCardsProps) {
   const tx = useTx()
   const { lang } = useLanguage()
   const locale = lang === "id" ? "id-ID" : "en-US"
   const periodLabel = formatPeriodRangeLabel(range, locale)
-  const sales = usePosSalesSnapshot()
-  const inventory = useInventorySnapshot()
 
-  const summary = useMemo(() => buildAnalyticsSummary(range, sales), [range, sales])
-
-  const stockAttention = useMemo(() => {
-    let low = 0
-    let out = 0
-    let total = 0
-    for (const item of inventory) {
-      if (item.status === "archived") continue
-      total += 1
-      if (item.status === "low_stock") low += 1
-      else if (item.status === "out_of_stock") out += 1
-    }
-    return { low, out, total }
-  }, [inventory])
-
-  const hasSales = summary.transactions > 0
-  const attention = stockAttention.low + stockAttention.out
+  const hasSales = salesReady && summary.transactions > 0
+  const attention = stock.low + stock.out
 
   const metrics = [
     {
       title: tx("Total Revenue", "Total Omzet"),
-      value: formatMoney(summary.revenue),
+      value: salesReady ? formatMoney(summary.revenue) : "…",
       change: 0,
-      summary: hasSales
-        ? tx("POS net sales (after returns)", "Omzet bersih POS (setelah retur)")
-        : tx("No data yet", "Belum ada data"),
-      detail: hasSales
-        ? tx(
-            `${formatNumber(summary.transactions)} transactions · ${periodLabel}`,
-            `${formatNumber(summary.transactions)} transaksi · ${periodLabel}`,
-          )
-        : tx("Complete POS sales to see revenue", "Selesaikan penjualan POS untuk melihat omzet"),
+      summary: !salesReady
+        ? tx("Loading…", "Memuat…")
+        : hasSales
+          ? tx("POS net sales (after returns)", "Omzet bersih POS (setelah retur)")
+          : tx("No data yet", "Belum ada data"),
+      detail: !salesReady
+        ? periodLabel
+        : hasSales
+          ? tx(
+              `${formatNumber(summary.transactions)} transactions · ${periodLabel}`,
+              `${formatNumber(summary.transactions)} transaksi · ${periodLabel}`,
+            )
+          : tx("Complete POS sales to see revenue", "Selesaikan penjualan POS untuk melihat omzet"),
     },
     {
       title: tx("Gross profit", "Laba kotor"),
-      value: formatMoney(summary.grossProfit),
+      value: salesReady ? formatMoney(summary.grossProfit) : "…",
       change: 0,
-      summary: hasSales
-        ? tx(
-            `Revenue − COGS (${formatMoney(summary.cogs)})`,
-            `Omzet − HPP (${formatMoney(summary.cogs)})`,
-          )
-        : tx("No data yet", "Belum ada data"),
-      detail: hasSales
-        ? summary.cogs > 0
-          ? periodLabel
-          : tx("Import sales with HPP for COGS", "Impor penjualan ber-HPP untuk hitung HPP")
-        : tx("Sales history needed for profit", "Riwayat penjualan diperlukan untuk laba"),
+      summary: !salesReady
+        ? tx("Loading…", "Memuat…")
+        : hasSales
+          ? tx(
+              `Revenue − COGS (${formatMoney(summary.cogs)})`,
+              `Omzet − HPP (${formatMoney(summary.cogs)})`,
+            )
+          : tx("No data yet", "Belum ada data"),
+      detail: !salesReady
+        ? periodLabel
+        : hasSales
+          ? summary.cogs > 0
+            ? periodLabel
+            : tx("Import sales with HPP for COGS", "Impor penjualan ber-HPP untuk hitung HPP")
+          : tx("Sales history needed for profit", "Riwayat penjualan diperlukan untuk laba"),
     },
     {
       title: tx("Transactions", "Transaksi"),
-      value: formatNumber(summary.transactions),
+      value: salesReady ? formatNumber(summary.transactions) : "…",
       change: 0,
-      summary: hasSales
-        ? tx("Completed POS sales", "Penjualan POS selesai")
-        : tx("No data yet", "Belum ada data"),
-      detail: hasSales
-        ? tx(
-            `Avg ticket ${formatMoney(summary.avgTicket)}`,
-            `Rata-rata nota ${formatMoney(summary.avgTicket)}`,
-          )
-        : tx("Add sales from the POS register", "Tambah penjualan dari kasir POS"),
+      summary: !salesReady
+        ? tx("Loading…", "Memuat…")
+        : hasSales
+          ? tx("Completed POS sales", "Penjualan POS selesai")
+          : tx("No data yet", "Belum ada data"),
+      detail: !salesReady
+        ? periodLabel
+        : hasSales
+          ? tx(
+              `Avg ticket ${formatMoney(summary.avgTicket)}`,
+              `Rata-rata nota ${formatMoney(summary.avgTicket)}`,
+            )
+          : tx("Add sales from the POS register", "Tambah penjualan dari kasir POS"),
     },
     {
       title: tx("Stock alerts", "Peringatan stok"),
-      value: formatNumber(attention),
+      value: stock.ready ? formatNumber(attention) : "…",
       change: 0,
-      summary:
-        attention > 0
+      summary: !stock.ready
+        ? tx("Loading…", "Memuat…")
+        : attention > 0
           ? tx(
-              `${stockAttention.low} low · ${stockAttention.out} out`,
-              `${stockAttention.low} menipis · ${stockAttention.out} habis`,
+              `${stock.low} low · ${stock.out} out`,
+              `${stock.low} menipis · ${stock.out} habis`,
             )
-          : stockAttention.total === 0
+          : stock.total === 0
             ? tx("No SKUs yet", "Belum ada SKU")
             : tx("Stock levels healthy", "Stok aman"),
-      detail:
-        stockAttention.total === 0
+      detail: !stock.ready
+        ? tx("Counting SKUs…", "Menghitung SKU…")
+        : stock.total === 0
           ? tx("Import or add items in Inventory", "Impor atau tambah item di Persediaan")
           : tx(
-              `${formatNumber(stockAttention.total)} active SKUs`,
-              `${formatNumber(stockAttention.total)} SKU aktif`,
+              `${formatNumber(stock.total)} active SKUs`,
+              `${formatNumber(stock.total)} SKU aktif`,
             ),
     },
   ]

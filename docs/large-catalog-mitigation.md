@@ -26,7 +26,7 @@ Checklist mitigasi performa untuk katalog besar dan koleksi yang tumbuh. Status 
 - [x] Satukan `InventoryCatalogIndex` (haystack + scan map) + `useInventoryCatalogIndex`
 - [x] Wire GR lines + stock-opname ke indeks; `findInventoryByScanCode` O(1) via cache map
 - [x] Price-labels: search index di atas katalog snapshot
-- [x] Dashboard cards: counter low/out dari `useInventorySnapshot`
+- [x] Dashboard cards: counter low/out dari `stockStats` di `starter.inventory.meta` (tanpa full catalog parse di Ringkasan)
 - [x] `CustomerCombobox` / `VendorCombobox`: wajib ketik; max 40 hasil
 
 ## Wave 2 — tabel TanStack masih penuh

@@ -24,7 +24,8 @@ import {
   TableRow,
 } from "@starter/ui/table"
 import { useTx } from "@/lib/i18n"
-import { loadInventory } from "@/lib/inventory-store"
+import { yieldToUi } from "@/lib/heavy-work"
+import { loadInventoryAsync, type InventoryItem } from "@/lib/inventory-store"
 import {
   loadUnitMaster,
   normalizeUnitCode,
@@ -44,35 +45,51 @@ const KIND_OPTIONS: { value: UnitKind; labelEn: string; labelId: string }[] = [
   { value: "other", labelEn: "Other", labelId: "Lainnya" },
 ]
 
-function collectUsedUnitCodes(): Set<string> {
+function collectUsedUnitCodesFromItems(items: InventoryItem[]): Set<string> {
   const used = new Set<string>()
-  try {
-    for (const item of loadInventory()) {
-      used.add(item.unit)
-      for (const conversion of item.conversions) used.add(conversion.unit)
-    }
-  } catch {
-    // storage unavailable
+  for (const item of items) {
+    used.add(item.unit)
+    for (const conversion of item.conversions) used.add(conversion.unit)
   }
   return used
+}
+
+async function scanUsedUnitCodes(): Promise<Set<string>> {
+  try {
+    const items = await loadInventoryAsync()
+    return collectUsedUnitCodesFromItems(items)
+  } catch {
+    return new Set()
+  }
 }
 
 export function UnitMasterSettingsPanel() {
   const tx = useTx()
   const [units, setUnits] = useState<MasterUnit[]>(() => loadUnitMaster())
-  const [usedCodes, setUsedCodes] = useState<Set<string>>(() => collectUsedUnitCodes())
+  const [usedCodes, setUsedCodes] = useState<Set<string>>(() => new Set())
   const [newCode, setNewCode] = useState("")
   const [newLabel, setNewLabel] = useState("")
   const [newKind, setNewKind] = useState<UnitKind>("count")
 
   useEffect(() => {
+    let cancelled = false
+    const refreshUnits = () => setUnits(loadUnitMaster())
+    const refreshUsed = () => {
+      void scanUsedUnitCodes().then((used) => {
+        if (!cancelled) setUsedCodes(used)
+      })
+    }
+    void yieldToUi().then(() => {
+      if (!cancelled) refreshUsed()
+    })
     const refresh = () => {
-      setUnits(loadUnitMaster())
-      setUsedCodes(collectUsedUnitCodes())
+      refreshUnits()
+      refreshUsed()
     }
     window.addEventListener(UNIT_MASTER_EVENT, refresh)
     window.addEventListener("storage", refresh)
     return () => {
+      cancelled = true
       window.removeEventListener(UNIT_MASTER_EVENT, refresh)
       window.removeEventListener("storage", refresh)
     }
@@ -85,7 +102,7 @@ export function UnitMasterSettingsPanel() {
 
   function refresh() {
     setUnits(loadUnitMaster())
-    setUsedCodes(collectUsedUnitCodes())
+    void scanUsedUnitCodes().then(setUsedCodes)
   }
 
   function onAdd(event: React.FormEvent) {

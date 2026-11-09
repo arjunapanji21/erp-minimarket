@@ -24,10 +24,7 @@ import {
 } from "@/lib/approval-store"
 import { statusLabel, type InventoryItem } from "@/lib/inventory-store"
 import { useTx } from "@/lib/i18n"
-import {
-  useInventorySnapshot,
-  usePosSalesSnapshot,
-} from "@/lib/store-snapshots"
+import type { DashboardStockAttention } from "@/hooks/use-dashboard-overview"
 import { type PosSaleRecord } from "@/lib/pos-sales-store"
 
 function formatMoney(value: number) {
@@ -69,11 +66,17 @@ function StockStatusBadge({ item }: { item: InventoryItem }) {
   )
 }
 
+type DashboardOpsWidgetsProps = {
+  stock: DashboardStockAttention
+  recentSales: PosSaleRecord[]
+}
+
 /** Widgets operasional ritel di bawah chart ringkasan (stok + penjualan/persetujuan). */
-export function DashboardOpsWidgets() {
+export function DashboardOpsWidgets({
+  stock,
+  recentSales,
+}: DashboardOpsWidgetsProps) {
   const tx = useTx()
-  const inventory = useInventorySnapshot()
-  const sales = usePosSalesSnapshot()
   const [approvalTick, setApprovalTick] = useState(0)
 
   useEffect(() => {
@@ -86,29 +89,7 @@ export function DashboardOpsWidgets() {
     }
   }, [])
 
-  const stockAttention = useMemo(() => {
-    let low = 0
-    let out = 0
-    const rows: typeof inventory = []
-    for (const item of inventory) {
-      if (item.status === "out_of_stock") {
-        out += 1
-        rows.push(item)
-      } else if (item.status === "low_stock") {
-        low += 1
-        rows.push(item)
-      }
-    }
-    rows.sort((a, b) => a.quantity - b.quantity)
-    return { low, out, preview: rows.slice(0, 6) }
-  }, [inventory])
-  const lowStock = stockAttention.preview
-
-  const recentSales = useMemo(
-    () => sales.filter((sale) => sale.status === "completed").slice(0, 6),
-    [sales],
-  )
-
+  const lowStock = stock.preview
   const pendingApprovals = useMemo(() => {
     void approvalTick
     return pendingActionableCount(loadApprovalStore())
@@ -130,8 +111,9 @@ export function DashboardOpsWidgets() {
               )}
               {" · "}
               <span className="tabular-nums">
-                {stockAttention.low} {tx("low", "menipis")} / {stockAttention.out}{" "}
-                {tx("out", "habis")}
+                {!stock.ready
+                  ? "…"
+                  : `${stock.low} ${tx("low", "menipis")} / ${stock.out} ${tx("out", "habis")}`}
               </span>
             </CardDescription>
           </div>
@@ -140,7 +122,11 @@ export function DashboardOpsWidgets() {
           </Button>
         </CardHeader>
         <CardContent>
-          {lowStock.length === 0 ? (
+          {!stock.ready ? (
+            <p className="text-muted-foreground text-sm">
+              {tx("Loading stock alerts…", "Memuat peringatan stok…")}
+            </p>
+          ) : lowStock.length === 0 ? (
             <p className="text-muted-foreground text-sm">
               {tx(
                 "No low-stock alerts — levels look healthy, or add SKUs first.",

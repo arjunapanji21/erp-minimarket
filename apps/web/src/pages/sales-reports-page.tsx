@@ -39,6 +39,7 @@ import { formatMoney } from "@/lib/currency-settings"
 import { useTx } from "@/lib/i18n"
 import { formatPeriodRangeLabel, monthToDateRange, toDateKey, type PeriodRange } from "@/lib/period-range"
 import {
+  buildInventoryCategoryMap,
   buildSalesByCashier,
   buildSalesByCategory,
   buildSalesByGroup,
@@ -48,13 +49,19 @@ import {
   listPosCashiers,
   listPosPaymentMethods,
   summarizeSalesReport,
+  type SalesCategoryRow,
+  type SalesGroupRow,
+  type SalesPaymentRow,
+  type SalesProductRow,
+  type SalesTxnRow,
 } from "@/lib/sales-report"
 import { buildAnalyticsSummary, summaryFromReportDigest } from "@/lib/analytics-metrics"
-import { POS_SALES_KEY, POS_SALES_UPDATED_EVENT, loadPosSales } from "@/lib/pos-sales-store"
+import { POS_SALES_KEY, POS_SALES_UPDATED_EVENT, loadPosSales, type PosSaleRecord } from "@/lib/pos-sales-store"
 import { fetchSalesReportDigest, type SalesReportDigest } from "@/lib/pos-master-sync"
 import { SALES_ORDER_STORAGE_KEY } from "@/lib/sales-order-store"
 import { downloadCsv } from "@/lib/valuation-store"
 import { businessDate } from "@/lib/business-day"
+import { loadInventoryAsync } from "@/lib/inventory-store"
 import { cn } from "@/lib/utils"
 
 type TabId = "transactions" | "product" | "group" | "category" | "cashier" | "payment"
@@ -65,6 +72,29 @@ const REPORT_UI_STEP = 100
 function fmtQty(v: number): string {
   return Number.isInteger(v) ? String(v) : v.toFixed(2)
 }
+
+function scheduleIdle(task: () => void): () => void {
+  if (typeof window === "undefined") return () => {}
+  const ric = (
+    window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number
+      cancelIdleCallback?: (id: number) => void
+    }
+  ).requestIdleCallback
+  if (typeof ric === "function") {
+    const id = ric(task, { timeout: 1500 })
+    return () => window.cancelIdleCallback?.(id)
+  }
+  const id = window.setTimeout(task, 0)
+  return () => window.clearTimeout(id)
+}
+
+const EMPTY_TXNS: SalesTxnRow[] = []
+const EMPTY_PRODUCTS: SalesProductRow[] = []
+const EMPTY_GROUPS: SalesGroupRow[] = []
+const EMPTY_CATEGORIES: SalesCategoryRow[] = []
+const EMPTY_PAYMENTS: SalesPaymentRow[] = []
+const EMPTY_CATEGORY_MAP = new Map<string, string>()
 
 export function SalesReportsPage() {
   const tx = useTx()
@@ -81,9 +111,9 @@ export function SalesReportsPage() {
   const [groupLimit, setGroupLimit] = useState(REPORT_UI_STEP)
   const [categoryLimit, setCategoryLimit] = useState(REPORT_UI_STEP)
   const [digest, setDigest] = useState<SalesReportDigest | null>(null)
-
-  const cashiers = useMemo(() => listPosCashiers(), [tick])
-  const payments = useMemo(() => listPosPaymentMethods(), [tick])
+  const [localSales, setLocalSales] = useState<PosSaleRecord[]>([])
+  const [localReady, setLocalReady] = useState(false)
+  const [categoryMap, setCategoryMap] = useState<Map<string, string> | null>(null)
 
   useEffect(() => {
     const bump = () => setTick((n) => n + 1)
@@ -98,6 +128,7 @@ export function SalesReportsPage() {
     }
   }, [])
 
+  // Primary metrics: digest from master (no full ledger download).
   useEffect(() => {
     if (allTime) {
       setDigest(null)
@@ -115,12 +146,64 @@ export function SalesReportsPage() {
     }
   }, [period, allTime, tick])
 
+  // Heavy local ledger: defer to idle — never block first paint / filter chrome.
+  useEffect(() => {
+    let cancelled = false
+    let cancelIdle: (() => void) | undefined
+
+    const applyLocal = () => {
+      if (cancelled) return
+      setLocalSales(loadPosSales())
+      setLocalReady(true)
+    }
+
+    const schedule = () => {
+      cancelIdle?.()
+      setLocalReady(false)
+      cancelIdle = scheduleIdle(applyLocal)
+    }
+
+    schedule()
+    return () => {
+      cancelled = true
+      cancelIdle?.()
+    }
+  }, [tick])
+
+  // Category join map: async inventory load — skip full sync loadInventory().
+  useEffect(() => {
+    if (!localReady) return
+    let cancelled = false
+    let cancelIdle: (() => void) | undefined
+
+    cancelIdle = scheduleIdle(() => {
+      void loadInventoryAsync().then((items) => {
+        if (cancelled) return
+        setCategoryMap(buildInventoryCategoryMap(items))
+      })
+    })
+
+    return () => {
+      cancelled = true
+      cancelIdle?.()
+    }
+  }, [localReady, tick])
+
   useEffect(() => {
     setTxnLimit(REPORT_UI_STEP)
     setProductLimit(REPORT_UI_STEP)
     setGroupLimit(REPORT_UI_STEP)
     setCategoryLimit(REPORT_UI_STEP)
   }, [period, allTime, source, cashier, paymentMethod, search, tab])
+
+  const cashiers = useMemo(
+    () => (localReady ? listPosCashiers(localSales) : []),
+    [localReady, localSales],
+  )
+  const payments = useMemo(
+    () => (localReady ? listPosPaymentMethods(localSales) : []),
+    [localReady, localSales],
+  )
 
   const filters = useMemo(
     () => ({
@@ -129,32 +212,101 @@ export function SalesReportsPage() {
       cashier: cashier === "all" ? undefined : cashier,
       paymentMethod: paymentMethod === "all" ? undefined : paymentMethod,
       search: search.trim() || undefined,
+      sales: localSales,
+      categoryByProduct: categoryMap ?? EMPTY_CATEGORY_MAP,
     }),
-    [allTime, period, source, cashier, paymentMethod, search, tick], // eslint-disable-line react-hooks/exhaustive-deps
+    [allTime, period, source, cashier, paymentMethod, search, localSales, categoryMap],
   )
 
-  const txns = useMemo(() => buildSalesTransactions(filters), [filters])
-  const products = useMemo(() => buildSalesByProduct(filters), [filters])
-  const byGroup = useMemo(() => buildSalesByGroup(filters), [filters])
-  const byCategory = useMemo(() => buildSalesByCategory(filters), [filters])
+  /** Digest covers unfiltered POS aggregates for the period. */
+  const digestEligible =
+    Boolean(digest) &&
+    !allTime &&
+    source === "pos" &&
+    cashier === "all" &&
+    paymentMethod === "all" &&
+    !search.trim()
+
+  const txns = useMemo(
+    () => (localReady ? buildSalesTransactions(filters) : EMPTY_TXNS),
+    [filters, localReady],
+  )
+  const products = useMemo(
+    () => (localReady ? buildSalesByProduct(filters) : EMPTY_PRODUCTS),
+    [filters, localReady],
+  )
+  const byCategory = useMemo(
+    () => (localReady ? buildSalesByCategory(filters) : EMPTY_CATEGORIES),
+    [filters, localReady],
+  )
+  const byGroup = useMemo(
+    () => (localReady ? buildSalesByGroup(filters) : EMPTY_GROUPS),
+    [filters, localReady],
+  )
   const byCashier = useMemo(() => buildSalesByCashier(txns), [txns])
-  const byPayment = useMemo(() => buildSalesByPayment(txns), [txns])
-  const summary = useMemo(() => summarizeSalesReport(txns), [txns])
-  const profit = useMemo(() => {
+  const byPaymentLocal = useMemo(() => buildSalesByPayment(txns), [txns])
+  const byPayment: SalesPaymentRow[] = useMemo(() => {
+    if (digestEligible && digest) {
+      return digest.byPayment.map((row, i) => ({
+        id: `digest-pay-${i}`,
+        paymentMethod: row.paymentMethod,
+        txnCount: row.transactions,
+        total: row.revenue,
+      }))
+    }
+    return localReady ? byPaymentLocal : EMPTY_PAYMENTS
+  }, [digestEligible, digest, localReady, byPaymentLocal])
+
+  const localSummary = useMemo(() => summarizeSalesReport(txns), [txns])
+  const localProfit = useMemo(() => {
+    if (!localReady) return { cogs: 0, grossProfit: 0, revenue: 0, transactions: 0 }
     const range = allTime
       ? { from: new Date(2000, 0, 1), to: new Date(2100, 0, 1) }
       : period
-    const local = buildAnalyticsSummary(range, loadPosSales())
-    if (!digest || allTime) return local
-    const fromDigest = summaryFromReportDigest(digest)
-    return {
-      ...local,
-      transactions: fromDigest.transactions,
-      revenue: fromDigest.revenue,
-      avgTicket: fromDigest.avgTicket,
-      grossProfit: fromDigest.revenue - local.cogs,
+    return buildAnalyticsSummary(range, localSales)
+  }, [allTime, period, localReady, localSales])
+
+  const summary = useMemo(() => {
+    if (digestEligible && digest) {
+      const fromDigest = summaryFromReportDigest(digest)
+      return {
+        ...localSummary,
+        txnCount: fromDigest.transactions,
+        posCount: fromDigest.transactions,
+        soCount: 0,
+        total: fromDigest.revenue,
+        // discount / items / voided from local when ready; else keep zeros from empty txns
+        discount: localReady ? localSummary.discount : 0,
+        itemCount: localReady ? localSummary.itemCount : 0,
+        subtotal: localReady ? localSummary.subtotal : fromDigest.revenue,
+        tax: localReady ? localSummary.tax : 0,
+        voidedCount: localReady ? localSummary.voidedCount : 0,
+      }
     }
-  }, [allTime, period, tick, digest])
+    return localSummary
+  }, [digestEligible, digest, localSummary, localReady])
+
+  const profit = useMemo(() => {
+    if (digestEligible && digest) {
+      const fromDigest = summaryFromReportDigest(digest)
+      const cogs = localReady ? localProfit.cogs : 0
+      return {
+        cogs,
+        grossProfit: fromDigest.revenue - cogs,
+        revenue: fromDigest.revenue,
+        transactions: fromDigest.transactions,
+      }
+    }
+    return {
+      cogs: localProfit.cogs,
+      grossProfit: localProfit.grossProfit,
+      revenue: localProfit.revenue,
+      transactions: localProfit.transactions,
+    }
+  }, [digestEligible, digest, localReady, localProfit])
+
+  const tablesLoading = !localReady
+  const categoryLoading = localReady && categoryMap === null && (tab === "category" || tab === "group")
 
   const periodLabel = allTime
     ? tx("All time", "Semua waktu")
@@ -167,6 +319,10 @@ export function SalesReportsPage() {
   }
 
   async function onExport() {
+    if (!localReady) {
+      toast.message(tx("Still loading report data…", "Masih memuat data laporan…"))
+      return
+    }
     const stamp = businessDate(new Date())
     if (tab === "product") {
       await downloadCsv(
@@ -348,7 +504,11 @@ export function SalesReportsPage() {
               icon={<BanknoteIcon className="size-4" />}
               label={tx("COGS (HPP)", "HPP (COGS)")}
               value={formatMoney(profit.cogs)}
-              hint={tx("From line unit cost", "Dari HPP per baris")}
+              hint={
+                localReady
+                  ? tx("From line unit cost", "Dari HPP per baris")
+                  : tx("Loading…", "Memuat…")
+              }
             />
             <SummaryStat
               icon={<BanknoteIcon className="size-4" />}
@@ -378,6 +538,12 @@ export function SalesReportsPage() {
             <CompanyPrintHeader title={tx("Sales Report", "Laporan Penjualan")} subtitle={periodLabel} />
           </div>
 
+          {tablesLoading ? (
+            <p className="text-sm text-muted-foreground">
+              {tx("Loading report tables…", "Memuat tabel laporan…")}
+            </p>
+          ) : null}
+
           <Tabs value={tab} onValueChange={(v) => setTab(v as TabId)}>
             <TabsList className="flex h-auto flex-wrap">
               <TabsTrigger value="transactions">{tx("Transactions", "Transaksi")}</TabsTrigger>
@@ -389,7 +555,7 @@ export function SalesReportsPage() {
             </TabsList>
 
             <TabsContent value="transactions" className="mt-3">
-              <ReportTable empty={txns.length === 0}>
+              <ReportTable empty={!tablesLoading && txns.length === 0}>
                 <TableHeader>
                   <TableRow>
                     <TableHead>{tx("Date", "Tanggal")}</TableHead>
@@ -437,7 +603,7 @@ export function SalesReportsPage() {
             </TabsContent>
 
             <TabsContent value="product" className="mt-3">
-              <ReportTable empty={products.length === 0}>
+              <ReportTable empty={!tablesLoading && products.length === 0}>
                 <TableHeader>
                   <TableRow>
                     <TableHead>SKU</TableHead>
@@ -477,7 +643,12 @@ export function SalesReportsPage() {
             </TabsContent>
 
             <TabsContent value="group" className="mt-3">
-              <ReportTable empty={byGroup.length === 0}>
+              {categoryLoading ? (
+                <p className="mb-2 text-sm text-muted-foreground">
+                  {tx("Resolving categories…", "Memuat kategori…")}
+                </p>
+              ) : null}
+              <ReportTable empty={!tablesLoading && !categoryLoading && byGroup.length === 0}>
                 <TableHeader>
                   <TableRow>
                     <TableHead>{tx("Group", "Grup")}</TableHead>
@@ -517,7 +688,12 @@ export function SalesReportsPage() {
             </TabsContent>
 
             <TabsContent value="category" className="mt-3">
-              <ReportTable empty={byCategory.length === 0}>
+              {categoryLoading ? (
+                <p className="mb-2 text-sm text-muted-foreground">
+                  {tx("Resolving categories…", "Memuat kategori…")}
+                </p>
+              ) : null}
+              <ReportTable empty={!tablesLoading && !categoryLoading && byCategory.length === 0}>
                 <TableHeader>
                   <TableRow>
                     <TableHead>{tx("Group", "Grup")}</TableHead>
@@ -557,7 +733,7 @@ export function SalesReportsPage() {
             </TabsContent>
 
             <TabsContent value="cashier" className="mt-3">
-              <ReportTable empty={byCashier.length === 0}>
+              <ReportTable empty={!tablesLoading && byCashier.length === 0}>
                 <TableHeader>
                   <TableRow>
                     <TableHead>{tx("Cashier", "Kasir")}</TableHead>
@@ -582,7 +758,7 @@ export function SalesReportsPage() {
             </TabsContent>
 
             <TabsContent value="payment" className="mt-3">
-              <ReportTable empty={byPayment.length === 0}>
+              <ReportTable empty={!tablesLoading && byPayment.length === 0}>
                 <TableHeader>
                   <TableRow>
                     <TableHead>{tx("Payment method", "Metode bayar")}</TableHead>

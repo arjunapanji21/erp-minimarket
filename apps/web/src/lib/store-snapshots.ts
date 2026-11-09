@@ -12,6 +12,7 @@ import {
   INVENTORY_STORAGE_KEY,
   INVENTORY_UPDATED_EVENT,
   loadInventory,
+  loadInventoryAsync,
   type InventoryItem,
 } from "@/lib/inventory-store"
 import {
@@ -172,10 +173,51 @@ export function useInventorySnapshot(): InventoryItem[] {
   }, [inventoryRev])
 }
 
+/**
+ * Snapshot inventori non-blocking: [] sampai cold parse selesai (berchunk).
+ * Stale-while-revalidate: revisi berikutnya menjaga `items` lama sampai async
+ * selesai (hindari flash “Memuat…” di picker/POS/Master Item setelah sale/hydrate).
+ * `ready` hanya false saat first load (items masih kosong).
+ */
+export function useDeferredInventorySnapshot(): {
+  items: InventoryItem[]
+  ready: boolean
+} {
+  const { inventoryRev } = useStoreRevisions()
+  const [items, setItems] = useState<InventoryItem[]>([])
+  const [ready, setReady] = useState(false)
+
+  useEffect(() => {
+    let cancelled = false
+    // Jangan clear items / flip ready=false pada reload — SWR.
+    void loadInventoryAsync().then((next) => {
+      if (cancelled) return
+      setItems(next)
+      setReady(true)
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [inventoryRev])
+
+  return { items, ready }
+}
+
 /** Indeks katalog bersama (haystack + scan map) — Wave 1. */
 export function useInventoryCatalogIndex(): InventoryCatalogIndex {
   const items = useInventorySnapshot()
   return useMemo(() => buildInventoryCatalogIndex(items), [items])
+}
+
+/** Indeks dari snapshot deferred — aman untuk first paint. */
+export function useDeferredInventoryCatalogIndex(): {
+  index: InventoryCatalogIndex
+  items: InventoryItem[]
+  ready: boolean
+} {
+  const { items, ready } = useDeferredInventorySnapshot()
+  const index = useMemo(() => buildInventoryCatalogIndex(items), [items])
+  return { index, items, ready }
 }
 
 export function usePosSalesSnapshot(): PosSaleRecord[] {

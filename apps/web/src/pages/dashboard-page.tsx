@@ -5,6 +5,7 @@ import { DashboardOpsWidgets } from '@/components/dashboard-ops-widgets'
 import { PeriodDateRangePicker } from '@/components/period-date-range-picker'
 import { SectionCards } from '@/components/section-cards'
 import { ShellMainContent } from '@/components/shell-main-content'
+import { useDashboardOverview } from '@/hooks/use-dashboard-overview'
 import { useSessionUser } from '@/hooks/use-session-user'
 import { getNavItemByPath } from '@/lib/navigation'
 import { monthToDateRange, type PeriodRange } from '@/lib/period-range'
@@ -19,6 +20,7 @@ export function DashboardPage() {
   const sessionUser = useSessionUser()
   const isMainDashboard = pathname === '/dashboard'
   const [range, setRange] = useState<PeriodRange>(() => monthToDateRange())
+  const overview = useDashboardOverview(range)
 
   const periodSelect = (
     <PeriodDateRangePicker value={range} onChange={setRange} />
@@ -55,9 +57,21 @@ export function DashboardPage() {
               {periodSelect}
             </div>
           ) : null}
-          <SectionCards range={range} />
-          <ChartAreaInteractive timeRange={range} />
-          <DashboardOpsWidgets />
+          <SectionCards
+            range={range}
+            summary={overview.summary}
+            stock={overview.stock}
+            salesReady={overview.salesReady}
+          />
+          <ChartAreaInteractive
+            timeRange={range}
+            data={overview.series}
+            loading={!overview.salesReady}
+          />
+          <DashboardOpsWidgets
+            stock={overview.stock}
+            recentSales={overview.recentSales}
+          />
         </div>
       </ShellMainContent>
     </div>

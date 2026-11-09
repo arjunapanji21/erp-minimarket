@@ -32,7 +32,8 @@ import {
   buildInventorySearchIndex,
   filterInventoryByQuery,
 } from "@/lib/inventory-search-index"
-import { useInventorySnapshot } from "@/lib/store-snapshots"
+import { useDeferredInventorySnapshot } from "@/lib/store-snapshots"
+import { pageSlice } from "@/lib/table-page"
 import { getActiveOutletId, loadOutlets } from "@/lib/outlets-store"
 import {
   PRICE_LABEL_LAYOUTS,
@@ -51,9 +52,12 @@ function resolveOutletName(): string {
   return company.name
 }
 
+/** Cap “select all” so empty/broad filters don’t mark tens of thousands of ids. */
+const SELECT_ALL_PAGE_SIZE = 100
+
 export function PriceLabelsPage() {
   const tx = useTx()
-  const items = useInventorySnapshot()
+  const { items } = useDeferredInventorySnapshot()
   const [searchInput, setSearchInput] = useState("")
   const [searchQuery, setSearchQuery] = useState("")
   const [categoryFilter, setCategoryFilter] = useState("all")
@@ -99,14 +103,20 @@ export function PriceLabelsPage() {
     })
   }, [printableCatalog, searchIndex, searchQuery, categoryFilter])
 
+  /** Visible select-all window — never the full 25k catalog at once. */
+  const selectWindow = useMemo(
+    () => pageSlice(filtered, { pageIndex: 0, pageSize: SELECT_ALL_PAGE_SIZE }),
+    [filtered],
+  )
+
   const selectedProducts = useMemo(() => {
     return [...selectedIds]
       .map((id) => cache.get(id))
       .filter((p): p is PriceLabelProduct => Boolean(p))
   }, [selectedIds, cache])
 
-  const allFilteredSelected =
-    filtered.length > 0 && filtered.every(({ item }) => selectedIds.has(item.id))
+  const allWindowSelected =
+    selectWindow.length > 0 && selectWindow.every(({ item }) => selectedIds.has(item.id))
 
   function toggleOne(item: InventoryItem, label: PriceLabelProduct) {
     setSelectedIds((prev) => {
@@ -124,29 +134,37 @@ export function PriceLabelsPage() {
   }
 
   function toggleFiltered() {
-    if (allFilteredSelected) {
+    if (allWindowSelected) {
       setSelectedIds((prev) => {
         const next = new Set(prev)
-        for (const { item } of filtered) next.delete(item.id)
+        for (const { item } of selectWindow) next.delete(item.id)
         return next
       })
       setCache((prev) => {
         const next = new Map(prev)
-        for (const { item } of filtered) next.delete(item.id)
+        for (const { item } of selectWindow) next.delete(item.id)
         return next
       })
       return
     }
     setSelectedIds((prev) => {
       const next = new Set(prev)
-      for (const { item } of filtered) next.add(item.id)
+      for (const { item } of selectWindow) next.add(item.id)
       return next
     })
     setCache((prev) => {
       const next = new Map(prev)
-      for (const { item, label } of filtered) next.set(item.id, label)
+      for (const { item, label } of selectWindow) next.set(item.id, label)
       return next
     })
+    if (filtered.length > selectWindow.length) {
+      toast.message(
+        tx(
+          `Selected first ${selectWindow.length} of ${filtered.length} — refine search to narrow`,
+          `Memilih ${selectWindow.length} pertama dari ${filtered.length} — persempit pencarian`,
+        ),
+      )
+    }
   }
 
   function clearSelection() {
@@ -271,13 +289,16 @@ export function PriceLabelsPage() {
                     onClick={toggleFiltered}
                   >
                     <CheckSquareIcon className="size-4" />
-                    {allFilteredSelected
+                    {allWindowSelected
                       ? tx("Clear page selection", "Batal pilih daftar")
                       : tx("Select all listed", "Pilih semua di daftar")}
                   </button>
                   <span className="text-xs text-muted-foreground tabular-nums">
                     {filtered.length} / {printableCatalog.length}{" "}
                     {tx("items", "item")}
+                    {filtered.length > SELECT_ALL_PAGE_SIZE
+                      ? ` · ${tx(`select ≤${SELECT_ALL_PAGE_SIZE}`, `pilih ≤${SELECT_ALL_PAGE_SIZE}`)}`
+                      : ""}
                   </span>
                 </div>
 

@@ -24,7 +24,8 @@ import {
   TableRow,
 } from "@starter/ui/table"
 import { useTx } from "@/lib/i18n"
-import { loadInventory } from "@/lib/inventory-store"
+import { yieldToUi } from "@/lib/heavy-work"
+import { loadInventoryAsync, type InventoryItem } from "@/lib/inventory-store"
 import {
   CATEGORY_MASTER_EVENT,
   loadProductCategories,
@@ -49,16 +50,21 @@ function previewSlug(raw: string): string {
     .replace(/^-|-$/g, "")
 }
 
-function collectUsedCategoryCodes(): Set<string> {
+function collectUsedCategoryCodesFromItems(items: InventoryItem[]): Set<string> {
   const used = new Set<string>()
-  try {
-    for (const item of loadInventory()) {
-      if (item.category) used.add(String(item.category))
-    }
-  } catch {
-    /* storage unavailable */
+  for (const item of items) {
+    if (item.category) used.add(String(item.category))
   }
   return used
+}
+
+async function scanUsedCategoryCodes(): Promise<Set<string>> {
+  try {
+    const items = await loadInventoryAsync()
+    return collectUsedCategoryCodesFromItems(items)
+  } catch {
+    return new Set()
+  }
 }
 
 function collectUsedGroupIds(categories: MasterProductCategory[]): Set<string> {
@@ -71,21 +77,34 @@ export function CategoryMasterSettingsPanel() {
   const [categories, setCategories] = useState<MasterProductCategory[]>(() =>
     loadProductCategories(),
   )
-  const [usedCategories, setUsedCategories] = useState<Set<string>>(() => collectUsedCategoryCodes())
+  const [usedCategories, setUsedCategories] = useState<Set<string>>(() => new Set())
 
   const [newGroupName, setNewGroupName] = useState("")
   const [newCatName, setNewCatName] = useState("")
   const [newCatGroupId, setNewCatGroupId] = useState("")
 
   useEffect(() => {
-    const refresh = () => {
+    let cancelled = false
+    const refreshMasters = () => {
       setGroups(loadProductGroups())
       setCategories(loadProductCategories())
-      setUsedCategories(collectUsedCategoryCodes())
+    }
+    const refreshUsed = () => {
+      void scanUsedCategoryCodes().then((used) => {
+        if (!cancelled) setUsedCategories(used)
+      })
+    }
+    void yieldToUi().then(() => {
+      if (!cancelled) refreshUsed()
+    })
+    const refresh = () => {
+      refreshMasters()
+      refreshUsed()
     }
     window.addEventListener(CATEGORY_MASTER_EVENT, refresh)
     window.addEventListener("storage", refresh)
     return () => {
+      cancelled = true
       window.removeEventListener(CATEGORY_MASTER_EVENT, refresh)
       window.removeEventListener("storage", refresh)
     }
@@ -100,7 +119,7 @@ export function CategoryMasterSettingsPanel() {
   function refresh() {
     setGroups(loadProductGroups())
     setCategories(loadProductCategories())
-    setUsedCategories(collectUsedCategoryCodes())
+    void scanUsedCategoryCodes().then(setUsedCategories)
   }
 
   function onAddGroup(event: React.FormEvent) {

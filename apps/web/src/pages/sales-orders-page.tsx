@@ -14,6 +14,7 @@ import { DataTableToolbarReset } from "@/components/data-table-toolbar-reset"
 import { createResourceColumnHelper, ResourceColumnHeader, ResourceDataTable, resourceBaseColumns } from "@/components/resource-data-table"
 import { InventoryProductPicker } from "@/components/inventory-product-picker"
 import { ShellMainContent } from "@/components/shell-main-content"
+import { pageSlice } from "@/lib/table-page"
 import { Badge } from "@starter/ui/badge"
 import { Button } from "@starter/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@starter/ui/card"
@@ -29,7 +30,13 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Textarea } from "@starter/ui/textarea"
 import { CURRENCY_OPTIONS, CURRENCY_SETTINGS_EVENT, CURRENCY_SETTINGS_KEY, loadCurrencySettings, type CurrencyCode, type CurrencySettings } from "@/lib/currency-settings"
 import { useTx } from "@/lib/i18n"
-import { INVENTORY_STORAGE_KEY, loadInventory, type InventoryItem } from "@/lib/inventory-store"
+import {
+  INVENTORY_STORAGE_KEY,
+  INVENTORY_UPDATED_EVENT,
+  loadInventoryAsync,
+  loadInventoryRowsByIds,
+  type InventoryItem,
+} from "@/lib/inventory-store"
 import { LEAD_STORAGE_KEY, type Lead } from "@/lib/lead-store"
 import { loadQuotationStore, QUOTATION_STORAGE_KEY, suggestedSellPrice, type SalesQuotation } from "@/lib/quotation-store"
 import {
@@ -125,6 +132,7 @@ export function SalesOrdersPage() {
   const [currencySettings, setCurrencySettings] = useState<CurrencySettings>(() => loadCurrencySettings())
   const [query, setQuery] = useState("")
   const [statusFilters, setStatusFilters] = useState<string[]>([])
+  const [pagination, setPagination] = useState({ pageIndex: 0, pageSize: 25 })
   const [sheetOpen, setSheetOpen] = useState(false)
   const [editingId, setEditingId] = useState<string | null>(null)
   const [form, setForm] = useState<FormState>(() => emptyForm("USD"))
@@ -133,16 +141,39 @@ export function SalesOrdersPage() {
 
   function refreshSources() {
     setLeads(listLeadsForSalesOrder())
-    setInventoryItems(loadInventory())
     try { setQuotations(loadQuotationStore().quotations) } catch { setQuotations([]) }
   }
   useEffect(() => { setStore(loadSalesOrderStore()); refreshSources(); setCurrencySettings(loadCurrencySettings()) }, [])
+  // Inventory only when create/edit sheet is open — picker already defers; keep array for stock hints + suggested price.
+  useEffect(() => {
+    if (!sheetOpen) {
+      setInventoryItems([])
+      return
+    }
+    let cancelled = false
+    const load = () => {
+      void loadInventoryAsync().then((items) => {
+        if (!cancelled) setInventoryItems(items)
+      })
+    }
+    load()
+    const onInventory = () => load()
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === INVENTORY_STORAGE_KEY || e.key === null) load()
+    }
+    window.addEventListener(INVENTORY_UPDATED_EVENT, onInventory)
+    window.addEventListener("storage", onStorage)
+    return () => {
+      cancelled = true
+      window.removeEventListener(INVENTORY_UPDATED_EVENT, onInventory)
+      window.removeEventListener("storage", onStorage)
+    }
+  }, [sheetOpen])
   useEffect(() => {
     const refreshCurrency = () => setCurrencySettings(loadCurrencySettings())
     const onStorage = (e: StorageEvent) => {
       if (e.key === CURRENCY_SETTINGS_KEY || e.key === null) refreshCurrency()
       if (e.key === LEAD_STORAGE_KEY || e.key === null) setLeads(listLeadsForSalesOrder())
-      if (e.key === INVENTORY_STORAGE_KEY || e.key === null) setInventoryItems(loadInventory())
       if (e.key === QUOTATION_STORAGE_KEY || e.key === null) { try { setQuotations(loadQuotationStore().quotations) } catch { /* keep */ } }
       if (e.key === SALES_ORDER_STORAGE_KEY || e.key === null) setStore(loadSalesOrderStore())
     }
@@ -161,6 +192,7 @@ export function SalesOrdersPage() {
   }, [sorted, query])
   const statusFacets = useMemo(() => computeFacetCounts(queryFiltered, (o) => o.status), [queryFiltered])
   const filtered = useMemo(() => queryFiltered.filter((o) => statusFilters.length === 0 || statusFilters.includes(o.status)), [queryFiltered, statusFilters])
+  const pageRows = useMemo(() => pageSlice(filtered, pagination), [filtered, pagination])
   const isFiltered = query.trim().length > 0 || statusFilters.length > 0
 
   const convertibleQuotations = useMemo(() => {
@@ -206,7 +238,10 @@ export function SalesOrdersPage() {
   }
 
   function addInventoryItem(itemId: string) {
-    const item = inventoryItems.find((i) => i.id === itemId); if (!item) return
+    const item =
+      inventoryItems.find((i) => i.id === itemId) ??
+      loadInventoryRowsByIds<InventoryItem>([itemId])[0]
+    if (!item) return
     const price = suggestedSellPrice(item)
     setForm((prev) => {
       const nl: LineForm = { key: `line_${Math.random().toString(36).slice(2, 9)}`, itemId: item.id, sku: item.sku, description: item.name, quantity: "1", unit: item.unit, unitPrice: price ? formatNominalDisplay(price) : "", discountPercent: "0", deliveredQty: "0" }
@@ -353,7 +388,7 @@ export function SalesOrdersPage() {
           </div>
           <div className="flex flex-col gap-3">
             <div><h3 className="text-base font-semibold tracking-tight">Pesanan</h3><p className="text-sm text-muted-foreground">Konversi penawaran yang diterima di panel, konfirmasi, lalu catat qty yang terkirim.</p></div>
-            <ResourceDataTable data={filtered} columns={columns} searchValue={query} onSearchChange={setQuery} searchPlaceholder="Cari nomor, pelanggan, perusahaan, penawaran, barang…" batchEntityName="pesanan penjualan" onBatchDelete={onBulkDelete} addLabel="Pesanan penjualan baru" onAddClick={openCreate}
+            <ResourceDataTable data={pageRows} columns={columns} searchValue={query} onSearchChange={setQuery} searchPlaceholder="Cari nomor, pelanggan, perusahaan, penawaran, barang…" initialPageSize={25} pageSizes={[10, 25, 50, 100]} manualPagination rowCount={filtered.length} pagination={pagination} onPaginationChange={setPagination} batchEntityName="pesanan penjualan" onBatchDelete={onBulkDelete} addLabel="Pesanan penjualan baru" onAddClick={openCreate}
               filterSlot={<div className="flex flex-wrap items-center gap-2"><DataTableFacetedFilter title="Status" options={SALES_ORDER_STATUSES} value={statusFilters} onValueChange={setStatusFilters} facets={statusFacets} />{isFiltered ? <DataTableToolbarReset onReset={() => { setQuery(""); setStatusFilters([]) }} /> : null}</div>} />
           </div>
           <p className="text-xs text-muted-foreground">Pengiriman penuh memotong stok sekali dan mencatat mutasi penjualan; Surat Jalan &amp; faktur piutang adalah langkah berikutnya.</p>

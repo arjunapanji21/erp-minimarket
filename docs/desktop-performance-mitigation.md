@@ -84,7 +84,7 @@ flowchart TB
 
 12. **Boot** — `initBigStorage` load-all ke Map memori; lalu race hydrate live.
 
-13. **Reports / analytics / dashboard** — scan full POS sales (+ inventory untuk kartu) di client.
+13. ~~**Reports / analytics / dashboard** — scan full POS sales (+ inventory untuk kartu) di client.~~ — Ringkasan/Analitik/Laporan: digest + idle; inventori ops memakai `loadInventoryAsync` / `useDeferredInventorySnapshot` (#43–#57).
 
 14. **Stock taking** — sesi bisa menyematkan banyak baris setara katalog; store full-pull.
 
@@ -177,8 +177,8 @@ flowchart TB
 
 | Step | Kerja |
 |------|-------|
-| 4.1 | Nest digest / aggregate sales by day/SKU/category untuk dashboard & sales reports | ✅ `GET /pos/sales/report-digest` + SQL `salesDigest` |
-| 4.2 | Analytics & members history: query by period / memberId, bukan full `loadPosSales` | ✅ digest client + members lazy detail sales |
+| 4.1 | Nest digest / aggregate sales by day/SKU/category untuk dashboard & sales reports | ✅ digest + `useDashboardOverview`; Sales reports digest-first (#47) |
+| 4.2 | Analytics & members history: query by period / memberId, bukan full `loadPosSales` | ✅ Analitik digest-first + idle local fallback (#48); members lazy detail |
 | 4.3 | Stock taking: jangan embed full catalog di satu entity; chunk lines | ✅ catalog index, UI line step, soft max 2k, no image embed |
 | 4.4 | Valuation costs: dirty patch per itemId | ✅ `vc_<id>` rows + `persistValuationCostPatch` |
 | 4.5 | System reconcile: SQL aggregate, bukan load all inventory + ledger ke memori | ✅ `reconcilePlan` GROUP BY SQL |

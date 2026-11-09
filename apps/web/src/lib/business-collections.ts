@@ -25,6 +25,13 @@ import { isLanSlaveDevice } from "@/lib/lan-role-store"
 import { limitsSyncToCashierData } from "@/lib/sync-scope"
 import { isCashierLiveCollection } from "@/lib/store-sync-policy"
 import { hasManagerLanSession } from "@/lib/lan-user-session"
+import {
+  finalizeInventoryHydrateIds,
+  inventoryMetaIds,
+  inventoryRowCount,
+  loadInventoryRowsByIds,
+  refreshInventoryStockStatsAsync,
+} from "@/lib/inventory-row-storage"
 
 /** Koleksi yang di PC kasir hanya dibuka master untuk sesi owner/admin/manager (E14). */
 const MANAGER_READ_COLLECTIONS = new Set(["auth_accounts", "audit_logs"])
@@ -107,6 +114,45 @@ export const ACTIVE_COLLECTION_BINDINGS: CollectionBinding[] = [
       return rest
     },
   },
+  /** Pajak POS (PPN) — SoT master; kasir slave mengikuti (#58). */
+  {
+    collection: "tax_settings",
+    storageKey: "starter.tax-settings",
+    shape: "raw",
+    toRows: (c) => {
+      const row = (c && typeof c === "object" ? c : {}) as Record<string, unknown>
+      return [{ id: "tax", ...row }]
+    },
+    fromRows: (rows) => {
+      const row = rows[0]
+      if (!row) return null
+      const rest = stripBase(row)
+      delete rest.id
+      return rest
+    },
+  },
+  /** Mata uang toko — SoT master; kasir slave mengikuti (#58). */
+  {
+    collection: "currency_settings",
+    storageKey: "starter.currency-settings",
+    shape: "raw",
+    toRows: (c) => {
+      const row = (c && typeof c === "object" ? c : {}) as Record<string, unknown>
+      return [{ id: "currency", ...row }]
+    },
+    fromRows: (rows) => {
+      const row = rows[0]
+      if (!row) return null
+      const rest = stripBase(row)
+      delete rest.id
+      return rest
+    },
+  },
+  /**
+   * Subset akun Kas & Bank untuk tombol bayar POS (#58).
+   * Bukan full `cash_bank` (mutasi/saldo) — aman untuk CASHIER_LIVE tanpa ACL keuangan penuh.
+   */
+  arrayBinding("pos_payment_accounts", "starter.pos.payment-accounts"),
   /** Modul aktif (E05) — pengaturan toko, ditulis dari PC master; slave mengikuti. */
   {
     collection: "erp_modules",
@@ -662,6 +708,10 @@ const HYDRATE_EVENTS: Record<string, string> = {
   "starter.license.master-status": "starter:license",
   "starter.erp.modules": "erp-modules-changed",
   "starter.pos.loyalty": "loyalty-config-changed",
+  "starter.tax-settings": "starter:tax-settings",
+  "starter.currency-settings": "starter:currency-settings",
+  "starter.company-profile": "starter:company-profile",
+  "starter.pos.payment-accounts": "starter:pos-payment-accounts",
   "starter.inventory": "starter:inventory-updated",
   "starter.pos.promos": "starter:promos-updated",
   "starter.pos.members": "starter:members-updated",
@@ -677,6 +727,8 @@ const HYDRATE_EVENTS: Record<string, string> = {
 
 /** Jumlah baris domain di cache lokal (array atau wrap `{ key: [] }`). */
 export function localCollectionRowCount(collection: string): number {
+  // Inventori row-KV: hitung dari meta — jangan parse 25k row untuk gap check (#59).
+  if (collection === "inventory") return inventoryRowCount()
   const binding = ALL_COLLECTION_BINDINGS.find((b) => b.collection === collection)
   if (!binding) return 0
   const cached = readLocalCache<unknown>(binding.storageKey, null)
@@ -801,11 +853,13 @@ async function hydrateBusinessCollectionDetailed(
     limit: binding.hydrateLimit,
     pageSize: opts.pageSize,
   }
+  let inventoryProgressiveWrote = false
   if (!binding.hydrateLimit && PROGRESSIVE_HYDRATE.has(binding.collection)) {
     let inventoryHydratedLen = 0
+    let inventoryPageCount = 0
     let crmPageCount = 0
-    /** CRM wrap blob: jangan fsync SQLite tiap page (O(n²) I/O). */
-    const CRM_FLUSH_EVERY = 5
+    /** CRM / inventori: jangan fsync SQLite tiap page (O(n²) I/O). */
+    const FLUSH_EVERY = 5
     const isCrmProgressive =
       binding.collection === "customers" ||
       binding.collection === "vendors" ||
@@ -817,10 +871,13 @@ async function hydrateBusinessCollectionDetailed(
           Record<string, unknown> & { id: string }
         >
         inventoryHydratedLen = accumulated.length
+        inventoryPageCount += 1
+        inventoryProgressiveWrote = true
         const { writeInventoryHydratePage } = await import("@/lib/inventory-row-storage")
         writeInventoryHydratePage(
           pageRows.map((row) => stripBase(row) as Record<string, unknown> & { id: string }),
         )
+        if (inventoryPageCount % FLUSH_EVERY !== 0) return
         try {
           const { flushBigStorage } = await import("@/lib/big-storage")
           await flushBigStorage(true)
@@ -833,7 +890,7 @@ async function hydrateBusinessCollectionDetailed(
       if (partial === null || partial === undefined) return
       await writeLocalCacheReliable(binding.storageKey, partial)
       crmPageCount += 1
-      const shouldFlush = !isCrmProgressive || crmPageCount % CRM_FLUSH_EVERY === 0
+      const shouldFlush = !isCrmProgressive || crmPageCount % FLUSH_EVERY === 0
       if (!shouldFlush) return
       try {
         const { flushBigStorage } = await import("@/lib/big-storage")
@@ -854,39 +911,94 @@ async function hydrateBusinessCollectionDetailed(
     )
     if (fetched.length === 0) return finishHydrate("failed")
     // Partial sudah tertulis lewat onPage; tetap "failed" agar catch-up mengulang.
+    // Inventori progressive: jangan full-rewrite sisa parsial (#59).
+    if (binding.collection === "inventory" && inventoryProgressiveWrote) {
+      return finishHydrate("failed", fetched.length)
+    }
   }
 
   // Pertahankan baris lokal yang belum sempat tersinkron (master sempat offline).
   // Kecuali koleksi yang slave kasir tidak boleh push (gl dll) — ambil SoT master saja.
   const keepPending =
     binding.collection !== "auth_accounts" && mayPushCollectionToMaster(binding.collection)
-  const rows = keepPending
-    ? mergePendingLocalRows({
-        serverRows: fetched,
-        localRows: defaultToRows(binding, readLocalCache<unknown>(binding.storageKey, null)),
-        base: previousBase,
-      })
-    : fetched
-  // DB Nest baru/kosong: jangan hapus katalog lokal yang sudah ada (belum di-push).
-  if (rows.length === 0 && localCacheNonEmpty(binding.storageKey)) {
-    console.warn(
-      `[hydrate] Nest ${collection} kosong — mempertahankan cache lokal ${binding.storageKey}`,
-    )
-    return finishHydrate("skipped")
-  }
-  // Nest melaporkan isi tapi hasil unduhan kosong — jangan timpa cache dengan [].
-  if (rows.length === 0 && remoteTotal != null && remoteTotal > 0) {
-    console.warn(`[hydrate] menolak tulis kosong untuk ${collection} (Nest ${remoteTotal})`)
-    return finishHydrate("failed")
-  }
-  const next = defaultFromRows(binding, mergeLocalVerifiers(binding, rows))
-  // Jangan timpa cache lokal dengan null/undefined dari koleksi Nest kosong.
-  if (next === null || next === undefined) return finishHydrate("skipped")
-  if (!(await writeLocalCacheReliable(binding.storageKey, next))) {
-    console.warn(
-      `[hydrate] gagal menulis cache ${binding.storageKey} (${rows.length} baris) — kuota/penyimpanan`,
-    )
-    return finishHydrate("failed", rows.length)
+
+  // Inventori progressive (#59): finalisasi meta ids saja — skip persistInventoryRowsFull.
+  if (binding.collection === "inventory" && inventoryProgressiveWrote) {
+    const fetchedIds = fetched
+      .map((row) => (row && typeof row === "object" ? String((row as { id?: unknown }).id ?? "") : ""))
+      .filter(Boolean)
+    const fetchedSet = new Set(fetchedIds)
+    let finalIds = fetchedIds
+    if (keepPending) {
+      // Pertahankan SKU lokal yang belum ada di Nest (belum push), tanpa load penuh.
+      const localOnlyIds = inventoryMetaIds().filter((id) => !fetchedSet.has(id))
+      if (localOnlyIds.length > 0) {
+        finalIds = [...fetchedIds, ...localOnlyIds]
+        // Jangan sync subset — planSync bisa hapus Nest. Dorong penuh async.
+        void import("@/lib/inventory-store").then(async ({ loadInventoryAsync }) => {
+          const all = await loadInventoryAsync()
+          scheduleCollectionSync(
+            "inventory",
+            all as Array<Record<string, unknown> & { id: string }>,
+            { appendOnly: binding.appendOnly },
+          )
+        })
+      }
+    }
+    if (finalIds.length === 0 && localCacheNonEmpty(binding.storageKey)) {
+      console.warn(
+        `[hydrate] Nest ${collection} kosong — mempertahankan cache lokal ${binding.storageKey}`,
+      )
+      return finishHydrate("skipped")
+    }
+    if (finalIds.length === 0 && remoteTotal != null && remoteTotal > 0) {
+      console.warn(`[hydrate] menolak tulis kosong untuk ${collection} (Nest ${remoteTotal})`)
+      return finishHydrate("failed")
+    }
+    if (!finalizeInventoryHydrateIds(finalIds)) {
+      return finishHydrate("failed", fetched.length)
+    }
+    void import("@/lib/inventory-store").then(({ invalidateInventoryParsedCache }) => {
+      invalidateInventoryParsedCache()
+    })
+    void refreshInventoryStockStatsAsync()
+    // continue to rememberServerBase / flush / event below (skip writeLocalCacheReliable)
+  } else {
+    const rows = keepPending
+      ? mergePendingLocalRows({
+          serverRows: fetched,
+          localRows: defaultToRows(binding, readLocalCache<unknown>(binding.storageKey, null)),
+          base: previousBase,
+        })
+      : fetched
+    // DB Nest baru/kosong: jangan hapus katalog lokal yang sudah ada (belum di-push).
+    if (rows.length === 0 && localCacheNonEmpty(binding.storageKey)) {
+      console.warn(
+        `[hydrate] Nest ${collection} kosong — mempertahankan cache lokal ${binding.storageKey}`,
+      )
+      return finishHydrate("skipped")
+    }
+    // Nest melaporkan isi tapi hasil unduhan kosong — jangan timpa cache dengan [].
+    if (rows.length === 0 && remoteTotal != null && remoteTotal > 0) {
+      console.warn(`[hydrate] menolak tulis kosong untuk ${collection} (Nest ${remoteTotal})`)
+      return finishHydrate("failed")
+    }
+    const next = defaultFromRows(binding, mergeLocalVerifiers(binding, rows))
+    // Jangan timpa cache lokal dengan null/undefined dari koleksi Nest kosong.
+    if (next === null || next === undefined) return finishHydrate("skipped")
+    if (!(await writeLocalCacheReliable(binding.storageKey, next))) {
+      console.warn(
+        `[hydrate] gagal menulis cache ${binding.storageKey} (${rows.length} baris) — kuota/penyimpanan`,
+      )
+      return finishHydrate("failed", rows.length)
+    }
+    if (keepPending && rows.length !== fetched.length) {
+      scheduleCollectionSync(
+        binding.collection,
+        rows as Array<Record<string, unknown> & { id: string }>,
+        { appendOnly: binding.appendOnly },
+      )
+    }
   }
   // Basis sync hanya setelah cache lokal tertulis — hindari planSync menghapus Nest
   // bila tulis gagal / cache masih kosong setelah drop epoch.
@@ -896,13 +1008,6 @@ async function hydrateBusinessCollectionDetailed(
     merge: Boolean(binding.hydrateLimit),
     chunkSize: fetched.length >= 2000 ? 200 : 400,
   })
-  if (keepPending && rows.length !== fetched.length) {
-    scheduleCollectionSync(
-      binding.collection,
-      rows as Array<Record<string, unknown> & { id: string }>,
-      { appendOnly: binding.appendOnly },
-    )
-  }
   // Katalog besar: flush SQLite/IDB segera agar tidak hilang sebelum debounce/reload.
   try {
     const { flushBigStorage } = await import("@/lib/big-storage")
@@ -937,10 +1042,65 @@ const CHANGE_EVENTS: Record<string, string> = {
 }
 
 /**
+ * Live sync inventori: hanya sentuh row yang berubah (#59).
+ * Hindari readLocalCache penuh + persistInventoryRowsFull.
+ */
+function applyInventoryRemoteCollectionChanges(changes: RemoteChange[]): boolean {
+  const base = loadBase("inventory")
+  if (!base) return false
+  if (changes.length === 0) return true
+
+  const touchedIds = [
+    ...new Set(
+      changes
+        .map((change) => change.entityId)
+        .filter((id): id is string => typeof id === "string" && id.length > 0),
+    ),
+  ]
+  const localRows = loadInventoryRowsByIds<Record<string, unknown> & { id: string }>(touchedIds)
+  const result = applyRemoteChanges({
+    collection: "inventory",
+    localRows,
+    base,
+    changes,
+  })
+  saveServerBase("inventory", result.base)
+  if (result.changed === 0) return true
+
+  const dirtyIds: string[] = []
+  const deletedIds: string[] = []
+  for (const change of changes) {
+    const id = change.entityId
+    if (!id) continue
+    if (change.operation === "delete" || !change.payload || change.payload.deletedAt) {
+      deletedIds.push(id)
+    } else {
+      dirtyIds.push(id)
+    }
+  }
+  const upserts = result.rows.filter((row) => dirtyIds.includes(row.id))
+  if (!writeLocalCache("starter.inventory", upserts, { dirtyIds, deletedIds })) return false
+  void import("@/lib/inventory-store").then(({ invalidateInventoryParsedCache }) => {
+    invalidateInventoryParsedCache()
+  })
+  void refreshInventoryStockStatsAsync()
+  const eventName = CHANGE_EVENTS["starter.inventory"] ?? HYDRATE_EVENTS["starter.inventory"]
+  if (eventName && typeof window !== "undefined") {
+    try {
+      window.dispatchEvent(new Event(eventName))
+    } catch {
+      /* ignore */
+    }
+  }
+  return true
+}
+
+/**
  * Terapkan perubahan sync/pull ke cache lokal satu koleksi (tanpa unduh ulang).
  * `false` = koleksi tidak bisa diterapkan inkremental (pakai hydrate penuh).
  */
 export function applyRemoteCollectionChanges(collection: string, changes: RemoteChange[]): boolean {
+  if (collection === "inventory") return applyInventoryRemoteCollectionChanges(changes)
   const binding = ALL_COLLECTION_BINDINGS.find((b) => b.collection === collection)
   if (!binding || collection === "auth_accounts" || binding.hydrateLimit) return false
   const base = loadBase(collection)

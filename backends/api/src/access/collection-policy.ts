@@ -34,6 +34,9 @@ const MASTER_WRITE_ONLY = new Set([
   "license_status",
   "erp_modules",
   "loyalty_config",
+  "tax_settings",
+  "currency_settings",
+  "pos_payment_accounts",
 ]);
 
 const POS_MANAGED = new Set(["pos_sales", "pos_shifts", "pos_approvals", "pos_exceptions", "pos_cash_movements", "pos_returns"]);

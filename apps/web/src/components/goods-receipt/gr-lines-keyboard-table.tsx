@@ -32,6 +32,8 @@ type ApplyTarget =
 type GrLinesKeyboardTableProps = {
   lines: GrLineFormState[]
   inventoryItems: InventoryItem[]
+  /** False while deferred catalog load is in flight — UI stays usable with empty search. */
+  inventoryReady?: boolean
   isDirectReceipt: boolean
   readOnly?: boolean
   onUpdateLine: (key: string, patch: Partial<Omit<GrLineFormState, "key">>) => void
@@ -88,6 +90,7 @@ function searchInventory(
 export function GrLinesKeyboardTable({
   lines,
   inventoryItems,
+  inventoryReady = true,
   isDirectReceipt,
   readOnly = false,
   onUpdateLine,
@@ -102,6 +105,9 @@ export function GrLinesKeyboardTable({
   const [rowDrafts, setRowDrafts] = useState<
     Record<string, { sku: string; name: string }>
   >({})
+  const catalogHint = inventoryReady
+    ? null
+    : tx("Loading catalog…", "Memuat katalog…")
 
   const [pickerOpen, setPickerOpen] = useState(false)
   const [pickerResults, setPickerResults] = useState<InventoryItem[]>([])
@@ -180,6 +186,10 @@ export function GrLinesKeyboardTable({
           ? tx("Enter SKU or barcode first", "Isi SKU atau barcode dulu")
           : tx("Enter product name first", "Isi nama produk dulu"),
       )
+      return
+    }
+    if (!inventoryReady) {
+      toast.message(tx("Loading catalog…", "Memuat katalog…"))
       return
     }
     const results = searchInventory(inventoryItems, trimmed, mode)
@@ -393,7 +403,7 @@ export function GrLinesKeyboardTable({
                         data-gr-cell={`${row}:sku`}
                         value={draft.sku}
                         className="h-8 font-mono text-xs"
-                        placeholder={tx("SKU / barcode", "SKU / barcode")}
+                        placeholder={catalogHint ?? tx("SKU / barcode", "SKU / barcode")}
                         onChange={(e) => setDraft(line.key, "sku", e.target.value)}
                         onKeyDown={(e) => {
                           if (e.key === "Enter" && !e.shiftKey && !e.ctrlKey) {
@@ -419,7 +429,7 @@ export function GrLinesKeyboardTable({
                         data-gr-cell={`${row}:name`}
                         value={draft.name}
                         className="h-8"
-                        placeholder={tx("Product name", "Nama produk")}
+                        placeholder={catalogHint ?? tx("Product name", "Nama produk")}
                         onChange={(e) => setDraft(line.key, "name", e.target.value)}
                         onKeyDown={(e) => {
                           if (e.key === "Enter" && !e.shiftKey && !e.ctrlKey) {
@@ -571,7 +581,9 @@ export function GrLinesKeyboardTable({
                     data-gr-cell={`${lines.length}:add-sku`}
                     value={addSku}
                     onChange={(e) => setAddSku(e.target.value)}
-                    placeholder={tx("SKU / barcode + Enter", "SKU / barcode + Enter")}
+                    placeholder={
+                      catalogHint ?? tx("SKU / barcode + Enter", "SKU / barcode + Enter")
+                    }
                     className="h-8 font-mono text-xs"
                     onKeyDown={(e) => {
                       if (e.key === "Enter") {
@@ -602,7 +614,9 @@ export function GrLinesKeyboardTable({
                       data-gr-cell={`${lines.length}:add-name`}
                       value={addName}
                       onChange={(e) => setAddName(e.target.value)}
-                      placeholder={tx("Product name + Enter", "Nama produk + Enter")}
+                      placeholder={
+                        catalogHint ?? tx("Product name + Enter", "Nama produk + Enter")
+                      }
                       className="h-8"
                       onKeyDown={(e) => {
                         if (e.key === "Enter") {
@@ -641,10 +655,11 @@ export function GrLinesKeyboardTable({
                   </div>
                 </td>
                 <td colSpan={isDirectReceipt ? 6 : 8} className="px-2 py-1.5 text-xs text-muted-foreground">
-                  {tx(
-                    "Scan barcode or type name, then Enter — cost updates COGS, sell price updates Item Master / POS",
-                    "Scan barcode atau ketik nama, lalu Enter — harga modal → COGS, harga jual → master item / POS",
-                  )}
+                  {catalogHint ??
+                    tx(
+                      "Scan barcode or type name, then Enter — cost updates COGS, sell price updates Item Master / POS",
+                      "Scan barcode atau ketik nama, lalu Enter — harga modal → COGS, harga jual → master item / POS",
+                    )}
                 </td>
               </tr>
             ) : null}

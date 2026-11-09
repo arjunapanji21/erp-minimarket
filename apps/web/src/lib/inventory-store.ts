@@ -12,13 +12,25 @@ import {
   INVENTORY_META_KEY,
   INVENTORY_STORAGE_KEY as INVENTORY_ROW_STORAGE_KEY,
   loadInventoryRows,
+  loadInventoryRowsAsync,
+  loadInventoryRowsByIds,
+  loadInventoryStockStats,
   persistInventoryRows,
+  refreshInventoryStockStatsAsync,
+  type InventoryStockStats,
   type InventoryPersistDirty as RowPersistDirty,
 } from "@/lib/inventory-row-storage"
 
 export const INVENTORY_STORAGE_KEY = INVENTORY_ROW_STORAGE_KEY
 /** Dispatched (same-tab) whenever inventory is persisted, so POS / public views can refresh. */
 export const INVENTORY_UPDATED_EVENT = "starter:inventory-updated"
+
+export type { InventoryStockStats }
+export {
+  loadInventoryStockStats,
+  refreshInventoryStockStatsAsync,
+  loadInventoryRowsByIds,
+}
 
 /** Kategori bebas (teks); preset UI tetap ditawarkan. */
 export type InventoryCategory = string
@@ -677,14 +689,23 @@ function extraBarcodeFields(raw: { extraBarcodes?: unknown; priceLevels?: unknow
 }
 
 /**
- * Cache parse terakhir: katalog 20k+ item. Token = isi meta rows (bukan blob).
+ * Cache parse terakhir: katalog 20k+ item.
+ * Token = sidik jari ids saja (bukan full meta) agar patch `stockStats` tidak
+ * memicu re-parse 25k SKU.
  * Jangan mutasi item di tempat.
  */
 let parsedCache: { token: string; items: InventoryItem[] } | null = null
 
 function inventoryCacheToken(): string {
   try {
-    return localStorage.getItem(INVENTORY_META_KEY) ?? ""
+    const raw = localStorage.getItem(INVENTORY_META_KEY)
+    if (!raw) return ""
+    const parsed = JSON.parse(raw) as { ids?: unknown }
+    const ids = parsed?.ids
+    if (!Array.isArray(ids)) return raw
+    const first = typeof ids[0] === "string" ? ids[0] : ""
+    const last = typeof ids[ids.length - 1] === "string" ? ids[ids.length - 1] : ""
+    return `${ids.length}:${first}:${last}`
   } catch {
     return ""
   }
@@ -695,6 +716,28 @@ export function invalidateInventoryParsedCache(): void {
   parsedCache = null
 }
 
+function finalizeLoadedInventory(
+  fromRows: Array<Partial<InventoryItem> & { id: string }>,
+): InventoryItem[] {
+  const items = fromRows
+    .map((row) => normalizeItem(row))
+    .filter((item): item is InventoryItem => Boolean(item))
+  if (items.length === 0) {
+    if (isSeedBlank()) return []
+    const seed = createSeedInventory()
+    persistInventory(seed)
+    return seed
+  }
+  const unitCodes = new Set<string>()
+  for (const item of items) {
+    unitCodes.add(item.unit)
+    for (const conversion of item.conversions) unitCodes.add(conversion.unit)
+  }
+  ensureUnitsExist([...unitCodes])
+  parsedCache = { token: inventoryCacheToken(), items }
+  return items
+}
+
 export function loadInventory(): InventoryItem[] {
   try {
     const token = inventoryCacheToken()
@@ -702,10 +745,41 @@ export function loadInventory(): InventoryItem[] {
     if (parsedCache && parsedCache.token === token && token) return parsedCache.items
 
     const fromRows = loadInventoryRows<Partial<InventoryItem> & { id: string }>()
+    if (fromRows) return finalizeLoadedInventory(fromRows)
+
+    if (isSeedBlank()) return []
+    const seed = createSeedInventory()
+    persistInventory(seed)
+    return seed
+  } catch {
+    if (isSeedBlank()) return []
+    const seed = createSeedInventory()
+    persistInventory(seed)
+    return seed
+  }
+}
+
+/**
+ * Muat katalog tanpa memblok UI: cache hit sinkron-cepat; cold path berchunk.
+ * Dipakai POS / form GR / halaman ops yang sebelumnya freeze di mount.
+ */
+export async function loadInventoryAsync(yieldEvery = 250): Promise<InventoryItem[]> {
+  try {
+    const token = inventoryCacheToken()
+    if (parsedCache && parsedCache.token === token && token) return parsedCache.items
+
+    const fromRows = await loadInventoryRowsAsync<Partial<InventoryItem> & { id: string }>(
+      yieldEvery,
+    )
     if (fromRows) {
-      const items = fromRows
-        .map((row) => normalizeItem(row))
-        .filter((item): item is InventoryItem => Boolean(item))
+      const items: InventoryItem[] = []
+      for (let i = 0; i < fromRows.length; i += 1) {
+        const item = normalizeItem(fromRows[i]!)
+        if (item) items.push(item)
+        if (yieldEvery > 0 && i > 0 && i % yieldEvery === 0) {
+          await new Promise<void>((resolve) => setTimeout(resolve, 0))
+        }
+      }
       if (items.length === 0) {
         if (isSeedBlank()) return []
         const seed = createSeedInventory()
@@ -732,6 +806,21 @@ export function loadInventory(): InventoryItem[] {
     persistInventory(seed)
     return seed
   }
+}
+
+/** Label ringkas untuk id terpilih (tanpa parse seluruh katalog). */
+export function loadInventoryLabelsByIds(
+  ids: string[],
+): Map<string, { id: string; name: string; sku: string }> {
+  const map = new Map<string, { id: string; name: string; sku: string }>()
+  for (const row of loadInventoryRowsByIds<Partial<InventoryItem> & { id: string }>(ids)) {
+    map.set(row.id, {
+      id: row.id,
+      name: typeof row.name === "string" ? row.name : row.id,
+      sku: typeof row.sku === "string" ? row.sku : "",
+    })
+  }
+  return map
 }
 
 export type InventoryPersistDirty = RowPersistDirty

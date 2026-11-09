@@ -11,6 +11,7 @@ import { getLogoSrc, loadBrandingSettings } from "@/lib/branding-settings"
  */
 
 export const COMPANY_PROFILE_KEY = "starter.company-profile"
+export const COMPANY_PROFILE_EVENT = "starter:company-profile"
 
 /** Shown when no company name has been saved yet (matches app title/login). */
 export const FALLBACK_COMPANY_NAME = "LUNAKERAS ERP - POS & Back Office"
@@ -89,6 +90,9 @@ export function saveCompanyProfile(profile: CompanyProfile): CompanyProfile {
     void import("@/lib/business-collections").then(({ syncStorageKeyToNest }) => {
       syncStorageKeyToNest(COMPANY_PROFILE_KEY, next)
     })
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(new Event(COMPANY_PROFILE_EVENT))
+    }
   } catch {
     // Storage full / unavailable — the form still holds the values.
   }

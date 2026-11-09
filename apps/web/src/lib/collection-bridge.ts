@@ -42,7 +42,9 @@ import { snapshotsMayPush } from "@/lib/db-epoch-client"
 import {
   inventoryUsesRowStorage,
   loadInventoryRows,
+  persistInventoryRows,
   persistInventoryRowsFull,
+  type InventoryPersistDirty,
 } from "@/lib/inventory-row-storage"
 
 /** Maks. op per batch (selaras maxSyncBatchSize kontrak / server). */
@@ -820,16 +822,23 @@ export function scheduleCollectionSync(name: string, rows: SyncRow[], options: S
  * Mengembalikan `false` bila kuota penuh / tulis gagal / isi tidak terbaca kembali
  * (dulu gagal diam-diam → slave tetap menampilkan katalog lama).
  */
-export function writeLocalCache(key: string, value: unknown): boolean {
+export function writeLocalCache(
+  key: string,
+  value: unknown,
+  dirty?: InventoryPersistDirty,
+): boolean {
   try {
     // Inventori: simpan per-id, bukan satu blob array.
     if (key === "starter.inventory" && Array.isArray(value)) {
-      return persistInventoryRowsFull(
-        value.filter(
-          (row): row is Record<string, unknown> & { id: string } =>
-            Boolean(row && typeof row === "object" && typeof (row as { id?: unknown }).id === "string"),
-        ),
+      const rows = value.filter(
+        (row): row is Record<string, unknown> & { id: string } =>
+          Boolean(row && typeof row === "object" && typeof (row as { id?: unknown }).id === "string"),
       )
+      // Dirty patch (live sync) — jangan rewrite 25k row.
+      if (dirty && ((dirty.dirtyIds?.length ?? 0) > 0 || (dirty.deletedIds?.length ?? 0) > 0)) {
+        return persistInventoryRows(rows, dirty)
+      }
+      return persistInventoryRowsFull(rows)
     }
     const serialized = JSON.stringify(value)
     localStorage.setItem(key, serialized)

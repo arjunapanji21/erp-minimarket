@@ -1,15 +1,18 @@
 "use client"
 
 /**
- * Picker SKU bersama (Wave 0 large-catalog): jangan mount 28k SelectItem.
- * Opsi dari snapshot inventori; UI dibatasi ProductSearchSelect.
+ * Picker SKU bersama (Wave 0 large-catalog): jangan mount 28k SelectItem
+ * dan jangan alokasi 25k ProductSearchOption — cari lewat catalog index.
  */
-import { useMemo } from "react"
+import { useMemo, useState } from "react"
 import {
   ProductSearchSelect,
   type ProductSearchOption,
 } from "@/components/product-search-select"
-import { useInventorySnapshot } from "@/lib/store-snapshots"
+import { filterInventoryByQuery } from "@/lib/inventory-search-index"
+import { loadInventoryRowsByIds } from "@/lib/inventory-row-storage"
+import type { InventoryItem } from "@/lib/inventory-store"
+import { useDeferredInventoryCatalogIndex } from "@/lib/store-snapshots"
 
 type InventoryProductPickerProps = {
   id?: string
@@ -29,6 +32,10 @@ type InventoryProductPickerProps = {
   className?: string
 }
 
+function toOption(item: InventoryItem): ProductSearchOption {
+  return { id: item.id, name: item.name, sku: item.sku }
+}
+
 export function InventoryProductPicker({
   id,
   label,
@@ -43,19 +50,37 @@ export function InventoryProductPicker({
   disabled,
   className,
 }: InventoryProductPickerProps) {
-  const items = useInventorySnapshot()
+  const { index, ready } = useDeferredInventoryCatalogIndex()
+  const [query, setQuery] = useState("")
   const excludeKey = excludeIds?.join("\u0001") ?? ""
+  const blocked = useMemo(() => new Set(excludeIds ?? []), [excludeKey, excludeIds])
+
+  const accept = useMemo(() => {
+    return (item: InventoryItem) => {
+      if (!includeArchived && item.status === "archived") return false
+      if (blocked.has(item.id)) return false
+      return true
+    }
+  }, [includeArchived, blocked])
+
+  const selectedOption = useMemo((): ProductSearchOption | null => {
+    if (!value) return null
+    if (optionsProp) return optionsProp.find((o) => o.id === value) ?? null
+    const fromIndex = index.items.find((item) => item.id === value)
+    if (fromIndex) return toOption(fromIndex)
+    const row = loadInventoryRowsByIds<InventoryItem>([value])[0]
+    return row ? toOption(row) : null
+  }, [value, optionsProp, index.items])
+
   const options = useMemo(() => {
     if (optionsProp) return optionsProp
-    const blocked = new Set(excludeIds ?? [])
-    const out: ProductSearchOption[] = []
-    for (const item of items) {
-      if (!includeArchived && item.status === "archived") continue
-      if (blocked.has(item.id)) continue
-      out.push({ id: item.id, name: item.name, sku: item.sku })
-    }
-    return out
-  }, [items, includeArchived, excludeKey, optionsProp, excludeIds])
+    if (!ready) return []
+    const q = query.trim()
+    if (!q) return []
+    return filterInventoryByQuery(index, q, { limit, accept }).map(toOption)
+  }, [optionsProp, ready, query, index, limit, accept])
+
+  const usingIndex = !optionsProp
 
   return (
     <ProductSearchSelect
@@ -63,12 +88,26 @@ export function InventoryProductPicker({
       label={label}
       value={value}
       options={options}
-      placeholder={placeholder}
-      emptyText={emptyText}
+      selectedOption={selectedOption}
+      placeholder={ready ? placeholder : "Memuat katalog…"}
+      emptyText={
+        !ready
+          ? "Memuat katalog…"
+          : usingIndex && !query.trim()
+            ? "Ketik nama / SKU untuk mencari…"
+            : emptyText
+      }
+      hint={
+        usingIndex && ready
+          ? `Menampilkan maks. ${limit} hasil — ketik untuk mencari di katalog.`
+          : undefined
+      }
       limit={limit}
-      disabled={disabled}
+      disabled={disabled || (!optionsProp && !ready)}
       className={className}
       onValueChange={onValueChange}
+      onQueryChange={usingIndex ? setQuery : undefined}
+      optionsAreSearchResults={usingIndex}
     />
   )
 }

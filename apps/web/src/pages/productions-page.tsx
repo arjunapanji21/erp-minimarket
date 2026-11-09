@@ -26,6 +26,7 @@ import {
   resourceBaseColumns,
 } from "@/components/resource-data-table"
 import { ShellMainContent } from "@/components/shell-main-content"
+import { pageSlice } from "@/lib/table-page"
 import { Badge } from "@starter/ui/badge"
 import { Button } from "@starter/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@starter/ui/card"
@@ -38,9 +39,8 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Textarea } from "@starter/ui/textarea"
 import { formatMoney } from "@/lib/currency-settings"
 import { bomUnitCost, BOM_STORAGE_KEY, BOM_UPDATED_EVENT, loadBomStore, type Bom, type BomStore } from "@/lib/bom-store"
-import {
-  INVENTORY_STORAGE_KEY, INVENTORY_UPDATED_EVENT, loadInventory, primaryImage, type InventoryItem,
-} from "@/lib/inventory-store"
+import { primaryImage } from "@/lib/inventory-store"
+import { useDeferredInventorySnapshot } from "@/lib/store-snapshots"
 import { downloadCsv } from "@/lib/valuation-store"
 import {
   canCancelWorkOrder, canCompleteWorkOrder, canDeleteWorkOrder, canEditWorkOrder, canStartWorkOrder,
@@ -92,9 +92,10 @@ function ItemThumb({ name, imageUrl }: { name: string; imageUrl: string }) {
 export function ProductionsPage() {
   const [store, setStore] = useState<WorkOrderStore>({ orders: [] })
   const [bomStore, setBomStore] = useState<BomStore>({ boms: [] })
-  const [items, setItems] = useState<InventoryItem[]>([])
+  const { items } = useDeferredInventorySnapshot()
   const [query, setQuery] = useState("")
   const [statusFilters, setStatusFilters] = useState<string[]>([])
+  const [pagination, setPagination] = useState({ pageIndex: 0, pageSize: 25 })
   const [sheetOpen, setSheetOpen] = useState(false)
   const [sheetMode, setSheetMode] = useState<SheetMode>("form")
   const [editingId, setEditingId] = useState<string | null>(null)
@@ -102,23 +103,19 @@ export function ProductionsPage() {
   const [producedQty, setProducedQty] = useState("1")
   const [rejectedQty, setRejectedQty] = useState("0")
 
-  useEffect(() => { setStore(loadWorkOrderStore()); setBomStore(loadBomStore()); setItems(loadInventory()) }, [])
+  useEffect(() => { setStore(loadWorkOrderStore()); setBomStore(loadBomStore()) }, [])
   useEffect(() => {
     const onStorage = (e: StorageEvent) => {
       if (e.key === WORK_ORDER_STORAGE_KEY || e.key === null) setStore(loadWorkOrderStore())
       if (e.key === BOM_STORAGE_KEY || e.key === null) setBomStore(loadBomStore())
-      if (e.key === INVENTORY_STORAGE_KEY || e.key === null) setItems(loadInventory())
     }
-    const onInv = () => setItems(loadInventory())
     const onWo = () => setStore(loadWorkOrderStore())
     const onBom = () => setBomStore(loadBomStore())
     window.addEventListener("storage", onStorage)
-    window.addEventListener(INVENTORY_UPDATED_EVENT, onInv)
     window.addEventListener(WORK_ORDER_UPDATED_EVENT, onWo)
     window.addEventListener(BOM_UPDATED_EVENT, onBom)
     return () => {
       window.removeEventListener("storage", onStorage)
-      window.removeEventListener(INVENTORY_UPDATED_EVENT, onInv)
       window.removeEventListener(WORK_ORDER_UPDATED_EVENT, onWo)
       window.removeEventListener(BOM_UPDATED_EVENT, onBom)
     }
@@ -136,6 +133,7 @@ export function ProductionsPage() {
   }, [sorted, query])
   const statusFacets = useMemo(() => computeFacetCounts(queryFiltered, (o) => o.status), [queryFiltered])
   const filtered = useMemo(() => queryFiltered.filter((o) => statusFilters.length === 0 || statusFilters.includes(o.status)), [queryFiltered, statusFilters])
+  const pageRows = useMemo(() => pageSlice(filtered, pagination), [filtered, pagination])
   const isFiltered = query.trim().length > 0 || statusFilters.length > 0
 
   const editingOrder = editingId ? store.orders.find((o) => o.id === editingId) ?? null : null
@@ -184,7 +182,7 @@ export function ProductionsPage() {
     if ("error" in result) { toast.error(result.error); return false }
     commit(result, ok); return true
   }
-  function refreshSources() { setBomStore(loadBomStore()); setItems(loadInventory()) }
+  function refreshSources() { setBomStore(loadBomStore()) }
   function resetSheet() { setEditingId(null); setSheetMode("form"); setForm(emptyForm()); setProducedQty("1"); setRejectedQty("0") }
   function onSheetOpenChange(open: boolean) { setSheetOpen(open); if (!open) resetSheet() }
   function openCreate() {
@@ -228,7 +226,6 @@ export function ProductionsPage() {
     if (!editingOrder) return
     const result = completeWorkOrder(store, editingOrder.id, Number(producedQty) || 0, Number(rejectedQty) || 0)
     if (!apply(result, `${editingOrder.number} completed — components consumed, ${fmtQty(Number(producedQty) || 0)} ${editingOrder.unit} received`)) return
-    setItems(loadInventory())
     setSheetOpen(false); resetSheet()
   }
   const onStart = (id: string) => apply(startWorkOrder(store, id), "Work order started — availability checked, no stock deducted yet")
@@ -369,9 +366,15 @@ export function ProductionsPage() {
               <p className="text-sm text-muted-foreground">Open a row to view or edit. Draft → Start (availability check only) → Complete posts stock exactly once; completed work orders are read-only.</p>
             </div>
             <ResourceDataTable
-              data={filtered} columns={columns}
+              data={pageRows} columns={columns}
               searchValue={query} onSearchChange={setQuery}
               searchPlaceholder="Search number, BoM, product, SKU, owner…"
+              initialPageSize={25}
+              pageSizes={[10, 25, 50, 100]}
+              manualPagination
+              rowCount={filtered.length}
+              pagination={pagination}
+              onPaginationChange={setPagination}
               batchEntityName="work order" onBatchDelete={onBulkDelete}
               addLabel="New Work Order" onAddClick={openCreate}
               filterSlot={

@@ -1,5 +1,9 @@
 /**
  * Laporan Penjualan — agregasi lokal dari POS (+ opsional Pesanan Penjualan).
+ *
+ * Preferensi performa: caller sebaiknya preload `sales` + `categoryByProduct`
+ * (idle / async) agar filter/render tidak memicu `loadPosSales()` + `loadInventory()`
+ * sinkron berulang. Agregat utama di UI memakai `fetchSalesReportDigest`.
  */
 
 import { businessDate } from "@/lib/business-day"
@@ -9,7 +13,6 @@ import {
   groupLabel,
   masterCategoryLabel,
 } from "@/lib/category-master-store"
-import { loadInventory } from "@/lib/inventory-store"
 import { isWithinPeriod, type PeriodRange } from "@/lib/period-range"
 import { loadPosSales, type PosSaleRecord } from "@/lib/pos-sales-store"
 import {
@@ -113,6 +116,20 @@ export type SalesReportFilters = {
   search?: string
   /** Sertakan voided/refunded POS (default: false). */
   includeVoided?: boolean
+  /**
+   * Ledger POS yang sudah di-preload (idle). Jika diisi, builder tidak memanggil
+   * `loadPosSales()` lagi — hindari parse/iterasi berulang per filter.
+   */
+  sales?: readonly PosSaleRecord[]
+  /**
+   * Peta productId / `sku:…` → category code. Jika diisi (termasuk Map kosong),
+   * builder tidak memanggil `loadInventory()`. Map kosong = skip join (kategori "—").
+   */
+  categoryByProduct?: Map<string, string>
+}
+
+function resolveSales(filters: SalesReportFilters): readonly PosSaleRecord[] {
+  return filters.sales ?? loadPosSales()
 }
 
 function matchesSearch(row: { number: string; customer: string; cashier: string }, q: string): boolean {
@@ -125,6 +142,18 @@ function matchesSearch(row: { number: string; customer: string; cashier: string 
   )
 }
 
+/** Bangun peta kategori dari item inventory (async-loaded) — tanpa `loadInventory()` sync. */
+export function buildInventoryCategoryMap(
+  items: ReadonlyArray<{ id: string; sku?: string; category: string }>,
+): Map<string, string> {
+  const map = new Map<string, string>()
+  for (const item of items) {
+    map.set(item.id, item.category)
+    if (item.sku) map.set(`sku:${item.sku}`, item.category)
+  }
+  return map
+}
+
 export function buildSalesTransactions(filters: SalesReportFilters): SalesTxnRow[] {
   const cashierNeedle = filters.cashier?.trim().toLowerCase() ?? ""
   const payNeedle = filters.paymentMethod?.trim().toLowerCase() ?? ""
@@ -132,7 +161,7 @@ export function buildSalesTransactions(filters: SalesReportFilters): SalesTxnRow
   const rows: SalesTxnRow[] = []
 
   if (filters.source !== "so") {
-    for (const sale of loadPosSales()) {
+    for (const sale of resolveSales(filters)) {
       const date = saleBusinessDate(sale)
       if (!inRange(date, filters.period)) continue
       const isVoid = sale.status === "voided" || sale.status === "refunded"
@@ -223,7 +252,7 @@ export function buildSalesByProduct(filters: SalesReportFilters): SalesProductRo
   }
 
   if (filters.source !== "so") {
-    for (const sale of loadPosSales()) {
+    for (const sale of resolveSales(filters)) {
       const date = saleBusinessDate(sale)
       if (!inRange(date, filters.period)) continue
       if ((sale.status === "voided" || sale.status === "refunded") && !filters.includeVoided) continue
@@ -266,19 +295,6 @@ export function buildSalesByProduct(filters: SalesReportFilters): SalesProductRo
     .sort((a, b) => b.amount - a.amount)
 }
 
-function inventoryCategoryByProductId(): Map<string, string> {
-  const map = new Map<string, string>()
-  try {
-    for (const item of loadInventory()) {
-      map.set(item.id, item.category)
-      if (item.sku) map.set(`sku:${item.sku}`, item.category)
-    }
-  } catch {
-    /* storage unavailable */
-  }
-  return map
-}
-
 function resolveLineCategory(
   line: { productId?: string; sku?: string; itemId?: string },
   byProduct: Map<string, string>,
@@ -290,11 +306,12 @@ function resolveLineCategory(
   return "—"
 }
 
-/** Omzet per kategori (join baris penjualan → inventory.category → master). */
+/** Omzet per kategori (join baris penjualan → category map → master). */
 export function buildSalesByCategory(filters: SalesReportFilters): SalesCategoryRow[] {
   const cashierNeedle = filters.cashier?.trim().toLowerCase() ?? ""
   const payNeedle = filters.paymentMethod?.trim().toLowerCase() ?? ""
-  const byProduct = inventoryCategoryByProductId()
+  // Jangan panggil loadInventory() — caller preload map async, atau skip join (Map kosong).
+  const byProduct = filters.categoryByProduct ?? new Map<string, string>()
   const map = new Map<string, SalesCategoryRow & { txns: Set<string> }>()
 
   const touch = (categoryCode: string) => {
@@ -323,7 +340,7 @@ export function buildSalesByCategory(filters: SalesReportFilters): SalesCategory
   }
 
   if (filters.source !== "so") {
-    for (const sale of loadPosSales()) {
+    for (const sale of resolveSales(filters)) {
       const date = saleBusinessDate(sale)
       if (!inRange(date, filters.period)) continue
       if ((sale.status === "voided" || sale.status === "refunded") && !filters.includeVoided) continue
@@ -470,18 +487,18 @@ export function summarizeSalesReport(txns: SalesTxnRow[]): SalesReportSummary {
 }
 
 /** Daftar unik kasir dari ledger POS (untuk filter). */
-export function listPosCashiers(): string[] {
+export function listPosCashiers(sales?: readonly PosSaleRecord[]): string[] {
   const set = new Set<string>()
-  for (const sale of loadPosSales()) {
+  for (const sale of sales ?? loadPosSales()) {
     const name = sale.cashierName || sale.cashierUsername
     if (name) set.add(name)
   }
   return [...set].sort((a, b) => a.localeCompare(b))
 }
 
-export function listPosPaymentMethods(): string[] {
+export function listPosPaymentMethods(sales?: readonly PosSaleRecord[]): string[] {
   const set = new Set<string>()
-  for (const sale of loadPosSales()) {
+  for (const sale of sales ?? loadPosSales()) {
     if (sale.paymentMethod) set.add(sale.paymentMethod)
   }
   return [...set].sort((a, b) => a.localeCompare(b))
