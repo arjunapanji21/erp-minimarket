@@ -97,10 +97,19 @@ export function BrowserPairPage() {
           <Input
             id="browser-claim-code"
             value={claimCode}
-            onChange={(e) => setClaimCode(e.target.value.replace(/\s/g, ""))}
-            className="font-mono tracking-wider"
+            onChange={(e) =>
+              setClaimCode(
+                e.target.value
+                  .toUpperCase()
+                  .replace(/[^A-Z0-9]/g, "")
+                  .slice(0, 6),
+              )
+            }
+            className="font-mono tracking-[0.35em]"
             autoComplete="off"
-            placeholder="…"
+            inputMode="text"
+            maxLength={6}
+            placeholder="A1B2C3"
           />
         </div>
         <Button type="submit" className="w-full" disabled={busy}>

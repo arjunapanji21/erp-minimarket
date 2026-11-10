@@ -41,6 +41,9 @@ const MAX_MASTER_TOKENS = 5;
 /** Klaim register browser: 30 menit, CSPRNG (bukan kode jam/sistem #20). */
 const BROWSER_CLAIM_TTL_MS = 30 * 60_000;
 const MAX_PENDING_BROWSER_REGISTERS = 20;
+/** 6 huruf kapital + angka — mudah diketik di HP; ~31 bit entropy (CSPRNG). */
+const BROWSER_CLAIM_LEN = 6;
+const BROWSER_CLAIM_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
 
 export type BrowserRegisterRow = {
   id: string;
@@ -56,6 +59,25 @@ export type BrowserRegisterRow = {
 
 function nameKey(name: unknown): string {
   return String(name ?? "").trim().toLowerCase();
+}
+
+/** Klaim browser: hanya A–Z / 0–9, panjang tetap, huruf kecil dinormalkan. */
+export function normalizeBrowserClaimCode(raw: string): string {
+  return String(raw ?? "")
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, "")
+    .slice(0, BROWSER_CLAIM_LEN);
+}
+
+/** 6 karakter CSPRNG dari alfabet A–Z0–9 (mudah diketik di HP). */
+export function generateBrowserClaimCode(length = BROWSER_CLAIM_LEN): string {
+  const bytes = randomBytes(length);
+  let out = "";
+  for (let i = 0; i < length; i += 1) {
+    out += BROWSER_CLAIM_ALPHABET[bytes[i]! % BROWSER_CLAIM_ALPHABET.length]!;
+  }
+  return out;
 }
 
 type PairThrottle = { fails: number[]; lockUntil: number; level: number };
@@ -449,7 +471,7 @@ export class DevicesService implements OnModuleInit {
     }
     const registerCode = await this.allocateBrowserRegisterCode(input.registerCode);
     await this.assertRegisterFree(registerCode);
-    const claimCode = randomBytes(9).toString("base64url"); // ~12 chars CSPRNG
+    const claimCode = generateBrowserClaimCode();
     const now = new Date();
     const expiresAt = new Date(now.getTime() + BROWSER_CLAIM_TTL_MS).toISOString();
     const id = randomUUID();
@@ -515,8 +537,8 @@ export class DevicesService implements OnModuleInit {
     clientKind: "browser";
   }> {
     this.assertPairNotThrottled(remoteAddress);
-    const supplied = claimCode.trim();
-    if (!supplied || supplied.length < 8) {
+    const supplied = normalizeBrowserClaimCode(claimCode);
+    if (!supplied || supplied.length !== BROWSER_CLAIM_LEN) {
       this.recordPairFailure(remoteAddress);
       throw new UnauthorizedException("Kode klaim browser tidak valid");
     }

@@ -159,8 +159,8 @@ export function LanBrowserRegistersCard() {
         <Label>{tx("Browser registers", "Register browser")}</Label>
         <p className="text-xs text-muted-foreground">
           {tx(
-            "Issue a fixed register + one-time claim code for a phone/laptop. Claim codes use strong randomness (not the cashier pairing code).",
-            "Terbitkan register tetap + kode klaim sekali pakai untuk HP/laptop. Kode klaim memakai acak kuat (bukan kode pairing kasir).",
+            "Issue a fixed register + one-time 6-character claim code (A–Z, 0–9) for a phone/laptop.",
+            "Terbitkan register tetap + kode klaim 6 karakter (A–Z, 0–9) sekali pakai untuk HP/laptop.",
           )}
         </p>
         {canManage && !lanSessionReady ? (
