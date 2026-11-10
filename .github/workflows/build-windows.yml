@@ -117,6 +117,12 @@ jobs:
           test -f apps/web/src-tauri/resources/pg/pg_restore.exe
           # DLL pendamping wajib ada di folder yang sama (load Windows dari dir exe).
           test "$(find apps/web/src-tauri/resources/pg -maxdepth 1 -name '*.dll' | wc -l)" -ge 1
+          # VC++ runtime app-local wajib (PC toko sering tanpa VC++ Redistributable → 0xC0000135).
+          test -f apps/web/src-tauri/resources/pg/vcruntime140.dll
+          # Closure impor PE statis: gagal bila ada DLL non-sistem yang tidak dibundel.
+          node scripts/pe-deps.mjs apps/web/src-tauri/resources/pg pg_restore.exe
+          # Jalankan dari lokasi bundel (cwd = folder exe), gagal bila exit != 0.
+          (cd apps/web/src-tauri/resources/pg && ./pg_restore.exe --version)
           echo "Portable pg_restore packaged OK"
 
       - name: Verify license env for production build
@@ -182,12 +188,17 @@ jobs:
           test -f "$REL/node/node.exe"
           test -f "$REL/web/index.html"
           test -f "$REL/pg/pg_restore.exe"
+          test -f "$REL/pg/vcruntime140.dll"
+          node scripts/pe-deps.mjs "$REL/pg" pg_restore.exe
+          (cd "$REL/pg" && ./pg_restore.exe --version)
           NSIS=$(ls $REL/bundle/nsis/*.exe | head -1)
           7z l "$NSIS" > nsis-list.txt
           grep -qiE 'api[\\/]main\.js' nsis-list.txt
           grep -qiE 'node[\\/]node\.exe' nsis-list.txt
           grep -qiE 'web[\\/]index\.html' nsis-list.txt
           grep -qiE 'pg[\\/]pg_restore\.exe' nsis-list.txt
+          grep -qiE 'pg[\\/]vcruntime140\.dll' nsis-list.txt
+          grep -qiE 'pg[\\/]libpq\.dll' nsis-list.txt
           echo "Installer berisi api/main.js + node/node.exe + web/index.html + pg/pg_restore.exe"
           # Isolasi dari monorepo node_modules — mirror PC toko (bukan cwd repo).
           SMOKE="$RUNNER_TEMP/sidecar-smoke-isolated"

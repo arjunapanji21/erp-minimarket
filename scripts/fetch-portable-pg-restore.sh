@@ -10,9 +10,66 @@ TMP="$(mktemp -d)"
 cleanup() { rm -rf "$TMP"; }
 trap cleanup EXIT
 
+# VC++ runtime (vcruntime140.dll dkk.) — binari EDB dibangun MSVC dan TIDAK membawa
+# runtime ini; PC toko tanpa "VC++ Redistributable" → pg_restore gagal 0xC0000135
+# (kode 3221225781). Salin app-local dari folder Redist Visual Studio (redistributable
+# resmi Microsoft). Override: VC_REDIST_DIR=<folder berisi vcruntime140.dll>.
+find_vc_redist() {
+  if [[ -n "${VC_REDIST_DIR:-}" && -f "${VC_REDIST_DIR}/vcruntime140.dll" ]]; then
+    echo "$VC_REDIST_DIR"; return 0
+  fi
+  local vswhere="/c/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe"
+  [[ -x "$vswhere" ]] || return 1
+  local inst
+  while IFS= read -r inst; do
+    inst="${inst%$'\r'}"
+    [[ -n "$inst" ]] || continue
+    command -v cygpath >/dev/null 2>&1 && inst="$(cygpath -u "$inst")"
+    local crt
+    crt="$(find "$inst/VC/Redist/MSVC" -type f -ipath '*/x64/Microsoft.VC14*.CRT/vcruntime140.dll' \
+      ! -ipath '*onecore*' ! -ipath '*debug*' 2>/dev/null | sort | tail -n 1 || true)"
+    if [[ -n "$crt" ]]; then dirname "$crt"; return 0; fi
+  done < <("$vswhere" -all -products '*' -property installationPath 2>/dev/null)
+  return 1
+}
+
+bundle_vc_runtime() {
+  local crt
+  if crt="$(find_vc_redist)"; then
+    shopt -s nullglob
+    local files=("$crt"/*.dll)
+    shopt -u nullglob
+    cp "${files[@]}" "$TARGET/"
+    echo "==> VC++ runtime app-local dari $crt (${#files[@]} DLL)"
+    return 0
+  fi
+  case "$(uname -s)" in
+    MINGW*|MSYS*|CYGWIN*)
+      echo "ERROR: folder VC Redist (vcruntime140.dll) tidak ditemukan — set VC_REDIST_DIR" >&2
+      return 1 ;;
+    *)
+      echo "WARN: VC++ runtime tidak dibundel (bukan Windows; set VC_REDIST_DIR untuk build EXE)" >&2
+      return 0 ;;
+  esac
+}
+
+verify_deps() {
+  # Gagal bila ada DLL non-sistem (mis. vcruntime140.dll) yang tidak ikut dibundel.
+  node "$ROOT/scripts/pe-deps.mjs" "$TARGET" pg_restore.exe
+}
+
 if [[ -f "$TARGET/pg_restore.exe" ]]; then
-  echo "==> Sudah ada: $TARGET/pg_restore.exe"
-  exit 0
+  if [[ ! -f "$TARGET/vcruntime140.dll" ]]; then
+    bundle_vc_runtime
+  fi
+  if verify_deps; then
+    echo "==> Sudah ada: $TARGET/pg_restore.exe"
+    exit 0
+  fi
+  case "$(uname -s)" in
+    MINGW*|MSYS*|CYGWIN*) echo "==> Bundle lama tidak lengkap — unduh ulang" >&2 ;;
+    *) echo "WARN: bundle pg belum lengkap (dev non-Windows; CI Windows yang membundel lengkap)" >&2; exit 0 ;;
+  esac
 fi
 
 FILE="postgresql-${VERSION}-windows-x64-binaries.zip"
@@ -55,7 +112,13 @@ if [[ -n "$UPSTREAM" && -f "$UPSTREAM" ]]; then
   cp "$UPSTREAM" "$TARGET/LICENSE.upstream.txt"
 fi
 
+bundle_vc_runtime
+
 test -f "$TARGET/pg_restore.exe"
+case "$(uname -s)" in
+  MINGW*|MSYS*|CYGWIN*) verify_deps ;;
+  *) verify_deps || echo "WARN: dependensi DLL belum lengkap (build EXE wajib di Windows/CI)" >&2 ;;
+esac
 dll_count="$(find "$TARGET" -maxdepth 1 -type f -name '*.dll' | wc -l | tr -d ' ')"
 test "$dll_count" -ge 1
 echo "==> Siap: $TARGET/pg_restore.exe (+ ${dll_count} DLL). Path di-set lewat KIT_PG_RESTORE saat sidecar jalan."
