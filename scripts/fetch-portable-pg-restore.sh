@@ -20,20 +20,42 @@ URL="https://get.enterprisedb.com/postgresql/${FILE}"
 echo "==> Unduh $URL"
 curl -fL --retry 3 --retry-delay 2 "$URL" -o "$TMP/$FILE"
 unzip -q "$TMP/$FILE" -d "$TMP"
-BIN="$(find "$TMP" -type d -name bin | head -n 1)"
-if [[ -z "$BIN" || ! -f "$BIN/pg_restore.exe" ]]; then
+
+# Cari exe langsung (bukan folder `bin` pertama — arsip EDB berisi banyak `bin`
+# / path bert spasi seperti `pgAdmin 4`).
+RESTORE_EXE="$(find "$TMP" -type f -name 'pg_restore.exe' | head -n 1 || true)"
+if [[ -z "$RESTORE_EXE" || ! -f "$RESTORE_EXE" ]]; then
   echo "pg_restore.exe tidak ada di arsip" >&2
   exit 1
 fi
+BIN="$(dirname "$RESTORE_EXE")"
 
 mkdir -p "$TARGET"
 find "$TARGET" -type f ! -name LICENSE ! -name .gitkeep -delete
-cp "$BIN/pg_restore.exe" "$TARGET/"
-cp "$BIN/"*.dll "$TARGET/"
-# Lisensi upstream bila ada, tanpa menimpa berkas NOTICE yang sudah di-commit.
-UPSTREAM="$(find "$TMP" -iname 'license*' -o -iname 'COPYRIGHT' | head -n 1 || true)"
-if [[ -n "$UPSTREAM" ]]; then
+cp "$RESTORE_EXE" "$TARGET/pg_restore.exe"
+
+# DLL di folder bin yang sama (quoting aman untuk path berisi spasi).
+shopt -s nullglob
+dlls=("$BIN"/*.dll)
+shopt -u nullglob
+if (( ${#dlls[@]} == 0 )); then
+  echo "ERROR: tidak ada *.dll di $BIN" >&2
+  exit 1
+fi
+cp "${dlls[@]}" "$TARGET/"
+
+# Lisensi upstream: HANYA berkas (bukan direktori `licenses` dari pgAdmin/Python).
+# Prioritas: COPYRIGHT / license di akar pgsql, bukan site-packages.
+UPSTREAM="$(
+  find "$TMP" -type f \( -iname 'COPYRIGHT' -o -iname 'license' -o -iname 'license.txt' -o -iname 'license.md' \) \
+    ! -path '*/site-packages/*' ! -path '*/pgAdmin*' \
+    | head -n 1 || true
+)"
+if [[ -n "$UPSTREAM" && -f "$UPSTREAM" ]]; then
   cp "$UPSTREAM" "$TARGET/LICENSE.upstream.txt"
 fi
+
 test -f "$TARGET/pg_restore.exe"
-echo "==> Siap: $TARGET/pg_restore.exe (+ DLL). Path di-set lewat KIT_PG_RESTORE saat sidecar jalan."
+dll_count="$(find "$TARGET" -maxdepth 1 -type f -name '*.dll' | wc -l | tr -d ' ')"
+test "$dll_count" -ge 1
+echo "==> Siap: $TARGET/pg_restore.exe (+ ${dll_count} DLL). Path di-set lewat KIT_PG_RESTORE saat sidecar jalan."
