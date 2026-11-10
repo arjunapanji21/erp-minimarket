@@ -131,6 +131,7 @@ import {
 } from "@/lib/valuation-store"
 import { businessDate } from "@/lib/business-day"
 import { useLatestHandlers } from "@/lib/use-latest-handlers"
+import { validateInventoryCodesUnique } from "@/lib/inventory-quick-add"
 
 const columnHelper = createResourceColumnHelper<InventoryItem>()
 
@@ -654,12 +655,21 @@ export function InventoryPage() {
     )
     const category = resolveFormCategory(form)
     const sku = form.sku.trim().toUpperCase()
-    const duplicate = items.some(
-      (item) =>
-        item.sku.toUpperCase() === sku && item.id !== editingId,
+    const editingItem = editingId
+      ? items.find((item) => item.id === editingId)
+      : undefined
+    const codeCheck = validateInventoryCodesUnique(
+      items,
+      {
+        sku,
+        barcode: form.barcode.trim(),
+        extraBarcodes: editingItem?.extraBarcodes,
+        conversions,
+      },
+      editingId,
     )
-    if (duplicate) {
-      toast.error(tx("SKU already exists", "SKU sudah terdaftar"))
+    if (!codeCheck.ok) {
+      toast.error(codeCheck.message)
       return
     }
     const hppParsed =

@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react"
 import { PlusIcon, Trash2Icon } from "lucide-react"
 import { toast } from "sonner"
 import { GrProductPickerDialog } from "@/components/goods-receipt/gr-product-picker-dialog"
+import { InventoryQuickAddDialog } from "@/components/inventory-quick-add-dialog"
 import { Button } from "@starter/ui/button"
 import { Input } from "@starter/ui/input"
 import { UnitCombobox } from "@/components/unit-combobox"
@@ -22,6 +23,10 @@ import {
   buildInventorySearchIndex,
   filterInventoryByQuery,
 } from "@/lib/inventory-search-index"
+import {
+  canQuickAddInventoryItem,
+  unauthorizedQuickAddMessage,
+} from "@/lib/inventory-quick-add"
 import { useTx } from "@/lib/i18n"
 import { cn } from "@/lib/utils"
 
@@ -116,6 +121,27 @@ export function GrLinesKeyboardTable({
   const pickerTargetRef = useRef<ApplyTarget | null>(null)
   const pendingFocusQtyRef = useRef<number | null>(null)
   const [focusTick, setFocusTick] = useState(0)
+  const [quickAddOpen, setQuickAddOpen] = useState(false)
+  const [quickAddQuery, setQuickAddQuery] = useState("")
+  const [quickAddMode, setQuickAddMode] = useState<"sku" | "name" | "auto">(
+    "auto",
+  )
+  const quickAddTargetRef = useRef<ApplyTarget | null>(null)
+
+  const openQuickAdd = (
+    query: string,
+    mode: "sku" | "name" | "auto",
+    target: ApplyTarget,
+  ) => {
+    if (!canQuickAddInventoryItem()) {
+      toast.error(unauthorizedQuickAddMessage())
+      return
+    }
+    quickAddTargetRef.current = target
+    setQuickAddQuery(query)
+    setQuickAddMode(mode)
+    setQuickAddOpen(true)
+  }
 
   // Fokus barcode baris tambah saat mount (pola erp-master).
   useEffect(() => {
@@ -194,11 +220,28 @@ export function GrLinesKeyboardTable({
     }
     const results = searchInventory(inventoryItems, trimmed, mode)
     if (results.length === 0) {
-      toast.error(
+      toast.message(
         mode === "sku"
           ? tx("SKU / barcode not found", "SKU / barcode tidak ditemukan")
           : tx("Product name not found", "Nama produk tidak ditemukan"),
+        {
+          action: canQuickAddInventoryItem()
+            ? {
+                label: tx("Add new item", "Tambah barang baru"),
+                onClick: () => openQuickAdd(trimmed, mode, target),
+              }
+            : undefined,
+          description: canQuickAddInventoryItem()
+            ? tx(
+                "Create Item Master without leaving this form.",
+                "Buat Master Item tanpa meninggalkan form ini.",
+              )
+            : unauthorizedQuickAddMessage(),
+        },
       )
+      if (canQuickAddInventoryItem()) {
+        openQuickAdd(trimmed, mode, target)
+      }
       return
     }
     if (results.length === 1) {
@@ -640,6 +683,25 @@ export function GrLinesKeyboardTable({
                         }
                       }}
                     />
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="shrink-0"
+                      onClick={() =>
+                        openQuickAdd(
+                          addSku.trim() || addName.trim(),
+                          addSku.trim() ? "sku" : addName.trim() ? "name" : "auto",
+                          { kind: "add" },
+                        )
+                      }
+                      title={tx("Add new item", "Tambah barang baru")}
+                    >
+                      <PlusIcon />
+                      <span className="hidden sm:inline">
+                        {tx("New item", "Barang baru")}
+                      </span>
+                    </Button>
                     {onAddBlankLine ? (
                       <Button
                         type="button"
@@ -682,6 +744,29 @@ export function GrLinesKeyboardTable({
           setPickerOpen(false)
           pickerTargetRef.current = null
           requestAnimationFrame(() => addSkuRef.current?.focus())
+        }}
+      />
+
+      <InventoryQuickAddDialog
+        open={quickAddOpen}
+        onOpenChange={(open) => {
+          setQuickAddOpen(open)
+          if (!open) {
+            quickAddTargetRef.current = null
+            requestAnimationFrame(() => addSkuRef.current?.focus())
+          }
+        }}
+        query={quickAddQuery}
+        queryMode={quickAddMode}
+        onCreated={(item) => {
+          const target = quickAddTargetRef.current ?? { kind: "add" as const }
+          applyPicked(item, target)
+          quickAddTargetRef.current = null
+        }}
+        onUseExisting={(item) => {
+          const target = quickAddTargetRef.current ?? { kind: "add" as const }
+          applyPicked(item, target)
+          quickAddTargetRef.current = null
         }}
       />
     </div>

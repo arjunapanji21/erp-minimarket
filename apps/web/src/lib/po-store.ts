@@ -486,6 +486,8 @@ export function createPurchaseOrder(input: {
     quantity: number
     unit: string
     unitPrice: number
+    itemId?: string
+    sku?: string
   }>
   notes?: string
 }): PurchaseOrder | { error: string } {
@@ -542,6 +544,8 @@ export function updatePurchaseOrder(
       quantity: number
       unit: string
       unitPrice: number
+      itemId?: string
+      sku?: string
     }>
     notes?: string
   },
