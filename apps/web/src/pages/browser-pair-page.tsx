@@ -14,12 +14,11 @@ import {
 } from "@/lib/lan-role-store"
 import { markSlaveSetupCompleted } from "@/lib/setup-store"
 
-/** Pairing sekali untuk HP/laptop server-only (#68). */
+/** Pairing sekali untuk HP/laptop server-only (#68) — hanya kode klaim. */
 export function BrowserPairPage() {
   const tx = useTx()
   const navigate = useNavigate()
   const [claimCode, setClaimCode] = useState("")
-  const [name, setName] = useState("Browser SO")
   const [busy, setBusy] = useState(false)
 
   if (!isBrowserServerOnly()) {
@@ -31,18 +30,18 @@ export function BrowserPairPage() {
 
   async function onSubmit(event: FormEvent) {
     event.preventDefault()
-    if (!claimCode.trim()) {
+    if (claimCode.trim().length !== 6) {
       toast.error(
         tx(
-          "Enter the claim code from the master PC",
-          "Masukkan kode klaim dari PC master",
+          "Enter the 6-character claim code from the master PC",
+          "Masukkan kode klaim 6 karakter dari PC master",
         ),
       )
       return
     }
     setBusy(true)
     try {
-      const data = await pairBrowserDevice({ claimCode, name })
+      const data = await pairBrowserDevice({ claimCode })
       markSlaveSetupCompleted(false)
       toast.success(
         tx(
@@ -74,21 +73,10 @@ export function BrowserPairPage() {
           </h1>
           <p className="text-sm text-muted-foreground">
             {tx(
-              "Ask an admin on the master PC (Settings → LAN role) for a browser claim code. The register stays fixed after refresh.",
-              "Minta admin di PC master (Pengaturan → Peran LAN) untuk kode klaim browser. Kode register tetap setelah refresh.",
+              "Enter only the claim code from the master PC (Settings → LAN role). The device name was set when the register was issued.",
+              "Cukup masukkan kode klaim dari PC master (Pengaturan → Peran LAN). Nama perangkat sudah diisi saat register diterbitkan.",
             )}
           </p>
-        </div>
-        <div className="grid gap-2">
-          <Label htmlFor="browser-device-name">
-            {tx("Device name", "Nama perangkat")}
-          </Label>
-          <Input
-            id="browser-device-name"
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            autoComplete="off"
-          />
         </div>
         <div className="grid gap-2">
           <Label htmlFor="browser-claim-code">
@@ -110,9 +98,10 @@ export function BrowserPairPage() {
             inputMode="text"
             maxLength={6}
             placeholder="A1B2C3"
+            autoFocus
           />
         </div>
-        <Button type="submit" className="w-full" disabled={busy}>
+        <Button type="submit" className="w-full" disabled={busy || claimCode.length !== 6}>
           {busy
             ? tx("Pairing…", "Memasangkan…")
             : tx("Pair device", "Pasangkan perangkat")}

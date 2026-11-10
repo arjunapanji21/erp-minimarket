@@ -80,18 +80,14 @@ export class DevicesController {
     return this.devices.listBrowserRegisters();
   }
 
-  /** Pairing HP/laptop browser — klaim CSPRNG, bukan kode slave EXE / PAIRING_CODE master. */
+  /** Pairing HP/laptop browser — klaim saja; nama diambil dari label master. */
   @Post("pair-browser")
   pairBrowser(
     @Req() request: AuthedRequest,
-    @Body() body: { claimCode?: string; code?: string; name?: string },
+    @Body() body: { claimCode?: string; code?: string },
   ) {
     const address = remoteAddressOf(request);
-    return this.devices.pairBrowser(
-      body?.claimCode ?? body?.code ?? "",
-      body?.name ?? "Browser",
-      address,
-    );
+    return this.devices.pairBrowser(body?.claimCode ?? body?.code ?? "", address);
   }
 
   @Get()

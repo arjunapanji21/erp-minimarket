@@ -512,10 +512,9 @@ export async function listBrowserRegisters(): Promise<BrowserRegisterInfo[]> {
   return (await res.json()) as BrowserRegisterInfo[]
 }
 
-/** Browser: tukar klaim menjadi token perangkat + register tetap. */
+/** Browser: tukar klaim menjadi token perangkat + register tetap (nama dari label master). */
 export async function pairBrowserDevice(input: {
   claimCode: string
-  name?: string
 }): Promise<{
   deviceId: string
   token: string
@@ -531,7 +530,6 @@ export async function pairBrowserDevice(input: {
     headers: { "content-type": "application/json" },
     body: JSON.stringify({
       claimCode: input.claimCode.trim(),
-      name: (input.name ?? "Browser").trim() || "Browser",
     }),
   })
   if (!res.ok) {

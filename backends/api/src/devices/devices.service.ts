@@ -527,7 +527,6 @@ export class DevicesService implements OnModuleInit {
    */
   async pairBrowser(
     claimCode: string,
-    name: string,
     remoteAddress: string,
   ): Promise<{
     deviceId: string;
@@ -572,7 +571,8 @@ export class DevicesService implements OnModuleInit {
 
     const deviceId = randomUUID();
     const token = randomBytes(32).toString("hex");
-    const deviceName = (name || `Browser ${registerCode}`).slice(0, 60);
+    // Nama perangkat = label yang diisi admin di PC master (bukan input browser).
+    const deviceName = (String(match.label ?? "").trim() || `Browser ${registerCode}`).slice(0, 60);
     await this.db.addDevice(deviceId, deviceName, hashToken(token));
     await this.setMeta(deviceId, {
       role: "slave",

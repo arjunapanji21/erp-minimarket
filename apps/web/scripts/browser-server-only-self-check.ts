@@ -27,7 +27,10 @@ ok("runtime-mode + lan helpers", () => {
 })
 
 ok("pair page + routes + registers card", () => {
-  assert.match(read("src/pages/browser-pair-page.tsx"), /pairBrowserDevice/)
+  const pairPage = read("src/pages/browser-pair-page.tsx")
+  assert.match(pairPage, /pairBrowserDevice/)
+  assert.doesNotMatch(pairPage, /browser-device-name/)
+  assert.doesNotMatch(pairPage, /Device name/)
   assert.match(read("src/App.tsx"), /pair-browser/)
   assert.match(read("src/pages/app-shell.tsx"), /needsBrowserPairing/)
   assert.match(read("src/components/lan-browser-registers-card.tsx"), /Issue register/)
