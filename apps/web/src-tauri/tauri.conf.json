@@ -1,7 +1,7 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
   "productName": "LUNAKERAS ERP - POS & Back Office",
-  "version": "1.0.51",
+  "version": "1.0.52",
   "identifier": "id.lunakeras.erpminimarket",
   "build": {
     "frontendDist": "../dist",
