@@ -5,7 +5,7 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { resolvePgRestore } from "../dist/migration/pg-restore.js";
+import { describePgRestoreExit, resolvePgRestore, withBinDirOnPath } from "../dist/migration/pg-restore.js";
 
 function assert(cond: unknown, msg: string): void {
   if (!cond) throw new Error(msg);
@@ -26,6 +26,16 @@ try {
   const sibling = join(dir, "pg", "pg_restore.exe");
   writeFileSync(sibling, "x");
   assert(resolvePgRestore(entry) === sibling, `sibling layout: got ${resolvePgRestore(entry)}`);
+
+  const dllMsg = describePgRestoreExit(3221225781);
+  assert(dllMsg.includes("DLL pendamping hilang"), `0xC0000135 harus diterjemahkan: ${dllMsg}`);
+  assert(dllMsg.includes("0xC0000135"), "hex code disertakan");
+  assert(describePgRestoreExit(-1073741515).includes("DLL pendamping hilang"), "signed NTSTATUS");
+  assert(describePgRestoreExit(3, "boom").includes("boom"), "stderr biasa tetap dilampirkan");
+
+  const winEnv = withBinDirOnPath({ Path: "C:\\Windows", Other: "1" }, "C:\\pg");
+  assert(Object.keys(winEnv).filter((k) => k.toUpperCase() === "PATH").length === 1, "satu kunci PATH");
+  assert(String(winEnv.Path).startsWith("C:\\pg"), `Path di-prepend: ${winEnv.Path}`);
 
   console.log("pg-restore-self-check: ok");
 } finally {

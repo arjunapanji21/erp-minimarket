@@ -40,6 +40,42 @@ export function resolvePgRestore(entryDir = __dirname): string {
   return process.platform === "win32" ? "pg_restore.exe" : "pg_restore";
 }
 
+/**
+ * Prepend `binDir` ke PATH. Di Windows kuncinya biasanya `Path` — spread
+ * `process.env` ke objek biasa jadi case-sensitive, jadi pakai kunci yang ada
+ * (bukan menambah `PATH` duplikat yang bisa diabaikan child process).
+ */
+export function withBinDirOnPath(base: NodeJS.ProcessEnv, binDir: string): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...base };
+  const key = Object.keys(env).find((k) => k.toUpperCase() === "PATH") ?? "PATH";
+  for (const k of Object.keys(env)) {
+    if (k !== key && k.toUpperCase() === "PATH") delete env[k];
+  }
+  const current = env[key] ?? "";
+  env[key] = current ? `${binDir}${delimiter}${current}` : binDir;
+  return env;
+}
+
+/** NTSTATUS Windows yang muncul sebagai exit code proses (unsigned 32-bit). */
+const WINDOWS_LOADER_ERRORS: Record<number, string> = {
+  0xc0000135:
+    "Komponen pg_restore tidak lengkap: DLL pendamping hilang (mis. vcruntime140.dll / libpq.dll). Perbarui aplikasi ke versi terbaru atau pasang ulang installer; bila masih gagal, pasang Microsoft Visual C++ Redistributable 2015–2022 (x64).",
+  0xc0000139:
+    "Komponen pg_restore tidak cocok: versi DLL pendamping berbeda (entry point tidak ditemukan). Pasang ulang installer versi terbaru.",
+  0xc000007b:
+    "Komponen pg_restore rusak atau arsitektur DLL tidak cocok (32/64-bit). Pasang ulang installer versi terbaru.",
+};
+
+/** Pesan error ramah untuk exit code pg_restore (termasuk kode loader Windows). */
+export function describePgRestoreExit(code: number | null, stderr = ""): string {
+  const unsigned = typeof code === "number" ? code >>> 0 : null;
+  const loader = unsigned !== null ? WINDOWS_LOADER_ERRORS[unsigned] : undefined;
+  if (loader) {
+    return `pg_restore gagal dijalankan (kode ${code}, 0x${unsigned!.toString(16).toUpperCase()}). ${loader}`;
+  }
+  return `pg_restore gagal (kode ${code}). ${stderr.trim().slice(0, 400)}`.trim();
+}
+
 export function restoreIposCopy(filePath: string): { stdout: Readable; done: Promise<void> } {
   const bin = resolvePgRestore();
   const args = ["--data-only", "--no-owner", "--no-privileges", "-f", "-"];
@@ -48,12 +84,7 @@ export function restoreIposCopy(filePath: string): { stdout: Readable; done: Pro
 
   // DLL PostgreSQL Windows di-load dari folder exe — cwd + PATH ke dir itu.
   const binDir = existsSync(bin) ? dirname(bin) : null;
-  const env = binDir
-    ? {
-        ...process.env,
-        PATH: `${binDir}${delimiter}${process.env.PATH ?? ""}`,
-      }
-    : process.env;
+  const env = binDir ? withBinDirOnPath(process.env, binDir) : process.env;
 
   const child = spawn(bin, args, {
     stdio: ["ignore", "pipe", "pipe"],
@@ -79,7 +110,7 @@ export function restoreIposCopy(filePath: string): { stdout: Readable; done: Pro
         resolve();
         return;
       }
-      reject(new Error(`pg_restore gagal (kode ${code}). ${stderr.trim().slice(0, 400)}`));
+      reject(new Error(describePgRestoreExit(code, stderr)));
     });
   });
   return { stdout: child.stdout!, done };
