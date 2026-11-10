@@ -47,9 +47,22 @@ export function isManagerUser(user: AuthedUser | null | undefined): boolean {
 export class UserSessionsService {
   constructor(@Inject(DATA_STORE) private readonly db: DataStore) {}
 
-  async issue(deviceId: string, account: EntityRow): Promise<{ token: string; expiresAt: string }> {
-    // #68: satu sesi aktif per perangkat — login baru menendang sesi lama di device yang sama.
-    await this.revokeAllForDevice(deviceId);
+  /**
+   * Terbitkan sesi pengguna terikat perangkat.
+   * - Default (Tauri master/slave): sesi lama tetap valid sampai logout — beberapa
+   *   role bisa punya token aktif di perangkat yang sama (E14 / enforcement).
+   * - `exclusiveDevice` (klien browser #68): satu sesi aktif per perangkat —
+   *   login baru menendang semua sesi lama di device itu.
+   */
+  async issue(
+    deviceId: string,
+    account: EntityRow,
+    opts?: { exclusiveDevice?: boolean },
+  ): Promise<{ token: string; expiresAt: string }> {
+    if (opts?.exclusiveDevice) {
+      // #68: satu sesi aktif per perangkat browser — login baru menendang sesi lama.
+      await this.revokeAllForDevice(deviceId);
+    }
     const token = randomBytes(32).toString("base64url");
     const now = new Date();
     // Kosong = no-expiry (client & resolve menganggap tidak ada batas waktu).
@@ -68,7 +81,7 @@ export class UserSessionsService {
     return { token, expiresAt };
   }
 
-  /** Cabut semua sesi pengguna pada perangkat (login baru / revoke perangkat). */
+  /** Cabut semua sesi pengguna pada perangkat (browser exclusive login / revoke perangkat). */
   async revokeAllForDevice(deviceId: string): Promise<number> {
     const id = String(deviceId ?? "").trim();
     if (!id) return 0;

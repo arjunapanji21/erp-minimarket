@@ -73,7 +73,11 @@ export class AuthController {
     }
     this.fails.delete(login);
     // E14: sesi terikat perangkat → server tahu role pengguna untuk ACL data induk.
-    const session = await this.sessions.issue(requestDevice(request).id, account);
+    // Browser (#68): satu sesi per perangkat. Tauri slave/master: sesi bisa berdampingan.
+    const device = requestDevice(request);
+    const session = await this.sessions.issue(device.id, account, {
+      exclusiveDevice: device.clientKind === "browser",
+    });
     return {
       sessionToken: session.token,
       sessionExpiresAt: session.expiresAt,

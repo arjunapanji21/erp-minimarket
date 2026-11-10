@@ -20,6 +20,11 @@ assert.match(ctrl, /browser-registers/);
 assert.match(ctrl, /pair-browser/);
 assert.match(sessions, /revokeAllForDevice/);
 assert.match(sessions, /satu sesi aktif per perangkat/);
+assert.match(sessions, /exclusiveDevice/);
+assert.match(
+  readFileSync(join(root, "src/auth/auth.controller.ts"), "utf8"),
+  /clientKind === "browser"/,
+);
 
 // Klaim harus CSPRNG-ish (bukan Math.random / jam).
 assert.match(src, /randomBytes\(9\)/);
