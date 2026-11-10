@@ -36,6 +36,8 @@ type ProductSearchSelectProps = {
    * (hindari alokasi katalog penuh di parent).
    */
   optionsAreSearchResults?: boolean
+  /** Aksi saat query terisi tetapi hasil kosong (mis. tambah barang baru). */
+  emptyAction?: { label: string; onSelect: (query: string) => void }
 }
 
 export function ProductSearchSelect({
@@ -53,6 +55,7 @@ export function ProductSearchSelect({
   onValueChange,
   onQueryChange,
   optionsAreSearchResults = false,
+  emptyAction,
 }: ProductSearchSelectProps) {
   const [query, setQuery] = useState("")
   const selected = useMemo(() => {
@@ -115,7 +118,19 @@ export function ProductSearchSelect({
       />
       <div className="max-h-40 overflow-y-auto rounded-lg border">
         {filtered.length === 0 ? (
-          <p className="text-muted-foreground px-3 py-4 text-center text-xs">{emptyText}</p>
+          <div className="grid gap-2 px-3 py-4">
+            <p className="text-muted-foreground text-center text-xs">{emptyText}</p>
+            {emptyAction && query.trim() ? (
+              <button
+                type="button"
+                disabled={disabled}
+                className="text-primary hover:bg-muted/60 mx-auto rounded-md px-3 py-1.5 text-xs font-medium"
+                onClick={() => emptyAction.onSelect(query.trim())}
+              >
+                {emptyAction.label}
+              </button>
+            ) : null}
+          </div>
         ) : (
           <ul className="divide-y">
             {filtered.map((item) => {

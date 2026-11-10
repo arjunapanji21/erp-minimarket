@@ -30,6 +30,8 @@ type InventoryProductPickerProps = {
   limit?: number
   disabled?: boolean
   className?: string
+  /** Aksi saat pencarian tidak menemukan hasil. */
+  emptyAction?: { label: string; onSelect: (query: string) => void }
 }
 
 function toOption(item: InventoryItem): ProductSearchOption {
@@ -49,6 +51,7 @@ export function InventoryProductPicker({
   limit = 40,
   disabled,
   className,
+  emptyAction,
 }: InventoryProductPickerProps) {
   const { index, ready } = useDeferredInventoryCatalogIndex()
   const [query, setQuery] = useState("")
@@ -108,6 +111,7 @@ export function InventoryProductPicker({
       onValueChange={onValueChange}
       onQueryChange={usingIndex ? setQuery : undefined}
       optionsAreSearchResults={usingIndex}
+      emptyAction={emptyAction}
     />
   )
 }

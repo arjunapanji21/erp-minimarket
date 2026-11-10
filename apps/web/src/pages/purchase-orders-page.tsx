@@ -1369,6 +1369,11 @@ export function PurchaseOrdersPage() {
                         "Cari nama / SKU…",
                       )}
                       emptyText={tx("No results", "Tidak ada hasil")}
+                      emptyAction={{
+                        label: tx("Add new item", "Tambah barang baru"),
+                        onSelect: (query) =>
+                          openQuickAddForLine(line.key, query),
+                      }}
                     />
                     <div className="flex flex-wrap gap-2">
                       <Button
