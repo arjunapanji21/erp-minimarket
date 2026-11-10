@@ -289,11 +289,9 @@ export function SalesReportsPage() {
   const profit = useMemo(() => {
     if (digestEligible && digest) {
       const fromDigest = summaryFromReportDigest(digest)
-      const cogs =
-        localReady && localProfit.cogs > 0 ? localProfit.cogs : fromDigest.cogs
       return {
-        cogs,
-        grossProfit: fromDigest.revenue - cogs,
+        cogs: fromDigest.cogs,
+        grossProfit: fromDigest.grossProfit,
         revenue: fromDigest.revenue,
         transactions: fromDigest.transactions,
       }
@@ -304,7 +302,7 @@ export function SalesReportsPage() {
       revenue: localProfit.revenue,
       transactions: localProfit.transactions,
     }
-  }, [digestEligible, digest, localReady, localProfit])
+  }, [digestEligible, digest, localProfit])
 
   const tablesLoading = !localReady
   const categoryLoading = localReady && categoryMap === null && (tab === "category" || tab === "group")

@@ -169,7 +169,7 @@ export function buildDailySeries(
   }))
 }
 
-/** Ringkasan dari digest Nest (HPP dari cogs; items/member tetap 0). */
+/** Ringkasan dari digest Nest (HPP + itemsSold + memberTx). */
 export function summaryFromReportDigest(digest: SalesReportDigest): AnalyticsSummary {
   const cogs = Math.max(0, Number(digest.cogs) || 0)
   const revenue = Number(digest.revenue) || 0
@@ -179,8 +179,8 @@ export function summaryFromReportDigest(digest: SalesReportDigest): AnalyticsSum
     cogs,
     grossProfit: revenue - cogs,
     avgTicket: digest.transactions ? revenue / digest.transactions : 0,
-    itemsSold: 0,
-    memberTx: 0,
+    itemsSold: Math.max(0, Number(digest.itemsSold) || 0),
+    memberTx: Math.max(0, Number(digest.memberTx) || 0),
   }
 }
 

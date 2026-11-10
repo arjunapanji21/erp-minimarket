@@ -144,15 +144,11 @@ export function AnalyticsPage() {
   const summary = useMemo(() => {
     if (digest) {
       const fromDigest = summaryFromReportDigest(digest)
-      // Digest Nest sudah punya HPP (unitCost). Lokal hanya melengkapi items/member.
-      const cogs =
-        localSalesReady && localSummary.cogs > 0 ? localSummary.cogs : fromDigest.cogs
+      // Digest Nest = SoT; lokal hanya fallback untuk server lama tanpa field baru.
       return {
         ...fromDigest,
-        cogs,
-        grossProfit: fromDigest.revenue - cogs,
-        itemsSold: localSalesReady ? localSummary.itemsSold : 0,
-        memberTx: localSalesReady ? localSummary.memberTx : 0,
+        itemsSold: fromDigest.itemsSold || (localSalesReady ? localSummary.itemsSold : 0),
+        memberTx: fromDigest.memberTx || (localSalesReady ? localSummary.memberTx : 0),
       }
     }
     return localSummary

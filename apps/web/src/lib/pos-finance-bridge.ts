@@ -166,6 +166,28 @@ export function postPosCashInToLedger(input: {
   movementId: string
   shiftId: string
 }): { ok: true } | { ok: false; error: string } {
+  // Slave: Nest menyimpan pos_cash_movements; master merekonsiliasi ke Kas & Bank.
+  if (isLanSlaveDevice()) return { ok: true }
+  return applyPosCashInToLedger(input)
+}
+
+export function postPosCashOutToLedger(input: {
+  amount: number
+  reason: string
+  movementId: string
+  shiftId: string
+}): { ok: true } | { ok: false; error: string } {
+  if (isLanSlaveDevice()) return { ok: true }
+  return applyPosCashOutToLedger(input)
+}
+
+function applyPosCashInToLedger(input: {
+  amount: number
+  reason: string
+  movementId: string
+  shiftId: string
+}): { ok: true } | { ok: false; error: string } {
+  if (hasPosCashInLedger(input.movementId)) return { ok: true }
   const account = ensurePosDrawerAccount()
   const err = persistOk(
     recordDeposit(loadCashBankStore(), {
@@ -176,6 +198,7 @@ export function postPosCashInToLedger(input: {
     }),
   )
   if (err) return { ok: false, error: err }
+  rememberPosCashInLedger(input.movementId)
   const gl = postPosCashInToGl({
     movementId: input.movementId,
     amount: input.amount,
@@ -185,12 +208,13 @@ export function postPosCashInToLedger(input: {
   return { ok: true }
 }
 
-export function postPosCashOutToLedger(input: {
+function applyPosCashOutToLedger(input: {
   amount: number
   reason: string
   movementId: string
   shiftId: string
 }): { ok: true } | { ok: false; error: string } {
+  if (hasPosCashOutLedger(input.movementId)) return { ok: true }
   const account = ensurePosDrawerAccount()
   const err = persistOk(
     recordWithdrawal(loadCashBankStore(), {
@@ -202,6 +226,7 @@ export function postPosCashOutToLedger(input: {
     }),
   )
   if (err) return { ok: false, error: err }
+  rememberPosCashOutLedger(input.movementId)
   const gl = postPosCashOutToGl({
     movementId: input.movementId,
     amount: input.amount,
@@ -218,6 +243,8 @@ export function postPosSaleToLedger(input: {
   saleNo: string
   paymentLabel: string
 }): { ok: true } | { ok: false; error: string } {
+  // Slave: nota ke Nest; master reconcile mengisi Kas & Bank + sync ke browser.
+  if (isLanSlaveDevice()) return { ok: true }
   const err = persistOk(
     recordDeposit(loadCashBankStore(), {
       accountId: input.accountId,
@@ -244,6 +271,7 @@ export function postPosRefundToLedger(input: {
   amount: number
   saleNo: string
 }): { ok: true } | { ok: false; error: string } {
+  if (isLanSlaveDevice()) return { ok: true }
   const err = persistOk(
     recordWithdrawal(loadCashBankStore(), {
       accountId: input.accountId,
@@ -273,6 +301,14 @@ function posRefundCashNeedle(saleNo: string): string {
   return `POS retur/refund ${saleNo}`.toLowerCase()
 }
 
+function posCashInNeedle(movementId: string): string {
+  return `pos-cash-in:${movementId}`.toLowerCase()
+}
+
+function posCashOutNeedle(movementId: string): string {
+  return `pos-cash-out:${movementId}`.toLowerCase()
+}
+
 /** Index memo kas POS — O(1) idempotency reconcile (Phase 1 perf). */
 const CASH_POSTED_NEEDLES_KEY = "starter.finance.cash-posted-needles"
 let cashNeedleCache: Set<string> | null = null
@@ -296,6 +332,10 @@ function rebuildCashNeedles(store: CashBankStore): Set<string> {
     if (sale?.[1]) needles.add(posSaleCashNeedle(sale[1]))
     const refund = memo.match(/pos retur\/refund\s+(\S+)/i)
     if (refund?.[1]) needles.add(posRefundCashNeedle(refund[1]))
+    const cashIn = memo.match(/pos kas masuk\s+·\s+.*·\s+(\S+)\s*$/i)
+    if (cashIn?.[1]) needles.add(posCashInNeedle(cashIn[1]))
+    const cashOut = memo.match(/pos kas keluar\s+·\s+.*·\s+(\S+)\s*$/i)
+    if (cashOut?.[1]) needles.add(posCashOutNeedle(cashOut[1]))
   }
   persistCashNeedles(needles)
   return needles
@@ -355,6 +395,93 @@ export function rememberPosSaleCashMovement(saleNo: string) {
 
 export function rememberPosRefundCashMovement(saleNo: string) {
   markCashNeedle(posRefundCashNeedle(saleNo))
+}
+
+export function hasPosCashInLedger(movementId: string): boolean {
+  return hasCashNeedle(posCashInNeedle(movementId))
+}
+
+export function hasPosCashOutLedger(movementId: string): boolean {
+  return hasCashNeedle(posCashOutNeedle(movementId))
+}
+
+export function rememberPosCashInLedger(movementId: string) {
+  markCashNeedle(posCashInNeedle(movementId))
+}
+
+export function rememberPosCashOutLedger(movementId: string) {
+  markCashNeedle(posCashOutNeedle(movementId))
+}
+
+export type PosCashMovementLedgerInput = {
+  id: string
+  shiftId: string
+  kind: "cash-in" | "cash-out" | string
+  amount: number
+  reason: string
+  at?: string
+}
+
+/**
+ * Master: posting Kas & Bank + GL untuk kas masuk/keluar laci dari Nest (idempotent).
+ * Slave kasir tidak menulis ledger keuangan lokal.
+ */
+export function reconcilePosCashMovementToLedger(
+  movement: PosCashMovementLedgerInput,
+): { ok: true; posted: boolean } | { ok: false; error: string } {
+  if (isLanSlaveDevice()) return { ok: true, posted: false }
+  const id = String(movement.id ?? "").trim()
+  if (!id) return { ok: false, error: "ID pergerakan kas kosong" }
+  const amount = Math.max(0, Number(movement.amount) || 0)
+  if (!(amount > 0)) return { ok: true, posted: false }
+  const kind = String(movement.kind ?? "").toLowerCase()
+  const reason = String(movement.reason ?? "").trim() || "—"
+  const shiftId = String(movement.shiftId ?? "").trim() || "—"
+  if (kind === "cash-in" || kind === "in") {
+    if (hasPosCashInLedger(id)) return { ok: true, posted: false }
+    const result = applyPosCashInToLedger({
+      amount,
+      reason,
+      movementId: id,
+      shiftId,
+    })
+    if (!result.ok) return result
+    return { ok: true, posted: true }
+  }
+  if (kind === "cash-out" || kind === "out") {
+    if (hasPosCashOutLedger(id)) return { ok: true, posted: false }
+    const result = applyPosCashOutToLedger({
+      amount,
+      reason,
+      movementId: id,
+      shiftId,
+    })
+    if (!result.ok) return result
+    return { ok: true, posted: true }
+  }
+  return { ok: true, posted: false }
+}
+
+/** Rekonsiliasi batch kas laci Nest → Kas & Bank di master. */
+export async function reconcileMasterPosCashMovementsToFinanceAsync(
+  movements: PosCashMovementLedgerInput[],
+  opts?: { chunkSize?: number },
+): Promise<{ processed: number; posted: number; errors: string[] }> {
+  if (isLanSlaveDevice()) return { processed: 0, posted: 0, errors: [] }
+  const { yieldEvery } = await import("@/lib/heavy-work")
+  const chunk = Math.max(10, opts?.chunkSize ?? 40)
+  let posted = 0
+  const errors: string[] = []
+  let i = 0
+  for (const movement of movements) {
+    if (!movement?.id) continue
+    const result = reconcilePosCashMovementToLedger(movement)
+    if (!result.ok) errors.push(`${movement.id}: ${result.error}`)
+    else if (result.posted) posted += 1
+    i += 1
+    await yieldEvery(i, chunk)
+  }
+  return { processed: movements.length, posted, errors }
 }
 
 function resolveAccountForHydratedSale(sale: {

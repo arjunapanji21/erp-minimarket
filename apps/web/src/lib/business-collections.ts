@@ -719,6 +719,10 @@ const HYDRATE_EVENTS: Record<string, string> = {
   "starter.sales.customers": "starter:customer-store",
   "starter.procurement.gr": "starter:gr-store",
   "starter.inventory.valuation": "starter:valuation-updated",
+  "starter.finance.cash-banks": "cash-bank-updated",
+  "starter.finance.gl": "gl-updated",
+  "starter.finance.ap": "ap-updated",
+  "starter.finance.ar": "ar-updated",
   "starter.unit-master": "starter:unit-master-updated",
   "starter.product-groups": "starter:category-master-updated",
   "starter.product-categories": "starter:category-master-updated",
@@ -1042,6 +1046,11 @@ const CHANGE_EVENTS: Record<string, string> = {
   "starter.unit-master": "starter:unit-master-updated",
   "starter.product-groups": "starter:category-master-updated",
   "starter.product-categories": "starter:category-master-updated",
+  "starter.finance.cash-banks": "cash-bank-updated",
+  "starter.finance.gl": "gl-updated",
+  "starter.finance.ap": "ap-updated",
+  "starter.finance.ar": "ar-updated",
+  "starter.inventory.valuation": "starter:valuation-updated",
 }
 
 /**
@@ -1199,7 +1208,12 @@ function hydrateOnce(collection: string): Promise<boolean> {
   const existing = sessionHydrate.get(collection)
   if (existing) return existing
   const run = hydrateBusinessCollectionDetailed(collection)
-    .then((outcome) => outcome !== "failed")
+    .then((outcome) => {
+      // written = sukses. skipped hanya OK bila sudah ada cache lokal yang bisa dipakai.
+      if (outcome === "written") return true
+      if (outcome === "skipped") return hasHydrationBase(collection)
+      return false
+    })
     .catch(() => false)
   sessionHydrate.set(collection, run)
   // Gagal (offline) → boleh dicoba lagi pada kunjungan berikutnya.
@@ -1246,22 +1260,64 @@ export async function hydrateModules(moduleIds: Iterable<string>): Promise<void>
   await runLimited(bindingsForModules(moduleIds), (b) => hydrateOnce(b.collection))
 }
 
-/** Promise hydrate yang masih berjalan / belum dimulai untuk modul ini; null bila sudah siap. */
-export function pendingModuleHydration(moduleIds: string[]): Promise<void> | null {
+/**
+ * Promise hydrate koleksi bernama; null bila sudah siap dipakai.
+ * Jangan anggap “siap” hanya karena cooldown gagal — tanpa cache lokal → reject agar gate gagal.
+ */
+export function pendingNamedHydration(collections: Iterable<string>): Promise<void> | null {
   if (!hydrationEnabled) return null
+  const names = [...new Set([...collections].map((c) => String(c).trim()).filter(Boolean))]
+  if (names.length === 0) return null
   const now = Date.now()
-  const bindings = bindingsForModules(moduleIds).filter((b) => now - (failedAt.get(b.collection) ?? 0) > RETRY_AFTER_FAIL_MS)
-  if (bindings.length === 0) return null
+  const needed: string[] = []
+  const blockedWithoutCache: string[] = []
+  for (const name of names) {
+    // Scope kasir: koleksi non-live diabaikan (bukan gagal gate).
+    if (limitsSyncToCashierData() && !isCashierLiveCollection(name)) continue
+    const failed = failedAt.get(name)
+    if (failed != null && now - failed <= RETRY_AFTER_FAIL_MS) {
+      if (!hasHydrationBase(name)) blockedWithoutCache.push(name)
+      continue
+    }
+    needed.push(name)
+  }
+  if (needed.length === 0) {
+    if (blockedWithoutCache.length > 0) {
+      return Promise.reject(
+        new Error(`Hydrate gagal: ${blockedWithoutCache.join(", ")}`),
+      )
+    }
+    return null
+  }
   let pending = false
-  for (const b of bindings) {
-    const p = sessionHydrate.get(b.collection)
-    if (!p) pending = true
+  for (const name of needed) {
+    if (!sessionHydrate.get(name)) pending = true
+  }
+  const wait = async () => {
+    const results = await Promise.all(needed.map((name) => hydrateOnce(name)))
+    const failed = needed.filter((name, i) => !results[i] && !hasHydrationBase(name))
+    if (failed.length > 0) {
+      throw new Error(`Hydrate gagal: ${failed.join(", ")}`)
+    }
   }
   if (!pending) {
-    // Semua sudah dimulai; tunggu yang belum selesai (cepat bila sudah selesai).
-    return Promise.all(bindings.map((b) => sessionHydrate.get(b.collection))).then(() => undefined)
+    return Promise.all(needed.map((name) => sessionHydrate.get(name) ?? hydrateOnce(name))).then(
+      (results) => {
+        const failed = needed.filter((name, i) => !results[i] && !hasHydrationBase(name))
+        if (failed.length > 0) throw new Error(`Hydrate gagal: ${failed.join(", ")}`)
+      },
+    )
   }
-  return runLimited(bindings, (b) => hydrateOnce(b.collection))
+  return wait()
+}
+
+/** Promise hydrate modul (+ koleksi ekstra path); null bila sudah siap. */
+export function pendingModuleHydration(
+  moduleIds: string[],
+  extraCollections: readonly string[] = [],
+): Promise<void> | null {
+  const fromModules = bindingsForModules(moduleIds).map((b) => b.collection)
+  return pendingNamedHydration([...fromModules, ...extraCollections])
 }
 
 /** Hapus cache sesi hydrate agar koleksi diunduh ulang (bukan skip “sudah di sesi ini”). */
@@ -1326,7 +1382,10 @@ export async function forceHydrateBusinessCollections(
         reports.push({ collection: b.collection, outcome, localRows: rows.length })
         sessionHydrate.set(
           b.collection,
-          Promise.resolve(outcome === "written" || outcome === "skipped"),
+          Promise.resolve(
+            outcome === "written" ||
+              (outcome === "skipped" && hasHydrationBase(b.collection)),
+          ),
         )
         if (outcome === "failed") failedAt.set(b.collection, Date.now())
         else failedAt.delete(b.collection)

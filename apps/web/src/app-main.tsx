@@ -118,6 +118,34 @@ async function boot() {
             } catch (error) {
               console.warn('[boot] store health/resync gagal:', error)
             }
+            // Race: master mungkin baru reconcile kas setelah first paint — tarik ulang cash_bank.
+            try {
+              const { limitsSyncToCashierData } = await import('@/lib/sync-scope')
+              if (!limitsSyncToCashierData()) {
+                const { hydrateBusinessCollection } = await import('@/lib/business-collections')
+                await sleep(2500)
+                await hydrateBusinessCollection('cash_bank')
+                await live.refreshLiveCollections()
+              }
+            } catch (error) {
+              console.warn('[boot] deferred cash_bank hydrate gagal:', error)
+            }
+          } else {
+            // Master: pastikan penjualan + kas laci slave ter-posting ke Kas & Bank (idempotent).
+            try {
+              const { hydratePosSalesFromMaster } = await import('@/lib/pos-master-sync')
+              await hydratePosSalesFromMaster({ limit: 800 })
+              // Flush sync Kas & Bank ke Nest agar browser LAN segera melihat saldo.
+              try {
+                const { flushBigStorage } = await import('@/lib/big-storage')
+                await flushBigStorage(true)
+              } catch {
+                /* best-effort */
+              }
+              scheduleUnifiedStoreSync('boot-finance-reconcile')
+            } catch (error) {
+              console.warn('[boot] reconcile finance master gagal:', error)
+            }
           }
         }
         const ric = (

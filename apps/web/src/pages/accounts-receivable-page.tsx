@@ -82,6 +82,8 @@ import {
   AR_DUE_SOON_DAYS,
   AR_INVOICE_STATUSES,
   buildCustomerRows,
+  AR_STORAGE_KEY,
+  AR_UPDATED_EVENT,
   createArCustomer,
   createArInvoice,
   customerStatusLabel,
@@ -92,6 +94,7 @@ import {
   formatArMoney,
   invoiceOutstanding,
   invoiceStatusLabel,
+  loadArStore,
   nextInvoiceNumber,
   persistArStore,
   recordArPayment,
@@ -319,14 +322,18 @@ export function AccountsReceivablePage() {
   }, [])
 
   useEffect(() => {
-    const refresh = () => setCurrencySettings(loadCurrencySettings())
+    const refreshCurrency = () => setCurrencySettings(loadCurrencySettings())
+    const refreshStore = () => setStore(loadArStore())
     const onStorage = (event: StorageEvent) => {
-      if (event.key === CURRENCY_SETTINGS_KEY || event.key === null) refresh()
+      if (event.key === CURRENCY_SETTINGS_KEY || event.key === null) refreshCurrency()
+      if (event.key === AR_STORAGE_KEY || event.key === null) refreshStore()
     }
-    window.addEventListener(CURRENCY_SETTINGS_EVENT, refresh)
+    window.addEventListener(CURRENCY_SETTINGS_EVENT, refreshCurrency)
+    window.addEventListener(AR_UPDATED_EVENT, refreshStore)
     window.addEventListener("storage", onStorage)
     return () => {
-      window.removeEventListener(CURRENCY_SETTINGS_EVENT, refresh)
+      window.removeEventListener(CURRENCY_SETTINGS_EVENT, refreshCurrency)
+      window.removeEventListener(AR_UPDATED_EVENT, refreshStore)
       window.removeEventListener("storage", onStorage)
     }
   }, [])

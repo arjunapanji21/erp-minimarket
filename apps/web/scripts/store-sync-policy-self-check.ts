@@ -72,14 +72,17 @@ ok("kasir mewarisi konfigurasi toko dari master (#58)", () => {
   }
 })
 
-ok("koleksi kritis catch-up mencakup impor SQL + GR", () => {
+ok("koleksi kritis catch-up mencakup impor SQL + GR + kas dasbor", () => {
   assert.equal(isCriticalCatchupCollection("inventory"), true)
   assert.equal(isCriticalCatchupCollection("vendors"), true)
   assert.equal(isCriticalCatchupCollection("customers"), true)
   assert.equal(isCriticalCatchupCollection("goods_receipts"), true)
+  // Browser/server-only dasbor: cash_bank catch-up; valuations tetap on-demand (berat).
+  assert.equal(isCriticalCatchupCollection("cash_bank"), true)
   assert.equal(isCriticalCatchupCollection("gl"), false)
   assert.equal(isCriticalCatchupCollection("valuations"), false)
   assert.ok(CRITICAL_CATCHUP_COLLECTIONS.includes("inventory"))
+  assert.ok(CRITICAL_CATCHUP_COLLECTIONS.includes("cash_bank"))
   assert.ok(CRITICAL_CATCHUP_COLLECTIONS.length >= 6)
 })
 

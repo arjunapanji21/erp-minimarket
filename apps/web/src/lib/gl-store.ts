@@ -10,6 +10,7 @@ import {
 import { businessDate } from "@/lib/business-day"
 
 export const GL_STORAGE_KEY = "starter.finance.gl"
+export const GL_UPDATED_EVENT = "gl-updated"
 /** Retensi lokal jurnal (Phase 1 perf) — draft selalu dipertahankan. */
 export const GL_JOURNAL_RETENTION = 8000
 
@@ -470,6 +471,9 @@ export function persistGlStore(store: GlStore) {
   }
   localStorage.setItem(GL_STORAGE_KEY, JSON.stringify(trimmed))
   syncStorageKeyToNest(GL_STORAGE_KEY, trimmed)
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new Event(GL_UPDATED_EVENT))
+  }
 }
 
 export function loadGlStore(): GlStore {

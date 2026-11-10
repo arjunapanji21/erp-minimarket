@@ -1038,20 +1038,38 @@ const FINANCE_RECONCILE_WINDOW = 800
 
 /** Master: posting Kas & Bank + GL untuk nota yang belum punya jurnal (idempotent). */
 async function reconcileHydratedSalesToFinance(sales: PosSaleRecord[]): Promise<void> {
-  if (sales.length === 0 || typeof window === "undefined" || isLanSlaveDevice()) return
+  if (typeof window === "undefined" || isLanSlaveDevice()) return
   try {
-    const { reconcileMasterPosSalesToFinanceAsync } = await import(
-      "@/lib/pos-finance-bridge"
-    )
-    const windowed =
-      sales.length <= FINANCE_RECONCILE_WINDOW
-        ? sales
-        : [...sales]
-            .sort((a, b) =>
-              String(b.completedAt ?? "").localeCompare(String(a.completedAt ?? "")),
-            )
-            .slice(0, FINANCE_RECONCILE_WINDOW)
-    await reconcileMasterPosSalesToFinanceAsync(windowed, { chunkSize: 40 })
+    const {
+      reconcileMasterPosSalesToFinanceAsync,
+      reconcileMasterPosCashMovementsToFinanceAsync,
+    } = await import("@/lib/pos-finance-bridge")
+    if (sales.length > 0) {
+      const windowed =
+        sales.length <= FINANCE_RECONCILE_WINDOW
+          ? sales
+          : [...sales]
+              .sort((a, b) =>
+                String(b.completedAt ?? "").localeCompare(String(a.completedAt ?? "")),
+              )
+              .slice(0, FINANCE_RECONCILE_WINDOW)
+      await reconcileMasterPosSalesToFinanceAsync(windowed, { chunkSize: 40 })
+    }
+    // Kas masuk/keluar laci dari slave → Nest pos_cash_movements → Kas & Bank master.
+    const { hydrateCollection } = await import("@/lib/collection-bridge")
+    // Tanpa limit: kas in/out historis slave harus ikut (idempotent via needle).
+    const rows = await hydrateCollection("pos_cash_movements")
+    if (rows && rows.length > 0) {
+      const movements = rows.map((row) => ({
+        id: String(row.id ?? ""),
+        shiftId: String(row.shiftId ?? ""),
+        kind: String(row.kind ?? ""),
+        amount: Number(row.amount) || 0,
+        reason: String(row.reason ?? ""),
+        at: row.at != null ? String(row.at) : undefined,
+      }))
+      await reconcileMasterPosCashMovementsToFinanceAsync(movements, { chunkSize: 40 })
+    }
   } catch {
     // finance bridge optional — jangan gagalkan hydrate penjualan
   }
@@ -1219,6 +1237,10 @@ export type SalesReportDigest = {
   revenue: number
   /** HPP agregat dari unitCost baris nota (0 bila server lama / belum ada HPP). */
   cogs: number
+  /** Total qty terjual (0 bila server lama). */
+  itemsSold: number
+  /** Nota dengan member (0 bila server lama). */
+  memberTx: number
   byDay: Array<{ day: string; transactions: number; revenue: number }>
   byPayment: Array<{ paymentMethod: string; transactions: number; revenue: number }>
   source: "sql" | "scan"
@@ -1245,6 +1267,8 @@ export async function fetchSalesReportDigest(input?: {
       transactions: Number(body.transactions) || 0,
       revenue: Number(body.revenue) || 0,
       cogs: Math.max(0, Number(body.cogs) || 0),
+      itemsSold: Math.max(0, Number(body.itemsSold) || 0),
+      memberTx: Math.max(0, Number(body.memberTx) || 0),
       byDay: Array.isArray(body.byDay)
         ? body.byDay.map((r) => ({
             day: String(r.day ?? "").slice(0, 10),

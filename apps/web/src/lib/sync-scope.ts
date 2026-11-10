@@ -15,7 +15,9 @@ export function currentUserRole(): string | null {
 
 /** true = jangan unduh GR, keuangan, atau riwayat penuh. */
 export function limitsSyncToCashierData(): boolean {
-  if (isCashierMidSale()) return true
+  // Master: mid-sale hanya menahan flush berat lewat cashier-presence / big-storage,
+  // jangan paksa scope kasir (agar reconcile Kas & Bank tetap jalan di latar).
   if (!isLanSlaveDevice()) return false
+  if (isCashierMidSale()) return true
   return syncScopeForRole(currentUserRole()) === "cashier"
 }

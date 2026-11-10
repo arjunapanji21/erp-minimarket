@@ -36,7 +36,7 @@ export function isCashierLiveCollection(collection: string): boolean {
 
 /**
  * Catch-up agresif Nest↔cache (impor/restore / browser server-only).
- * Termasuk cash_bank + valuations agar dasbor KPI tidak kosong sebelum modul dibuka.
+ * cash_bank untuk KPI dasbor; valuations on-demand (berat, HPP dari digest Nest).
  */
 export const CRITICAL_CATCHUP_COLLECTIONS = [
   "inventory",
@@ -48,9 +48,7 @@ export const CRITICAL_CATCHUP_COLLECTIONS = [
   "product_groups",
   "product_categories",
   "promos",
-  // Browser server-only: dasbor butuh saldo kas + HPP tanpa buka modul dulu.
   "cash_bank",
-  "valuations",
 ] as const
 
 export type CriticalCatchupCollection = (typeof CRITICAL_CATCHUP_COLLECTIONS)[number]

@@ -82,6 +82,8 @@ import {
   AP_DUE_SOON_DAYS,
   AP_BILL_STATUSES,
   buildVendorRows,
+  AP_STORAGE_KEY,
+  AP_UPDATED_EVENT,
   createApVendor,
   createApBill,
   vendorStatusLabel,
@@ -92,6 +94,7 @@ import {
   formatApMoney,
   billOutstanding,
   billStatusLabel,
+  loadApStore,
   nextBillNumber,
   persistApStore,
   recordApPayment,
@@ -317,14 +320,18 @@ export function AccountsPayablePage() {
   }, [])
 
   useEffect(() => {
-    const refresh = () => setCurrencySettings(loadCurrencySettings())
+    const refreshCurrency = () => setCurrencySettings(loadCurrencySettings())
+    const refreshStore = () => setStore(loadApStore())
     const onStorage = (event: StorageEvent) => {
-      if (event.key === CURRENCY_SETTINGS_KEY || event.key === null) refresh()
+      if (event.key === CURRENCY_SETTINGS_KEY || event.key === null) refreshCurrency()
+      if (event.key === AP_STORAGE_KEY || event.key === null) refreshStore()
     }
-    window.addEventListener(CURRENCY_SETTINGS_EVENT, refresh)
+    window.addEventListener(CURRENCY_SETTINGS_EVENT, refreshCurrency)
+    window.addEventListener(AP_UPDATED_EVENT, refreshStore)
     window.addEventListener("storage", onStorage)
     return () => {
-      window.removeEventListener(CURRENCY_SETTINGS_EVENT, refresh)
+      window.removeEventListener(CURRENCY_SETTINGS_EVENT, refreshCurrency)
+      window.removeEventListener(AP_UPDATED_EVENT, refreshStore)
       window.removeEventListener("storage", onStorage)
     }
   }, [])

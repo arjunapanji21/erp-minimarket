@@ -10,6 +10,7 @@ import {
 import { businessDate } from "@/lib/business-day"
 
 export const AP_STORAGE_KEY = "starter.finance.ap"
+export const AP_UPDATED_EVENT = "ap-updated"
 
 export type ApVendorStatus = "active" | "inactive"
 export type ApBillStatus = "draft" | "received" | "partial" | "paid" | "overdue"
@@ -470,6 +471,9 @@ function normalizeApPayment(
 export function persistApStore(store: ApStore) {
   localStorage.setItem(AP_STORAGE_KEY, JSON.stringify(store))
   syncStorageKeyToNest(AP_STORAGE_KEY, store)
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new Event(AP_UPDATED_EVENT))
+  }
 }
 
 export function loadApStore(): ApStore {

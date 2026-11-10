@@ -78,6 +78,8 @@ import {
   GL_ACCOUNT_TYPES,
   GL_JOURNAL_RETENTION,
   GL_JOURNAL_STATUSES,
+  GL_STORAGE_KEY,
+  GL_UPDATED_EVENT,
   journalLineTotals,
   journalStatusLabel,
   loadGlStore,
@@ -283,14 +285,18 @@ export function GeneralLedgerPage() {
   }
 
   useEffect(() => {
-    const refresh = () => setCurrencySettings(loadCurrencySettings())
+    const refreshCurrency = () => setCurrencySettings(loadCurrencySettings())
+    const refreshStore = () => setStore(loadGlStore())
     const onStorage = (event: StorageEvent) => {
-      if (event.key === CURRENCY_SETTINGS_KEY || event.key === null) refresh()
+      if (event.key === CURRENCY_SETTINGS_KEY || event.key === null) refreshCurrency()
+      if (event.key === GL_STORAGE_KEY || event.key === null) refreshStore()
     }
-    window.addEventListener(CURRENCY_SETTINGS_EVENT, refresh)
+    window.addEventListener(CURRENCY_SETTINGS_EVENT, refreshCurrency)
+    window.addEventListener(GL_UPDATED_EVENT, refreshStore)
     window.addEventListener("storage", onStorage)
     return () => {
-      window.removeEventListener(CURRENCY_SETTINGS_EVENT, refresh)
+      window.removeEventListener(CURRENCY_SETTINGS_EVENT, refreshCurrency)
+      window.removeEventListener(GL_UPDATED_EVENT, refreshStore)
       window.removeEventListener("storage", onStorage)
     }
   }, [])

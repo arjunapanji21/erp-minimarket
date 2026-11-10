@@ -7,7 +7,10 @@ import {
   resetHydrationSession,
   bindingsForModules,
 } from "@/lib/business-collections"
-import { getModuleIdsForPath } from "@/lib/erp-modules"
+import {
+  getExtraHydrateCollectionsForPath,
+  getModuleIdsForPath,
+} from "@/lib/erp-modules"
 import { isBrowserServerOnly } from "@/lib/runtime-mode"
 
 const GATE_TIMEOUT_MS = 5000
@@ -16,7 +19,10 @@ type GateStatus = "loading" | "ready" | "failed"
 
 function moduleKeyForPath(pathname: string): string {
   // POS hanya butuh data inti (sudah dimuat saat boot) — jangan pernah ditahan.
-  return pathname.startsWith("/pos") ? "" : getModuleIdsForPath(pathname).join(",")
+  if (pathname.startsWith("/pos")) return ""
+  const modules = getModuleIdsForPath(pathname).join(",")
+  const extra = getExtraHydrateCollectionsForPath(pathname).join("+")
+  return extra ? `${modules}|${extra}` : modules
 }
 
 /**
@@ -46,13 +52,18 @@ export function ModuleDataGate({ children }: { children: ReactNode }) {
     setStatus("loading")
     setReadyFor(null)
 
-    const moduleIds = key.split(",").filter(Boolean)
+    const [modulePart, extraPart = ""] = key.split("|")
+    const moduleIds = modulePart.split(",").filter(Boolean)
+    const extraCollections = extraPart.split("+").filter(Boolean)
     if (isRetry) {
-      const collections = bindingsForModules(moduleIds).map((b) => b.collection)
+      const collections = [
+        ...bindingsForModules(moduleIds).map((b) => b.collection),
+        ...extraCollections,
+      ]
       resetHydrationSession(collections)
     }
 
-    const pending = pendingModuleHydration(moduleIds)
+    const pending = pendingModuleHydration(moduleIds, extraCollections)
     if (!pending) {
       setReadyFor(key)
       setStatus("ready")

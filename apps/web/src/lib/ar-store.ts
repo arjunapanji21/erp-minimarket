@@ -10,6 +10,7 @@ import {
 import { businessDate } from "@/lib/business-day"
 
 export const AR_STORAGE_KEY = "starter.finance.ar"
+export const AR_UPDATED_EVENT = "ar-updated"
 
 export type ArCustomerStatus = "active" | "inactive"
 export type ArInvoiceStatus = "draft" | "sent" | "partial" | "paid" | "overdue"
@@ -470,6 +471,9 @@ function normalizePayment(
 export function persistArStore(store: ArStore) {
   localStorage.setItem(AR_STORAGE_KEY, JSON.stringify(store))
   syncStorageKeyToNest(AR_STORAGE_KEY, store)
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new Event(AR_UPDATED_EVENT))
+  }
 }
 
 export function loadArStore(): ArStore {

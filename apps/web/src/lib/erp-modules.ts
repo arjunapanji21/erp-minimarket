@@ -790,25 +790,18 @@ export function findErpItemByPath(pathname: string): {
   return best
 }
 
+/**
+ * Koleksi KPI dasbor/analitik — jangan tarik seluruh modul finance/inventory
+ * (gl/ap/ar/stock_taking) lewat ModuleDataGate.
+ */
+export const DASHBOARD_KPI_COLLECTIONS = ["cash_bank"] as const
+
 export function getModuleIdsForPath(pathname: string): ErpModuleId[] {
   // Project detail boards live under Project Management
   if (/^\/projects\/[^/]+$/.test(pathname)) return ["projects"]
 
-  // Dasbor/analitik: hydrate kas & HPP (bukan hanya modul dashboard kosong).
-  if (
-    pathname === "/dashboard" ||
-    pathname.startsWith("/dashboard/") ||
-    pathname === "/analytics" ||
-    pathname.startsWith("/analytics/")
-  ) {
-    return ["dashboard", "finance", "inventory"]
-  }
-
   const match = findErpItemByPath(pathname)
-  if (match) {
-    if (match.module.id === "dashboard") return ["dashboard", "finance", "inventory"]
-    return [match.module.id]
-  }
+  if (match) return [match.module.id]
 
   // Prefix fallback for placeholder trees (e.g. /finance/*)
   const prefixMap: { prefix: string; id: ErpModuleId }[] = [
@@ -824,16 +817,31 @@ export function getModuleIdsForPath(pathname: string): ErpModuleId[] {
     { prefix: "/hr", id: "hr" },
     { prefix: "/users", id: "settings" },
     { prefix: "/settings", id: "settings" },
+    { prefix: "/dashboard", id: "dashboard" },
+    { prefix: "/analytics", id: "dashboard" },
     { prefix: "/notifications", id: "dashboard" },
     { prefix: "/messages", id: "messaging" },
     { prefix: "/chats", id: "messaging" },
   ]
 
   for (const { prefix, id } of prefixMap) {
-    if (pathname === prefix || pathname.startsWith(`${prefix}/`)) {
-      return id === "dashboard" ? ["dashboard", "finance", "inventory"] : [id]
-    }
+    if (pathname === prefix || pathname.startsWith(`${prefix}/`)) return [id]
   }
+  return []
+}
+
+/** Koleksi ekstra untuk gate (di luar bindings modul) — mis. cash_bank di dasbor. */
+export function getExtraHydrateCollectionsForPath(pathname: string): string[] {
+  if (
+    pathname === "/dashboard" ||
+    pathname.startsWith("/dashboard/") ||
+    pathname === "/analytics" ||
+    pathname.startsWith("/analytics/")
+  ) {
+    return [...DASHBOARD_KPI_COLLECTIONS]
+  }
+  const match = findErpItemByPath(pathname)
+  if (match?.module.id === "dashboard") return [...DASHBOARD_KPI_COLLECTIONS]
   return []
 }
 

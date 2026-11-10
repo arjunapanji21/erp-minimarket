@@ -2265,6 +2265,8 @@ export class PosService {
     transactions: number;
     revenue: number;
     cogs: number;
+    itemsSold: number;
+    memberTx: number;
     byDay: Array<{ day: string; transactions: number; revenue: number }>;
     byPayment: Array<{ paymentMethod: string; transactions: number; revenue: number }>;
     source: "sql" | "scan";
@@ -2280,7 +2282,13 @@ export class PosService {
              COALESCE(SUM(
                COALESCE(CAST(json_extract(data, '$.total') AS REAL), 0)
                - COALESCE(CAST(json_extract(data, '$.returnedAmount') AS REAL), 0)
-             ), 0) AS revenue
+             ), 0) AS revenue,
+             COALESCE(SUM(
+               CASE
+                 WHEN NULLIF(TRIM(COALESCE(json_extract(data, '$.memberId'), '')), '') IS NOT NULL
+                 THEN 1 ELSE 0
+               END
+             ), 0) AS memberTx
            FROM entities
            WHERE collection = ?
              AND deleted_at IS NULL
@@ -2309,17 +2317,25 @@ export class PosService {
            ORDER BY revenue DESC`,
           [SALES, from, to],
         );
-        // HPP dari unitCost baris nota (bukan valuasi terpisah) — agar dasbor browser ≠ omzet.
-        const cogsRows = await this.db.query(
-          `SELECT COALESCE(SUM(
-             CASE
-               WHEN COALESCE(CAST(json_extract(j.value, '$.quantity') AS REAL), 0) > 0
-                AND COALESCE(CAST(json_extract(j.value, '$.unitCost') AS REAL), 0) > 0
-               THEN CAST(json_extract(j.value, '$.quantity') AS REAL)
-                    * CAST(json_extract(j.value, '$.unitCost') AS REAL)
-               ELSE 0
-             END
-           ), 0) AS cogs
+        // HPP + qty dari baris nota — agar dasbor browser punya laba kotor & itemsSold.
+        const lineAgg = await this.db.query(
+          `SELECT
+             COALESCE(SUM(
+               CASE
+                 WHEN COALESCE(CAST(json_extract(j.value, '$.quantity') AS REAL), 0) > 0
+                 THEN CAST(json_extract(j.value, '$.quantity') AS REAL)
+                 ELSE 0
+               END
+             ), 0) AS itemsSold,
+             COALESCE(SUM(
+               CASE
+                 WHEN COALESCE(CAST(json_extract(j.value, '$.quantity') AS REAL), 0) > 0
+                  AND COALESCE(CAST(json_extract(j.value, '$.unitCost') AS REAL), 0) > 0
+                 THEN CAST(json_extract(j.value, '$.quantity') AS REAL)
+                      * CAST(json_extract(j.value, '$.unitCost') AS REAL)
+                 ELSE 0
+               END
+             ), 0) AS cogs
            FROM entities e, json_each(json_extract(e.data, '$.lines')) AS j
            WHERE e.collection = ?
              AND e.deleted_at IS NULL
@@ -2342,10 +2358,21 @@ export class PosService {
         }));
         const transactions = byDay.reduce((s, r) => s + r.transactions, 0);
         const revenue = byDay.reduce((s, r) => s + r.revenue, 0);
-        const cogs = Math.max(0, Number(cogsRows[0]?.cogs) || 0);
+        const memberTx = dayRows.reduce((s, r) => s + (Number(r.memberTx) || 0), 0);
+        const cogs = Math.max(0, Number(lineAgg[0]?.cogs) || 0);
+        const itemsSold = Math.max(0, Number(lineAgg[0]?.itemsSold) || 0);
         // Nota lama tanpa unitCost → cogs SQL 0; lanjut scan + valuasi.
         if (cogs > 0 || transactions === 0) {
-          return { transactions, revenue, cogs, byDay, byPayment, source: "sql" };
+          return {
+            transactions,
+            revenue,
+            cogs,
+            itemsSold,
+            memberTx: Math.max(0, memberTx),
+            byDay,
+            byPayment,
+            source: "sql",
+          };
         }
       } catch {
         /* fallback */
@@ -2358,6 +2385,8 @@ export class PosService {
     const byDayMap = new Map<string, { transactions: number; revenue: number }>();
     const byPayMap = new Map<string, { transactions: number; revenue: number }>();
     let cogs = 0;
+    let itemsSold = 0;
+    let memberTx = 0;
     let scanned = 0;
     for (let offset = 0; scanned < cap; offset += page) {
       const rows = await this.db.find(SALES, {}, { includeDeleted: false, order: "desc", limit: page, offset });
@@ -2373,6 +2402,7 @@ export class PosService {
         dayAcc.transactions += 1;
         dayAcc.revenue += revenue;
         byDayMap.set(day, dayAcc);
+        if (String(row.memberId ?? "").trim()) memberTx += 1;
         const pay = String(row.paymentMethod ?? "—");
         const payAcc = byPayMap.get(pay) ?? { transactions: 0, revenue: 0 };
         payAcc.transactions += 1;
@@ -2392,6 +2422,7 @@ export class PosService {
           };
           const qty = Number(raw.quantity) || 0;
           if (!(qty > 0)) continue;
+          itemsSold += qty;
           let unitCost = Number(raw.unitCost) || 0;
           if (!(unitCost > 0)) {
             const id = String(raw.inventoryId ?? raw.productId ?? "").trim();
@@ -2419,6 +2450,8 @@ export class PosService {
       transactions: byDay.reduce((s, r) => s + r.transactions, 0),
       revenue: byDay.reduce((s, r) => s + r.revenue, 0),
       cogs: Math.max(0, cogs),
+      itemsSold: Math.max(0, itemsSold),
+      memberTx: Math.max(0, memberTx),
       byDay,
       byPayment,
       source: "scan",

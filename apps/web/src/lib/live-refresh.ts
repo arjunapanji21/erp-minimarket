@@ -62,11 +62,15 @@ export const LIVE_COLLECTIONS = [
   "stock_movements",
   "stock_locations",
   "customers",
-  // Browser/server-only + dasbor: warisi kas/HPP dari master (#69/#71).
+  // Browser/server-only + dasbor: warisi saldo kas dari master (#69/#71).
+  // valuations tetap on-demand (berat per-SKU); HPP dasbor dari digest Nest.
   "cash_bank",
-  "valuations",
-  // on-demand: gl/ap/ar, leads/quotations/SO/DO, PR/RFQ, stock_taking — ModuleDataGate.
+  // on-demand: valuations/gl/ap/ar, leads/quotations/SO/DO, PR/RFQ, stock_taking — ModuleDataGate.
 ] as const
+
+/** Naikkan bila set LIVE_COLLECTIONS berubah — invalidasi cursor lama. */
+export const LIVE_COLLECTIONS_REV = 3
+const LIVE_REV_KEY = "starter.sync.live-collections-rev"
 
 const CURSOR_KEY = "starter.sync.live-cursor"
 /** Cursor terpisah: tarikan POS tidak boleh melompati perubahan GR/keuangan. */
@@ -166,6 +170,28 @@ function lastFullAt(): number {
   }
 }
 
+function isCashierLiveList(collections: readonly string[]): boolean {
+  if (collections.length !== CASHIER_LIVE_COLLECTIONS.length) return false
+  return collections.every((name, i) => name === CASHIER_LIVE_COLLECTIONS[i])
+}
+
+/** Bila set LIVE berubah (rev), buang cursor agar koleksi baru ikut full/catch-up. */
+export function ensureLiveCollectionsRev(): boolean {
+  try {
+    const prev = Number(localStorage.getItem(LIVE_REV_KEY)) || 0
+    if (prev === LIVE_COLLECTIONS_REV) return false
+    localStorage.setItem(LIVE_REV_KEY, String(LIVE_COLLECTIONS_REV))
+    localStorage.removeItem(CURSOR_KEY)
+    localStorage.removeItem(CASHIER_CURSOR_KEY)
+    localStorage.removeItem(FULL_AT_KEY)
+    localStorage.removeItem(STORE_CHUNK_KEY)
+    localStorage.removeItem(STORE_CHUNK_CURSOR_KEY)
+    return true
+  } catch {
+    return false
+  }
+}
+
 async function hydrateNamed(
   api: string,
   collections: readonly string[],
@@ -175,7 +201,7 @@ async function hydrateNamed(
   const { cursor } = await getJson<{ cursor: string }>(`${api}/sync/cursor`)
   const { yieldToUi } = await import("@/lib/heavy-work")
   for (let i = 0; i < collections.length; i++) {
-    if (limitsSyncToCashierData() && collections !== CASHIER_LIVE_COLLECTIONS) return
+    if (limitsSyncToCashierData() && !isCashierLiveList(collections)) return
     await hydrateBusinessCollection(collections[i])
     if (i % 2 === 1) await yieldToUi()
   }
@@ -312,6 +338,8 @@ export type BootSyncPlan = { mode: "incremental" } | { mode: "full"; primed: str
 export async function planBootSync(): Promise<BootSyncPlan> {
   const api = resolveKitApiBaseUrl()
   if (!api) return { mode: "full", primed: null }
+  // LIVE_COLLECTIONS_REV naik → wajib full/catch-up (koleksi baru tidak ada di cursor lama).
+  if (ensureLiveCollectionsRev()) return { mode: "full", primed: null }
   let latest: string | null = null
   try {
     latest = (await getJson<{ cursor: string }>(`${api}/sync/cursor`)).cursor
