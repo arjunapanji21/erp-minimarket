@@ -18,6 +18,8 @@ assert.match(src, /BROWSER_REGISTERS/);
 assert.match(src, /pairBrowser/);
 assert.match(src, /createBrowserRegister/);
 assert.match(src, /clientKind: "browser"/);
+assert.match(src, /Nama perangkat = label/);
+assert.match(ctrl, /klaim saja/);
 assert.match(ctrl, /browser-registers/);
 assert.match(ctrl, /pair-browser/);
 assert.match(sessions, /revokeAllForDevice/);
