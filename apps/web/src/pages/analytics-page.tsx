@@ -144,11 +144,13 @@ export function AnalyticsPage() {
   const summary = useMemo(() => {
     if (digest) {
       const fromDigest = summaryFromReportDigest(digest)
-      // Digest owns primary metrics; local sales fill COGS / items when ready.
+      // Digest Nest sudah punya HPP (unitCost). Lokal hanya melengkapi items/member.
+      const cogs =
+        localSalesReady && localSummary.cogs > 0 ? localSummary.cogs : fromDigest.cogs
       return {
         ...fromDigest,
-        cogs: localSalesReady ? localSummary.cogs : 0,
-        grossProfit: fromDigest.revenue - (localSalesReady ? localSummary.cogs : 0),
+        cogs,
+        grossProfit: fromDigest.revenue - cogs,
         itemsSold: localSalesReady ? localSummary.itemsSold : 0,
         memberTx: localSalesReady ? localSummary.memberTx : 0,
       }

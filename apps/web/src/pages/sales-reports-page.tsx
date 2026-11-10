@@ -289,7 +289,8 @@ export function SalesReportsPage() {
   const profit = useMemo(() => {
     if (digestEligible && digest) {
       const fromDigest = summaryFromReportDigest(digest)
-      const cogs = localReady ? localProfit.cogs : 0
+      const cogs =
+        localReady && localProfit.cogs > 0 ? localProfit.cogs : fromDigest.cogs
       return {
         cogs,
         grossProfit: fromDigest.revenue - cogs,

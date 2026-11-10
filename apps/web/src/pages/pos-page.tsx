@@ -227,6 +227,7 @@ const POS_GRID_STEP = 60
 import { mergeById } from "@/lib/master-history"
 import { LoadMoreFromMaster } from "@/components/load-more-from-master"
 import { isLanSlaveDevice } from "@/lib/lan-role-store"
+import { loadValuationStore, unitCostFor } from "@/lib/valuation-store"
 import {
   type PosApprovalMarker,
   allocateSaleNo,
@@ -3629,19 +3630,27 @@ export function PosPage() {
       cashierUsername: ownedShift.cashierUsername,
       cashierName: ownedShift.cashierName,
       completedAt: new Date().toISOString(),
-      lines: cartDetails.map((l) => ({
-        productId: l.productId,
-        name: l.product.name,
-        sku: l.product.sku,
-        quantity: l.quantity,
-        unit: l.unit,
-        baseQuantity: l.baseQuantity,
-        unitPrice: l.unitPrice,
-        lineTotal: l.lineTotal,
-        ...(l.unitPrice < l.catalogPrice
-          ? { priceOverride: l.priceOverride ?? { approvalId: null, source: "local" } }
-          : {}),
-      })),
+      lines: cartDetails.map((l) => {
+        // Snapshot HPP ke nota agar laporan/digest browser tidak bergantung valuasi terpisah.
+        const base = unitCostFor(loadValuationStore(), l.product)
+        const factor = l.quantity > 0 ? l.baseQuantity / l.quantity : 1
+        const unitCost =
+          base > 0 && factor > 0 ? Math.round(base * factor * 100) / 100 : 0
+        return {
+          productId: l.productId,
+          name: l.product.name,
+          sku: l.product.sku,
+          quantity: l.quantity,
+          unit: l.unit,
+          baseQuantity: l.baseQuantity,
+          unitPrice: l.unitPrice,
+          lineTotal: l.lineTotal,
+          ...(unitCost > 0 ? { unitCost } : {}),
+          ...(l.unitPrice < l.catalogPrice
+            ? { priceOverride: l.priceOverride ?? { approvalId: null, source: "local" } }
+            : {}),
+        }
+      }),
       itemCount,
       subtotal,
       tax,

@@ -297,23 +297,39 @@ export function useDashboardOverview(range: PeriodRange): DashboardOverview {
   }, [])
 
   useEffect(() => {
+    let cancelled = false
     let cancelIdle: (() => void) | undefined
     setLiquidityReady(false)
-    cancelIdle = scheduleIdle(() => {
-      setLiquidity(readLiquidity())
-      setLiquidityReady(true)
-    })
 
     const refresh = () => {
+      if (cancelled) return
       setLiquidity(readLiquidity())
       setLiquidityReady(true)
     }
+
+    // Browser/slave: pastikan cash_bank ter-hydrate dari Nest sebelum baca saldo.
+    cancelIdle = scheduleIdle(() => {
+      void (async () => {
+        try {
+          const { isLanSlaveDevice } = await import("@/lib/lan-role-store")
+          if (isLanSlaveDevice()) {
+            const { hydrateBusinessCollection } = await import("@/lib/business-collections")
+            await hydrateBusinessCollection("cash_bank")
+          }
+        } catch {
+          /* best-effort */
+        }
+        refresh()
+      })()
+    })
+
     const onStorage = (e: StorageEvent) => {
       if (e.key === CASH_BANK_STORAGE_KEY || e.key === null) refresh()
     }
     window.addEventListener("storage", onStorage)
     window.addEventListener(CASH_BANK_UPDATED_EVENT, refresh)
     return () => {
+      cancelled = true
       cancelIdle?.()
       window.removeEventListener("storage", onStorage)
       window.removeEventListener(CASH_BANK_UPDATED_EVENT, refresh)

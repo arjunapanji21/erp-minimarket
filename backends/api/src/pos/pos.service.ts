@@ -2264,6 +2264,7 @@ export class PosService {
   }): Promise<{
     transactions: number;
     revenue: number;
+    cogs: number;
     byDay: Array<{ day: string; transactions: number; revenue: number }>;
     byPayment: Array<{ paymentMethod: string; transactions: number; revenue: number }>;
     source: "sql" | "scan";
@@ -2308,6 +2309,25 @@ export class PosService {
            ORDER BY revenue DESC`,
           [SALES, from, to],
         );
+        // HPP dari unitCost baris nota (bukan valuasi terpisah) — agar dasbor browser ≠ omzet.
+        const cogsRows = await this.db.query(
+          `SELECT COALESCE(SUM(
+             CASE
+               WHEN COALESCE(CAST(json_extract(j.value, '$.quantity') AS REAL), 0) > 0
+                AND COALESCE(CAST(json_extract(j.value, '$.unitCost') AS REAL), 0) > 0
+               THEN CAST(json_extract(j.value, '$.quantity') AS REAL)
+                    * CAST(json_extract(j.value, '$.unitCost') AS REAL)
+               ELSE 0
+             END
+           ), 0) AS cogs
+           FROM entities e, json_each(json_extract(e.data, '$.lines')) AS j
+           WHERE e.collection = ?
+             AND e.deleted_at IS NULL
+             AND COALESCE(json_extract(e.data, '$.status'), 'completed') = 'completed'
+             AND substr(COALESCE(json_extract(e.data, '$.completedAt'), json_extract(e.data, '$.businessDate'), ''), 1, 10) >= ?
+             AND substr(COALESCE(json_extract(e.data, '$.completedAt'), json_extract(e.data, '$.businessDate'), ''), 1, 10) <= ?`,
+          [SALES, from, to],
+        );
         const byDay = dayRows
           .filter((r) => typeof r.day === "string" && (r.day as string).length === 10)
           .map((r) => ({
@@ -2322,16 +2342,22 @@ export class PosService {
         }));
         const transactions = byDay.reduce((s, r) => s + r.transactions, 0);
         const revenue = byDay.reduce((s, r) => s + r.revenue, 0);
-        return { transactions, revenue, byDay, byPayment, source: "sql" };
+        const cogs = Math.max(0, Number(cogsRows[0]?.cogs) || 0);
+        // Nota lama tanpa unitCost → cogs SQL 0; lanjut scan + valuasi.
+        if (cogs > 0 || transactions === 0) {
+          return { transactions, revenue, cogs, byDay, byPayment, source: "sql" };
+        }
       } catch {
         /* fallback */
       }
     }
-    // Fallback: scan berhalaman terbatas.
+    // Fallback: scan berhalaman + HPP dari unitCost baris atau valuasi master.
+    const costs = await this.runningCosts();
     const page = 500;
     const cap = 5000;
     const byDayMap = new Map<string, { transactions: number; revenue: number }>();
     const byPayMap = new Map<string, { transactions: number; revenue: number }>();
+    let cogs = 0;
     let scanned = 0;
     for (let offset = 0; scanned < cap; offset += page) {
       const rows = await this.db.find(SALES, {}, { includeDeleted: false, order: "desc", limit: page, offset });
@@ -2352,6 +2378,34 @@ export class PosService {
         payAcc.transactions += 1;
         payAcc.revenue += revenue;
         byPayMap.set(pay, payAcc);
+        const lines = Array.isArray(row.lines) ? row.lines : [];
+        for (const line of lines) {
+          if (!line || typeof line !== "object") continue;
+          const raw = line as {
+            quantity?: unknown;
+            unitCost?: unknown;
+            inventoryId?: unknown;
+            productId?: unknown;
+            sku?: unknown;
+            unit?: unknown;
+            baseQuantity?: unknown;
+          };
+          const qty = Number(raw.quantity) || 0;
+          if (!(qty > 0)) continue;
+          let unitCost = Number(raw.unitCost) || 0;
+          if (!(unitCost > 0)) {
+            const id = String(raw.inventoryId ?? raw.productId ?? "").trim();
+            const sku = String(raw.sku ?? "").trim();
+            const base =
+              (id && costs[id] > 0 ? costs[id] : 0) ||
+              (sku ? costs[sku] || costs[sku.toUpperCase()] || 0 : 0);
+            const baseQty = Number(raw.baseQuantity);
+            const factor =
+              Number.isFinite(baseQty) && baseQty > 0 && qty > 0 ? baseQty / qty : 1;
+            unitCost = saleLineUnitCost(undefined, base, factor);
+          }
+          if (unitCost > 0) cogs += qty * unitCost;
+        }
       }
       if (rows.length < page) break;
     }
@@ -2364,6 +2418,7 @@ export class PosService {
     return {
       transactions: byDay.reduce((s, r) => s + r.transactions, 0),
       revenue: byDay.reduce((s, r) => s + r.revenue, 0),
+      cogs: Math.max(0, cogs),
       byDay,
       byPayment,
       source: "scan",

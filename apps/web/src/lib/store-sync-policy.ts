@@ -35,13 +35,8 @@ export function isCashierLiveCollection(collection: string): boolean {
 }
 
 /**
- * Koleksi yang wajib selaras Nest↔cache lokal.
- * Bila lokal ≪ Nest, hydrate segera — jangan andalkan cursor inkremental saja
- * (impor SQL / restore sering menulis Nest tanpa mengisi cache UI).
- */
-/**
- * Catch-up agresif Nest↔cache (impor/restore).
- * Phase 3: tanpa valuations (berat; diisi saat modul inventory dibuka).
+ * Catch-up agresif Nest↔cache (impor/restore / browser server-only).
+ * Termasuk cash_bank + valuations agar dasbor KPI tidak kosong sebelum modul dibuka.
  */
 export const CRITICAL_CATCHUP_COLLECTIONS = [
   "inventory",
@@ -53,6 +48,9 @@ export const CRITICAL_CATCHUP_COLLECTIONS = [
   "product_groups",
   "product_categories",
   "promos",
+  // Browser server-only: dasbor butuh saldo kas + HPP tanpa buka modul dulu.
+  "cash_bank",
+  "valuations",
 ] as const
 
 export type CriticalCatchupCollection = (typeof CRITICAL_CATCHUP_COLLECTIONS)[number]

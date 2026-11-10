@@ -62,8 +62,10 @@ export const LIVE_COLLECTIONS = [
   "stock_movements",
   "stock_locations",
   "customers",
-  // on-demand: gl/cash_bank/ap/ar, leads/quotations/SO/DO, PR/RFQ,
-  // valuations, stock_taking — ModuleDataGate / catch-up kritis.
+  // Browser/server-only + dasbor: warisi kas/HPP dari master (#69/#71).
+  "cash_bank",
+  "valuations",
+  // on-demand: gl/ap/ar, leads/quotations/SO/DO, PR/RFQ, stock_taking — ModuleDataGate.
 ] as const
 
 const CURSOR_KEY = "starter.sync.live-cursor"

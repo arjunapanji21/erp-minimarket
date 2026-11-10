@@ -1217,6 +1217,8 @@ export async function fetchSalesDigest(
 export type SalesReportDigest = {
   transactions: number
   revenue: number
+  /** HPP agregat dari unitCost baris nota (0 bila server lama / belum ada HPP). */
+  cogs: number
   byDay: Array<{ day: string; transactions: number; revenue: number }>
   byPayment: Array<{ paymentMethod: string; transactions: number; revenue: number }>
   source: "sql" | "scan"
@@ -1242,6 +1244,7 @@ export async function fetchSalesReportDigest(input?: {
     return {
       transactions: Number(body.transactions) || 0,
       revenue: Number(body.revenue) || 0,
+      cogs: Math.max(0, Number(body.cogs) || 0),
       byDay: Array.isArray(body.byDay)
         ? body.byDay.map((r) => ({
             day: String(r.day ?? "").slice(0, 10),
