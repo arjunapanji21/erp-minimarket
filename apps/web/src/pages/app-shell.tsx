@@ -221,7 +221,8 @@ function AuthenticatedShell() {
         <SmartSearchProvider>
           <CloseSidebarOnNavigate />
           <ShellEntranceEffects />
-          {/* z-40: pastikan chrome sidebar di atas inset (hindari hit-test tertutup panel konten). */}
+          {/* z-40: chrome desktop di atas inset. Mobile Sheet memaksa z-50 lagi di Sidebar
+              agar className ini tidak menenggelamkan panel di bawah overlay. */}
           <AppSidebar className="z-40" />
           <SidebarInset className="relative z-0 min-h-0 overflow-hidden">
             <LicenseReadonlyBanner />

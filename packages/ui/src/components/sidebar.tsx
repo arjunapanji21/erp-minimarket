@@ -213,6 +213,9 @@ function Sidebar({
             "!w-[min(20rem,88vw)] !max-w-[88vw]",
             "[&_[data-slot=sheet-close]]:text-white [&_[data-slot=sheet-close]]:hover:bg-white/15 [&_[data-slot=sheet-close]]:hover:text-white",
             className,
+            // className konsumen (mis. AppSidebar z-40 untuk desktop) jangan menenggelamkan
+            // panel di bawah SheetOverlay (z-50) — hit-test menu mobile tertutup overlay.
+            "z-50",
           )}
           style={
             {
