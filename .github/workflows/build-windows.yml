@@ -109,6 +109,16 @@ jobs:
           test -f apps/web/src-tauri/resources/node/node.exe
           echo "Portable Node packaged OK"
 
+      - name: Package portable pg_restore (Windows x64, iPOS5 .i5bu)
+        shell: bash
+        run: |
+          set -euo pipefail
+          pnpm package:pg-restore
+          test -f apps/web/src-tauri/resources/pg/pg_restore.exe
+          # DLL pendamping wajib ada di folder yang sama (load Windows dari dir exe).
+          test "$(find apps/web/src-tauri/resources/pg -maxdepth 1 -name '*.dll' | wc -l)" -ge 1
+          echo "Portable pg_restore packaged OK"
+
       - name: Verify license env for production build
         shell: bash
         run: |
@@ -171,12 +181,14 @@ jobs:
           test -d "$REL/api/node_modules/@noble/curves"
           test -f "$REL/node/node.exe"
           test -f "$REL/web/index.html"
+          test -f "$REL/pg/pg_restore.exe"
           NSIS=$(ls $REL/bundle/nsis/*.exe | head -1)
           7z l "$NSIS" > nsis-list.txt
           grep -qiE 'api[\\/]main\.js' nsis-list.txt
           grep -qiE 'node[\\/]node\.exe' nsis-list.txt
           grep -qiE 'web[\\/]index\.html' nsis-list.txt
-          echo "Installer berisi api/main.js + node/node.exe + web/index.html"
+          grep -qiE 'pg[\\/]pg_restore\.exe' nsis-list.txt
+          echo "Installer berisi api/main.js + node/node.exe + web/index.html + pg/pg_restore.exe"
           # Isolasi dari monorepo node_modules — mirror PC toko (bukan cwd repo).
           SMOKE="$RUNNER_TEMP/sidecar-smoke-isolated"
           rm -rf "$SMOKE"

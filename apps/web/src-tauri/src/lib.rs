@@ -138,11 +138,17 @@ fn spawn_api_sidecar_locked(resource_dir: Option<PathBuf>) -> Option<Child> {
         .ok()
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty() && std::path::Path::new(value).is_file());
-    if pg_from_env.is_none() {
-        if let Some(path) = resource_dir.as_deref().and_then(sidecar::bundled_pg_restore_path) {
-            log::info!("pg_restore bawaan tersedia");
-            cmd.env("KIT_PG_RESTORE", path);
-        }
+    if let Some(path) = pg_from_env {
+        log::info!("pg_restore dari KIT_PG_RESTORE");
+        cmd.env("KIT_PG_RESTORE", path);
+    } else if let Some(path) = resource_dir.as_deref().and_then(sidecar::bundled_pg_restore_path) {
+        log::info!("pg_restore bawaan tersedia");
+        cmd.env("KIT_PG_RESTORE", path);
+    } else {
+        // iPOS5 (.i5bu): tanpa binary ini impor gagal ENOENT di PC toko.
+        log::warn!(
+            "API sidecar: pg_restore bawaan tidak ditemukan — impor .i5bu akan gagal di PC tanpa PostgreSQL (jalankan pnpm package:pg-restore sebelum build)"
+        );
     }
     // #67: UI Vite di LAN — bundle `web/` di samping `api/`, atau monorepo apps/web/dist.
     if let Some(web_dist) = sidecar::resolve_web_dist(resource_dir.as_ref()) {
