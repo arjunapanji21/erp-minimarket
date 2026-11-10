@@ -153,7 +153,7 @@ pub(crate) fn health_port() -> u16 {
 }
 
 /// Folder build Vite (`index.html`) untuk server-only browser (#67).
-/// `KIT_WEB_DIST` → `resource_dir/web` → monorepo `apps/web/dist` (debug).
+/// `KIT_WEB_DIST` → `resource_dir/web` (atau legacy `resources/web`) → monorepo dist (debug).
 pub fn resolve_web_dist(resource_dir: Option<&PathBuf>) -> Option<String> {
     if let Ok(env) = std::env::var("KIT_WEB_DIST") {
         let trimmed = env.trim();
@@ -166,9 +166,11 @@ pub fn resolve_web_dist(resource_dir: Option<&PathBuf>) -> Option<String> {
         }
     }
     if let Some(dir) = resource_dir {
-        let bundled = dir.join("web");
-        if bundled.join("index.html").is_file() {
-            return Some(plain_path(&bundled));
+        for layout in RESOURCE_LAYOUTS {
+            let bundled = layout_dir(dir, layout).join("web");
+            if bundled.join("index.html").is_file() {
+                return Some(plain_path(&bundled));
+            }
         }
     }
     if !cfg!(debug_assertions) {
@@ -371,5 +373,20 @@ mod tests {
         assert_eq!(resolve_node_bin_with(Some("/opt/node".into()), None), "/opt/node");
         assert_eq!(plain_path(Path::new(r"\\?\C:\App\api\main.js")), r"C:\App\api\main.js");
         assert_eq!(plain_path(Path::new(r"\\?\UNC\srv\share\a")), r"\\?\UNC\srv\share\a");
+    }
+
+    #[test]
+    fn web_dist_found_in_mapped_and_legacy_layouts() {
+        let dir = temp_dir("web-mapped");
+        touch(&dir.join("web").join("index.html"));
+        let mapped = PathBuf::from(resolve_web_dist(Some(&dir)).unwrap());
+        assert!(mapped.ends_with("web"));
+        let _ = fs::remove_dir_all(&dir);
+
+        let legacy = temp_dir("web-legacy");
+        touch(&legacy.join("resources").join("web").join("index.html"));
+        let found = PathBuf::from(resolve_web_dist(Some(&legacy)).unwrap());
+        assert!(found.ends_with("web"));
+        let _ = fs::remove_dir_all(&legacy);
     }
 }

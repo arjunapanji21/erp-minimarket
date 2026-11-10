@@ -167,20 +167,32 @@ jobs:
           REL=apps/web/src-tauri/target/release
           test -f "$REL/api/main.js"
           test -d "$REL/api/node_modules/@nestjs/core"
+          # Tanpa @noble/curves Nest crash di PC toko (lisensi ed25519).
+          test -d "$REL/api/node_modules/@noble/curves"
           test -f "$REL/node/node.exe"
+          test -f "$REL/web/index.html"
           NSIS=$(ls $REL/bundle/nsis/*.exe | head -1)
           7z l "$NSIS" > nsis-list.txt
           grep -qiE 'api[\\/]main\.js' nsis-list.txt
           grep -qiE 'node[\\/]node\.exe' nsis-list.txt
-          echo "Installer berisi api/main.js + node/node.exe"
+          grep -qiE 'web[\\/]index\.html' nsis-list.txt
+          echo "Installer berisi api/main.js + node/node.exe + web/index.html"
+          # Isolasi dari monorepo node_modules — mirror PC toko (bukan cwd repo).
+          SMOKE="$RUNNER_TEMP/sidecar-smoke-isolated"
+          rm -rf "$SMOKE"
+          mkdir -p "$SMOKE"
+          cp -R "$REL/api" "$SMOKE/api"
+          cp -R "$REL/web" "$SMOKE/web"
           export PORT=18787 DATABASE_KIND=sqlite DATABASE_FILE="$RUNNER_TEMP/smoke.db" REQUIRE_DEVICE_TOKEN=true PAIRING_CODE=12345678
-          "$REL/node/node.exe" "$REL/api/main.js" > "$RUNNER_TEMP/sidecar.log" 2>&1 &
+          export KIT_WEB_DIST="$SMOKE/web"
+          "$REL/node/node.exe" "$SMOKE/api/main.js" > "$RUNNER_TEMP/sidecar.log" 2>&1 &
           PID=$!
           for i in $(seq 1 60); do curl -fsS http://127.0.0.1:18787/health && break; sleep 1; done
           curl -fsS http://127.0.0.1:18787/health | grep -q '"ok"' || { cat "$RUNNER_TEMP/sidecar.log"; exit 1; }
+          curl -fsS -o /dev/null -w "%{http_code}" http://127.0.0.1:18787/ | grep -qE '200' || { echo "SPA / gagal"; cat "$RUNNER_TEMP/sidecar.log"; exit 1; }
           "$REL/node/node.exe" --version
           kill $PID || true
-          echo "Bundled Node menjalankan API OK"
+          echo "Bundled Node menjalankan API OK (isolated + web UI)"
 
       - name: Pastikan tanda tangan updater
         shell: bash

@@ -47,6 +47,7 @@ cat > "$TARGET/package.json" <<'EOF'
     "@nestjs/common": "^11.1.6",
     "@nestjs/core": "^11.1.6",
     "@nestjs/platform-express": "^11.1.6",
+    "@noble/curves": "^1.9.7",
     "pg": "^8.16.3",
     "reflect-metadata": "^0.2.2",
     "rxjs": "^7.8.2"
@@ -68,6 +69,14 @@ if [[ ! -d "$TARGET/node_modules/@nestjs/core" ]]; then
   echo "ERROR: node_modules Nest tidak terpasang di $TARGET" >&2
   exit 1
 fi
+# P1 lisensi: ed25519 — tanpa ini Nest crash di PC toko (CI monorepo sempat menutupi).
+if [[ ! -d "$TARGET/node_modules/@noble/curves" ]]; then
+  echo "ERROR: @noble/curves tidak terpasang di $TARGET (lisensi sidecar)" >&2
+  exit 1
+fi
+# Pastikan resolve tidak mengandalkan node_modules monorepo di atas folder resource.
+node -e "require('module').createRequire(require('path').join(process.argv[1],'main.js'))('@noble/curves/ed25519')" "$TARGET" \
+  || { echo "ERROR: require @noble/curves/ed25519 gagal dari $TARGET" >&2; exit 1; }
 
 echo "==> Tersalin ke $TARGET (dist + node_modules)"
 echo "==> UI tersalin ke $WEB_TARGET"

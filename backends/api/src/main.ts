@@ -92,10 +92,19 @@ async function bootstrap() {
   // #67: sajikan UI Vite di port yang sama (LAN browser → master).
   // Static + SPA dipasang SEBELUM listen/init agar berjalan di depan router Nest
   // (Nest menutup 404 tanpa next() — fallback di belakang router tidak pernah jalan).
-  const webRoot = resolveWebDistRoot();
-  if (webRoot) {
-    mountWebStatic(app, webRoot);
-    mountSpaFallback(app, webRoot);
+  // Gagal mount UI tidak boleh menggagalkan API master (POS/sync tetap jalan).
+  let webRoot: string | null = null;
+  try {
+    webRoot = resolveWebDistRoot();
+    if (webRoot) {
+      mountWebStatic(app, webRoot);
+      mountSpaFallback(app, webRoot);
+    }
+  } catch (error) {
+    webRoot = null;
+    logEvent("error", "web.static_mount_failed", {
+      detail: error instanceof Error ? error.message : String(error),
+    });
   }
   logWebStaticMount(webRoot);
 
