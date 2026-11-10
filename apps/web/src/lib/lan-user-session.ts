@@ -74,6 +74,41 @@ export function hasManagerLanSession(): boolean {
   return isManagerRoleName(activeLanUserSession()?.role)
 }
 
+/** True bila error API meminta sesi pengguna (P1 #15 / assertManagerUser). */
+export function isMissingUserSessionError(error: unknown): boolean {
+  const msg = error instanceof Error ? error.message : String(error ?? "")
+  return /sesi pengguna|bukan hanya token perangkat|x-user-session/i.test(msg)
+}
+
+export type EstablishManagerLanResult = "ready" | "rejected" | "not-manager" | "unreachable"
+
+/**
+ * Pastikan ada `x-user-session` manager di sidecar Nest.
+ * - Sudah ada sesi aktif → `ready`
+ * - Dengan login+password → verifikasi `/auth/verify`, simpan sesi, samakan UI session
+ */
+export async function establishManagerLanSession(input?: {
+  login?: string
+  password?: string
+}): Promise<EstablishManagerLanResult> {
+  if (!input?.login?.trim() || input.password == null || input.password === "") {
+    return hasManagerLanSession() ? "ready" : "rejected"
+  }
+  const { verifyAuthPassword } = await import("@/lib/auth-accounts")
+  const { setSession } = await import("@/lib/auth")
+  const account = await verifyAuthPassword(input.login.trim(), input.password)
+  if (!account) return "rejected"
+  if (!isManagerRoleName(account.role)) return "not-manager"
+  setSession({
+    email: account.email,
+    name: account.name || account.email.split("@")[0] || "User",
+    role: account.role,
+  })
+  // verifyAuthPassword menyimpan sesi hanya jika sidecar merespons OK.
+  if (!hasManagerLanSession()) return "unreachable"
+  return "ready"
+}
+
 /** Logout: hapus token lokal lalu cabut di master (best-effort). */
 export async function endLanUserSession(): Promise<void> {
   const stored = read()

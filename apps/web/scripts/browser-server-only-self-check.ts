@@ -31,6 +31,11 @@ ok("pair page + routes + registers card", () => {
   assert.match(read("src/App.tsx"), /pair-browser/)
   assert.match(read("src/pages/app-shell.tsx"), /needsBrowserPairing/)
   assert.match(read("src/components/lan-browser-registers-card.tsx"), /Issue register/)
+  assert.match(read("src/components/lan-browser-registers-card.tsx"), /ManagerCredentialsDialog/)
+  assert.match(read("src/components/lan-browser-registers-card.tsx"), /establishManagerLanSession/)
+  assert.match(read("src/lib/lan-user-session.ts"), /establishManagerLanSession/)
+  assert.match(read("src/lib/lan-user-session.ts"), /isMissingUserSessionError/)
+  assert.match(read("src/components/manager-credentials-dialog.tsx"), /Password \/ PIN/)
 })
 
 ok("hydrate keepPending off + offline banner + module gate", () => {
