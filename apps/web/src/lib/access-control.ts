@@ -109,6 +109,25 @@ export function canManageAppUpdates(
   return Boolean(role && FULL_ACCESS_ROLES.has(role))
 }
 
+/**
+ * Saldo kas/bank di dasbor — owner/admin/superadmin atau peran dengan
+ * izin `finance:cash-bank` (selaras #18 / #71).
+ */
+export function canViewFinanceDashboard(
+  session: SessionUser | null = getSession(),
+): boolean {
+  const role = normalizeRoleId(resolveCurrentRole(session))
+  if (role && FULL_ACCESS_ROLES.has(role)) return true
+  return getPermissionsForRole(role).includes("finance:cash-bank")
+}
+
+/** Input transfer / pengeluaran dari dasbor — hanya full-access. */
+export function canManageOwnerFinance(
+  session: SessionUser | null = getSession(),
+): boolean {
+  return canManageAppUpdates(session)
+}
+
 export function isLicenseOwnerRole(roleId: string | null | undefined): boolean {
   const r = normalizeRoleId(roleId)
   return Boolean(r && LICENSE_OWNER_ROLES.has(r))

@@ -3,10 +3,15 @@
  *
  * - IP/host master kosong → perangkat ini **master** (menjalankan/menyimpan data final).
  * - IP/host master diisi → perangkat ini **slave** (sync ke alamat itu).
+ * - Browser LAN (#67–#69) selalu klien slave/server-only (bukan master lokal).
  *
  * Disimpan lokal per mesin (`localStorage`). Env `VITE_POS_API_URL` /
  * `VITE_API_BASE_URL` tetap didukung sebagai override build-time.
  */
+
+import { isBrowserLanOrigin, isBrowserServerOnly } from "@/lib/runtime-mode"
+
+export { isBrowserLanOrigin, isBrowserServerOnly }
 
 export const LAN_MASTER_HOST_KEY = "starter.lan.master-host"
 export const LAN_DEVICE_TOKEN_KEY = "starter.lan.device-token"
@@ -122,6 +127,8 @@ export function persistLanMasterHost(host: string): boolean {
 }
 
 export function resolveLanDeviceRole(masterHost = loadLanMasterHost()): LanDeviceRole {
+  // Browser ke UI master selalu slave/server-only — jangan anggap PC ini master lokal.
+  if (isBrowserServerOnly()) return "slave"
   return masterHost ? "slave" : "master"
 }
 
@@ -140,12 +147,18 @@ function envApiUrl(keys: string[]): string | null {
 
 /**
  * Basis URL API master.
+ * - Browser server-only di LAN (#67) → `window.location.origin` (same-origin dengan UI)
  * - Slave / env override → host jarak jauh
- * - Master lokal → loopback sidecar Nest+SQLite
+ * - Master lokal (Tauri) → loopback sidecar Nest+SQLite
  */
 export function resolveLanApiBaseUrl(): string | null {
   const fromEnv = envApiUrl(["VITE_POS_API_URL", "VITE_API_BASE_URL"])
   if (fromEnv) return fromEnv
+
+  // HP/laptop membuka http://192.168.x.x:8787/ — jangan arahkan API ke 127.0.0.1 perangkat itu.
+  if (isBrowserLanOrigin()) {
+    return window.location.origin.replace(/\/$/, "")
+  }
 
   const host = loadLanMasterHost()
   if (!host) return LAN_MASTER_LOOPBACK
@@ -155,7 +168,7 @@ export function resolveLanApiBaseUrl(): string | null {
   return `http://${withPort}`
 }
 
-/** True bila perangkat ini slave (IP master diisi) atau override env mengarah ke API jarak jauh. */
+/** True bila perangkat ini slave (IP master diisi) atau klien browser server-only. */
 export function isLanSlaveDevice(): boolean {
   return resolveLanDeviceRole() === "slave"
 }
@@ -379,6 +392,28 @@ export async function ensureLanDeviceToken(options?: {
   forceValidate?: boolean
 }): Promise<string | null> {
   const existing = loadLanDeviceToken()
+
+  // Browser server-only: jangan auto-pair sebagai master; wajib klaim register (#68).
+  if (isBrowserServerOnly()) {
+    if (!existing) return null
+    if (!options?.forceValidate) return existing
+    try {
+      const base = resolveLanApiBaseUrl()
+      if (!base) return existing
+      const { getSafeFetch } = await import("@starter/client-sdk")
+      const res = await getSafeFetch()(`${base}/devices/me`, {
+        headers: { "x-device-token": existing },
+      })
+      if (res.status === 401) {
+        clearLanDeviceCredentials()
+        return null
+      }
+      return existing
+    } catch {
+      return existing
+    }
+  }
+
   if (existing) {
     if (isLanSlaveDevice()) return existing
     if (options?.forceValidate) {
@@ -429,6 +464,105 @@ export type LanDeviceInfo = {
   revoked_at: string | null
   role: "master" | "slave"
   registerCode: string | null
+  clientKind?: string | null
+}
+
+export type BrowserRegisterInfo = {
+  id: string
+  registerCode: string
+  label: string
+  status: string
+  expiresAt: string
+  createdAt: string
+  claimedAt: string | null
+  claimedByDeviceId: string | null
+}
+
+export type BrowserRegisterIssue = {
+  id: string
+  registerCode: string
+  claimCode: string
+  expiresAt: string
+  label: string
+}
+
+/** Master: terbitkan register tetap + klaim untuk HP/laptop browser (#68). */
+export async function createBrowserRegister(input?: {
+  label?: string
+  registerCode?: string
+}): Promise<BrowserRegisterIssue> {
+  const res = await masterDeviceRequest("/devices/browser-registers", {
+    method: "POST",
+    body: JSON.stringify({
+      label: input?.label,
+      registerCode: input?.registerCode,
+    }),
+  })
+  if (!res.ok) {
+    throw new Error(await readErrorMessage(res, `Gagal menerbitkan register (HTTP ${res.status})`))
+  }
+  return (await res.json()) as BrowserRegisterIssue
+}
+
+export async function listBrowserRegisters(): Promise<BrowserRegisterInfo[]> {
+  const res = await masterDeviceRequest("/devices/browser-registers")
+  if (!res.ok) {
+    throw new Error(await readErrorMessage(res, `Gagal memuat register browser (HTTP ${res.status})`))
+  }
+  return (await res.json()) as BrowserRegisterInfo[]
+}
+
+/** Browser: tukar klaim menjadi token perangkat + register tetap. */
+export async function pairBrowserDevice(input: {
+  claimCode: string
+  name?: string
+}): Promise<{
+  deviceId: string
+  token: string
+  role: "slave"
+  registerCode: string
+  clientKind: "browser"
+}> {
+  const base = resolveLanApiBaseUrl()
+  if (!base) throw new Error("URL API master tidak tersedia")
+  const { getSafeFetch } = await import("@starter/client-sdk")
+  const res = await getSafeFetch()(`${base}/devices/pair-browser`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      claimCode: input.claimCode.trim(),
+      name: (input.name ?? "Browser").trim() || "Browser",
+    }),
+  })
+  if (!res.ok) {
+    throw new Error(await readErrorMessage(res, `Pairing browser gagal (HTTP ${res.status})`))
+  }
+  const data = (await res.json()) as {
+    deviceId: string
+    token: string
+    role: "slave"
+    registerCode: string
+    clientKind: "browser"
+  }
+  persistLanDeviceCredentials(data.deviceId, data.token)
+  try {
+    localStorage.setItem(LAN_SERVER_ROLE_KEY, "slave")
+    if (data.registerCode) localStorage.setItem(REGISTER_CODE_KEY, data.registerCode)
+    // Tandai host master agar peran jelas di UI (bukan master lokal).
+    if (typeof window !== "undefined") {
+      const host = window.location.hostname
+      const port = window.location.port || "8787"
+      persistLanMasterHost(`${host}:${port}`)
+    }
+  } catch {
+    /* ignore */
+  }
+  return data
+}
+
+/** True bila klien browser belum punya token perangkat. */
+export function needsBrowserPairing(): boolean {
+  return isBrowserServerOnly() && !loadLanDeviceToken()
 }
 
 async function masterDeviceRequest(path: string, init: RequestInit = {}): Promise<Response> {

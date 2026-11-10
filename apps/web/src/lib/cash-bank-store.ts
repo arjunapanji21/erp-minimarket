@@ -10,6 +10,7 @@ import {
 import { businessDate } from "@/lib/business-day"
 
 export const CASH_BANK_STORAGE_KEY = "starter.finance.cash-banks"
+export const CASH_BANK_UPDATED_EVENT = "cash-bank-updated"
 /** Retensi lokal mutasi kas (Phase 1 perf). Saldo akun tetap di `accounts`. */
 export const CASH_MOVEMENT_RETENTION = 8000
 
@@ -379,6 +380,9 @@ export function persistCashBankStore(store: CashBankStore) {
   }
   localStorage.setItem(CASH_BANK_STORAGE_KEY, JSON.stringify(trimmed))
   syncStorageKeyToNest(CASH_BANK_STORAGE_KEY, trimmed)
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new Event(CASH_BANK_UPDATED_EVENT))
+  }
   // Subset untuk metode bayar POS di slave kasir (#58) — tanpa mutasi/saldo.
   void import("@/lib/pos-payment-accounts").then(({ persistPosPaymentAccounts }) => {
     persistPosPaymentAccounts(trimmed.accounts)

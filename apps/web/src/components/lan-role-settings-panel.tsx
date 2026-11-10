@@ -8,6 +8,8 @@ import { Input } from "@starter/ui/input"
 import { Label } from "@starter/ui/label"
 import { useTx } from "@/lib/i18n"
 import { LanDevicesCard } from "@/components/lan-devices-card"
+import { LanBrowserUrlCard } from "@/components/lan-browser-url-card"
+import { LanBrowserRegistersCard } from "@/components/lan-browser-registers-card"
 import { resetKitDataClient } from "@/lib/kit-data-client"
 import {
   LAN_ROLE_EVENT,
@@ -505,6 +507,8 @@ export function LanRoleSettingsPanel() {
               )}
             </p>
           </div>
+          <LanBrowserUrlCard addresses={masterAddresses} />
+          <LanBrowserRegistersCard />
           <div className="grid gap-2 rounded-lg border p-3">
             <Label>{tx("Slave pairing code", "Kode pairing slave")}</Label>
             <div className="flex flex-wrap items-center gap-2">
@@ -577,6 +581,30 @@ export function LanRoleSettingsPanel() {
                 "After pairing, use Sync now above (or wait for auto-sync) to download store data.",
                 "Setelah pairing, gunakan Sync sekarang di atas (atau tunggu auto-sync) untuk mengunduh data toko.",
               )}
+            </p>
+          </div>
+          <div
+            className={
+              "rounded-lg border p-3 text-sm " +
+              (outboxPending + outboxDead === 0
+                ? "border-emerald-500/30 bg-emerald-500/5"
+                : "border-amber-500/40 bg-amber-500/10")
+            }
+            data-testid="lan-cutover-readiness"
+          >
+            <Label>
+              {tx("Browser cutover readiness", "Kesiapan cutover browser")}
+            </Label>
+            <p className="mt-1 text-xs text-muted-foreground">
+              {outboxPending + outboxDead === 0
+                ? tx(
+                    "Outbox empty — this cashier PC is safe to retire before moving work to browser clients.",
+                    "Antrean kosong — PC kasir ini aman dinonaktifkan sebelum pindah ke klien browser.",
+                  )
+                : tx(
+                    `Do not shut down this slave yet: ${outboxPending} pending + ${outboxDead} failed sale(s) still need Sync now.`,
+                    `Jangan matikan slave ini dulu: ${outboxPending} antrean + ${outboxDead} gagal masih perlu Sync sekarang.`,
+                  )}
             </p>
           </div>
         </div>

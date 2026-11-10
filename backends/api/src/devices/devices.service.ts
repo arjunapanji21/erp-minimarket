@@ -10,6 +10,7 @@ import {
 } from "@nestjs/common";
 import { createHash, randomBytes, randomInt, randomUUID, timingSafeEqual } from "node:crypto";
 import { DATA_STORE, type DataStore, type EntityRow } from "../database";
+import { UserSessionsService } from "../auth/user-sessions.service";
 
 export function hashToken(token: string): string {
   return createHash("sha256").update(token).digest("hex");
@@ -23,6 +24,8 @@ export type DeviceRole = "master" | "slave";
  * bisa diakses lewat REST generik (koleksi berawalan "_" diblok).
  */
 export const DEVICE_META = "_device_meta";
+/** Klaim register tetap untuk klien browser server-only (#68). */
+export const BROWSER_REGISTERS = "_browser_registers";
 
 const PAIR_WINDOW_MS = 60_000;
 const PAIR_MAX_ATTEMPTS = 8;
@@ -35,6 +38,21 @@ const PAIRING_CODE_TTL_MS = 10 * 60_000;
 const MAX_ACTIVE_PAIRING_CODES = 5;
 /** Batas token master aktif (nama berbeda, mis. webview + alat admin lokal). */
 const MAX_MASTER_TOKENS = 5;
+/** Klaim register browser: 30 menit, CSPRNG (bukan kode jam/sistem #20). */
+const BROWSER_CLAIM_TTL_MS = 30 * 60_000;
+const MAX_PENDING_BROWSER_REGISTERS = 20;
+
+export type BrowserRegisterRow = {
+  id: string;
+  registerCode: string;
+  label: string;
+  status: "pending" | "claimed" | "revoked";
+  claimCodeHash: string;
+  expiresAt: string;
+  createdAt: string;
+  claimedAt?: string | null;
+  claimedByDeviceId?: string | null;
+};
 
 function nameKey(name: unknown): string {
   return String(name ?? "").trim().toLowerCase();
@@ -54,7 +72,10 @@ export class DevicesService implements OnModuleInit {
   private readonly throttles = new Map<string, PairThrottle>();
   private readonly pairingCodes = new Map<string, { expiresAt: number; createdBy: string }>();
 
-  constructor(@Inject(DATA_STORE) private readonly db: DataStore) {}
+  constructor(
+    @Inject(DATA_STORE) private readonly db: DataStore,
+    private readonly sessions: UserSessionsService,
+  ) {}
 
   /** Migrasi idempoten saat start: bersihkan token master dobel (data lama). */
   async onModuleInit(): Promise<void> {
@@ -332,9 +353,21 @@ export class DevicesService implements OnModuleInit {
 
   async authenticate(
     token: string | undefined,
-  ): Promise<{ id: string; name: string; role: DeviceRole; registerCode: string | null } | null> {
+  ): Promise<{
+    id: string;
+    name: string;
+    role: DeviceRole;
+    registerCode: string | null;
+    clientKind: string | null;
+  } | null> {
     if (!this.tokenRequired) {
-      return { id: "anonymous", name: "anonymous", role: "master", registerCode: null };
+      return {
+        id: "anonymous",
+        name: "anonymous",
+        role: "master",
+        registerCode: null,
+        clientKind: null,
+      };
     }
     if (!token) return null;
     const device = await this.db.findDeviceByTokenHash(hashToken(token));
@@ -346,6 +379,7 @@ export class DevicesService implements OnModuleInit {
       // Perangkat lama tanpa metadata diperlakukan sebagai slave (fail-closed).
       role: meta?.role === "master" ? "master" : "slave",
       registerCode: typeof meta?.registerCode === "string" ? meta.registerCode : null,
+      clientKind: typeof meta?.clientKind === "string" ? String(meta.clientKind) : null,
     };
   }
 
@@ -357,7 +391,188 @@ export class DevicesService implements OnModuleInit {
       ...d,
       role: byId.get(d.id)?.role === "master" ? "master" : "slave",
       registerCode: (byId.get(d.id)?.registerCode as string | undefined) ?? null,
+      clientKind: (byId.get(d.id)?.clientKind as string | undefined) ?? null,
     }));
+  }
+
+  private async allocateBrowserRegisterCode(hint?: string): Promise<string> {
+    const wanted = String(hint ?? "").trim().toUpperCase();
+    const metas = await this.db.all(DEVICE_META);
+    const pending = await this.db.all(BROWSER_REGISTERS);
+    const used = new Set<string>();
+    for (const m of metas) {
+      const code = String(m.registerCode ?? "").trim();
+      if (code) used.add(code);
+    }
+    for (const row of pending) {
+      if (row.status === "revoked") continue;
+      const code = String(row.registerCode ?? "").trim();
+      if (code) used.add(code);
+    }
+    if (/^B[0-9A-Z]{1,6}$/.test(wanted) && !used.has(wanted)) return wanted;
+    for (let n = 1; n < 1000; n += 1) {
+      const code = `B${n}`;
+      if (!used.has(code)) return code;
+    }
+    return `B${randomBytes(2).toString("hex").toUpperCase()}`;
+  }
+
+  private async assertRegisterFree(registerCode: string): Promise<void> {
+    const code = registerCode.trim().toUpperCase();
+    const devices = await this.db.listDevices();
+    const activeIds = new Set(devices.filter((d) => !d.revoked_at).map((d) => d.id));
+    const metas = await this.db.all(DEVICE_META);
+    const owner = metas.find(
+      (m) => String(m.registerCode ?? "").toUpperCase() === code && activeIds.has(String(m.id)),
+    );
+    if (owner) {
+      throw new HttpException(
+        `Register ${code} sudah dipakai perangkat aktif. Cabut perangkat lama atau pilih kode lain.`,
+        HttpStatus.CONFLICT,
+      );
+    }
+  }
+
+  /** Master: terbitkan register tetap + klaim sekali pakai untuk browser (#68). */
+  async createBrowserRegister(input: {
+    createdBy: string;
+    label?: string;
+    registerCode?: string;
+  }): Promise<{ id: string; registerCode: string; claimCode: string; expiresAt: string; label: string }> {
+    const rows = await this.db.all(BROWSER_REGISTERS);
+    const pendingCount = rows.filter((r) => r.status === "pending").length;
+    if (pendingCount >= MAX_PENDING_BROWSER_REGISTERS) {
+      throw new HttpException(
+        `Terlalu banyak klaim browser yang masih menunggu (maks ${MAX_PENDING_BROWSER_REGISTERS}).`,
+        HttpStatus.FORBIDDEN,
+      );
+    }
+    const registerCode = await this.allocateBrowserRegisterCode(input.registerCode);
+    await this.assertRegisterFree(registerCode);
+    const claimCode = randomBytes(9).toString("base64url"); // ~12 chars CSPRNG
+    const now = new Date();
+    const expiresAt = new Date(now.getTime() + BROWSER_CLAIM_TTL_MS).toISOString();
+    const id = randomUUID();
+    const label = (input.label || `Browser ${registerCode}`).slice(0, 60);
+    await this.db.put(BROWSER_REGISTERS, {
+      id,
+      createdAt: now.toISOString(),
+      updatedAt: now.toISOString(),
+      version: 1,
+      deletedAt: null,
+      originDeviceId: input.createdBy,
+      registerCode,
+      label,
+      status: "pending",
+      claimCodeHash: hashToken(claimCode),
+      expiresAt,
+      claimedAt: null,
+      claimedByDeviceId: null,
+    });
+    return { id, registerCode, claimCode, expiresAt, label };
+  }
+
+  async listBrowserRegisters(): Promise<
+    Array<{
+      id: string;
+      registerCode: string;
+      label: string;
+      status: string;
+      expiresAt: string;
+      createdAt: string;
+      claimedAt: string | null;
+      claimedByDeviceId: string | null;
+    }>
+  > {
+    const rows = await this.db.all(BROWSER_REGISTERS);
+    return rows
+      .map((r) => ({
+        id: String(r.id),
+        registerCode: String(r.registerCode ?? ""),
+        label: String(r.label ?? ""),
+        status: String(r.status ?? "pending"),
+        expiresAt: String(r.expiresAt ?? ""),
+        createdAt: String(r.createdAt ?? ""),
+        claimedAt: r.claimedAt ? String(r.claimedAt) : null,
+        claimedByDeviceId: r.claimedByDeviceId ? String(r.claimedByDeviceId) : null,
+      }))
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  }
+
+  /**
+   * Pairing klien browser server-only (#68): klaim CSPRNG + register tetap.
+   * Tidak menerima PAIRING_CODE master / kode slave EXE.
+   */
+  async pairBrowser(
+    claimCode: string,
+    name: string,
+    remoteAddress: string,
+  ): Promise<{
+    deviceId: string;
+    token: string;
+    role: DeviceRole;
+    registerCode: string;
+    clientKind: "browser";
+  }> {
+    this.assertPairNotThrottled(remoteAddress);
+    const supplied = claimCode.trim();
+    if (!supplied || supplied.length < 8) {
+      this.recordPairFailure(remoteAddress);
+      throw new UnauthorizedException("Kode klaim browser tidak valid");
+    }
+    const hash = hashToken(supplied);
+    const rows = await this.db.all(BROWSER_REGISTERS);
+    const now = Date.now();
+    const match = rows.find((r) => {
+      if (r.status !== "pending") return false;
+      if (String(r.claimCodeHash ?? "") !== hash) return false;
+      const exp = Date.parse(String(r.expiresAt ?? ""));
+      return Number.isFinite(exp) && exp > now;
+    });
+    if (!match) {
+      this.recordPairFailure(remoteAddress);
+      throw new UnauthorizedException("Kode klaim salah atau sudah kedaluwarsa");
+    }
+    const registerCode = String(match.registerCode ?? "").trim().toUpperCase();
+    if (!registerCode) {
+      throw new UnauthorizedException("Register browser rusak — buat klaim baru di master");
+    }
+    await this.assertRegisterFree(registerCode);
+
+    const active = await this.activeDevicesWithMeta();
+    const activeSlaves = active.filter((d) => d.role === "slave");
+    if (activeSlaves.length >= this.maxDevices()) {
+      throw new HttpException(
+        `Batas perangkat tercapai (maks ${this.maxDevices()}). Cabut perangkat lama di master.`,
+        HttpStatus.FORBIDDEN,
+      );
+    }
+
+    const deviceId = randomUUID();
+    const token = randomBytes(32).toString("hex");
+    const deviceName = (name || `Browser ${registerCode}`).slice(0, 60);
+    await this.db.addDevice(deviceId, deviceName, hashToken(token));
+    await this.setMeta(deviceId, {
+      role: "slave",
+      registerCode,
+      name: deviceName,
+      clientKind: "browser",
+    });
+    const claimedAt = new Date().toISOString();
+    await this.db.put(BROWSER_REGISTERS, {
+      ...match,
+      status: "claimed",
+      claimedAt,
+      claimedByDeviceId: deviceId,
+      updatedAt: claimedAt,
+      version: Number(match.version ?? 1) + 1,
+      // Hapus hash klaim agar tidak bisa dipakai ulang.
+      claimCodeHash: "",
+    });
+    const state = this.throttleFor(remoteAddress);
+    state.level = 0;
+    state.fails = [];
+    return { deviceId, token, role: "slave", registerCode, clientKind: "browser" };
   }
 
   /**
@@ -373,7 +588,16 @@ export class DevicesService implements OnModuleInit {
     if (!target) return false;
     if (target.revoked_at) return true; // idempoten
     const ok = await this.db.revokeDevice(id);
-    if (ok) await this.setMeta(id, { registerCode: null });
+    if (ok) {
+      await this.setMeta(id, { registerCode: null });
+      try {
+        await this.sessions.revokeAllForDevice(id);
+      } catch (error) {
+        this.logger.warn(
+          `Gagal mencabut sesi user untuk perangkat ${id}: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+    }
     return ok;
   }
 }

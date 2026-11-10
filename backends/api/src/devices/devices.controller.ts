@@ -57,6 +57,43 @@ export class DevicesController {
     return this.devices.createPairingCode(requestDevice(request).id);
   }
 
+  /** Master: terbitkan register tetap + klaim untuk browser server-only (#68). */
+  @Post("browser-registers")
+  @UseGuards(DeviceAuthGuard)
+  createBrowserRegister(
+    @Req() request: AuthedRequest,
+    @Body() body: { label?: string; registerCode?: string },
+  ) {
+    assertMasterDevice(request, "Menerbitkan register browser");
+    assertManagerUser(requestUser(request), "Menerbitkan register browser");
+    return this.devices.createBrowserRegister({
+      createdBy: requestDevice(request).id,
+      label: body?.label,
+      registerCode: body?.registerCode,
+    });
+  }
+
+  @Get("browser-registers")
+  @UseGuards(DeviceAuthGuard)
+  listBrowserRegisters(@Req() request: AuthedRequest) {
+    assertMasterDevice(request, "Melihat register browser");
+    return this.devices.listBrowserRegisters();
+  }
+
+  /** Pairing HP/laptop browser — klaim CSPRNG, bukan kode slave EXE / PAIRING_CODE master. */
+  @Post("pair-browser")
+  pairBrowser(
+    @Req() request: AuthedRequest,
+    @Body() body: { claimCode?: string; code?: string; name?: string },
+  ) {
+    const address = remoteAddressOf(request);
+    return this.devices.pairBrowser(
+      body?.claimCode ?? body?.code ?? "",
+      body?.name ?? "Browser",
+      address,
+    );
+  }
+
   @Get()
   @UseGuards(DeviceAuthGuard)
   list(@Req() request: AuthedRequest) {

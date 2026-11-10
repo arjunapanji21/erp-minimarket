@@ -51,16 +51,19 @@ import {
   loadMovementStore,
   persistMovementStore,
 } from "@/lib/movement-store"
+import { loadLanDeviceId } from "@/lib/lan-role-store"
 import {
   canCancelSession, canCompleteSession, canDeleteSession, canEditSession, canStartCounting,
-  cancelStockTakingSession, completeStockTakingSession, createAndStartStockTakingSession,
+  cancelStockTakingSession, claimStockTakingSession, completeStockTakingSession,
+  createAndStartStockTakingSession,
   deleteStockTakingSession,
+  isStockTakingClaimHeldByOther,
   loadStockTakingStore, nextStockTakingNumber, persistStockTakingStore,
-  removeStockTakingLine, sessionTotals,
+  releaseStockTakingClaim, removeStockTakingLine, sessionTotals,
   sortSessionsNewestFirst, startCountingSession, STOCK_TAKING_STATUSES, STOCK_TAKING_STORAGE_KEY,
   summarizeStockTaking, updateStockTakingLineCount, updateStockTakingSession,
   upsertStockTakingCount,
-  type StockTakingSession, type StockTakingStatus, type StockTakingStore,
+  type StockTakingActor, type StockTakingSession, type StockTakingStatus, type StockTakingStore,
 } from "@/lib/stock-taking-store"
 import { cn } from "@/lib/utils"
 import { businessDate } from "@/lib/business-day"
@@ -189,6 +192,25 @@ export function StockTakingPage() {
   const editingSession = editingId ? store.sessions.find((s) => s.id === editingId) : undefined
   const formReadOnly = Boolean(editingId && editingSession && !canEditSession(editingSession.status))
 
+  function currentActor(): StockTakingActor {
+    return {
+      name: sessionUser.name || form.countedBy || "Petugas",
+      deviceId: loadLanDeviceId() ?? undefined,
+    }
+  }
+
+  const claimHeldByOther = Boolean(
+    editingSession &&
+      canEditSession(editingSession.status) &&
+      isStockTakingClaimHeldByOther(editingSession, currentActor()),
+  )
+  const claimWarning = claimHeldByOther
+    ? tx(
+        `This session is claimed by ${editingSession?.claimedBy || "another counter"}. Take over only if that device is idle.`,
+        `Sesi ini diklaim oleh ${editingSession?.claimedBy || "petugas lain"}. Ambil alih hanya jika perangkat itu sudah tidak aktif.`,
+      )
+    : null
+
   function commitStore(
     next: StockTakingStore,
     success?: string,
@@ -198,6 +220,16 @@ export function StockTakingPage() {
     if (!persistStockTakingStore(next, dirty)) {
       toast.error(tx("Could not save — storage may be full", "Gagal menyimpan — penyimpanan mungkin penuh"))
     } else if (success) toast.success(success)
+  }
+
+  function tryClaimSession(id: string, force = false): boolean {
+    const result = claimStockTakingSession(store, id, currentActor(), { force })
+    if ("error" in result) {
+      toast.error(result.error)
+      return false
+    }
+    commitStore(result, undefined, { upsertIds: [id] })
+    return true
   }
 
   function sessionToForm(session: StockTakingSession): FormState {
@@ -233,6 +265,16 @@ export function StockTakingPage() {
   }
 
   function onSheetOpenChange(open: boolean) {
+    if (!open && editingId) {
+      const actor = currentActor()
+      const session = store.sessions.find((s) => s.id === editingId)
+      if (session && canEditSession(session.status) && !isStockTakingClaimHeldByOther(session, actor)) {
+        const released = releaseStockTakingClaim(store, editingId, actor)
+        if (!("error" in released)) {
+          commitStore(released, undefined, { upsertIds: [editingId] })
+        }
+      }
+    }
     setSheetOpen(open)
     if (!open) resetForm()
   }
@@ -247,6 +289,16 @@ export function StockTakingPage() {
     setEditingId(session.id)
     setForm(sessionToForm(session))
     setSheetOpen(true)
+    if (canEditSession(session.status)) {
+      // Soft-claim; conflict surfaces as banner + toast, counting still viewable.
+      const result = claimStockTakingSession(store, session.id, currentActor())
+      if ("error" in result) {
+        toast.message(result.error)
+      } else {
+        setStore(result)
+        void persistStockTakingStore(result, { upsertIds: [session.id] })
+      }
+    }
   }
 
   function buildMetaInput(lines: StockTakingSession["lines"] = editingSession?.lines ?? []) {
@@ -285,13 +337,16 @@ export function StockTakingPage() {
     if ("error" in result) { toast.error(result.error); return }
     const session = result.sessions[0]
     if (!session) { toast.error(tx("Could not create session", "Gagal membuat sesi")); return }
+    const claimed = claimStockTakingSession(result, session.id, currentActor(), { force: true })
+    const next = "error" in claimed ? result : claimed
     commitStore(
-      result,
+      next,
       tx("Counting started — scan or search items", "Penghitungan dimulai — scan atau cari item"),
       { upsertIds: [session.id] },
     )
     setEditingId(session.id)
-    syncFormFromSession(session)
+    const live = next.sessions.find((s) => s.id === session.id) ?? session
+    syncFormFromSession(live)
   }
 
   /** Simpan header sesi (lokasi, catatan, dll) tanpa menutup panel hitung. */
@@ -319,24 +374,54 @@ export function StockTakingPage() {
     quantity: number,
     opts?: { accumulate?: boolean },
   ) {
-    if (!editingId) return
+    if (!editingId || !editingSession) return
+    if (claimHeldByOther) {
+      toast.error(
+        tx("Take over the claim before counting", "Ambil alih klaim sebelum menghitung"),
+      )
+      return
+    }
     applyCountMutation(
       upsertStockTakingCount(store, editingId, {
         item,
         countedQty: quantity,
         accumulate: opts?.accumulate,
+        actor: currentActor(),
+        expectedUpdatedAt: editingSession.updatedAt,
       }),
     )
   }
 
   function onUpdateCountedLine(lineId: string, quantity: number) {
-    if (!editingId) return
-    applyCountMutation(updateStockTakingLineCount(store, editingId, lineId, quantity))
+    if (!editingId || !editingSession) return
+    if (claimHeldByOther) {
+      toast.error(
+        tx("Take over the claim before counting", "Ambil alih klaim sebelum menghitung"),
+      )
+      return
+    }
+    applyCountMutation(
+      updateStockTakingLineCount(store, editingId, lineId, quantity, {
+        actor: currentActor(),
+        expectedUpdatedAt: editingSession.updatedAt,
+      }),
+    )
   }
 
   function onRemoveCountedLine(lineId: string) {
-    if (!editingId) return
-    applyCountMutation(removeStockTakingLine(store, editingId, lineId))
+    if (!editingId || !editingSession) return
+    if (claimHeldByOther) {
+      toast.error(
+        tx("Take over the claim before counting", "Ambil alih klaim sebelum menghitung"),
+      )
+      return
+    }
+    applyCountMutation(
+      removeStockTakingLine(store, editingId, lineId, {
+        actor: currentActor(),
+        expectedUpdatedAt: editingSession.updatedAt,
+      }),
+    )
   }
 
   function applySimple(
@@ -616,6 +701,7 @@ export function StockTakingPage() {
       <CreateSheet
         open={sheetOpen}
         onOpenChange={onSheetOpenChange}
+        contentClassName="sm:max-w-lg md:max-w-2xl"
         title={
           editingId
             ? formReadOnly
@@ -710,7 +796,19 @@ export function StockTakingPage() {
               <div className="border-t pt-3">
                 <StockOpnameCountingPanel
                   session={editingSession}
-                  readOnly={formReadOnly}
+                  readOnly={formReadOnly || claimHeldByOther}
+                  claimWarning={claimWarning}
+                  onTakeOverClaim={
+                    claimHeldByOther && editingId
+                      ? () => {
+                          if (tryClaimSession(editingId, true)) {
+                            toast.success(
+                              tx("Claim taken over", "Klaim diambil alih"),
+                            )
+                          }
+                        }
+                      : undefined
+                  }
                   onCount={onCountItem}
                   onUpdateLine={onUpdateCountedLine}
                   onRemoveLine={onRemoveCountedLine}

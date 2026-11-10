@@ -151,6 +151,26 @@ export function periodDayCount(range: PeriodRange): number {
   return eachDayKeys(range).length
 }
 
+/**
+ * Rentang sebelumnya dengan panjang hari yang sama (untuk tren vs periode
+ * sebelumnya di dasbor).
+ */
+export function previousPeriodRange(range: PeriodRange): PeriodRange {
+  const normalized = normalizePeriodRange(range)
+  const days = Math.max(1, periodDayCount(normalized))
+  const to = endOfDay(new Date(normalized.from))
+  to.setDate(to.getDate() - 1)
+  const from = startOfDay(new Date(to))
+  from.setDate(from.getDate() - (days - 1))
+  return { from, to }
+}
+
+/** Persentase perubahan bulat; 0→positif = +100, keduanya 0 = 0. */
+export function percentChange(current: number, previous: number): number {
+  if (previous === 0) return current === 0 ? 0 : 100
+  return Math.round(((current - previous) / Math.abs(previous)) * 100)
+}
+
 export function formatPeriodRangeLabel(
   range: PeriodRange,
   locale: string = "id-ID",

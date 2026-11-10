@@ -14,6 +14,7 @@ import { usePrefersReducedMotion } from "@/hooks/use-prefers-reduced-motion"
 import { defaultHomePathForRole, resolveCurrentRole } from "@/lib/access-control"
 import { getSession, isAuthenticated } from "@/lib/auth"
 import { detectLoginSystemIssue } from "@/lib/login-system-issue"
+import { needsBrowserPairing } from "@/lib/lan-role-store"
 import { needsSetup } from "@/lib/setup-store"
 import { useTx } from "@/lib/i18n"
 import { entrance, motionTransition } from "@/lib/page-motion"
@@ -56,6 +57,9 @@ export function LoginPage() {
 
   if (needsSetup()) {
     return <Navigate to="/setup" replace />
+  }
+  if (needsBrowserPairing()) {
+    return <Navigate to="/pair-browser" replace />
   }
 
   if (isAuthenticated()) {

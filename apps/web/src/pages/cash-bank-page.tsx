@@ -85,7 +85,6 @@ import {
   movementTypeLabel,
   persistCashBankStore,
   recordDeposit,
-  recordTransfer,
   recordWithdrawal,
   sortMovementsNewestFirst,
   summarizeLiquidity,
@@ -96,6 +95,7 @@ import {
   type CashBankMovement,
   type CashBankStore,
 } from "@/lib/cash-bank-store"
+import { transferBetweenAccounts } from "@/lib/owner-finance-bridge"
 import {
   CURRENCY_OPTIONS,
   CURRENCY_SETTINGS_EVENT,
@@ -505,13 +505,21 @@ export function CashBankPage() {
         date: movementForm.date,
       })
     } else {
-      result = recordTransfer(store, {
+      const xfer = transferBetweenAccounts({
         fromAccountId: movementForm.accountId,
         toAccountId: movementForm.toAccountId,
         amount,
         memo: movementForm.memo,
         date: movementForm.date,
       })
+      if (!xfer.ok) {
+        toast.error(xfer.error)
+        return
+      }
+      setStore(loadCashBankStore())
+      setMovementMode(null)
+      toast.success("Transfer dicatat")
+      return
     }
 
     if ("error" in result) {
@@ -524,9 +532,7 @@ export function CashBankPage() {
     toast.success(
       movementMode === "deposit"
         ? "Setoran dicatat"
-        : movementMode === "withdrawal"
-          ? "Penarikan dicatat"
-          : "Transfer dicatat",
+        : "Penarikan dicatat",
     )
   }
 

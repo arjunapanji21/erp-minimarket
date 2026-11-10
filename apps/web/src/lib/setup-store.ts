@@ -10,7 +10,11 @@ import { createOutlet } from "@/lib/outlets-store"
 import { syncStorageKeyToNest } from "@/lib/business-collections"
 import { recordAudit } from "@/lib/audit-store"
 import { ensureTrialStarted } from "@/lib/licensing/entitlements"
-import { isLanSlaveDevice, loadLanDeviceToken } from "@/lib/lan-role-store"
+import {
+  isBrowserServerOnly,
+  isLanSlaveDevice,
+  loadLanDeviceToken,
+} from "@/lib/lan-role-store"
 import { businessDate } from "@/lib/business-day"
 import { seedAndPersistStandardChartOfAccounts } from "@/lib/gl-standard-coa"
 import { configureAutorun } from "@/lib/desktop-prefs"
@@ -45,6 +49,8 @@ export function isSetupCompleted(): boolean {
 
 /** True bila belum ada akun pemilik — wizard wajib sebelum login. */
 export function needsSetup(): boolean {
+  // Browser server-only: pairing di /pair-browser, bukan wizard EXE (#68).
+  if (isBrowserServerOnly()) return false
   // Slave yang sudah pair (atau ditandai selesai) → login akun master, bukan wizard owner.
   if (isLanSlaveDevice()) {
     if (isSetupCompleted()) return false

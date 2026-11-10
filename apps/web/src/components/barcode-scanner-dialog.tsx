@@ -167,6 +167,12 @@ export function BarcodeScannerDialog({
     }
 
     const start = async () => {
+      const insecureLan =
+        typeof window !== "undefined" &&
+        !window.isSecureContext &&
+        /^http:/i.test(window.location.protocol) &&
+        !/^(localhost|127\.0\.0\.1)$/i.test(window.location.hostname)
+
       if (
         typeof navigator === "undefined" ||
         !navigator.mediaDevices?.getUserMedia ||
@@ -175,7 +181,9 @@ export function BarcodeScannerDialog({
         if (!cancelled) {
           setStatus("error")
           setStatusText(
-            "Kamera tidak tersedia di sini — akses kamera butuh HTTPS atau localhost. Anda tetap bisa mengetik atau menempel kode di bawah (scanner USB juga bisa).",
+            insecureLan
+              ? "Kamera diblokir di HTTP LAN (bukan secure context). Tetap bisa kerja: fokuskan kotak di bawah lalu scan barcode Bluetooth/HID, atau ketik/tempel kode. Untuk kamera: buka via HTTPS internal, atau Chrome flag unsafely-treat-insecure-origin-as-secure untuk IP master (lihat runbook 8b)."
+              : "Kamera tidak tersedia di sini — akses kamera butuh HTTPS atau localhost. Anda tetap bisa mengetik atau menempel kode di bawah (scanner USB/Bluetooth juga bisa).",
           )
           window.setTimeout(() => manualInputRef.current?.focus(), 50)
         }

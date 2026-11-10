@@ -103,6 +103,11 @@ export function StockOpnameProductSearch({
           <Input
             ref={inputRef}
             type="text"
+            inputMode="search"
+            enterKeyHint="search"
+            autoComplete="off"
+            autoCorrect="off"
+            spellCheck={false}
             placeholder={
               catalogReady
                 ? "Scan atau ketik barcode / SKU / nama…"
@@ -116,14 +121,14 @@ export function StockOpnameProductSearch({
             onKeyDown={handleKeyDown}
             autoFocus={autoFocus}
             disabled={searchDisabled}
-            className="pr-10 pl-11 font-mono text-base"
+            className="h-12 pr-10 pl-11 font-mono text-base"
           />
           {query && !searchDisabled ? (
             <Button
               type="button"
               variant="ghost"
               size="icon"
-              className="absolute top-1/2 right-1 size-8 -translate-y-1/2"
+              className="absolute top-1/2 right-1 size-10 -translate-y-1/2"
               onClick={() => {
                 setQuery("")
                 setError(null)
@@ -142,7 +147,7 @@ export function StockOpnameProductSearch({
             size="icon"
             onClick={onScanRequest}
             disabled={searchDisabled}
-            className="shrink-0"
+            className="size-12 shrink-0"
             title="Buka kamera scanner"
           >
             <BarcodeIcon className="size-5" />
@@ -155,7 +160,7 @@ export function StockOpnameProductSearch({
           size="icon"
           disabled={searchDisabled || !query.trim()}
           onClick={() => resolveAndSelect(query)}
-          className="shrink-0"
+          className="size-12 shrink-0"
           title="Cari"
         >
           <SearchIcon className="size-5" />

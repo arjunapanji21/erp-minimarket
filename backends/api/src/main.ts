@@ -4,6 +4,12 @@ import type { NestExpressApplication } from "@nestjs/platform-express";
 import { AppModule } from "./app.module";
 import { registerShutdown, requestShutdown, startParentWatchdog } from "./lifecycle";
 import { logEvent } from "./system/logger";
+import {
+  logWebStaticMount,
+  mountSpaFallback,
+  mountWebStatic,
+  resolveWebDistRoot,
+} from "./web-static";
 
 /** Default Express ~100kb; batch GRN/PO dengan banyak baris mudah 413. LAN toko → 25mb aman. */
 const BODY_LIMIT = process.env.KIT_HTTP_BODY_LIMIT?.trim() || "25mb";
@@ -83,6 +89,16 @@ async function bootstrap() {
     });
     next();
   });
+  // #67: sajikan UI Vite di port yang sama (LAN browser → master).
+  // Static + SPA dipasang SEBELUM listen/init agar berjalan di depan router Nest
+  // (Nest menutup 404 tanpa next() — fallback di belakang router tidak pernah jalan).
+  const webRoot = resolveWebDistRoot();
+  if (webRoot) {
+    mountWebStatic(app, webRoot);
+    mountSpaFallback(app, webRoot);
+  }
+  logWebStaticMount(webRoot);
+
   registerShutdown(() => app.close());
   for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"] as const) {
     process.on(signal, () => requestShutdown(signal));

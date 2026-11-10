@@ -142,7 +142,13 @@ export function LanDevicesCard() {
             <li key={d.id} className="flex flex-wrap items-center justify-between gap-2 rounded-md border px-2 py-1.5 text-sm">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="font-medium">{d.name}</span>
-                <Badge variant={d.role === "master" ? "default" : "secondary"}>{d.role === "master" ? "Master" : "Kasir"}</Badge>
+                <Badge variant={d.role === "master" ? "default" : "secondary"}>
+                  {d.role === "master"
+                    ? "Master"
+                    : d.clientKind === "browser"
+                      ? "Browser"
+                      : "Kasir"}
+                </Badge>
                 {d.registerCode ? <code className="text-xs">{d.registerCode}</code> : null}
                 {isSelf ? <Badge variant="outline">{tx("This PC", "PC ini")}</Badge> : null}
                 {d.revoked_at ? <Badge variant="destructive">{tx("Revoked", "Dicabut")}</Badge> : null}

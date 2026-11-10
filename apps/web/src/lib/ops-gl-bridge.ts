@@ -245,3 +245,58 @@ export function postGrInventoryApToGl(input: {
   markPostedTag(tag)
   return { ok: true }
 }
+
+/** Transfer antar rekening Kas/Bank → Dr tujuan, Cr sumber (idempoten per pasangan mutasi). */
+export function postCashTransferToGl(input: {
+  transferOutMovementId: string
+  amount: number
+  fromKind: "cash" | "bank"
+  toKind: "cash" | "bank"
+  memo?: string
+  date?: string
+}): { ok: true } | { ok: false; error: string } | { ok: true; skipped: true } {
+  const tag = `[CASH-XFER ${input.transferOutMovementId}]`
+  let store = loadGlStore()
+  if (alreadyPosted(store, tag)) return { ok: true, skipped: true }
+
+  const debitKey: SystemGlKey = input.toKind === "bank" ? "bank" : "cash"
+  const creditKey: SystemGlKey = input.fromKind === "bank" ? "bank" : "cash"
+
+  // Same GL account (cash→cash / bank→bank): still balanced; memo keeps audit trail.
+  const posted = postBalanced(store, {
+    memo: `${tag} Transfer · ${input.memo?.trim() || "Kas/Bank"}`,
+    debitKey,
+    creditKey,
+    amount: input.amount,
+    date: input.date,
+  })
+  if (!posted.ok) return { ok: false, error: posted.error }
+  persistGlStore(posted.store)
+  markPostedTag(tag)
+  return { ok: true }
+}
+
+/** Pengeluaran dibayar → Dr Beban lain, Cr Kas/Bank (idempoten per expense id). */
+export function postExpensePaidToGl(input: {
+  expenseId: string
+  amount: number
+  paidFromKind: "cash" | "bank"
+  title?: string
+  date?: string
+}): { ok: true } | { ok: false; error: string } | { ok: true; skipped: true } {
+  const tag = `[EXPENSE-PAID ${input.expenseId}]`
+  let store = loadGlStore()
+  if (alreadyPosted(store, tag)) return { ok: true, skipped: true }
+
+  const posted = postBalanced(store, {
+    memo: `${tag} Biaya · ${input.title?.trim() || input.expenseId}`,
+    debitKey: "other_expense",
+    creditKey: input.paidFromKind === "bank" ? "bank" : "cash",
+    amount: input.amount,
+    date: input.date,
+  })
+  if (!posted.ok) return { ok: false, error: posted.error }
+  persistGlStore(posted.store)
+  markPostedTag(tag)
+  return { ok: true }
+}

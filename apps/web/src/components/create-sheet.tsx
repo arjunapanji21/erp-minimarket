@@ -10,6 +10,7 @@ import {
   SheetHeader,
   SheetTitle,
 } from "@starter/ui/sheet"
+import { cn } from "@/lib/utils"
 
 export function CreateSheet({
   open,
@@ -18,6 +19,7 @@ export function CreateSheet({
   description,
   children,
   footer,
+  contentClassName,
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
@@ -25,12 +27,17 @@ export function CreateSheet({
   description?: string
   children: ReactNode
   footer?: ReactNode
+  /** Override sheet width (e.g. wider counting panel on tablet). */
+  contentClassName?: string
 }) {
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
       <SheetContent
         side="right"
-        className="bg-background text-foreground w-full max-w-full gap-0 overflow-hidden border-l p-0 sm:max-w-md"
+        className={cn(
+          "bg-background text-foreground w-full max-w-full gap-0 overflow-hidden border-l p-0",
+          contentClassName ?? "sm:max-w-md",
+        )}
       >
         <SheetHeader className="shrink-0 min-w-0 border-b p-4 pr-12">
           <SheetTitle className="min-w-0 break-words">{title}</SheetTitle>

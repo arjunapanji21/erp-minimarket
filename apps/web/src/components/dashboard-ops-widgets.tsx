@@ -7,6 +7,7 @@ import {
   ClipboardCheckIcon,
   PackageXIcon,
   ReceiptIcon,
+  TrophyIcon,
 } from "lucide-react"
 import { Badge } from "@starter/ui/badge"
 import { Button } from "@starter/ui/button"
@@ -26,6 +27,7 @@ import { statusLabel, type InventoryItem } from "@/lib/inventory-store"
 import { useTx } from "@/lib/i18n"
 import type { DashboardStockAttention } from "@/hooks/use-dashboard-overview"
 import { type PosSaleRecord } from "@/lib/pos-sales-store"
+import type { SalesProductRow } from "@/lib/sales-report"
 
 function formatMoney(value: number) {
   return new Intl.NumberFormat("id-ID", {
@@ -69,12 +71,16 @@ function StockStatusBadge({ item }: { item: InventoryItem }) {
 type DashboardOpsWidgetsProps = {
   stock: DashboardStockAttention
   recentSales: PosSaleRecord[]
+  topItems?: SalesProductRow[]
+  topItemsReady?: boolean
 }
 
 /** Widgets operasional ritel di bawah chart ringkasan (stok + penjualan/persetujuan). */
 export function DashboardOpsWidgets({
   stock,
   recentSales,
+  topItems = [],
+  topItemsReady = false,
 }: DashboardOpsWidgetsProps) {
   const tx = useTx()
   const [approvalTick, setApprovalTick] = useState(0)
@@ -97,6 +103,65 @@ export function DashboardOpsWidgets({
 
   return (
     <div className="grid grid-cols-1 gap-4 @3xl/main:grid-cols-2">
+      <Card className="@container/card @3xl/main:col-span-2">
+        <CardHeader className="flex flex-row items-start justify-between gap-3 space-y-0">
+          <div className="space-y-1">
+            <CardTitle className="flex items-center gap-2 text-base">
+              <TrophyIcon className="size-4 text-muted-foreground" />
+              {tx("Top items", "Barang terlaris")}
+            </CardTitle>
+            <CardDescription>
+              {tx(
+                "Highest qty sold in the selected period (single store).",
+                "Qty terjual tertinggi pada periode terpilih (satu toko).",
+              )}
+            </CardDescription>
+          </div>
+          <Button asChild variant="outline" size="sm">
+            <Link to="/analytics">{tx("Analytics", "Analitik")}</Link>
+          </Button>
+        </CardHeader>
+        <CardContent>
+          {!topItemsReady ? (
+            <p className="text-muted-foreground text-sm">
+              {tx("Loading top items…", "Memuat barang terlaris…")}
+            </p>
+          ) : topItems.length === 0 ? (
+            <p className="text-muted-foreground text-sm">
+              {tx(
+                "No product sales in this period yet.",
+                "Belum ada penjualan produk di periode ini.",
+              )}
+            </p>
+          ) : (
+            <ul className="divide-border divide-y">
+              {topItems.map((row, index) => (
+                <li
+                  key={row.id}
+                  className="flex items-center justify-between gap-3 py-2.5 first:pt-0 last:pb-0"
+                >
+                  <div className="min-w-0">
+                    <p className="truncate text-sm font-medium">
+                      <span className="text-muted-foreground tabular-nums">
+                        {index + 1}.{" "}
+                      </span>
+                      {row.name}
+                    </p>
+                    <p className="text-muted-foreground truncate text-xs">
+                      {row.sku} · {row.qty} {tx("sold", "terjual")} ·{" "}
+                      {row.txnCount} {tx("txns", "trx")}
+                    </p>
+                  </div>
+                  <p className="text-sm font-medium tabular-nums">
+                    {formatMoney(row.amount)}
+                  </p>
+                </li>
+              ))}
+            </ul>
+          )}
+        </CardContent>
+      </Card>
+
       <Card className="@container/card">
         <CardHeader className="flex flex-row items-start justify-between gap-3 space-y-0">
           <div className="space-y-1">

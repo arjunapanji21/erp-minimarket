@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# Siapkan Nest + runtime deps untuk sidecar Tauri (installer & dev).
-# Hasil: apps/web/src-tauri/resources/api/main.js + node_modules produksi.
+# Siapkan Nest + runtime deps + UI web untuk sidecar Tauri (installer & dev).
+# Hasil:
+#   apps/web/src-tauri/resources/api/main.js + node_modules produksi
+#   apps/web/src-tauri/resources/web/  (build Vite — disajikan di :8787, #67)
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
@@ -8,9 +10,18 @@ cd "$ROOT"
 echo "==> Build @starter/api"
 pnpm --filter @starter/api build
 
+echo "==> Build @starter/web (UI untuk server-only browser)"
+pnpm --filter @starter/web build
+
 API_DIST="$ROOT/backends/api/dist"
 if [[ ! -f "$API_DIST/main.js" ]]; then
   echo "ERROR: $API_DIST/main.js tidak ditemukan" >&2
+  exit 1
+fi
+
+WEB_DIST="$ROOT/apps/web/dist"
+if [[ ! -f "$WEB_DIST/index.html" ]]; then
+  echo "ERROR: $WEB_DIST/index.html tidak ditemukan" >&2
   exit 1
 fi
 
@@ -18,6 +29,11 @@ TARGET="$ROOT/apps/web/src-tauri/resources/api"
 rm -rf "$TARGET"
 mkdir -p "$TARGET"
 cp -R "$API_DIST/." "$TARGET/"
+
+WEB_TARGET="$ROOT/apps/web/src-tauri/resources/web"
+rm -rf "$WEB_TARGET"
+mkdir -p "$WEB_TARGET"
+cp -R "$WEB_DIST/." "$WEB_TARGET/"
 
 # Runtime Nest harus ada di samping main.js (PC toko tidak punya monorepo node_modules).
 echo "==> Install production deps ke resources/api"
@@ -54,6 +70,8 @@ if [[ ! -d "$TARGET/node_modules/@nestjs/core" ]]; then
 fi
 
 echo "==> Tersalin ke $TARGET (dist + node_modules)"
+echo "==> UI tersalin ke $WEB_TARGET"
 echo "    Dev: export KIT_API_ENTRY=$ROOT/backends/api/dist/main.js"
-echo "    Atau pakai resources/api/main.js setelah package:sidecar"
+echo "         export KIT_WEB_DIST=$ROOT/apps/web/dist"
+echo "    Atau pakai resources/api + resources/web setelah package:sidecar"
 echo "Done."

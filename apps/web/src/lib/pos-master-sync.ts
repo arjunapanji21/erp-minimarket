@@ -1172,8 +1172,15 @@ export function listLocalArchiveSalesForPublish(): PosSaleRecord[] {
 function enqueue(item: OutboxItem): void {
   if (!posMasterEnabled()) return
   saveOutbox([...loadOutbox(), { ...item, enqueuedAt: item.enqueuedAt ?? new Date().toISOString() }])
-  // Batch kecil + hydrate deferred — jangan bekukan UI kasir setelah tiap nota.
-  void flushPosOutbox({ maxItems: 5, deferPostSync: true })
+  // #69 browser-server-only: flush segera (bukan antrean diam-diam seperti slave EXE).
+  void import("@/lib/runtime-mode").then(({ isBrowserServerOnly }) => {
+    if (isBrowserServerOnly()) {
+      void flushPosOutbox({ maxItems: 50, deferPostSync: true })
+      return
+    }
+    // Batch kecil + hydrate deferred — jangan bekukan UI kasir setelah tiap nota.
+    void flushPosOutbox({ maxItems: 5, deferPostSync: true })
+  })
 }
 
 export function posOutboxTiming(): { pending: number; dead: number; enqueuedTimes: string[] } {

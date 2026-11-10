@@ -25,6 +25,7 @@ import {
 } from "@/context/shell-entrance-provider"
 import { usePrefersReducedMotion } from "@/hooks/use-prefers-reduced-motion"
 import { isAuthenticated } from "@/lib/auth"
+import { needsBrowserPairing } from "@/lib/lan-role-store"
 import { startSessionIdleWatch } from "@/lib/session-idle"
 import { needsSetup } from "@/lib/setup-store"
 import { entrance } from "@/lib/page-motion"
@@ -144,6 +145,10 @@ export function AppShell() {
 
   if (needsSetup()) {
     return <Navigate to="/setup" replace />
+  }
+  // #68: browser LAN tanpa token perangkat → pairing klaim dulu.
+  if (needsBrowserPairing()) {
+    return <Navigate to="/pair-browser" replace />
   }
   if (!isAuthenticated()) {
     return <Navigate to="/login" replace />

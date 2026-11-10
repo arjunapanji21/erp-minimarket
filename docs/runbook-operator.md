@@ -114,6 +114,46 @@ Bila masalah belum beres: Cek & Perbaiki Sistem → **Ekspor paket support**. Fi
 (WhatsApp/email). Isinya: versi, hasil cek, ringkasan backup, log yang sudah disamarkan.
 **Tidak** berisi database, PIN, kunci lisensi, token, email, atau nomor telepon.
 
+## 8b. Akses ERP lewat browser (opsional, server-only)
+
+Untuk HP/laptop admin atau tim SO di **Wi-Fi toko yang sama**, UI ERP bisa dibuka tanpa
+instal EXE — asalkan **PC master** menyala dan aplikasi desktop-nya berjalan.
+
+1. Di PC master: **Pengaturan → Peran LAN** → pastikan peran **Master** → **Cek koneksi**.
+2. Salin URL `http://<ip-master>:8787/` atau pindai QR di kartu *Buka ERP di browser*.
+3. **Pairing perangkat browser (sekali):** di master, kartu *Register browser* →
+   **Terbitkan register** → salin **kode klaim**. Di HP/laptop buka URL → layar
+   *Pasangkan browser* → isi nama + kode klaim. Register (mis. `B1`) tetap setelah
+   refresh. Login user seperti biasa (izin mengikuti peran akun, bukan karena browser).
+4. Firewall tetap hanya TCP **8787** di profil **Private/Domain** — **jangan** port-forward
+   ke internet / WAN.
+5. Printer: pasang di **perangkat yang mencetak**. Cetak thermal senyap (ESC/POS) hanya di
+   aplikasi desktop; di browser memakai dialog print OS atau unduhan `.prn`.
+6. Data bisnis di browser ditulis **langsung ke PC master** (tidak ada antrean lokal).
+   Jika master offline, browser menolak perubahan — bukan menyimpan “cache palsu”.
+7. PC kasir yang perlu jual **offline** tetap memakai aplikasi slave terpasang (bukan
+   mode browser ini).
+8. **Kamera barcode (SO / POS) di HP:** browser biasanya hanya mengizinkan kamera di
+   *secure context* (HTTPS atau `localhost`). URL `http://192.168.x.x:8787` sering
+   memblokir `getUserMedia`. Jalur lapangan yang selalu jalan: fokuskan kotak barcode
+   lalu pakai scanner Bluetooth/HID, atau ketik/tempel kode + numpad. Opsi kamera:
+   sertifikat HTTPS internal di LAN, atau (hanya untuk toko terkontrol) Chrome
+   `unsafely-treat-insecure-origin-as-secure` untuk origin master — bukan untuk
+   internet publik.
+9. **Stok opname multi-HP:** satu sesi sebaiknya diklaim satu perangkat. Jika HP lain
+   membuka sesi yang sama, aplikasi menolak timpa senyap dan meminta ambil alih klaim
+   secara eksplisit.
+
+### Cutover dari slave EXE ke browser
+
+Sebelum menonaktifkan PC kasir EXE dan mengandalkan browser:
+
+1. Di **setiap** PC slave: **Pengaturan → Peran LAN** → pastikan *Kesiapan cutover browser*
+   hijau (antrean 0) atau tekan **Sync sekarang** sampai antrean/gagal kosong.
+2. Cek & Perbaiki Sistem di slave: tidak ada nota menunggu dikirim.
+3. Baru kemudian pakai HP/laptop browser untuk pekerjaan admin/SO. Jangan matikan slave
+   yang masih punya outbox outstanding.
+
 ## 9. Ganti PC / instal ulang (lisensi)
 
 1. Instal aplikasi di PC baru, buka **Pengaturan → Lisensi**.

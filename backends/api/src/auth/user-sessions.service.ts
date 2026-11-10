@@ -48,6 +48,8 @@ export class UserSessionsService {
   constructor(@Inject(DATA_STORE) private readonly db: DataStore) {}
 
   async issue(deviceId: string, account: EntityRow): Promise<{ token: string; expiresAt: string }> {
+    // #68: satu sesi aktif per perangkat — login baru menendang sesi lama di device yang sama.
+    await this.revokeAllForDevice(deviceId);
     const token = randomBytes(32).toString("base64url");
     const now = new Date();
     // Kosong = no-expiry (client & resolve menganggap tidak ada batas waktu).
@@ -64,6 +66,27 @@ export class UserSessionsService {
       expiresAt,
     });
     return { token, expiresAt };
+  }
+
+  /** Cabut semua sesi pengguna pada perangkat (login baru / revoke perangkat). */
+  async revokeAllForDevice(deviceId: string): Promise<number> {
+    const id = String(deviceId ?? "").trim();
+    if (!id) return 0;
+    const rows = await this.db.all(USER_SESSIONS);
+    const now = new Date().toISOString();
+    let n = 0;
+    for (const row of rows) {
+      if (row.deletedAt) continue;
+      if (String(row.deviceId ?? "") !== id) continue;
+      await this.db.put(USER_SESSIONS, {
+        ...row,
+        deletedAt: now,
+        updatedAt: now,
+        version: Number(row.version ?? 1) + 1,
+      });
+      n += 1;
+    }
+    return n;
   }
 
   /** Sesi valid → user; token asing/kedaluwarsa/perangkat lain/akun hilang → null. */

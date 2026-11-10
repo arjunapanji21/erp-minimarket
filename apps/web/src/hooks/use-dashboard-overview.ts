@@ -3,6 +3,7 @@
  * - omzet/chart dari Nest report-digest (fallback lokal di idle)
  * - counter stok dari meta stockStats (scan berchunk bila belum ada)
  * - nota terbaru dari API page kecil / window lokal
+ * - kas/bank, top item, tren vs periode sebelumnya (#71)
  */
 import { useEffect, useState } from "react"
 import {
@@ -13,6 +14,13 @@ import {
   type AnalyticsSummary,
 } from "@/lib/analytics-metrics"
 import {
+  CASH_BANK_STORAGE_KEY,
+  CASH_BANK_UPDATED_EVENT,
+  loadCashBankStore,
+  summarizeLiquidity,
+  type LiquiditySummary,
+} from "@/lib/cash-bank-store"
+import {
   INVENTORY_UPDATED_EVENT,
   loadInventoryRowsByIds,
   loadInventoryStockStats,
@@ -21,7 +29,12 @@ import {
   type InventoryStockStats,
 } from "@/lib/inventory-store"
 import { INVENTORY_STOCK_STATS_UPDATED_EVENT } from "@/lib/inventory-row-storage"
-import { toDateKey, type PeriodRange } from "@/lib/period-range"
+import {
+  percentChange,
+  previousPeriodRange,
+  toDateKey,
+  type PeriodRange,
+} from "@/lib/period-range"
 import {
   fetchPosSalesPage,
   fetchSalesReportDigest,
@@ -32,10 +45,20 @@ import {
   POS_SALES_UPDATED_EVENT,
   type PosSaleRecord,
 } from "@/lib/pos-sales-store"
+import {
+  buildSalesByProduct,
+  type SalesProductRow,
+} from "@/lib/sales-report"
 
 export type DashboardStockAttention = InventoryStockStats & {
   preview: InventoryItem[]
   ready: boolean
+}
+
+export type DashboardSummaryDeltas = {
+  revenue: number
+  grossProfit: number
+  transactions: number
 }
 
 export type DashboardOverview = {
@@ -44,6 +67,11 @@ export type DashboardOverview = {
   salesReady: boolean
   stock: DashboardStockAttention
   recentSales: PosSaleRecord[]
+  deltas: DashboardSummaryDeltas
+  liquidity: LiquiditySummary | null
+  liquidityReady: boolean
+  topItems: SalesProductRow[]
+  topItemsReady: boolean
 }
 
 const EMPTY_SUMMARY: AnalyticsSummary = {
@@ -63,6 +91,12 @@ const EMPTY_STOCK: DashboardStockAttention = {
   attentionIds: [],
   preview: [],
   ready: false,
+}
+
+const EMPTY_DELTAS: DashboardSummaryDeltas = {
+  revenue: 0,
+  grossProfit: 0,
+  transactions: 0,
 }
 
 function stockFromMeta(): DashboardStockAttention {
@@ -88,6 +122,10 @@ function scheduleIdle(task: () => void): () => void {
   return () => window.clearTimeout(id)
 }
 
+function readLiquidity(): LiquiditySummary {
+  return summarizeLiquidity(loadCashBankStore().accounts)
+}
+
 export function useDashboardOverview(range: PeriodRange): DashboardOverview {
   const [summary, setSummary] = useState<AnalyticsSummary>(EMPTY_SUMMARY)
   const [series, setSeries] = useState<Array<{ date: string; desktop: number; mobile: number }>>(
@@ -96,29 +134,74 @@ export function useDashboardOverview(range: PeriodRange): DashboardOverview {
   const [salesReady, setSalesReady] = useState(false)
   const [stock, setStock] = useState<DashboardStockAttention>(() => stockFromMeta())
   const [recentSales, setRecentSales] = useState<PosSaleRecord[]>([])
+  const [deltas, setDeltas] = useState<DashboardSummaryDeltas>(EMPTY_DELTAS)
+  const [liquidity, setLiquidity] = useState<LiquiditySummary | null>(null)
+  const [liquidityReady, setLiquidityReady] = useState(false)
+  const [topItems, setTopItems] = useState<SalesProductRow[]>([])
+  const [topItemsReady, setTopItemsReady] = useState(false)
 
   useEffect(() => {
     let cancelled = false
     let cancelIdle: (() => void) | undefined
     setSalesReady(false)
+    setTopItemsReady(false)
+
+    const prev = previousPeriodRange(range)
 
     void fetchSalesReportDigest({
       from: toDateKey(range.from),
       to: toDateKey(range.to),
-    }).then((digest) => {
+    }).then(async (digest) => {
       if (cancelled) return
       if (digest) {
-        setSummary(summaryFromReportDigest(digest))
+        const current = summaryFromReportDigest(digest)
+        setSummary(current)
         setSeries(dailySeriesFromReportDigest(range, digest))
         setSalesReady(true)
+
+        const prevDigest = await fetchSalesReportDigest({
+          from: toDateKey(prev.from),
+          to: toDateKey(prev.to),
+        })
+        if (cancelled) return
+        if (prevDigest) {
+          const previous = summaryFromReportDigest(prevDigest)
+          setDeltas({
+            revenue: percentChange(current.revenue, previous.revenue),
+            grossProfit: percentChange(current.grossProfit, previous.grossProfit),
+            transactions: percentChange(current.transactions, previous.transactions),
+          })
+        } else {
+          setDeltas(EMPTY_DELTAS)
+        }
+        // Top items still need local/ledger build (digest has no SKU breakdown).
+        cancelIdle = scheduleIdle(() => {
+          if (cancelled) return
+          const sales = loadPosSales()
+          setTopItems(
+            buildSalesByProduct({ period: range, source: "pos", sales }).slice(0, 8),
+          )
+          setTopItemsReady(true)
+        })
         return
       }
       // Offline / API kosong: hitung lokal di idle agar first paint tidak freeze.
       cancelIdle = scheduleIdle(() => {
         if (cancelled) return
         const sales = loadPosSales()
-        setSummary(buildAnalyticsSummary(range, sales))
+        const current = buildAnalyticsSummary(range, sales)
+        const previous = buildAnalyticsSummary(prev, sales)
+        setSummary(current)
         setSeries(buildDailySeries(range, sales))
+        setDeltas({
+          revenue: percentChange(current.revenue, previous.revenue),
+          grossProfit: percentChange(current.grossProfit, previous.grossProfit),
+          transactions: percentChange(current.transactions, previous.transactions),
+        })
+        setTopItems(
+          buildSalesByProduct({ period: range, source: "pos", sales }).slice(0, 8),
+        )
+        setTopItemsReady(true)
         setSalesReady(true)
       })
     })
@@ -213,11 +296,40 @@ export function useDashboardOverview(range: PeriodRange): DashboardOverview {
     }
   }, [])
 
+  useEffect(() => {
+    let cancelIdle: (() => void) | undefined
+    setLiquidityReady(false)
+    cancelIdle = scheduleIdle(() => {
+      setLiquidity(readLiquidity())
+      setLiquidityReady(true)
+    })
+
+    const refresh = () => {
+      setLiquidity(readLiquidity())
+      setLiquidityReady(true)
+    }
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === CASH_BANK_STORAGE_KEY || e.key === null) refresh()
+    }
+    window.addEventListener("storage", onStorage)
+    window.addEventListener(CASH_BANK_UPDATED_EVENT, refresh)
+    return () => {
+      cancelIdle?.()
+      window.removeEventListener("storage", onStorage)
+      window.removeEventListener(CASH_BANK_UPDATED_EVENT, refresh)
+    }
+  }, [])
+
   return {
     summary,
     series,
     salesReady,
     stock,
     recentSales,
+    deltas,
+    liquidity,
+    liquidityReady,
+    topItems,
+    topItemsReady,
   }
 }

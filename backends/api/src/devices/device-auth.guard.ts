@@ -17,6 +17,7 @@ export type AuthedDevice = {
   name: string;
   role: DeviceRole;
   registerCode: string | null;
+  clientKind?: string | null;
 };
 
 export type AuthedRequest = {
@@ -67,7 +68,13 @@ export function assertManagerUser(user: AuthedUser | null | undefined, what: str
 /** Perangkat pemanggil (setelah DeviceAuthGuard). Fallback aman = slave. */
 export function requestDevice(request: AuthedRequest): AuthedDevice {
   return (
-    request.device ?? { id: "anonymous", name: "anonymous", role: "slave", registerCode: null }
+    request.device ?? {
+      id: "anonymous",
+      name: "anonymous",
+      role: "slave",
+      registerCode: null,
+      clientKind: null,
+    }
   );
 }
 

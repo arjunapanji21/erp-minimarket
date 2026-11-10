@@ -152,6 +152,49 @@ pub(crate) fn health_port() -> u16 {
         .unwrap_or(8787)
 }
 
+/// Folder build Vite (`index.html`) untuk server-only browser (#67).
+/// `KIT_WEB_DIST` → `resource_dir/web` → monorepo `apps/web/dist` (debug).
+pub fn resolve_web_dist(resource_dir: Option<&PathBuf>) -> Option<String> {
+    if let Ok(env) = std::env::var("KIT_WEB_DIST") {
+        let trimmed = env.trim();
+        if !trimmed.is_empty() {
+            let path = PathBuf::from(trimmed);
+            if path.join("index.html").is_file() {
+                return Some(plain_path(&path));
+            }
+            log::warn!("KIT_WEB_DIST di-set tetapi index.html tidak ada: {trimmed}");
+        }
+    }
+    if let Some(dir) = resource_dir {
+        let bundled = dir.join("web");
+        if bundled.join("index.html").is_file() {
+            return Some(plain_path(&bundled));
+        }
+    }
+    if !cfg!(debug_assertions) {
+        return None;
+    }
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let candidates = [
+        PathBuf::from("apps/web/dist"),
+        PathBuf::from("../dist"),
+        PathBuf::from("../../dist"),
+        manifest_dir.join("../dist"),
+        manifest_dir.join("resources/web"),
+    ];
+    for path in candidates {
+        if path.join("index.html").is_file() {
+            return Some(plain_path(&path));
+        }
+        if let Ok(canon) = path.canonicalize() {
+            if canon.join("index.html").is_file() {
+                return Some(plain_path(&canon));
+            }
+        }
+    }
+    None
+}
+
 /// Ada proses yang mendengarkan di 127.0.0.1:`port`?
 pub(crate) fn port_in_use(port: u16) -> bool {
     let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));

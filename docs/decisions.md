@@ -61,6 +61,16 @@ Indeks:
 
 **Alternatif yang ditolak.** Slave berupa browser yang membuka URL master (rapuh untuk pemakaian klien; master tidak menyajikan UI operasional lewat LAN). Satu UI DOM untuk mobile (tidak didukung React Native).
 
+### Addendum ADR-003 — Server-only browser ke master LAN (#67)
+
+**Konteks.** Tim SO / admin cadangan perlu UI ERP tanpa instal EXE. Penolakan ADR-003 yang lama menolak *slave-as-browser* (SQLite/outbox peer).
+
+**Keputusan.** Browser di LAN toko **boleh** membuka UI ERP yang **disajikan oleh sidecar Nest di PC master** (build Vite yang sama, port 8787). Peran ini adalah **klien server-only** (bicara ke API master; **bukan** slave SQLite / peer outbox). Kasir offline-capable tetap memakai aplikasi Tauri/Expo terpasang.
+
+**Batasan.** Master tidak diekspos ke WAN; firewall hanya profil privat + TCP 8787; cetak di browser = dialog OS / unduhan `.prn` (bukan silent ESC/POS). Pairing register & jalur data browser menyusul di sub-issue terpisah.
+
+**Menyempitkan.** Kalimat “master tidak menyajikan UI operasional lewat LAN” diganti dengan pengecualian sempit ini — bukan mengizinkan slave browser.
+
 ---
 
 ## ADR-004 — Kontrak + client SDK sebagai satu-satunya jalur data UI
@@ -115,6 +125,10 @@ Indeks:
 **Konsekuensi.** Konsistensi kuat tanpa mesin konflik; ketersediaan bergantung pada satu PC master sehingga panduan deployment (anti-sleep, firewall jaringan privat) menjadi bagian dari produk.
 
 **Alternatif yang ditolak.** Peer-to-peer antar-perangkat; multi-master; akses LAN dari internet via port-forwarding.
+
+### Addendum ADR-006 — Klien browser server-only (#67)
+
+**Keputusan.** Di samping N slave terpasang, master boleh menyajikan UI web yang sama di LAN untuk klien **server-only** (bukan node sync). Single-writer tetap di master; browser tidak menulis SQLite lokal dan tidak menjadi peer outbox. Discovery untuk klien ini: URL/QR `http://<ip-master>:8787/` di Pengaturan → Peran LAN (terpisah dari kode pairing slave).
 
 ---
 

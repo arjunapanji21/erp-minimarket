@@ -96,10 +96,10 @@ Prinsip penopang seluruh gambar:
 
 | Shell | Lokasi saat ini | Peran terkunci |
 |---|---|---|
-| **Tauri Desktop** | `apps/web` (+ `src-tauri`) | Aplikasi operasional utama: mode **master** atau **slave**. UI React dibundel dalam installer; tidak diakses via browser di lingkungan klien. |
+| **Tauri Desktop** | `apps/web` (+ `src-tauri`) | Aplikasi operasional utama: mode **master** atau **slave**. UI React dibundel dalam installer. |
 | **Expo Mobile** | `apps/mobile` | Pendamping/slave mobile. UI React Native ditulis terpisah; yang dibagi dengan desktop adalah *kontrak API & tipe*, bukan komponen UI. Modul mobile adalah subset prioritas (POS, stok, approval, dsb.). |
 | **Next.js** | `apps/landing` | Wajah publik klien: storefront/website company profile, **CMS**, dan **dashboard owner**. Bukan aplikasi operasional; tidak pernah menjadi ERP kedua (lihat §8). |
-| **Build web ERP (browser)** | build Vite dari `apps/web` | Hanya untuk klien **full-online**: UI ERP yang sama disajikan via browser ke backend cloud. Untuk klien offline-first, shell ini tidak dipakai operasional. |
+| **Build web ERP (browser)** | build Vite dari `apps/web` | (1) Klien **full-online** ke backend cloud. (2) **Server-only LAN** (#67–#69): sidecar Nest menyajikan UI di `:8787`; pairing register tetap + satu sesi/perangkat (#68); tulis bisnis langsung ke master tanpa outbox lokal (#69). |
 
 Satu aplikasi Tauri memuat **dua mode** (master / slave), ditentukan saat penyiapan pertama
 dan digerbang lisensi — hanya instansi berlisensi master yang boleh menjalankan server LAN.
@@ -223,7 +223,9 @@ data CRM melekat pada stok/harga versi master dan wajib bekerja offline.
 ## 9. Offline-first & LAN master–slave
 
 1. Topologi: **1 master** (Tauri+NestJS sidecar+SQLite di PC yang selalu menyala) dan
-   **N slave** (Tauri/Expo terpasang — bukan browser yang membuka URL master).
+   **N slave** (Tauri/Expo terpasang). Selain itu, browser di LAN boleh membuka UI yang
+   disajikan master (`http://<ip>:8787/`) sebagai **klien server-only** — bukan slave
+   sync/SQLite (addendum ADR-003/006, issue #67).
 2. Slave membaca dari cache SQLite lokal dan menulis ke **outbox lokal**
    (store-and-forward) saat master tidak terjangkau; antrean mengalir saat master kembali.
 3. Penemuan master via mDNS/Bonjour atau pairing QR (alamat + kode sekali pakai); setiap

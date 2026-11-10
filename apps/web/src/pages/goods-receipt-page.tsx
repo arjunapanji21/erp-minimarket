@@ -11,8 +11,14 @@ import {
   InboxIcon,
   PackageCheckIcon,
   PlusIcon,
+  PrinterIcon,
   XCircleIcon,
 } from "lucide-react"
+import { ItemBarcodeLabelDialog } from "@/components/item-barcode-labels/item-barcode-label-dialog"
+import {
+  buildLabelLinesFromGr,
+  type ItemBarcodeLabelLine,
+} from "@/lib/item-barcode-label"
 import { toast } from "sonner"
 import {
   computeFacetCounts,
@@ -128,6 +134,19 @@ export function GoodsReceiptPage() {
   const [statusFilters, setStatusFilters] = useState<string[]>([])
   const [pendingPoCount, setPendingPoCount] = useState(0)
   const [pagination, setPagination] = useState({ pageIndex: 0, pageSize: 25 })
+  const [labelDialogOpen, setLabelDialogOpen] = useState(false)
+  const [labelLines, setLabelLines] = useState<ItemBarcodeLabelLine[]>([])
+
+  function openLabelPrint(receipt: GoodsReceipt) {
+    let inventory: ReturnType<typeof loadInventory> = []
+    try {
+      inventory = loadInventory()
+    } catch {
+      inventory = []
+    }
+    setLabelLines(buildLabelLinesFromGr(receipt, inventory))
+    setLabelDialogOpen(true)
+  }
 
   function refreshMeta() {
     try {
@@ -287,6 +306,7 @@ export function GoodsReceiptPage() {
         `Stok +${result.baseUnitsAdded} satuan dasar pada ${result.stockLines} item.${apNote}`,
       ),
     })
+    if (posted) openLabelPrint(posted)
   }
 
   function onCancel(id: string) {
@@ -320,6 +340,7 @@ export function GoodsReceiptPage() {
     onPost,
     onReverse,
     onCancel,
+    openLabelPrint,
   })
 
   const columns = useMemo(
@@ -414,6 +435,14 @@ export function GoodsReceiptPage() {
                     <DropdownMenuItem onClick={() => rowActions.onPost(item.id)}>
                       <ClipboardCheckIcon className="size-3.5" />
                       {tx("Post receipt", "Posting penerimaan")}
+                    </DropdownMenuItem>
+                  ) : null}
+                  {item.status === "posted" ? (
+                    <DropdownMenuItem
+                      onClick={() => rowActions.openLabelPrint(item)}
+                    >
+                      <PrinterIcon className="size-3.5" />
+                      {tx("Print labels", "Cetak label")}
                     </DropdownMenuItem>
                   ) : null}
                   {canReverseGr(item.status) ? (
@@ -575,6 +604,17 @@ export function GoodsReceiptPage() {
           </div>
         </div>
       </ShellMainContent>
+
+      <ItemBarcodeLabelDialog
+        open={labelDialogOpen}
+        onOpenChange={setLabelDialogOpen}
+        lines={labelLines}
+        title={tx("Print barcode labels", "Cetak label barcode")}
+        description={tx(
+          "Default qty = received qty. Edit before printing.",
+          "Qty default = qty diterima. Edit sebelum cetak.",
+        )}
+      />
     </div>
   )
 }

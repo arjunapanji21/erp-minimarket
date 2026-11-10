@@ -40,11 +40,12 @@ import {
   canApproveExpense, canDeleteExpense, canEditBudget, canEditExpense, canMarkPaidExpense,
   canReopenExpense, canSubmitExpense, createBudget, createExpense, currentPeriod,
   deleteBudget, deleteExpense, expenseStatusLabel, formatBudgetMoney, loadBudgetingStore,
-  markExpensePaid, periodLabel, periodOf, persistBudgetingStore, rejectExpense, reopenExpense,
+  periodLabel, periodOf, persistBudgetingStore, rejectExpense, reopenExpense,
   setBudgetStatus, sortBudgetsNewestFirst, sortExpensesNewestFirst, submitExpense,
   updateBudget, updateExpense, usagePct,
   type Budget, type BudgetVsActualRow, type BudgetingStore, type Expense, type ExpenseCategory,
 } from "@/lib/budgeting-store"
+import { payExistingExpense } from "@/lib/owner-finance-bridge"
 import { downloadCsv } from "@/lib/valuation-store"
 import { cn } from "@/lib/utils"
 import { businessDate } from "@/lib/business-day"
@@ -243,6 +244,16 @@ export function BudgetingExpensePage() {
     if ("error" in result) { toast.error(result.error); return false }
     commit(result, ok); return true
   }
+  function markPaid(expenseId: string) {
+    const result = payExistingExpense({ expenseId })
+    if (!result.ok) {
+      toast.error(result.error)
+      return
+    }
+    setStore(loadBudgetingStore())
+    if (result.warning) toast.message(result.warning)
+    else toast.success("Expense marked as paid")
+  }
   function refreshSources() {
     try { setAccounts(loadCashBankStore().accounts) } catch { /* keep current */ }
     try { setEmployeeNames(loadEmployees().filter((e) => e.status !== "terminated").map((e) => e.name)) } catch { /* keep current */ }
@@ -440,7 +451,7 @@ export function BudgetingExpensePage() {
               {canSubmitExpense(x) ? <DropdownMenuItem onClick={() => apply(submitExpense(store, x.id), "Expense submitted for approval")}><SendIcon className="size-3.5" />Submit for Approval</DropdownMenuItem> : null}
               {canApproveExpense(x) ? <DropdownMenuItem onClick={() => apply(approveExpense(store, x.id), "Expense approved")}><CheckCircle2Icon className="size-3.5" />Approve</DropdownMenuItem> : null}
               {canApproveExpense(x) ? <DropdownMenuItem onClick={() => apply(rejectExpense(store, x.id), "Expense rejected")}><XCircleIcon className="size-3.5" />Reject</DropdownMenuItem> : null}
-              {canMarkPaidExpense(x) ? <DropdownMenuItem onClick={() => apply(markExpensePaid(store, x.id), "Expense marked as paid")}><WalletIcon className="size-3.5" />Mark Paid</DropdownMenuItem> : null}
+              {canMarkPaidExpense(x) ? <DropdownMenuItem onClick={() => markPaid(x.id)}><WalletIcon className="size-3.5" />Mark Paid</DropdownMenuItem> : null}
               {canReopenExpense(x) ? <DropdownMenuItem onClick={() => apply(reopenExpense(store, x.id), "Expense reopened as draft")}><RotateCcwIcon className="size-3.5" />Reopen</DropdownMenuItem> : null}
               <DropdownMenuSeparator />
               <DropdownMenuItem variant="destructive" disabled={!canDeleteExpense(x)} onClick={() => { if (apply(deleteExpense(store, x.id), "Expense deleted") && editingExpenseId === x.id) onExpenseSheetChange(false) }}>Delete</DropdownMenuItem>
@@ -707,7 +718,7 @@ export function BudgetingExpensePage() {
               {canSubmitExpense(editingExpense) ? <Button type="button" variant="outline" size="sm" onClick={() => apply(submitExpense(store, editingExpense.id), "Expense submitted for approval")}><SendIcon />Submit</Button> : null}
               {canApproveExpense(editingExpense) ? <Button type="button" variant="outline" size="sm" onClick={() => apply(approveExpense(store, editingExpense.id), "Expense approved")}><CheckCircle2Icon />Approve</Button> : null}
               {canApproveExpense(editingExpense) ? <Button type="button" variant="outline" size="sm" onClick={() => apply(rejectExpense(store, editingExpense.id), "Expense rejected")}><XCircleIcon />Reject</Button> : null}
-              {canMarkPaidExpense(editingExpense) ? <Button type="button" variant="outline" size="sm" onClick={() => apply(markExpensePaid(store, editingExpense.id), "Expense marked as paid")}><WalletIcon />Mark Paid</Button> : null}
+              {canMarkPaidExpense(editingExpense) ? <Button type="button" variant="outline" size="sm" onClick={() => markPaid(editingExpense.id)}><WalletIcon />Mark Paid</Button> : null}
               {canReopenExpense(editingExpense) ? <Button type="button" variant="outline" size="sm" onClick={() => apply(reopenExpense(store, editingExpense.id), "Expense reopened as draft")}><RotateCcwIcon />Reopen</Button> : null}
               {canDeleteExpense(editingExpense) ? <Button type="button" variant="outline" size="sm" className="text-destructive" onClick={() => { if (apply(deleteExpense(store, editingExpense.id), "Expense deleted")) onExpenseSheetChange(false) }}><Trash2Icon />Delete</Button> : null}
             </div>

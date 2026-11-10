@@ -116,11 +116,11 @@ Alur singkat:
 
 ## Sidecar Nest di installer Tauri
 
-1. `pnpm package:sidecar` — build Nest **+ node_modules produksi** → `apps/web/src-tauri/resources/api/`.
+1. `pnpm package:sidecar` — build Nest **+ node_modules produksi** → `resources/api/`, serta build Vite → `resources/web/` (UI server-only browser di `:8787`, #67).
 2. `pnpm package:node` — unduh Node LTS portable → `resources/node/` (Windows x64 default; `NODE_PLATFORM=darwin-arm64` dll.).
 3. Sidecar memakai `resources/node/node.exe` (atau `bin/node`) **sebelum** fallback PATH; override: `KIT_NODE_BIN`.
-4. `tauri.conf.json` memuat `resources/api/**/*` dan `resources/node/**/*`.
-5. **Dev desktop:** `pnpm prepare:desktop` lalu `pnpm dev:desktop` (prebuild Nest + `KIT_API_ENTRY`). Banner UI muncul jika `/health` gagal.
+4. `tauri.conf.json` memuat `resources/api/`, `resources/web/`, dan `resources/node/`.
+5. **Dev desktop:** `pnpm prepare:desktop` lalu `pnpm dev:desktop` (prebuild Nest + `KIT_API_ENTRY`; opsional `KIT_WEB_DIST=apps/web/dist` setelah `pnpm --filter @starter/web build`). Banner UI muncul jika `/health` gagal.
 6. Settings → Peran LAN → **Cek /health** + status outbox sync; Backup SQLite: `backups/backup_{outlet}_{yyyymmdd}_{hhiiss}.db`.
 7. CI Windows: `package:sidecar` + `package:node` **wajib sukses** (bukan best-effort); `pnpm assert:go-live`.
 

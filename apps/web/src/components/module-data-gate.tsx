@@ -8,6 +8,7 @@ import {
   bindingsForModules,
 } from "@/lib/business-collections"
 import { getModuleIdsForPath } from "@/lib/erp-modules"
+import { isBrowserServerOnly } from "@/lib/runtime-mode"
 
 const GATE_TIMEOUT_MS = 5000
 
@@ -99,8 +100,9 @@ export function ModuleDataGate({ children }: { children: ReactNode }) {
         <div className="space-y-1">
           <p className="text-sm font-medium">Gagal memuat data modul</p>
           <p className="max-w-sm text-xs text-muted-foreground">
-            Server mungkin offline atau lambat. Coba lagi, atau lanjut dengan data lokal yang
-            sudah ada.
+            {isBrowserServerOnly()
+              ? "Master tidak terjangkau. Di mode browser tidak ada cache bisnis yang bisa dipakai sebagai sumber kebenaran — coba lagi saat master online."
+              : "Server mungkin offline atau lambat. Coba lagi, atau lanjut dengan data lokal yang sudah ada."}
           </p>
         </div>
         <div className="flex flex-wrap items-center justify-center gap-2">
@@ -112,17 +114,19 @@ export function ModuleDataGate({ children }: { children: ReactNode }) {
             <RefreshCwIcon data-icon="inline-start" />
             Coba lagi
           </Button>
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            onClick={() => {
-              setReadyFor(moduleKey)
-              setStatus("ready")
-            }}
-          >
-            Lanjut dengan cache
-          </Button>
+          {!isBrowserServerOnly() ? (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => {
+                setReadyFor(moduleKey)
+                setStatus("ready")
+              }}
+            >
+              Lanjut dengan cache
+            </Button>
+          ) : null}
         </div>
       </div>
     )

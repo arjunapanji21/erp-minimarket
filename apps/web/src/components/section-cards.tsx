@@ -1,5 +1,6 @@
 "use client"
 
+import { Link } from "react-router-dom"
 import { Badge } from "@starter/ui/badge"
 import {
   Card,
@@ -10,12 +11,16 @@ import {
   CardTitle,
 } from "@starter/ui/card"
 import type { AnalyticsSummary } from "@/lib/analytics-metrics"
+import type { LiquiditySummary } from "@/lib/cash-bank-store"
 import {
   formatPeriodRangeLabel,
   monthToDateRange,
   type PeriodRange,
 } from "@/lib/period-range"
-import type { DashboardStockAttention } from "@/hooks/use-dashboard-overview"
+import type {
+  DashboardStockAttention,
+  DashboardSummaryDeltas,
+} from "@/hooks/use-dashboard-overview"
 import { useLanguage, useTx } from "@/lib/i18n"
 import { cn } from "@/lib/utils"
 import { MinusIcon, TrendingDownIcon, TrendingUpIcon } from "lucide-react"
@@ -58,6 +63,10 @@ type SectionCardsProps = {
   summary: AnalyticsSummary
   stock: DashboardStockAttention
   salesReady?: boolean
+  deltas?: DashboardSummaryDeltas
+  liquidity?: LiquiditySummary | null
+  liquidityReady?: boolean
+  showLiquidity?: boolean
 }
 
 export function SectionCards({
@@ -65,6 +74,10 @@ export function SectionCards({
   summary,
   stock,
   salesReady = true,
+  deltas = { revenue: 0, grossProfit: 0, transactions: 0 },
+  liquidity = null,
+  liquidityReady = false,
+  showLiquidity = false,
 }: SectionCardsProps) {
   const tx = useTx()
   const { lang } = useLanguage()
@@ -74,11 +87,18 @@ export function SectionCards({
   const hasSales = salesReady && summary.transactions > 0
   const attention = stock.low + stock.out
 
-  const metrics = [
+  const metrics: Array<{
+    title: string
+    value: string
+    change: number | null
+    summary: string
+    detail: string
+    href?: string
+  }> = [
     {
       title: tx("Total Revenue", "Total Omzet"),
       value: salesReady ? formatMoney(summary.revenue) : "…",
-      change: 0,
+      change: salesReady ? deltas.revenue : null,
       summary: !salesReady
         ? tx("Loading…", "Memuat…")
         : hasSales
@@ -96,7 +116,7 @@ export function SectionCards({
     {
       title: tx("Gross profit", "Laba kotor"),
       value: salesReady ? formatMoney(summary.grossProfit) : "…",
-      change: 0,
+      change: salesReady ? deltas.grossProfit : null,
       summary: !salesReady
         ? tx("Loading…", "Memuat…")
         : hasSales
@@ -116,7 +136,7 @@ export function SectionCards({
     {
       title: tx("Transactions", "Transaksi"),
       value: salesReady ? formatNumber(summary.transactions) : "…",
-      change: 0,
+      change: salesReady ? deltas.transactions : null,
       summary: !salesReady
         ? tx("Loading…", "Memuat…")
         : hasSales
@@ -134,7 +154,7 @@ export function SectionCards({
     {
       title: tx("Stock alerts", "Peringatan stok"),
       value: stock.ready ? formatNumber(attention) : "…",
-      change: 0,
+      change: null,
       summary: !stock.ready
         ? tx("Loading…", "Memuat…")
         : attention > 0
@@ -153,21 +173,60 @@ export function SectionCards({
               `${formatNumber(stock.total)} active SKUs`,
               `${formatNumber(stock.total)} SKU aktif`,
             ),
+      href: "/inventory",
     },
   ]
 
+  if (showLiquidity) {
+    metrics.push({
+      title: tx("Cash & bank", "Kas & bank"),
+      value: liquidityReady && liquidity ? formatMoney(liquidity.combinedTotal) : "…",
+      change: null,
+      summary: !liquidityReady
+        ? tx("Loading…", "Memuat…")
+        : liquidity
+          ? tx(
+              `Cash ${formatMoney(liquidity.cashTotal)} · Bank ${formatMoney(liquidity.bankTotal)}`,
+              `Kas ${formatMoney(liquidity.cashTotal)} · Bank ${formatMoney(liquidity.bankTotal)}`,
+            )
+          : tx("No accounts yet", "Belum ada akun"),
+      detail: !liquidityReady
+        ? tx("Reading ledgers…", "Membaca buku kas…")
+        : liquidity
+          ? tx(
+              `${liquidity.activeAccounts} active account(s)`,
+              `${liquidity.activeAccounts} akun aktif`,
+            )
+          : tx("Open Cash & Bank to add accounts", "Buka Kas & Bank untuk menambah akun"),
+      href: "/finance/cash-bank",
+    })
+  }
+
   return (
-    <div className="grid grid-cols-1 gap-4 @xl/main:grid-cols-2 @5xl/main:grid-cols-4">
+    <div
+      className={cn(
+        "grid grid-cols-1 gap-4 @xl/main:grid-cols-2",
+        showLiquidity ? "@5xl/main:grid-cols-3 @7xl/main:grid-cols-5" : "@5xl/main:grid-cols-4",
+      )}
+    >
       {metrics.map((metric) => (
         <Card key={metric.title} className="@container/card">
           <CardHeader>
             <CardDescription>{metric.title}</CardDescription>
             <CardTitle className="text-2xl font-semibold tabular-nums @[250px]/card:text-3xl">
-              {metric.value}
+              {metric.href ? (
+                <Link to={metric.href} className="hover:underline">
+                  {metric.value}
+                </Link>
+              ) : (
+                metric.value
+              )}
             </CardTitle>
-            <CardAction>
-              <TrendBadge change={metric.change} />
-            </CardAction>
+            {metric.change != null ? (
+              <CardAction>
+                <TrendBadge change={metric.change} />
+              </CardAction>
+            ) : null}
           </CardHeader>
           <CardFooter className="flex-col items-start gap-1.5 text-sm">
             <div className="line-clamp-1 flex gap-2 font-medium">{metric.summary}</div>

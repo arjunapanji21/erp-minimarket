@@ -21,7 +21,7 @@ import {
   type RemoteChange,
 } from "@/lib/collection-sync-plan"
 import { mayPushCollectionToMaster } from "@/lib/collection-write-policy"
-import { isLanSlaveDevice } from "@/lib/lan-role-store"
+import { isBrowserServerOnly, isLanSlaveDevice } from "@/lib/lan-role-store"
 import { limitsSyncToCashierData } from "@/lib/sync-scope"
 import { isCashierLiveCollection } from "@/lib/store-sync-policy"
 import { hasManagerLanSession } from "@/lib/lan-user-session"
@@ -919,8 +919,11 @@ async function hydrateBusinessCollectionDetailed(
 
   // Pertahankan baris lokal yang belum sempat tersinkron (master sempat offline).
   // Kecuali koleksi yang slave kasir tidak boleh push (gl dll) — ambil SoT master saja.
+  // #69 browser-server-only: Nest adalah sumber kebenaran — jangan pertahankan dirty lokal.
   const keepPending =
-    binding.collection !== "auth_accounts" && mayPushCollectionToMaster(binding.collection)
+    !isBrowserServerOnly() &&
+    binding.collection !== "auth_accounts" &&
+    mayPushCollectionToMaster(binding.collection)
 
   // Inventori progressive (#59): finalisasi meta ids saja — skip persistInventoryRowsFull.
   if (binding.collection === "inventory" && inventoryProgressiveWrote) {

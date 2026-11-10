@@ -144,6 +144,15 @@ fn spawn_api_sidecar_locked(resource_dir: Option<PathBuf>) -> Option<Child> {
             cmd.env("KIT_PG_RESTORE", path);
         }
     }
+    // #67: UI Vite di LAN — bundle `web/` di samping `api/`, atau monorepo apps/web/dist.
+    if let Some(web_dist) = sidecar::resolve_web_dist(resource_dir.as_ref()) {
+        log::info!("API sidecar UI dist: {web_dist}");
+        cmd.env("KIT_WEB_DIST", &web_dist);
+    } else {
+        log::warn!(
+            "API sidecar: dist UI tidak ditemukan — browser LAN tidak akan mendapat SPA (set KIT_WEB_DIST atau package resources/web)"
+        );
+    }
     let child = cmd
         .arg(&entry)
         .env("PORT", port.to_string())

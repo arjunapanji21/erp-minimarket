@@ -78,7 +78,7 @@ export function StockOpnameQuantityDialog({
 
   return (
     <Dialog open={open} onOpenChange={handleClose}>
-      <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-md">
+      <DialogContent className="max-h-[92vh] w-[calc(100%-1.5rem)] overflow-y-auto sm:max-w-md">
         <DialogHeader>
           <DialogTitle>Input Jumlah Fisik</DialogTitle>
           <DialogDescription>

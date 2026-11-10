@@ -2,6 +2,7 @@ import { resolveCurrentRole } from "@/lib/access-control"
 import { formatTanggal, formatWaktuRelatif } from "@/lib/format-date"
 import { getSession } from "@/lib/auth"
 import { syncStorageKeyToNest } from "@/lib/business-collections"
+import { resolveClientKind } from "@/lib/runtime-mode"
 import {
   isWithinPeriod,
   monthToDateRange,
@@ -295,6 +296,19 @@ function newEntryId(): string {
 /**
  * Append satu event (newest-first, capped 500) dan notifikasi listener.
  */
+function identityMetadata(): Record<string, unknown> {
+  const meta: Record<string, unknown> = { clientKind: resolveClientKind() }
+  try {
+    const register = localStorage.getItem("starter.pos.register-code")
+    if (register) meta.registerCode = register
+    const deviceId = localStorage.getItem("starter.lan.device-id")
+    if (deviceId) meta.deviceId = deviceId
+  } catch {
+    /* ignore */
+  }
+  return meta
+}
+
 export function recordAudit(input: RecordAuditInput): AuditEntry {
   const entry: AuditEntry = {
     id: newEntryId(),
@@ -304,7 +318,7 @@ export function recordAudit(input: RecordAuditInput): AuditEntry {
     module: input.module,
     entity: input.entity,
     details: input.details,
-    metadata: input.metadata,
+    metadata: { ...identityMetadata(), ...input.metadata },
   }
   // Hindari rekursi bila loadEntries membersihkan seed dan menulis ulang.
   const existing = readRawEntries()

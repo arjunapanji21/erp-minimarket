@@ -41,6 +41,7 @@
     "targets": ["nsis"],
     "resources": {
       "resources/api/": "api/",
+      "resources/web/": "web/",
       "resources/node/": "node/",
       "resources/pg/": "pg/"
     },

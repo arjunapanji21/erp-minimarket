@@ -2,11 +2,16 @@ import { useState } from 'react'
 import { useLocation } from 'react-router-dom'
 import { ChartAreaInteractive } from '@/components/chart-area-interactive'
 import { DashboardOpsWidgets } from '@/components/dashboard-ops-widgets'
+import { OwnerFinanceActions } from '@/components/owner-finance-dialogs'
 import { PeriodDateRangePicker } from '@/components/period-date-range-picker'
 import { SectionCards } from '@/components/section-cards'
 import { ShellMainContent } from '@/components/shell-main-content'
 import { useDashboardOverview } from '@/hooks/use-dashboard-overview'
 import { useSessionUser } from '@/hooks/use-session-user'
+import {
+  canManageOwnerFinance,
+  canViewFinanceDashboard,
+} from '@/lib/access-control'
 import { getNavItemByPath } from '@/lib/navigation'
 import { monthToDateRange, type PeriodRange } from '@/lib/period-range'
 import { translateKnownLabel, useLanguage, useTx } from '@/lib/i18n'
@@ -21,6 +26,9 @@ export function DashboardPage() {
   const isMainDashboard = pathname === '/dashboard'
   const [range, setRange] = useState<PeriodRange>(() => monthToDateRange())
   const overview = useDashboardOverview(range)
+
+  const showLiquidity = canViewFinanceDashboard()
+  const showFinanceActions = isMainDashboard && canManageOwnerFinance()
 
   const periodSelect = (
     <PeriodDateRangePicker value={range} onChange={setRange} />
@@ -40,7 +48,12 @@ export function DashboardPage() {
                   {tx("Here's an overview of your workspace today.", "Berikut ringkasan aktivitas toko Anda hari ini.")}
                 </p>
               </div>
-              {periodSelect}
+              <div className="flex flex-col items-stretch gap-2 sm:items-end">
+                {periodSelect}
+                {showFinanceActions ? (
+                  <OwnerFinanceActions actorName={sessionUser.name} />
+                ) : null}
+              </div>
             </div>
           ) : null}
           {navItem && navItem.path !== '/dashboard' ? (
@@ -62,6 +75,10 @@ export function DashboardPage() {
             summary={overview.summary}
             stock={overview.stock}
             salesReady={overview.salesReady}
+            deltas={overview.deltas}
+            liquidity={overview.liquidity}
+            liquidityReady={overview.liquidityReady}
+            showLiquidity={showLiquidity}
           />
           <ChartAreaInteractive
             timeRange={range}
@@ -71,6 +88,8 @@ export function DashboardPage() {
           <DashboardOpsWidgets
             stock={overview.stock}
             recentSales={overview.recentSales}
+            topItems={overview.topItems}
+            topItemsReady={overview.topItemsReady}
           />
         </div>
       </ShellMainContent>

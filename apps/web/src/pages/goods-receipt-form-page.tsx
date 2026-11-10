@@ -33,6 +33,7 @@ import {
   factorToBase,
   INVENTORY_STORAGE_KEY,
   INVENTORY_UPDATED_EVENT,
+  loadInventory,
   loadInventoryAsync,
   priceForUnit,
   type InventoryItem,
@@ -92,7 +93,12 @@ import {
 import { findVendorByIdOrName } from "@/lib/vendor-store"
 import { loadPoStore, PO_STORAGE_KEY, type PurchaseOrder } from "@/lib/po-store"
 import { formatTanggal } from "@/lib/format-date"
-import { FileTextIcon, PackageIcon } from "lucide-react"
+import { FileTextIcon, PackageIcon, PrinterIcon } from "lucide-react"
+import { ItemBarcodeLabelDialog } from "@/components/item-barcode-labels/item-barcode-label-dialog"
+import {
+  buildLabelLinesFromGr,
+  type ItemBarcodeLabelLine,
+} from "@/lib/item-barcode-label"
 
 function StatusBadge({ status }: { status: GoodsReceipt["status"] }) {
   const tx = useTx()
@@ -136,6 +142,25 @@ export function GoodsReceiptFormPage() {
   const [inventoryReady, setInventoryReady] = useState(false)
   const [form, setForm] = useState<GrFormState>(() => emptyGrForm())
   const [hydrated, setHydrated] = useState(false)
+  const [labelDialogOpen, setLabelDialogOpen] = useState(false)
+  const [labelLines, setLabelLines] = useState<ItemBarcodeLabelLine[]>([])
+  const [navigateAfterLabels, setNavigateAfterLabels] = useState(false)
+
+  function openLabelPrint(
+    receipt: GoodsReceipt,
+    opts?: { navigateAfter?: boolean },
+  ) {
+    let inventory = inventoryItems
+    try {
+      inventory = loadInventory()
+    } catch {
+      /* keep deferred snapshot */
+    }
+    const lines = buildLabelLinesFromGr(receipt, inventory)
+    setLabelLines(lines)
+    setNavigateAfterLabels(Boolean(opts?.navigateAfter))
+    setLabelDialogOpen(true)
+  }
 
   // Fokus penuh seperti erp-master create GRN: sembunyikan sidebar saat entri.
   useEffect(() => {
@@ -704,7 +729,11 @@ export function GoodsReceiptFormPage() {
         `Stok +${result.baseUnitsAdded} satuan dasar pada ${result.stockLines} item.${apNote}`,
       ),
     })
-    navigate("/procurement/goods-receipt")
+    if (posted) {
+      openLabelPrint(posted, { navigateAfter: true })
+    } else {
+      navigate("/procurement/goods-receipt")
+    }
   }
 
   function onPostExisting() {
@@ -723,6 +752,7 @@ export function GoodsReceiptFormPage() {
     if (posted) postGrToAccountsPayable(posted)
     toast.success(tx("Goods receipt posted", "Penerimaan diposting"))
     setForm((p) => ({ ...p, status: "posted" }))
+    if (posted) openLabelPrint(posted)
   }
 
   function onCancelDraft() {
@@ -825,6 +855,19 @@ export function GoodsReceiptFormPage() {
                 <Button type="button" variant="outline" onClick={onReverse}>
                   <XCircleIcon />
                   {tx("Reverse & void", "Batalkan & reverse")}
+                </Button>
+              ) : null}
+              {editingId && form.status === "posted" ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => {
+                    const receipt = store.receipts.find((r) => r.id === editingId)
+                    if (receipt) openLabelPrint(receipt)
+                  }}
+                >
+                  <PrinterIcon />
+                  {tx("Print labels", "Cetak label")}
                 </Button>
               ) : null}
             </div>
@@ -1144,6 +1187,23 @@ export function GoodsReceiptFormPage() {
           </Card>
         </form>
       </ShellMainContent>
+
+      <ItemBarcodeLabelDialog
+        open={labelDialogOpen}
+        onOpenChange={(open) => {
+          setLabelDialogOpen(open)
+          if (!open && navigateAfterLabels) {
+            setNavigateAfterLabels(false)
+            navigate("/procurement/goods-receipt")
+          }
+        }}
+        lines={labelLines}
+        title={tx("Print barcode labels", "Cetak label barcode")}
+        description={tx(
+          "Default qty = received qty. Edit before printing. Uses the OS print dialog (Blueprint BP-TR110 TSPL driver).",
+          "Qty default = qty diterima. Edit sebelum cetak. Memakai dialog print OS (driver TSPL Blueprint BP-TR110).",
+        )}
+      />
     </div>
   )
 }

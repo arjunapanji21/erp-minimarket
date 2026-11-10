@@ -15,5 +15,12 @@ fi
 
 # Export untuk proses anak (tauri) bila belum di-set user.
 export KIT_API_ENTRY="${KIT_API_ENTRY:-$ENTRY}"
+WEB_DIST="$ROOT/apps/web/dist"
+if [[ -f "$WEB_DIST/index.html" ]]; then
+  export KIT_WEB_DIST="${KIT_WEB_DIST:-$WEB_DIST}"
+  echo "KIT_WEB_DIST=$KIT_WEB_DIST"
+else
+  echo "WARN: $WEB_DIST/index.html belum ada — browser LAN tidak mendapat SPA"
+fi
 echo "KIT_API_ENTRY=$KIT_API_ENTRY"
 echo "Done prepare-desktop-dev."

@@ -58,6 +58,21 @@ export type StockTakingSession = {
   createdAt: string
   updatedAt: string
   postedAt?: string
+  /**
+   * Soft claim so two devices do not silently overwrite the same counting
+   * session. Stale after {@link STOCK_TAKING_CLAIM_STALE_MS}.
+   */
+  claimedBy?: string
+  claimedByDeviceId?: string
+  claimedAt?: string
+}
+
+/** Claim soft-lock TTL — after this, another device may take over. */
+export const STOCK_TAKING_CLAIM_STALE_MS = 30 * 60 * 1000
+
+export type StockTakingActor = {
+  name: string
+  deviceId?: string
 }
 
 export type StockTakingStore = {
@@ -344,7 +359,148 @@ function normalizeSession(
     createdAt: String(raw.createdAt || nowIso()),
     updatedAt: String(raw.updatedAt || nowIso()),
     postedAt: raw.postedAt ? String(raw.postedAt) : undefined,
+    claimedBy: raw.claimedBy ? String(raw.claimedBy).trim() : undefined,
+    claimedByDeviceId: raw.claimedByDeviceId
+      ? String(raw.claimedByDeviceId).trim()
+      : undefined,
+    claimedAt: raw.claimedAt ? String(raw.claimedAt) : undefined,
   }
+}
+
+function sameActor(
+  session: StockTakingSession,
+  actor: StockTakingActor,
+): boolean {
+  if (actor.deviceId && session.claimedByDeviceId) {
+    return session.claimedByDeviceId === actor.deviceId
+  }
+  const name = actor.name.trim().toLowerCase()
+  return Boolean(name) && (session.claimedBy ?? "").trim().toLowerCase() === name
+}
+
+/** True when another device still holds an unexpired claim. */
+export function isStockTakingClaimHeldByOther(
+  session: StockTakingSession,
+  actor: StockTakingActor,
+  nowMs: number = Date.now(),
+): boolean {
+  if (!session.claimedBy || !session.claimedAt) return false
+  const claimedAt = Date.parse(session.claimedAt)
+  if (!Number.isFinite(claimedAt)) return false
+  if (nowMs - claimedAt > STOCK_TAKING_CLAIM_STALE_MS) return false
+  return !sameActor(session, actor)
+}
+
+/**
+ * Soft-claim a draft/counting session for field counting.
+ * Returns `{ error }` when another device still holds the claim (unless `force`).
+ */
+export function claimStockTakingSession(
+  store: StockTakingStore,
+  id: string,
+  actor: StockTakingActor,
+  opts?: { force?: boolean },
+): StockTakingStore | { error: string } {
+  const existing = store.sessions.find((s) => s.id === id)
+  if (!existing) return { error: "Sesi tidak ditemukan" }
+  if (!canEditSession(existing.status)) {
+    return { error: "Sesi ini tidak bisa diklaim untuk dihitung" }
+  }
+  const name = actor.name.trim() || "-"
+  if (
+    !opts?.force &&
+    isStockTakingClaimHeldByOther(existing, actor)
+  ) {
+    const who = existing.claimedBy || "petugas lain"
+    return {
+      error: `Sesi sedang dihitung oleh ${who}. Ambil alih hanya jika perangkat itu sudah tidak aktif.`,
+    }
+  }
+  if (
+    sameActor(existing, actor) &&
+    existing.claimedBy &&
+    existing.claimedAt &&
+    Date.now() - Date.parse(existing.claimedAt) < STOCK_TAKING_CLAIM_STALE_MS
+  ) {
+    // Refresh claim timestamp without bumping updatedAt (avoids false conflicts).
+    return {
+      sessions: store.sessions.map((s) =>
+        s.id === id
+          ? {
+              ...s,
+              claimedBy: name,
+              claimedByDeviceId: actor.deviceId || s.claimedByDeviceId,
+              claimedAt: nowIso(),
+            }
+          : s,
+      ),
+    }
+  }
+  return {
+    sessions: store.sessions.map((s) =>
+      s.id === id
+        ? {
+            ...s,
+            claimedBy: name,
+            claimedByDeviceId: actor.deviceId || undefined,
+            claimedAt: nowIso(),
+            updatedAt: nowIso(),
+          }
+        : s,
+    ),
+  }
+}
+
+/** Release claim when closing the counting sheet (same actor only). */
+export function releaseStockTakingClaim(
+  store: StockTakingStore,
+  id: string,
+  actor: StockTakingActor,
+): StockTakingStore | { error: string } {
+  const existing = store.sessions.find((s) => s.id === id)
+  if (!existing) return { error: "Sesi tidak ditemukan" }
+  if (!existing.claimedBy) return store
+  if (!sameActor(existing, actor)) {
+    return { error: "Klaim dipegang petugas lain" }
+  }
+  return {
+    sessions: store.sessions.map((s) =>
+      s.id === id
+        ? {
+            ...s,
+            claimedBy: undefined,
+            claimedByDeviceId: undefined,
+            claimedAt: undefined,
+            updatedAt: nowIso(),
+          }
+        : s,
+    ),
+  }
+}
+
+/**
+ * Guard before count mutations: claim ownership + optional optimistic
+ * concurrency via `expectedUpdatedAt`.
+ */
+export function assertStockTakingWritable(
+  session: StockTakingSession,
+  actor: StockTakingActor,
+  expectedUpdatedAt?: string,
+): string | null {
+  if (!canEditSession(session.status)) {
+    return "Sesi ini tidak bisa diubah"
+  }
+  if (isStockTakingClaimHeldByOther(session, actor)) {
+    return `Sesi sedang dihitung oleh ${session.claimedBy || "petugas lain"} — muat ulang atau ambil alih klaim`
+  }
+  if (
+    expectedUpdatedAt &&
+    session.updatedAt &&
+    expectedUpdatedAt !== session.updatedAt
+  ) {
+    return "Sesi berubah di perangkat lain — muat ulang sebelum lanjut menghitung"
+  }
+  return null
 }
 
 export function persistStockTakingStore(
@@ -563,11 +719,20 @@ export function upsertStockTakingCount(
     notes?: string
     accumulate?: boolean
     unitCost?: number
+    actor?: StockTakingActor
+    expectedUpdatedAt?: string
   },
 ): StockTakingStore | { error: string } {
   const existing = store.sessions.find((s) => s.id === sessionId)
   if (!existing) return { error: "Sesi tidak ditemukan" }
-  if (!canEditSession(existing.status)) {
+  if (input.actor) {
+    const blocked = assertStockTakingWritable(
+      existing,
+      input.actor,
+      input.expectedUpdatedAt,
+    )
+    if (blocked) return { error: blocked }
+  } else if (!canEditSession(existing.status)) {
     return { error: "Sesi ini tidak bisa diubah" }
   }
   const qty = Math.max(0, Number(input.countedQty) || 0)
@@ -616,10 +781,18 @@ export function removeStockTakingLine(
   store: StockTakingStore,
   sessionId: string,
   lineId: string,
+  opts?: { actor?: StockTakingActor; expectedUpdatedAt?: string },
 ): StockTakingStore | { error: string } {
   const existing = store.sessions.find((s) => s.id === sessionId)
   if (!existing) return { error: "Sesi tidak ditemukan" }
-  if (!canEditSession(existing.status)) {
+  if (opts?.actor) {
+    const blocked = assertStockTakingWritable(
+      existing,
+      opts.actor,
+      opts.expectedUpdatedAt,
+    )
+    if (blocked) return { error: blocked }
+  } else if (!canEditSession(existing.status)) {
     return { error: "Sesi ini tidak bisa diubah" }
   }
   return {
@@ -640,10 +813,18 @@ export function updateStockTakingLineCount(
   sessionId: string,
   lineId: string,
   countedQty: number,
+  opts?: { actor?: StockTakingActor; expectedUpdatedAt?: string },
 ): StockTakingStore | { error: string } {
   const existing = store.sessions.find((s) => s.id === sessionId)
   if (!existing) return { error: "Sesi tidak ditemukan" }
-  if (!canEditSession(existing.status)) {
+  if (opts?.actor) {
+    const blocked = assertStockTakingWritable(
+      existing,
+      opts.actor,
+      opts.expectedUpdatedAt,
+    )
+    if (blocked) return { error: blocked }
+  } else if (!canEditSession(existing.status)) {
     return { error: "Sesi ini tidak bisa diubah" }
   }
   if (!existing.lines.some((l) => l.id === lineId)) {

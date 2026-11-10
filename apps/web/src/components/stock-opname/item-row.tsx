@@ -96,7 +96,7 @@ export function StockOpnameItemRow({
             type="button"
             variant="ghost"
             size="icon"
-            className="size-8"
+            className="size-10"
             onClick={() => {
               setEditQuantity(line.countedQty === null ? "" : String(line.countedQty))
               setIsEditing(true)
@@ -109,7 +109,7 @@ export function StockOpnameItemRow({
               type="button"
               variant="ghost"
               size="icon"
-              className="size-8 text-destructive"
+              className="size-10 text-destructive"
               onClick={onDelete}
             >
               <Trash2Icon className="size-4" />

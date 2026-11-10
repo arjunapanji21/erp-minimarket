@@ -8,6 +8,11 @@ import {
   type InventorySearchIndex,
 } from "@/lib/inventory-search-index"
 import { printHtmlBody } from "@/lib/browser-print"
+import { ItemBarcodeLabelDialog } from "@/components/item-barcode-labels/item-barcode-label-dialog"
+import {
+  buildLabelLineFromItem,
+  type ItemBarcodeLabelLine,
+} from "@/lib/item-barcode-label"
 import {
   AmountInput,
   formatNominalDisplay,
@@ -343,6 +348,23 @@ export function InventoryPage() {
     legacyFormat?: boolean
   } | null>(null)
   const [importFileText, setImportFileText] = useState<string | null>(null)
+  const [labelDialogOpen, setLabelDialogOpen] = useState(false)
+  const [labelLines, setLabelLines] = useState<ItemBarcodeLabelLine[]>([])
+
+  function openLabelPrint(item: InventoryItem, copies = 1) {
+    const line = buildLabelLineFromItem(item, { copies })
+    if (!line) {
+      toast.error(
+        tx(
+          "Item has no barcode or SKU to print",
+          "Item belum punya barcode/SKU untuk dicetak",
+        ),
+      )
+      return
+    }
+    setLabelLines([line])
+    setLabelDialogOpen(true)
+  }
 
   // Katalog 10k+: defer query + indeks haystack berchunk (hanya saat items ready).
   const deferredQuery = useDeferredValue(query)
@@ -1146,7 +1168,7 @@ export function InventoryPage() {
     )
   }
 
-  const rowActions = useLatestHandlers({ onDelete })
+  const rowActions = useLatestHandlers({ onDelete, openLabelPrint })
   const columns = useMemo(
     () =>
       columnHelper.columns([
@@ -1273,6 +1295,12 @@ export function InventoryPage() {
                 </DropdownMenuItem>
                 <DropdownMenuItem onClick={() => openAdjust(row.original)}>
                   Sesuaikan stok
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  onClick={() => rowActions.openLabelPrint(row.original)}
+                >
+                  <PrinterIcon className="size-3.5" />
+                  {tx("Print barcode label", "Cetak label barcode")}
                 </DropdownMenuItem>
                 <DropdownMenuSeparator />
                 <DropdownMenuItem
@@ -1453,10 +1481,25 @@ export function InventoryPage() {
             : tx("Add a product SKU to the local inventory list.", "Tambahkan SKU produk ke daftar persediaan lokal.")
         }
         footer={
-          <CreateSheetSubmit form="inventory-item-form">
-            <PlusIcon />
-            {editingId ? tx("Save changes", "Simpan Perubahan") : tx("Add item", "Tambah Item")}
-          </CreateSheetSubmit>
+          <div className="flex flex-wrap items-center gap-2">
+            {editingId ? (
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => {
+                  const item = items.find((row) => row.id === editingId)
+                  if (item) openLabelPrint(item)
+                }}
+              >
+                <PrinterIcon />
+                {tx("Print label", "Cetak label")}
+              </Button>
+            ) : null}
+            <CreateSheetSubmit form="inventory-item-form">
+              <PlusIcon />
+              {editingId ? tx("Save changes", "Simpan Perubahan") : tx("Add item", "Tambah Item")}
+            </CreateSheetSubmit>
+          </div>
         }
       >
         <form
@@ -2125,6 +2168,16 @@ export function InventoryPage() {
             {detailItem ? (
               <Button
                 type="button"
+                variant="outline"
+                onClick={() => openLabelPrint(detailItem)}
+              >
+                <PrinterIcon />
+                {tx("Print label", "Cetak label")}
+              </Button>
+            ) : null}
+            {detailItem ? (
+              <Button
+                type="button"
                 onClick={() => {
                   const item = detailItem
                   setDetailItem(null)
@@ -2312,6 +2365,17 @@ export function InventoryPage() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      <ItemBarcodeLabelDialog
+        open={labelDialogOpen}
+        onOpenChange={setLabelDialogOpen}
+        lines={labelLines}
+        title={tx("Print barcode labels", "Cetak label barcode")}
+        description={tx(
+          "Default qty = 1. Change qty before printing. Uses the OS print dialog (Blueprint BP-TR110).",
+          "Qty default = 1. Ubah qty sebelum cetak. Memakai dialog print OS (Blueprint BP-TR110).",
+        )}
+      />
     </div>
   )
 }

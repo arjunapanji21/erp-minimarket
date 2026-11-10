@@ -28,6 +28,9 @@ type StockOpnameCountingPanelProps = {
   /** @deprecated Phase 4: katalog via indeks bersama, bukan array penuh di page state. */
   inventory?: InventoryItem[]
   readOnly?: boolean
+  /** Soft-claim held by another device — show banner; counting stays blocked upstream. */
+  claimWarning?: string | null
+  onTakeOverClaim?: () => void
   onCount: (item: InventoryItem, quantity: number, opts?: { accumulate?: boolean }) => void
   onUpdateLine: (lineId: string, quantity: number) => void
   onRemoveLine: (lineId: string) => void
@@ -36,6 +39,8 @@ type StockOpnameCountingPanelProps = {
 export function StockOpnameCountingPanel({
   session,
   readOnly = false,
+  claimWarning = null,
+  onTakeOverClaim,
   onCount,
   onUpdateLine,
   onRemoveLine,
@@ -122,15 +127,33 @@ export function StockOpnameCountingPanel({
 
   return (
     <div className="grid gap-4">
+      {claimWarning ? (
+        <div className="flex flex-col gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-sm">
+          <p className="font-medium text-amber-900 dark:text-amber-200">{claimWarning}</p>
+          {onTakeOverClaim ? (
+            <Button type="button" size="sm" variant="outline" onClick={onTakeOverClaim}>
+              Ambil alih klaim
+            </Button>
+          ) : null}
+        </div>
+      ) : session.claimedBy && !readOnly ? (
+        <p className="text-xs text-muted-foreground">
+          Klaim aktif: {session.claimedBy}
+          {session.claimedByDeviceId ? ` · perangkat ${session.claimedByDeviceId.slice(0, 8)}` : ""}
+        </p>
+      ) : null}
+
       {!readOnly ? (
-        <StockOpnameProductSearch
-          catalogIndex={catalogIndex}
-          catalogReady={catalogReady}
-          onSelect={handleSelectProduct}
-          onScanRequest={() => setShowScanner(true)}
-          autoFocus
-          showStockQty={canViewStock}
-        />
+        <div className="sticky top-0 z-10 -mx-1 bg-background/95 px-1 py-1 backdrop-blur supports-[backdrop-filter]:bg-background/80">
+          <StockOpnameProductSearch
+            catalogIndex={catalogIndex}
+            catalogReady={catalogReady}
+            onSelect={handleSelectProduct}
+            onScanRequest={() => setShowScanner(true)}
+            autoFocus
+            showStockQty={canViewStock}
+          />
+        </div>
       ) : null}
 
       <StockOpnameSessionSummary statistics={stats} showVariance={canViewStock} />
