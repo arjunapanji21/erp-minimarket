@@ -6,7 +6,7 @@
 import { mkdirSync, mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { isApiPath, resolveWebDistRoot } from "../dist/web-static.js";
+import { injectRuntimeMarker, isApiPath, resolveWebDistRoot, RUNTIME_MARKER_META } from "../dist/web-static.js";
 
 function assert(cond: unknown, msg: string): void {
   if (!cond) throw new Error(msg);
@@ -18,6 +18,16 @@ assert(isApiPath("/pos/sales"), "pos is API");
 assert(!isApiPath("/"), "root is SPA");
 assert(!isApiPath("/login"), "login is SPA");
 assert(!isApiPath("/procurement/goods-receipt"), "app route is SPA");
+
+// #79: penanda runtime disuntik tepat setelah <head>, idempoten.
+{
+  const out = injectRuntimeMarker('<!doctype html><html lang="id"><head><title>x</title></head></html>');
+  assert(out.includes(`<head>${RUNTIME_MARKER_META}<title>`), `marker after head: ${out}`);
+  assert(injectRuntimeMarker(out) === out, "marker idempotent");
+  const attrs = injectRuntimeMarker('<html><HEAD data-x="1"><title>x</title></HEAD></html>');
+  assert(attrs.includes(`<HEAD data-x="1">${RUNTIME_MARKER_META}`), `marker head attrs: ${attrs}`);
+  assert(injectRuntimeMarker("<p>tanpa head</p>").startsWith(RUNTIME_MARKER_META), "marker no head");
+}
 
 const dir = mkdtempSync(join(tmpdir(), "kit-web-static-"));
 try {
