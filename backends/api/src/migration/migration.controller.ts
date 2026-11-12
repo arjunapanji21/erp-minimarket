@@ -1,5 +1,5 @@
 import { Body, Controller, ForbiddenException, Get, Header, Param, Post, Query, Req, Res, UseGuards } from "@nestjs/common";
-import { DeviceAuthGuard, isLoopbackAddress, remoteAddressOf, type AuthedRequest } from "../devices/device-auth.guard";
+import { DeviceAuthGuard, isLocalMasterRequest, type AuthedRequest } from "../devices/device-auth.guard";
 import { SystemService } from "../system/system.service";
 import { archiveDocs, archiveGrouped, archiveKind, archiveRange, archiveSummary } from "./archive-report";
 import { LegacyMigrationService } from "./migration.service";
@@ -13,7 +13,7 @@ type CsvResponse = {
 };
 
 function assertLoopback(req: unknown): void {
-  if (!isLoopbackAddress(remoteAddressOf(req as AuthedRequest))) {
+  if (!isLocalMasterRequest(req as AuthedRequest)) {
     throw new ForbiddenException("Impor file hanya bisa dijalankan di PC master.");
   }
 }

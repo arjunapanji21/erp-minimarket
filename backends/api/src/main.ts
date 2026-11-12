@@ -1,8 +1,10 @@
 import "reflect-metadata";
+import { createServer, type Server } from "node:http";
 import { NestFactory } from "@nestjs/core";
 import type { NestExpressApplication } from "@nestjs/platform-express";
 import { AppModule } from "./app.module";
 import { registerShutdown, requestShutdown, startParentWatchdog } from "./lifecycle";
+import { createRemoteIngressMiddleware, remoteIngressConfig } from "./net/request-origin";
 import { logEvent } from "./system/logger";
 import {
   logWebStaticMount,
@@ -46,6 +48,10 @@ async function bootstrap() {
   const app = await NestFactory.create<NestExpressApplication>(AppModule, {
     bodyParser: false,
   });
+  // #77: middleware PALING AWAL — tandai listener tunnel (remote) & tolak rute lokal
+  // sebelum CORS, static, body parser, maupun router Nest.
+  const remoteIngress = remoteIngressConfig();
+  app.use(createRemoteIngressMiddleware(remoteIngress));
   app.useBodyParser("json", { limit: BODY_LIMIT });
   app.useBodyParser("urlencoded", { limit: BODY_LIMIT, extended: true });
   app.enableCors({
@@ -108,12 +114,34 @@ async function bootstrap() {
   }
   logWebStaticMount(webRoot);
 
-  registerShutdown(() => app.close());
+  let remoteServer: Server | null = null;
+  registerShutdown(async () => {
+    if (remoteServer) {
+      const server = remoteServer;
+      remoteServer = null;
+      server.closeAllConnections?.();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+    await app.close();
+  });
   for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"] as const) {
     process.on(signal, () => requestShutdown(signal));
   }
   const port = Number(process.env.PORT ?? 8787);
   await app.listen(port);
+  if (remoteIngress.enabled) {
+    // #77: listener khusus tunnel (frpc → 127.0.0.1 saja). Gagal di sini tidak boleh
+    // menjatuhkan API LAN.
+    const server = createServer(app.getHttpAdapter().getInstance());
+    server.on("error", (error: NodeJS.ErrnoException) => {
+      logEvent("error", "server.remote_ingress_failed", { detail: `${error.code ?? ""} ${error.message}`.trim() });
+      if (remoteServer === server) remoteServer = null;
+    });
+    server.listen(remoteIngress.port, "127.0.0.1", () => {
+      logEvent("info", "server.remote_ingress_listening", { detail: `127.0.0.1:${remoteIngress.port}` });
+    });
+    remoteServer = server;
+  }
   startParentWatchdog();
   // eslint-disable-next-line no-console
   console.log(`@starter/api listening on :${port}`);

@@ -13,7 +13,7 @@ import {
   assertManagerUser,
   assertMasterDevice,
   DeviceAuthGuard,
-  isLoopbackAddress,
+  isLocalMasterRequest,
   remoteAddressOf,
   requestDevice,
   requestUser,
@@ -31,12 +31,13 @@ export class DevicesController {
     @Req() request: AuthedRequest,
     @Body() body: { code?: string; name?: string; registerCode?: string },
   ) {
+    // #77: kunci throttle = IP klien asli; peran master hanya untuk loopback di listener LAN.
     const address = remoteAddressOf(request);
     return this.devices.pair(
       body?.code ?? "",
       body?.name ?? "Perangkat",
       address,
-      isLoopbackAddress(address),
+      isLocalMasterRequest(request),
       body?.registerCode,
     );
   }

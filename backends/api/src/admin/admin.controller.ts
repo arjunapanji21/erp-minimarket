@@ -2,14 +2,14 @@ import { BadRequestException, Body, Controller, ForbiddenException, HttpCode, In
 import { existsSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import { DATA_STORE, type DataStore } from "../database";
-import { type AuthedRequest, isLoopbackAddress, remoteAddressOf } from "../devices/device-auth.guard";
+import { type AuthedRequest, isLocalMasterRequest } from "../devices/device-auth.guard";
 import { requestShutdown } from "../lifecycle";
 
 function assertLocalAdmin(req: unknown, message: string): void {
   const expected = process.env.PAIRING_CODE?.trim();
   const headers = (req as { headers?: Record<string, string | string[] | undefined> }).headers ?? {};
   const given = headers["x-kit-admin"];
-  if (!isLoopbackAddress(remoteAddressOf(req as AuthedRequest)) || !expected || given !== expected) {
+  if (!isLocalMasterRequest(req as AuthedRequest) || !expected || given !== expected) {
     throw new ForbiddenException(message);
   }
 }
