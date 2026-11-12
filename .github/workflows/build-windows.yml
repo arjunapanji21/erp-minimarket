@@ -9,7 +9,8 @@ name: Build Windows (.exe)
 #   - push tag v*
 #   - workflow_dispatch
 #   - workflow_call dari release-on-main (release_tag=v…)
-#   - PR yang menyentuh desktop/sidecar (verify + build artifact, tanpa GitHub Release)
+#   - workflow_dispatch di main (verify + build artifact, tanpa GitHub Release)
+# Tidak berjalan di pull request (keputusan 12 Nov 2026): uji dilakukan lokal sebelum merge.
 
 on:
   workflow_dispatch:
@@ -22,12 +23,6 @@ on:
   push:
     tags:
       - "v*"
-  pull_request:
-    paths:
-      - "apps/web/src-tauri/**"
-      - "backends/api/**"
-      - "scripts/**"
-      - ".github/workflows/build-windows.yml"
 
 concurrency:
   group: build-windows-${{ inputs.release_tag || github.ref }}
