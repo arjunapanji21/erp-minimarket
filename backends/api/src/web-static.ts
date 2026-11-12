@@ -2,7 +2,7 @@
  * Sajikan build Vite (`apps/web/dist`) dari sidecar Nest — fondasi server-only browser (#67).
  * Port sama dengan API (8787) agar same-origin + satu aturan firewall.
  */
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import type { NestExpressApplication } from "@nestjs/platform-express";
 import { logEvent } from "./system/logger";
@@ -14,11 +14,72 @@ type ExpressLike = {
       res: {
         setHeader: (k: string, v: string) => void;
         sendFile: (path: string, cb?: (err?: Error | null) => void) => void;
+        send?: (body: string) => void;
+        end?: (body?: string) => void;
+        statusCode?: number;
       },
       next: (err?: unknown) => void,
     ) => void,
   ) => void;
 };
+
+/**
+ * #79: penanda runtime yang disuntikkan master ke `index.html`. Klien browser
+ * memakai penanda ini (bukan daftar domain) untuk tahu bahwa UI disajikan oleh
+ * master → mode server-only, API same-origin. Deployment web lain (Vercel/GAS)
+ * tidak punya penanda ini sehingga perilakunya tidak berubah.
+ */
+export const RUNTIME_MARKER_META = '<meta name="kit-runtime" content="server-only">';
+
+/** Sisipkan penanda tepat setelah `<head>` (idempoten). Tanpa `<head>` → di depan. */
+export function injectRuntimeMarker(html: string): string {
+  if (html.includes('name="kit-runtime"')) return html;
+  const match = /<head(\s[^>]*)?>/i.exec(html);
+  if (!match) return `${RUNTIME_MARKER_META}${html}`;
+  const at = match.index + match[0].length;
+  return `${html.slice(0, at)}${RUNTIME_MARKER_META}${html.slice(at)}`;
+}
+
+let indexCache: { file: string; mtimeMs: number; size: number; html: string } | null = null;
+
+/** index.html + penanda, di-cache per mtime/size (build baru → dibaca ulang). */
+export function readIndexWithMarker(indexHtml: string): string {
+  const st = statSync(indexHtml);
+  if (indexCache && indexCache.file === indexHtml && indexCache.mtimeMs === st.mtimeMs && indexCache.size === st.size) {
+    return indexCache.html;
+  }
+  const html = injectRuntimeMarker(readFileSync(indexHtml, "utf8"));
+  indexCache = { file: indexHtml, mtimeMs: st.mtimeMs, size: st.size, html };
+  return html;
+}
+
+type IndexRes = {
+  setHeader: (k: string, v: string) => void;
+  sendFile: (path: string, cb?: (err?: Error | null) => void) => void;
+  send?: (body: string) => void;
+  end?: (body?: string) => void;
+  statusCode?: number;
+};
+
+function sendIndex(res: IndexRes, indexHtml: string, method: string | undefined, next: (err?: unknown) => void): void {
+  res.setHeader("Content-Security-Policy", BROWSER_UI_CSP);
+  res.setHeader("Cache-Control", "no-cache");
+  let html: string;
+  try {
+    html = readIndexWithMarker(indexHtml);
+  } catch {
+    next();
+    return;
+  }
+  res.setHeader("Content-Type", "text/html; charset=utf-8");
+  if (method === "HEAD") {
+    res.setHeader("Content-Length", String(Buffer.byteLength(html)));
+    res.end?.();
+    return;
+  }
+  if (res.send) res.send(html);
+  else res.end?.(html);
+}
 
 /** Prefiks rute API Nest — jangan diganti index.html SPA. */
 export const API_PATH_PREFIXES = [
@@ -89,6 +150,16 @@ export function mountWebStatic(
   app: NestExpressApplication,
   webRoot: string,
 ): void {
+  // #79: `/index.html` eksplisit juga mendapat penanda runtime (bukan file mentah).
+  const indexHtml = join(webRoot, "index.html");
+  const expressApp = app.getHttpAdapter().getInstance() as ExpressLike;
+  expressApp.use((req, res, next) => {
+    if ((req.method === "GET" || req.method === "HEAD") && String(req.path || "").toLowerCase() === "/index.html") {
+      sendIndex(res, indexHtml, req.method, next);
+      return;
+    }
+    next();
+  });
   app.useStaticAssets(webRoot, {
     index: false,
     fallthrough: true,
@@ -130,11 +201,7 @@ export function mountSpaFallback(
       next();
       return;
     }
-    res.setHeader("Content-Security-Policy", BROWSER_UI_CSP);
-    res.setHeader("Cache-Control", "no-cache");
-    res.sendFile(indexHtml, (err) => {
-      if (err) next();
-    });
+    sendIndex(res, indexHtml, req.method, next);
   });
 }
 

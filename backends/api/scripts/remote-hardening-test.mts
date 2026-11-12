@@ -201,6 +201,16 @@ try {
   const rIndex = await raw(REMOTE, "GET", "/", xff("198.51.100.2"));
   check("remote index CSP + HSTS + XFO", String(rIndex.headers["content-security-policy"] ?? "").includes("frame-ancestors 'none'") && String(rIndex.headers["strict-transport-security"] ?? "").startsWith("max-age=") && rIndex.headers["x-frame-options"] === "DENY" && rIndex.headers["x-content-type-options"] === "nosniff", rIndex.headers);
   const lIndex = await raw(LAN, "GET", "/");
+  // #79: penanda runtime server-only di index.html (LAN & tunnel, "/", "/index.html", rute SPA).
+  const marker = '<meta name="kit-runtime" content="server-only">';
+  check("remote index berpenanda", typeof rIndex.body === "string" && rIndex.body.includes(marker) && String(rIndex.headers["content-type"]).includes("text/html"), rIndex.body);
+  check("LAN index berpenanda", typeof lIndex.body === "string" && lIndex.body.includes(marker), lIndex.body);
+  const explicitIndex = await raw(LAN, "GET", "/index.html");
+  check("/index.html berpenanda", typeof explicitIndex.body === "string" && explicitIndex.body.includes(marker), explicitIndex.body);
+  const spaRoute = await raw(REMOTE, "GET", "/login", xff("198.51.100.2"));
+  check("rute SPA berpenanda", typeof spaRoute.body === "string" && spaRoute.body.includes(marker) && spaRoute.body.includes("/assets/app.js"), spaRoute.body);
+  const headIndex = await raw(LAN, "HEAD", "/");
+  check("HEAD / ok tanpa body", headIndex.status === 200 && headIndex.bytes === 0, headIndex);
   check("LAN tanpa HSTS (CSP UI lama tetap)", lIndex.headers["strict-transport-security"] === undefined && lIndex.headers["content-security-policy"] === hard.REMOTE_CSP, lIndex.headers);
   const rHealth = await raw(REMOTE, "GET", "/health", xff("198.51.100.2"));
   const lHealth = await raw(LAN, "GET", "/health");

@@ -338,7 +338,9 @@ async function verifyPasswordOnMaster(login: string, password: string): Promise<
       }
       return { status: "ok", profile: rest }
     }
-    if (res.status === 401 || res.status === 429) return { status: "rejected" }
+    // 403: master menolak login ini (mis. akses online hanya owner/admin/manager, #78) —
+    // jangan jatuh ke verifier lokal.
+    if (res.status === 401 || res.status === 403 || res.status === 429) return { status: "rejected" }
     return { status: "unreachable" }
   } catch {
     return { status: "unreachable" }

@@ -147,7 +147,8 @@ function envApiUrl(keys: string[]): string | null {
 
 /**
  * Basis URL API master.
- * - Browser server-only di LAN (#67) → `window.location.origin` (same-origin dengan UI)
+ * - Browser server-only di LAN (#67) atau akses online (#79) → `window.location.origin`
+ *   (same-origin dengan UI)
  * - Slave / env override → host jarak jauh
  * - Master lokal (Tauri) → loopback sidecar Nest+SQLite
  */
@@ -156,7 +157,7 @@ export function resolveLanApiBaseUrl(): string | null {
   if (fromEnv) return fromEnv
 
   // HP/laptop membuka http://192.168.x.x:8787/ — jangan arahkan API ke 127.0.0.1 perangkat itu.
-  if (isBrowserLanOrigin()) {
+  if (isBrowserServerOnly()) {
     return window.location.origin.replace(/\/$/, "")
   }
 
