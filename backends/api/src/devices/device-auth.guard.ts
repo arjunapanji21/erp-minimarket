@@ -11,6 +11,7 @@ import {
   UserSessionsService,
   type AuthedUser,
 } from "../auth/user-sessions.service";
+import { isLoopbackIp, requestOrigin } from "../net/request-origin";
 
 export type AuthedDevice = {
   id: string;
@@ -22,8 +23,11 @@ export type AuthedDevice = {
 
 export type AuthedRequest = {
   headers: Record<string, string | string[] | undefined>;
-  socket?: { remoteAddress?: string };
+  socket?: { remoteAddress?: string; localPort?: number };
   ip?: string;
+  /** #77: ditandai middleware request-origin (listener tunnel). */
+  kitRemote?: boolean;
+  kitClientIp?: string;
   device?: AuthedDevice;
   /** Pengguna yang login di perangkat ini (header `x-user-session`, E14). */
   user?: AuthedUser | null;
@@ -94,11 +98,18 @@ export function assertMasterDevice(request: AuthedRequest, what: string): void {
   }
 }
 
+/**
+ * IP klien untuk throttle/log (#77): listener LAN = alamat socket; listener tunnel =
+ * IP asli dari X-Forwarded-For tepercaya. JANGAN dipakai untuk keputusan "PC master";
+ * gunakan `isLocalMasterRequest` / `requestOrigin(...).loopback`.
+ */
 export function remoteAddressOf(request: AuthedRequest): string {
-  return String(request.socket?.remoteAddress ?? request.ip ?? "");
+  return requestOrigin(request).clientIp;
 }
 
+/** Cek string alamat loopback murni (tanpa konteks listener). */
 export function isLoopbackAddress(address: string): boolean {
-  const a = address.trim().toLowerCase();
-  return a === "127.0.0.1" || a === "::1" || a === "::ffff:127.0.0.1" || a.startsWith("127.");
+  return isLoopbackIp(address);
 }
+
+export { isLocalMasterRequest, isRemoteRequest, requestOrigin } from "../net/request-origin";

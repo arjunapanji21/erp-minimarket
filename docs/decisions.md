@@ -196,3 +196,19 @@ Indeks:
 **Konsekuensi.** Urutan kerja tidak terpecah; pembuktian reusability oleh Vendor Ops terjadi setelah fondasi platform siap menjadi tuan rumahnya.
 
 **Alternatif yang ditolak.** Membangun Vendor Ops sekarang sebelum fondasi; menjadikan aplikasi internal sebagai SaaS yang juga diakses klien.
+
+## ADR-011 — Akses online lewat reverse tunnel: listener remote terpisah
+
+**Status:** Diterima (#75, #77)
+
+**Konteks.** Akses online master memakai frp: frpc di PC master meneruskan trafik internet ke API Nest di `127.0.0.1`. Banyak keputusan keamanan (menu darurat, admin lokal, migrasi, pairing master, detail `/health`) mempercayai loopback, sehingga trafik tunnel akan terbaca sebagai "PC master".
+
+**Keputusan.**
+- Listener kedua `127.0.0.1:${KIT_REMOTE_PORT:-8790}` hanya aktif bila `KIT_REMOTE_INGRESS=1`; frpc hanya diarahkan ke port ini. Listener LAN `:8787` tidak berubah.
+- Middleware paling awal (`src/net/request-origin.ts`) menandai request di port tunnel sebagai **remote**: `loopback` selalu `false`; IP klien diambil dari `X-Forwarded-For` (entri ke-`KIT_REMOTE_XFF_HOPS` dari kanan, default 2 = Traefik + frps). Di listener LAN `X-Forwarded-For` diabaikan.
+- Request remote ditolak `403` untuk `/admin/*`, `/system/emergency/*`, `/system/migration/*`, `/migration/*`, `/system/factory-reset`, `/system/restore`, `/public/publish`, dan `POST /devices/pair` (path dinormalisasi: case, `//`, `..`, percent-encoding). `/health` remote tanpa IP LAN/versi.
+- Keputusan "PC master" memakai `isLocalMasterRequest(req)`; throttle memakai IP klien asli.
+- Kode pairing master (`pairing.rs`) dibuat dari CSPRNG OS.
+
+**Konsekuensi.** Tanpa `KIT_REMOTE_INGRESS` perilaku identik dengan sebelumnya. Nilai `KIT_REMOTE_XFF_HOPS` harus diverifikasi terhadap rantai Traefik → frps nyata (#76) sebelum produksi.
+

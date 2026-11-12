@@ -1,5 +1,5 @@
 import { Body, Controller, ForbiddenException, Get, Headers, HttpCode, Post, Put, Query, Req, Res, UseGuards } from "@nestjs/common";
-import { DeviceAuthGuard, isLoopbackAddress, remoteAddressOf, type AuthedRequest } from "../devices/device-auth.guard";
+import { DeviceAuthGuard, isLocalMasterRequest, type AuthedRequest } from "../devices/device-auth.guard";
 import { SystemService } from "./system.service";
 
 type OwnerBody = { ownerUsername?: string; ownerPin?: string };
@@ -122,7 +122,7 @@ export class SystemController {
 }
 
 function assertLoopback(req: unknown): void {
-  if (!isLoopbackAddress(remoteAddressOf(req as AuthedRequest))) {
+  if (!isLocalMasterRequest(req as AuthedRequest)) {
     throw new ForbiddenException("Menu darurat hanya bisa dipakai langsung di PC master");
   }
 }

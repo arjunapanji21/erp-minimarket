@@ -30,6 +30,8 @@ tauri-plugin-process = "2"
 tauri-plugin-single-instance = "2"
 rusqlite = { version = "0.32.1", features = ["bundled"] }
 url = "2"
+# #77/B5: kode pairing master dari CSPRNG OS (bukan jam).
+getrandom = "0.2"
 # POST ke GAS Web App dari proses native (bukan WebView) — hindari CORS Failed to fetch.
 ureq = "2.12"
 

@@ -4,8 +4,7 @@ import { APP_GUARD } from "@nestjs/core";
 import { createDataStore, DATA_STORE, type DataStore } from "./database";
 import {
   DeviceAuthGuard,
-  isLoopbackAddress,
-  remoteAddressOf,
+  isLocalMasterRequest,
   type AuthedRequest,
 } from "./devices/device-auth.guard";
 import { DevicesController } from "./devices/devices.controller";
@@ -49,7 +48,7 @@ class SystemController {
     // R10: `time` dipakai klien mengukur selisih jam; `db` = mode darurat bila database rusak.
     // #16: jangan sebar lanAddresses / version ke pemanggil non-loopback (pemetaan LAN toko).
     const db = this.db.health?.();
-    const loopback = isLoopbackAddress(remoteAddressOf(request));
+    const loopback = isLocalMasterRequest(request);
     return {
       status: db && !db.ok ? "degraded" : "ok",
       service: "@starter/api",
