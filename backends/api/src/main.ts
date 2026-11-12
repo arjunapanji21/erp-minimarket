@@ -4,6 +4,11 @@ import { NestFactory } from "@nestjs/core";
 import type { NestExpressApplication } from "@nestjs/platform-express";
 import { AppModule } from "./app.module";
 import { registerShutdown, requestShutdown, startParentWatchdog } from "./lifecycle";
+import {
+  createRemoteCompressionMiddleware,
+  createRemoteRateLimitMiddleware,
+  createRemoteSecurityHeadersMiddleware,
+} from "./net/remote-hardening";
 import { createRemoteIngressMiddleware, remoteIngressConfig } from "./net/request-origin";
 import { logEvent } from "./system/logger";
 import {
@@ -52,6 +57,10 @@ async function bootstrap() {
   // sebelum CORS, static, body parser, maupun router Nest.
   const remoteIngress = remoteIngressConfig();
   app.use(createRemoteIngressMiddleware(remoteIngress));
+  // #78: hanya untuk request tunnel — rate limit per IP asli, security headers, kompresi.
+  app.use(createRemoteRateLimitMiddleware());
+  app.use(createRemoteSecurityHeadersMiddleware());
+  app.use(createRemoteCompressionMiddleware());
   app.useBodyParser("json", { limit: BODY_LIMIT });
   app.useBodyParser("urlencoded", { limit: BODY_LIMIT, extended: true });
   app.enableCors({

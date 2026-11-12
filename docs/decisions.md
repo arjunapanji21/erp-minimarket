@@ -212,3 +212,11 @@ Indeks:
 
 **Konsekuensi.** Tanpa `KIT_REMOTE_INGRESS` perilaku identik dengan sebelumnya. Nilai `KIT_REMOTE_XFF_HOPS` harus diverifikasi terhadap rantai Traefik → frps nyata (#76) sebelum produksi.
 
+### Addendum ADR-011 — Hardening akses online (#78)
+- Hanya untuk request lewat listener tunnel; LAN tidak berubah.
+- Rate limit per IP klien asli: global `KIT_REMOTE_RATE_GLOBAL_PER_MIN` (600) dan endpoint kredensial (`/auth/verify`, `/devices/pair-browser`, `/pos/pins/verify`, `/pos/approvals/verify`, `/system/auth`) `KIT_REMOTE_RATE_AUTH_PER_MIN` (10) → 429 + `Retry-After`.
+- Lockout login remote per (login, IP) dengan backoff 1/5/15 menit; LAN tetap per login. Kegagalan dari internet tidak mengunci owner di LAN maupun dari IP lain. Audit `auth.remote_login*`.
+- Keputusan user: login & akses data lewat tunnel hanya untuk owner/superadmin/admin/manager (403 untuk peran lain dan untuk token perangkat tanpa sesi manager; pengecualian `/auth/verify`, `/auth/logout`, `/devices/me`).
+- Sesi: yang terbit lewat tunnel punya `expiresAt` (umur `KIT_REMOTE_SESSION_MAX_AGE_MS`, default 7 hari); setiap sesi yang dipakai lewat tunnel juga dibatasi umur + idle (`KIT_REMOTE_SESSION_IDLE_MS`, default 12 jam). Sesi LAN tetap tanpa kedaluwarsa (B4 hanya untuk jalur internet).
+- Security headers (HSTS, CSP UI, XFO DENY, nosniff, Referrer-Policy, Permissions-Policy, COOP) dan kompresi gzip/brotli (`compression`) hanya untuk respons tunnel.
+
