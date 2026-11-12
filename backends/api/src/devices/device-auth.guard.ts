@@ -11,7 +11,11 @@ import {
   UserSessionsService,
   type AuthedUser,
 } from "../auth/user-sessions.service";
-import { isLoopbackIp, requestOrigin } from "../net/request-origin";
+import { isLoopbackIp, normalizePolicyPath, requestOrigin } from "../net/request-origin";
+
+/** #78: rute ber-token perangkat yang boleh dipakai remote sebelum login manager. */
+const REMOTE_PRE_LOGIN_PATHS = new Set(["/auth/verify", "/auth/logout", "/devices/me"]);
+export const REMOTE_MANAGER_REQUIRED = "Akses online memerlukan login owner/admin/manager";
 
 export type AuthedDevice = {
   id: string;
@@ -25,6 +29,8 @@ export type AuthedRequest = {
   headers: Record<string, string | string[] | undefined>;
   socket?: { remoteAddress?: string; localPort?: number };
   ip?: string;
+  url?: string;
+  originalUrl?: string;
   /** #77: ditandai middleware request-origin (listener tunnel). */
   kitRemote?: boolean;
   kitClientIp?: string;
@@ -52,7 +58,16 @@ export class DeviceAuthGuard implements CanActivate {
     // aksi administratif — lihat assertManagerUser / MASTER_WRITE_ONLY).
     const sessionHeader = request.headers["x-user-session"];
     const session = Array.isArray(sessionHeader) ? sessionHeader[0] : sessionHeader;
-    request.user = session ? await this.sessions.resolve(session, device.id) : null;
+    const origin = requestOrigin(request);
+    request.user = session ? await this.sessions.resolve(session, device.id, { remote: origin.remote }) : null;
+    if (origin.remote) {
+      // Diputuskan user (#75/#78): lewat akses online hanya owner/admin/manager. Tanpa sesi
+      // manager yang sah, token perangkat saja tidak memberi akses level kasir dari internet.
+      const path = normalizePolicyPath(String(request.originalUrl ?? request.url ?? "/"));
+      if (!(path && REMOTE_PRE_LOGIN_PATHS.has(path)) && !isManagerUser(request.user)) {
+        throw new ForbiddenException(REMOTE_MANAGER_REQUIRED);
+      }
+    }
     return true;
   }
 }

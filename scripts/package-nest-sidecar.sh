@@ -48,6 +48,7 @@ cat > "$TARGET/package.json" <<'EOF'
     "@nestjs/core": "^11.1.6",
     "@nestjs/platform-express": "^11.1.6",
     "@noble/curves": "^1.9.7",
+    "compression": "^1.8.1",
     "pg": "^8.16.3",
     "reflect-metadata": "^0.2.2",
     "rxjs": "^7.8.2"
@@ -77,6 +78,10 @@ fi
 # Pastikan resolve tidak mengandalkan node_modules monorepo di atas folder resource.
 node -e "require('module').createRequire(require('path').join(process.argv[1],'main.js'))('@noble/curves/ed25519')" "$TARGET" \
   || { echo "ERROR: require @noble/curves/ed25519 gagal dari $TARGET" >&2; exit 1; }
+
+# #78: kompresi akses online — tanpa ini main.js gagal require di PC toko.
+node -e "require('module').createRequire(require('path').join(process.argv[1],'main.js'))('compression')" "$TARGET" \
+  || { echo "ERROR: require compression gagal dari $TARGET (sidecar)" >&2; exit 1; }
 
 echo "==> Tersalin ke $TARGET (dist + node_modules)"
 echo "==> UI tersalin ke $WEB_TARGET"
