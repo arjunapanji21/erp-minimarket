@@ -79,9 +79,11 @@ berubah di project lain: **rollback** (bagian 9).
 Workflow `.github/workflows/tunnel-deploy.yml` mengganti Compose di Dokploy dengan `infra/tunnel/docker-compose.yml`
 dari `main` lalu memicu deploy. Environment dan Domains di Dokploy **tidak disentuh**.
 
-- Push/merge ke `main` yang mengubah `infra/tunnel/**` → job `test` otomatis → job `deploy` **menunggu persetujuan**
-  (GitHub Environment `vps-tunnel`, required reviewer). Setelah disetujui, langkah pertama menolak bila di luar
-  **23:00–05:00 WIB**; Re-run job saat jendela buka.
+- **Persetujuan:** paket GitHub repo ini tidak mendukung required reviewer, jadi *Actions → Tunnel deploy → Run workflow*
+  (manual) = persetujuan. Tetap ditolak di luar **23:00–05:00 WIB**.
+- **Otomatis (opt-in):** set variabel repo `TUNNEL_AUTO_DEPLOY=true` (Settings → Secrets and variables → Variables).
+  Push/merge ke `main` yang mengubah `infra/tunnel/**` lalu deploy sendiri bila terjadi di dalam jendela; di luar jendela
+  ditunda, dan jadwal 23:30 WIB men-deploy bila infra berubah sejak deploy sukses terakhir. Hapus variabel untuk mematikan.
 - Setup satu kali (manusia): di Dokploy buat API key (Settings → Profile → API/CLI) dan catat `composeId` project `erp-tunnel`;
   di GitHub → Settings → Environments → `vps-tunnel` → Secrets isi `DOKPLOY_URL` (mis. `https://dokploy.<domain>`),
   `DOKPLOY_API_KEY`, `DOKPLOY_TUNNEL_COMPOSE_ID`.
