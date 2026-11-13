@@ -24,6 +24,7 @@ import {
   DownloadIcon,
   RulerIcon,
   FolderTreeIcon,
+  GlobeIcon,
   LayoutGridIcon,
   ShieldCheckIcon,
   ShieldIcon,
@@ -93,7 +94,9 @@ import {
   saveCompanyProfile,
   type CompanyProfile,
 } from "@/lib/company-info";
-import { isLanSlaveDevice } from "@/lib/lan-role-store";
+import { isLanSlaveDevice, resolveLanDeviceRole } from "@/lib/lan-role-store";
+import { isDesktopRuntime } from "@/lib/save-blob";
+import { isTunnelPanelVisible } from "@/lib/tunnel-status";
 import { CloudBillingPanel } from "@/components/licensing/cloud-billing-panel";
 import { LicenseSettingsPanel } from "@/components/licensing/license-settings-panel";
 import { ThemeSettingsPanel } from "@/components/theme-settings-panel";
@@ -108,6 +111,7 @@ import { UnitMasterSettingsPanel } from "@/components/unit-master-settings-panel
 import { CategoryMasterSettingsPanel } from "@/components/category-master-settings-panel";
 import { AttendanceGeofenceSettingsPanel } from "@/components/hr/attendance-geofence-settings-panel";
 import { LanRoleSettingsPanel } from "@/components/lan-role-settings-panel";
+import { OnlineAccessSettingsPanel } from "@/components/online-access-settings-panel";
 import { ErpModulesSettingsPanel } from "@/components/erp-modules-settings-panel";
 import { CloudPublishSettingsPanel } from "@/components/cloud-publish-settings-panel";
 import { DbBackupPanel } from "@/components/db-backup-panel";
@@ -139,6 +143,7 @@ type SettingsTab =
   | "modules"
   | "attendance-location"
   | "lan"
+  | "online"
   | "cloud"
   | "backup"
   | "printing"
@@ -164,6 +169,7 @@ const SETTINGS_TABS: SettingsTab[] = [
   "pos-security",
   "pos-exceptions",
   "lan",
+  "online",
   "cloud",
   "backup",
   "printing",
@@ -289,6 +295,7 @@ function buildSettingsNavGroups(billingEnabled: boolean): {
       label: "Perangkat Ini",
       items: [
         { id: "lan", label: "Peran LAN", icon: <NetworkIcon /> },
+        { id: "online", label: "Akses Online", icon: <GlobeIcon /> },
         { id: "cloud", label: "Publikasi Cloud", icon: <CloudUploadIcon /> },
         { id: "backup", label: "Backup & Pemulihan", icon: <DatabaseBackupIcon /> },
         { id: "printing", label: "Pencetakan", icon: <PrinterIcon /> },
@@ -509,6 +516,11 @@ export function SettingsPage() {
   const session = getSession();
   const [searchParams, setSearchParams] = useSearchParams();
   const hrEnabled = useIsErpModuleEnabled("hr");
+  // #84: Akses Online hanya di desktop PC master (disembunyikan di slave/browser).
+  const onlineAccessVisible = isTunnelPanelVisible({
+    desktop: isDesktopRuntime(),
+    role: resolveLanDeviceRole(),
+  });
   const billingEnabled = isBillingEnabled();
   // Raw (pre-alias) tab param: parseSettingsTab maps retired ids like
   // `account` -> `profile` and loses which alias was used. Keeping the raw
@@ -580,6 +592,13 @@ export function SettingsPage() {
   }, [searchParams]);
 
   useEffect(() => {
+    if (!onlineAccessVisible && tab === "online") {
+      setTab("profile");
+      setSearchParams({ tab: "profile" }, { replace: true });
+    }
+  }, [onlineAccessVisible, tab, setSearchParams]);
+
+  useEffect(() => {
     if (!hrEnabled && tab === "attendance-location") {
       setTab("profile");
       setSearchParams({ tab: "profile" }, { replace: true });
@@ -604,6 +623,7 @@ export function SettingsPage() {
       ...group,
       items: group.items.filter((item) => {
         if (item.id === "attendance-location" && !hrEnabled) return false;
+        if (item.id === "online" && !onlineAccessVisible) return false;
         return canAccessSettingsTab(item.id);
       }),
     }))
@@ -1865,6 +1885,10 @@ export function SettingsPage() {
           {tab === "pos-exceptions" ? <PosExceptionsPanel /> : null}
 
           {tab === "lan" ? <LanRoleSettingsPanel /> : null}
+
+          {tab === "online" ? (
+            <OnlineAccessSettingsPanel onOpenLanTab={() => selectTab("lan")} />
+          ) : null}
 
           {tab === "cloud" ? <CloudPublishSettingsPanel /> : null}
           {tab === "backup" ? <DbBackupPanel /> : null}

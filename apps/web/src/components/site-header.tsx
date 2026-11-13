@@ -2,6 +2,7 @@ import { Fragment, useEffect, useState } from "react"
 import { useLocation, useNavigate } from "react-router-dom"
 import { MoonIcon, SunIcon } from "lucide-react"
 import { NotificationsBell } from "@/components/notifications-bell"
+import { OnlineStatusIndicator } from "@/components/online-status-indicator"
 import { useTheme } from "@/providers/theme-provider"
 import { Switch } from "@starter/ui/switch"
 import {
@@ -116,6 +117,7 @@ export function SiteHeader() {
         </Breadcrumb>
         <div className="ml-auto flex shrink-0 items-center gap-2">
           <HeaderDateTime />
+          <OnlineStatusIndicator onClick={() => appNavigate(navigate, "/settings?tab=online")} />
           <NotificationsBell />
           <div
             className="flex items-center gap-1.5"
