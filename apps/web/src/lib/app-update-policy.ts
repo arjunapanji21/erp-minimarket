@@ -32,3 +32,25 @@ export function appUpdateInstallBlock(input: {
   if (reasons.length === 0) return { ok: true }
   return { ok: false, reason: reasons.join(" ") }
 }
+
+export type DownloadableUpdate = {
+  download: () => Promise<void>
+  install: (options?: { restartAfterInstall?: boolean }) => Promise<void>
+}
+
+/**
+ * Unduh dulu, CEK ULANG penahan (shift/outbox bisa berubah selama unduhan), baru pasang (#27).
+ * Bila penahan aktif setelah unduhan, installer tidak dijalankan dan sidecar tidak dimatikan.
+ */
+export async function downloadThenInstall(
+  update: DownloadableUpdate,
+  readBlock: () => UpdateInstallBlock,
+): Promise<UpdateInstallBlock> {
+  await update.download()
+  const again = readBlock()
+  if (!again.ok) {
+    return { ok: false, reason: `${again.reason} Unduhan sudah selesai; pasang lagi setelah itu.` }
+  }
+  await update.install({ restartAfterInstall: true })
+  return { ok: true }
+}

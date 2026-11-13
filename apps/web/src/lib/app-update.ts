@@ -4,7 +4,7 @@
  */
 
 import { isDesktopRuntime } from "@/lib/save-blob"
-import type { UpdateInstallBlock } from "@/lib/app-update-policy"
+import { downloadThenInstall, type UpdateInstallBlock } from "@/lib/app-update-policy"
 
 export type AppUpdatePhase =
   | "idle"
@@ -25,10 +25,8 @@ export type AppUpdateSnapshot = {
 type PendingUpdate = {
   version: string
   body?: string
-  downloadAndInstall: (
-    onEvent?: (progress: { event: string }) => void,
-    options?: { restartAfterInstall?: boolean },
-  ) => Promise<void>
+  download: () => Promise<void>
+  install: (options?: { restartAfterInstall?: boolean }) => Promise<void>
   close: () => Promise<void>
 }
 
@@ -211,7 +209,11 @@ export async function installAvailableUpdate(
   if (!again.ok) return again
   publish({ ...snapshot, phase: "installing", error: "" })
   try {
-    await update.downloadAndInstall(undefined, { restartAfterInstall: true })
+    const done = await downloadThenInstall(update, readBlock)
+    if (!done.ok) {
+      publish({ ...snapshot, phase: "available", error: done.reason })
+      return done
+    }
     try {
       const { relaunch } = await import("@tauri-apps/plugin-process")
       await relaunch()
