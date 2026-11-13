@@ -20,12 +20,39 @@ pub struct HttpPostResult {
     pub final_url: String,
 }
 
+/// Host yang boleh dihubungi `http_post_text` (#17): hanya Google Apps Script (+ redirect
+/// `*.googleusercontent.com`), plus daftar tambahan dari env `KIT_HTTP_ALLOW_HOSTS`
+/// (dipisah koma) untuk relay cloud sendiri. Selain itu → SSRF ke LAN/intranet ditolak.
+fn host_allowed(host: &str, extra: &str) -> bool {
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    if host == "script.google.com" || host == "script.googleusercontent.com" || host.ends_with(".googleusercontent.com") {
+        return true;
+    }
+    extra
+        .split(',')
+        .map(|h| h.trim().trim_end_matches('.').to_ascii_lowercase())
+        .any(|h| !h.is_empty() && h == host)
+}
+
 fn is_allowed_url(raw: &str) -> Result<url::Url, String> {
+    is_allowed_url_with(raw, &std::env::var("KIT_HTTP_ALLOW_HOSTS").unwrap_or_default())
+}
+
+fn is_allowed_url_with(raw: &str, extra: &str) -> Result<url::Url, String> {
     let parsed = url::Url::parse(raw).map_err(|e| format!("URL tidak valid: {e}"))?;
     match parsed.scheme() {
-        "https" | "http" => Ok(parsed),
-        other => Err(format!("Skema tidak diizinkan: {other}")),
+        "https" | "http" => {}
+        other => return Err(format!("Skema tidak diizinkan: {other}")),
     }
+    let host = parsed.host_str().ok_or_else(|| "URL tanpa host".to_string())?;
+    if !host_allowed(host, extra) {
+        return Err(format!("Host tidak diizinkan: {host}"));
+    }
+    // Host bawaan Google wajib HTTPS; http hanya untuk host tambahan eksplisit.
+    if parsed.scheme() == "http" && (host.ends_with("google.com") || host.ends_with("googleusercontent.com")) {
+        return Err("Google Apps Script wajib HTTPS".to_string());
+    }
+    Ok(parsed)
 }
 
 fn resolve_redirect(base: &url::Url, location: &str) -> Result<url::Url, String> {
@@ -110,7 +137,8 @@ pub fn http_post_text(
                 .header("Location")
                 .ok_or_else(|| format!("HTTP {status} tanpa header Location"))?
                 .to_string();
-            current = resolve_redirect(&current, &loc)?;
+            // Tujuan redirect juga wajib lolos daftar host (#17).
+            current = is_allowed_url(resolve_redirect(&current, &loc)?.as_str())?;
             // GAS memakai 302: hop berikutnya GET. 307/308: tetap POST.
             method_post = matches!(status, 307 | 308);
             continue;
@@ -151,4 +179,23 @@ fn annotate_non_json(status: u16, url: &url::Url, body: &str) -> String {
         "respons bukan JSON"
     };
     format!("/* {hint} */\n{body}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_allowed_url_with;
+
+    #[test]
+    fn allowlist_hosts() {
+        assert!(is_allowed_url_with("https://script.google.com/macros/s/abc/exec", "").is_ok());
+        assert!(is_allowed_url_with("https://script.googleusercontent.com/macros/echo?x=1", "").is_ok());
+        assert!(is_allowed_url_with("https://doc-0g-abc.googleusercontent.com/x", "").is_ok());
+        assert!(is_allowed_url_with("http://script.google.com/exec", "").is_err());
+        assert!(is_allowed_url_with("http://192.168.1.1/admin", "").is_err());
+        assert!(is_allowed_url_with("http://127.0.0.1:8787/admin/shutdown", "").is_err());
+        assert!(is_allowed_url_with("https://evil.example/", "").is_err());
+        assert!(is_allowed_url_with("https://script.google.com.evil.example/", "").is_err());
+        assert!(is_allowed_url_with("file:///etc/passwd", "").is_err());
+        assert!(is_allowed_url_with("https://relay.toko.id/x", "relay.toko.id").is_ok());
+    }
 }

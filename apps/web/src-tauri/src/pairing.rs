@@ -92,16 +92,63 @@ pub fn ensure_pairing_code() -> String {
     generate_code()
 }
 
-/// Kunci admin loopback (#20) = SHA-256("kit-admin:" + kode pairing), heksadesimal.
-/// Harus sama dengan `adminKeyFor` di backends/api/src/admin/admin.controller.ts.
-pub fn admin_key(pairing_code: &str) -> String {
+/// Kunci admin lama/turunan (kompatibilitas sidecar yatim versi sebelumnya): SHA-256("kit-admin:" + kode).
+pub fn derived_admin_key(pairing_code: &str) -> String {
     use sha2::{Digest, Sha256};
     let digest = Sha256::digest(format!("kit-admin:{pairing_code}").as_bytes());
     digest.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+fn admin_file_path() -> Option<PathBuf> {
+    pairing_file_path().map(|p| p.with_file_name("admin-key.txt"))
+}
+
+/// Kunci admin loopback (#17/#20): 256 bit acak per instalasi, TERPISAH dari kode pairing,
+/// disimpan 0600 di folder data, dikirim ke sidecar lewat env `KIT_ADMIN_KEY`, dan TIDAK
+/// pernah diekspos ke WebView lewat perintah Tauri. Override env `KIT_ADMIN_KEY` menang.
 pub fn ensure_admin_key() -> String {
-    admin_key(&ensure_pairing_code())
+    if let Ok(from_env) = std::env::var("KIT_ADMIN_KEY") {
+        let t = from_env.trim().to_string();
+        if !t.is_empty() {
+            return t;
+        }
+    }
+    let generated = || -> String {
+        let mut buf = [0u8; 32];
+        if getrandom::getrandom(&mut buf).is_err() {
+            log::warn!("CSPRNG OS gagal — kunci admin memakai turunan kode pairing");
+            return derived_admin_key(&ensure_pairing_code());
+        }
+        buf.iter().map(|b| format!("{b:02x}")).collect()
+    };
+    let Some(path) = admin_file_path() else {
+        return generated();
+    };
+    if let Ok(existing) = fs::read_to_string(&path) {
+        let t = existing.trim().to_string();
+        if t.len() >= 32 {
+            return t;
+        }
+    }
+    let key = generated();
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    if let Err(err) = fs::write(&path, &key) {
+        log::warn!("Gagal menulis admin-key.txt: {err}");
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
+    }
+    key
+}
+
+/// Kandidat kunci untuk menghentikan sidecar yatim: kunci sekarang, lalu turunan & kode mentah (versi lama).
+pub fn admin_key_candidates() -> Vec<String> {
+    let code = ensure_pairing_code();
+    vec![ensure_admin_key(), derived_admin_key(&code), code]
 }
 
 #[tauri::command]
@@ -111,13 +158,13 @@ pub fn get_pairing_code() -> Result<String, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{admin_key, generate_code};
+    use super::{derived_admin_key, generate_code};
 
     #[test]
-    fn admin_key_matches_node_derivation() {
+    fn derived_admin_key_stable() {
         // sha256("kit-admin:12345678") — dihitung dengan `printf 'kit-admin:12345678' | shasum -a 256`
-        assert!(admin_key("12345678").starts_with("ecd602b3bb74d076"));
-        assert_eq!(admin_key("12345678").len(), 64);
+        assert!(derived_admin_key("12345678").starts_with("ecd602b3bb74d076"));
+        assert_eq!(derived_admin_key("12345678").len(), 64);
     }
 
     #[test]

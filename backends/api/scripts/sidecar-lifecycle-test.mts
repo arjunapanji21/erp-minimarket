@@ -19,6 +19,7 @@ function check(name: string, cond: boolean, detail?: unknown) {
 }
 
 const dir = mkdtempSync(join(tmpdir(), "kit-sidecar-life-"));
+const ADMIN_KEY = "K" + Math.random().toString(36).slice(2, 14).padEnd(12, "0");
 const CODE = "L" + Math.random().toString(36).slice(2, 10);
 
 function start(port: number, extraEnv: Record<string, string>, stdin: "pipe" | "ignore"): ChildProcess {
@@ -28,6 +29,7 @@ function start(port: number, extraEnv: Record<string, string>, stdin: "pipe" | "
       PORT: String(port),
       REQUIRE_DEVICE_TOKEN: "true",
       PAIRING_CODE: CODE,
+      KIT_ADMIN_KEY: ADMIN_KEY,
       DATABASE_KIND: "sqlite",
       DATABASE_FILE: join(dir, `t-${port}.db`),
       ...extraEnv,
@@ -98,7 +100,11 @@ try {
   check("shutdown tanpa x-kit-admin → 403", noKey.status === 403, noKey.status);
   const wrong = await fetch(`http://127.0.0.1:${base + 2}/admin/shutdown`, { method: "POST", headers: { "x-kit-admin": "salah" } });
   check("shutdown dengan kode salah → 403", wrong.status === 403, wrong.status);
-  const ok = await fetch(`http://127.0.0.1:${base + 2}/admin/shutdown`, { method: "POST", headers: { "x-kit-admin": adminKey(CODE) } });
+  const viaCode = await fetch(`http://127.0.0.1:${base + 2}/admin/shutdown`, { method: "POST", headers: { "x-kit-admin": CODE } });
+  check("#17 kode pairing mentah bukan kunci admin → 403", viaCode.status === 403, viaCode.status);
+  const viaDerived = await fetch(`http://127.0.0.1:${base + 2}/admin/shutdown`, { method: "POST", headers: { "x-kit-admin": adminKey(CODE) } });
+  check("#17 kunci turunan kode pairing ditolak bila KIT_ADMIN_KEY diset → 403", viaDerived.status === 403, viaDerived.status);
+  const ok = await fetch(`http://127.0.0.1:${base + 2}/admin/shutdown`, { method: "POST", headers: { "x-kit-admin": ADMIN_KEY } });
   check("shutdown dari loopback + kode master → 202", ok.status === 202, ok.status);
   check("sidecar lama berhenti setelah shutdown", await waitExit(c, 6_000));
   check("port bisa dipakai sidecar baru", await portFree(base + 2));

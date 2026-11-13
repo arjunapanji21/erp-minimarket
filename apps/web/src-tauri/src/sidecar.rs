@@ -254,17 +254,19 @@ pub(crate) fn request_admin_shutdown(port: u16, admin_code: &str) -> Result<u16,
 /// E02: sidecar lama yang yatim (app sebelumnya crash / dihentikan paksa) masih
 /// memegang port → minta berhenti lewat endpoint admin loopback, tunggu port bebas.
 /// `true` bila port bebas (atau sudah bebas sejak awal).
-pub(crate) fn reclaim_port(port: u16, admin_code: &str, wait: Duration) -> bool {
+pub(crate) fn reclaim_port(port: u16, admin_code: &str, extra_keys: &[String], wait: Duration) -> bool {
     if !port_in_use(port) {
         return true;
     }
     log::warn!("Port {port} masih dipakai (kemungkinan sidecar yatim) — meminta berhenti");
-    // Kunci admin diturunkan dari kode pairing (#20). Sidecar yatim dari versi lama masih
-    // mengharapkan kode mentah → coba kunci turunan dulu, lalu kode mentah sebagai cadangan.
-    let derived = crate::pairing::admin_key(admin_code);
-    let mut result = request_admin_shutdown(port, &derived);
-    if !matches!(result, Ok(200..=299)) {
-        result = request_admin_shutdown(port, admin_code);
+    // Kunci admin sekarang terpisah dari kode pairing (#17/#20). Sidecar yatim dari versi lama
+    // masih mengharapkan kunci turunan/kode mentah → coba semua kandidat sampai ada yang diterima.
+    let mut result: Result<u16, String> = Err("tidak ada kandidat kunci".to_string());
+    for key in std::iter::once(admin_code.to_string()).chain(extra_keys.iter().cloned()) {
+        result = request_admin_shutdown(port, &key);
+        if matches!(result, Ok(200..=299)) {
+            break;
+        }
     }
     match result {
         Ok(status) => log::info!("Shutdown sidecar lama: HTTP {status}"),
@@ -417,7 +419,7 @@ mod tests {
             l.local_addr().unwrap().port()
         };
         assert!(!port_in_use(port));
-        assert!(reclaim_port(port, "x", Duration::from_millis(10)));
+        assert!(reclaim_port(port, "x", &[], Duration::from_millis(10)));
     }
 
     #[test]

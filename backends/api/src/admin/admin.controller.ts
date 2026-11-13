@@ -7,8 +7,8 @@ import { type AuthedRequest, isLocalMasterRequest } from "../devices/device-auth
 import { requestShutdown } from "../lifecycle";
 
 /**
- * Kunci admin = SHA-256("kit-admin:" + PAIRING_CODE) (#20). Kode pairing yang dibagikan ke slave /
- * ditampilkan di UI sendiri tidak bisa dipakai sebagai header admin; shell Tauri menurunkan kunci yang sama.
+ * Fallback kunci admin (dev/tes tanpa KIT_ADMIN_KEY) = SHA-256("kit-admin:" + PAIRING_CODE). Produksi memakai
+ * KIT_ADMIN_KEY acak per instalasi yang tidak pernah dikirim ke WebView (#17/#20).
  */
 export function adminKeyFor(pairingCode: string): string {
   return createHash("sha256").update(`kit-admin:${pairingCode}`).digest("hex");
@@ -21,8 +21,10 @@ function safeEqualStr(a: string, b: string): boolean {
 }
 
 function assertLocalAdmin(req: unknown, message: string): void {
+  // Kunci terpisah dari kode pairing (KIT_ADMIN_KEY, diset shell Tauri). Tanpa itu (dev/tes):
+  // turunan dari PAIRING_CODE.
   const code = process.env.PAIRING_CODE?.trim();
-  const expected = code ? adminKeyFor(code) : "";
+  const expected = process.env.KIT_ADMIN_KEY?.trim() || (code ? adminKeyFor(code) : "");
   const headers = (req as { headers?: Record<string, string | string[] | undefined> }).headers ?? {};
   const given = headers["x-kit-admin"];
   if (!isLocalMasterRequest(req as AuthedRequest) || !expected || typeof given !== "string" || !safeEqualStr(given, expected)) {
