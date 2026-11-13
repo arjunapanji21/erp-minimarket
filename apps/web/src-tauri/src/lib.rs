@@ -8,6 +8,8 @@ mod machine_id;
 mod pairing;
 mod print;
 mod sidecar;
+mod tunnel;
+mod tunnel_secret;
 mod watchdog;
 
 use std::path::PathBuf;
@@ -36,14 +38,14 @@ fn sidecar_gate() -> std::sync::MutexGuard<'static, ()> {
 
 /// Windows: jangan munculkan jendela konsol hitam untuk node.exe (B09).
 #[cfg(windows)]
-fn hide_console(cmd: &mut Command) {
+pub(crate) fn hide_console(cmd: &mut Command) {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     cmd.creation_flags(CREATE_NO_WINDOW);
 }
 
 #[cfg(not(windows))]
-fn hide_console(_cmd: &mut Command) {}
+pub(crate) fn hide_console(_cmd: &mut Command) {}
 
 /// stdout/stderr sidecar → `<data>/logs/api-sidecar.log` (log produksi, B33).
 fn sidecar_log_stdio() -> (Stdio, Stdio) {
@@ -158,6 +160,11 @@ fn spawn_api_sidecar_locked(resource_dir: Option<PathBuf>) -> Option<Child> {
         log::warn!(
             "API sidecar: dist UI tidak ditemukan — browser LAN tidak akan mendapat SPA (set KIT_WEB_DIST atau package resources/web)"
         );
+    }
+    // #83: akses online (reverse tunnel) → listener remote terpisah di Nest (KIT_REMOTE_INGRESS).
+    if let Some(remote_port) = tunnel::sidecar_ingress_port() {
+        log::info!("Akses online aktif — listener remote Nest di 127.0.0.1:{remote_port}");
+        cmd.env("KIT_REMOTE_INGRESS", "1").env("KIT_REMOTE_PORT", remote_port.to_string());
     }
     let child = cmd
         .arg(&entry)
@@ -301,23 +308,31 @@ fn watchdog_tick(app: &tauri::AppHandle, wd: &mut watchdog::State) {
     }
 }
 
+/// Restart terkontrol sidecar (watchdog dijeda): dipakai "Jalankan ulang layanan" dan perubahan akses online (#83).
+pub(crate) fn restart_sidecar_controlled(app: &tauri::AppHandle) -> bool {
+    let _gate = sidecar_gate();
+    watchdog::set_paused(true);
+    watchdog::request_reset();
+    let stopped = stop_sidecar_locked(app);
+    let port = sidecar::health_port();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(6);
+    while sidecar::port_in_use(port) && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    ensure_sidecar_running_locked(app);
+    watchdog::set_paused(false);
+    stopped
+}
+
+/// Resource dir yang dipakai sidecar (tempat `frp/frpc.exe` juga berada).
+pub(crate) fn sidecar_resource_dir(app: &tauri::AppHandle) -> Option<PathBuf> {
+    app.try_state::<SidecarProcess>().and_then(|s| s.resource_dir.clone())
+}
+
 /// R10: "Jalankan ulang layanan" dari Cek & Perbaiki Sistem (hanya proses milik aplikasi ini).
 #[tauri::command]
 fn restart_sidecar(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
-    let stopped = {
-        let _gate = sidecar_gate();
-        watchdog::set_paused(true);
-        watchdog::request_reset();
-        let stopped = stop_sidecar_locked(&app);
-        let port = sidecar::health_port();
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(6);
-        while sidecar::port_in_use(port) && std::time::Instant::now() < deadline {
-            std::thread::sleep(std::time::Duration::from_millis(100));
-        }
-        ensure_sidecar_running_locked(&app);
-        watchdog::set_paused(false);
-        stopped
-    };
+    let stopped = restart_sidecar_controlled(&app);
     let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
     while std::time::Instant::now() < until {
         if sidecar::get_sidecar_health().is_ok() {
@@ -393,6 +408,11 @@ pub fn run() {
             desktop_prefs::configure_autorun,
             sidecar::get_sidecar_health,
             restart_sidecar,
+            tunnel::get_tunnel_status,
+            tunnel::tunnel_activate,
+            tunnel::tunnel_set_enabled,
+            tunnel::tunnel_deactivate,
+            tunnel::tunnel_test,
             save_download,
             http_client::http_post_text,
             db_backup::backup_master_db,
@@ -497,6 +517,7 @@ pub fn run() {
             }
 
             let resource_dir = app.path().resource_dir().ok();
+            let resource_dir_for_tunnel = resource_dir.clone();
             let child = spawn_api_sidecar(resource_dir.clone());
             app.handle().manage(SidecarProcess {
                 child: Mutex::new(child),
@@ -504,6 +525,8 @@ pub fn run() {
             });
             // R10: watchdog — sidecar mati/macet dijalankan ulang tanpa teknisi.
             // Sidecar master tidak membutuhkan login UI; cukup proses app + peran master.
+            // #83: supervisor frpc (akses online) — aktif hanya master + sudah aktivasi + toggle on.
+            tunnel::start_supervisor(app.handle().clone(), resource_dir_for_tunnel);
             let handle = app.handle().clone();
             std::thread::spawn(move || {
                 let mut wd = watchdog::State::default();
@@ -520,6 +543,7 @@ pub fn run() {
 
     app.run(|app_handle, event| {
         if let tauri::RunEvent::Exit = event {
+            tunnel::shutdown();
             if let Some(state) = app_handle.try_state::<SidecarProcess>() {
                 if let Ok(mut guard) = state.child.lock() {
                     if let Some(mut child) = guard.take() {

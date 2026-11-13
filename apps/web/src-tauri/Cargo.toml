@@ -34,11 +34,18 @@ url = "2"
 getrandom = "0.2"
 # POST ke GAS Web App dari proses native (bukan WebView) — hindari CORS Failed to fetch.
 ureq = "2.12"
+# #83: HWID tunnel = SHA-256 machine id; rahasia tunnel di disk (base64 blob DPAPI).
+sha2 = "0.10"
+base64 = "0.22"
 
 # Silent raw printing via Win32 spooler (Windows only). macOS/Linux memakai
 # CUPS (`lp -o raw`) lewat std::process — tanpa dependency tambahan.
 # HTML A4: dialog print native via WebView2 ShowPrintUI(SYSTEM) di Windows.
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Graphics_Printing"] }
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Graphics_Printing",
+    # #83: DPAPI (rahasia tunnel) + Job Object (frpc ikut mati bila app mati).
+    "Win32_Security", "Win32_Security_Cryptography", "Win32_System_JobObjects", "Win32_System_Threading",
+] }
 webview2-com = "0.39"
 windows = { version = "0.62", features = [] }

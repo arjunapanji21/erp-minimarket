@@ -24,6 +24,8 @@ const PATTERNS: Array<[RegExp, string]> = [
     '$1"[DISENSOR]"',
   ],
   [/((?:x-device-token|x-user-session|x-kit-admin|authorization|PAIRING_CODE)\s*[:=]\s*)[^\s,;"]+/gi, "$1[DISENSOR]"],
+  // #83: rahasia akses online (log frpc / env tunnel) — nilai apa pun setelah nama kunci.
+  [/((?:KIT_TUNNEL_TOKEN|KIT_FRP_AUTH_TOKEN|KIT_FRPC_ADMIN_PW|privilege_key|metadatas?\.token|auth\.token)\s*[:=]\s*)"?[^\s,;"]+"?/gi, '$1"[DISENSOR]"'],
   // Email & nomor telepon Indonesia.
   [/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, "[EMAIL]"],
   [/(?<![\d.])(?:\+62|62|0)8\d{7,11}(?!\d)/g, "[TELEPON]"],

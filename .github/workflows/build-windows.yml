@@ -157,6 +157,10 @@ jobs:
         working-directory: apps/web/src-tauri
         run: cargo test --lib sidecar
 
+      - name: Rust unit tests (tunnel manager + DPAPI round-trip di Windows, #83)
+        working-directory: apps/web/src-tauri
+        run: cargo test --lib tunnel
+
       - name: Kunci penanda updater ada
         shell: bash
         env:
