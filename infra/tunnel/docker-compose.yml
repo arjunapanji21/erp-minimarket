@@ -15,10 +15,20 @@ services:
     # Image terbukti di spike #76. Digest = amd64 (Docker Hub); verifikasi ulang sebelum deploy.
     image: snowdreamtech/frps:0.72.0-alpine@sha256:141bf86433cf6a315eef37dd49fc2dcc86dc8b8b62ac262826e00c265bb7ac60
     restart: unless-stopped
-    entrypoint: ["frps", "-c", "/etc/frp/frps.toml"]
-    environment:
-      - FRP_AUTH_TOKEN=${FRP_AUTH_TOKEN:?isi FRP_AUTH_TOKEN di Environment Dokploy}
-      - TUNNEL_PLUGIN_SECRET=${TUNNEL_PLUGIN_SECRET:?isi TUNNEL_PLUGIN_SECRET di Environment Dokploy}
+    # Gagal jelas bila Environment Dokploy tidak sampai ke container (tanpa token frps terbuka di lapisan 1).
+    entrypoint:
+      - sh
+      - -c
+      - '[ -n "$$FRP_AUTH_TOKEN" ] && [ -n "$$TUNNEL_PLUGIN_SECRET" ] || { echo "FRP_AUTH_TOKEN/TUNNEL_PLUGIN_SECRET kosong: isi Environment Dokploy"; exit 1; }; exec frps -c /etc/frp/frps.toml'
+    # Tanpa interpolasi ${VAR}: Compose membaca .env dari folder compose (infra/tunnel), sedangkan Dokploy
+    # menulis .env di tempat lain. Beberapa lokasi dicoba; yang tidak ada dilewati (butuh Compose >= 2.24).
+    env_file:
+      - path: ../../../.env   # /etc/dokploy/compose/<app>/.env
+        required: false
+      - path: ../../.env      # <app>/code/.env
+        required: false
+      - path: .env
+        required: false
     configs:
       - source: frps-toml
         target: /etc/frp/frps.toml
@@ -53,11 +63,17 @@ services:
     command: ["node", "/app/tunnel-auth.mjs", "serve"]
     environment:
       - REGISTRY_FILE=/data/clients.json
-      - FRP_AUTH_TOKEN=${FRP_AUTH_TOKEN:?isi FRP_AUTH_TOKEN di Environment Dokploy}
-      - TUNNEL_PLUGIN_SECRET=${TUNNEL_PLUGIN_SECRET:?isi TUNNEL_PLUGIN_SECRET di Environment Dokploy}
       - TUNNEL_PUBLIC_HOST=tunnel.lnkrs.cloud
       - TUNNEL_BASE_DOMAIN=lnkrs.cloud
-      - TUNNEL_RESERVED_SUBDOMAINS=${TUNNEL_RESERVED_SUBDOMAINS:-}
+    # Tanpa interpolasi ${VAR}: Compose membaca .env dari folder compose (infra/tunnel), sedangkan Dokploy
+    # menulis .env di tempat lain. Beberapa lokasi dicoba; yang tidak ada dilewati (butuh Compose >= 2.24).
+    env_file:
+      - path: ../../../.env   # /etc/dokploy/compose/<app>/.env
+        required: false
+      - path: ../../.env      # <app>/code/.env
+        required: false
+      - path: .env
+        required: false
     configs:
       - source: tunnel-auth-mjs
         target: /app/tunnel-auth.mjs

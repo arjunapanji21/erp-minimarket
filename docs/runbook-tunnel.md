@@ -98,7 +98,7 @@ Perilaku dan batasan:
 
 | Pesan di log | Penyebab | Perbaikan |
 |---|---|---|
-| `isi FRP_AUTH_TOKEN di Environment Dokploy` / `required variable ... is missing` | Compose tidak menemukan `.env`. Dengan Compose Path di subfolder, Dokploy menulis `.env` di folder yang bisa berbeda dari folder compose (lihat [Dokploy#2777](https://github.com/Dokploy/dokploy/issues/2777)). | Pastikan Environment terisi, **Redeploy**. Bila tetap kosong, cek lokasi `.env` di VPS (`/etc/dokploy/compose/<app>/`) dan salin ke folder compose; laporkan agar compose dipindah ke root repo. |
+| `required variable FRP_AUTH_TOKEN is missing` (log lama) / `FRP_AUTH_TOKEN/TUNNEL_PLUGIN_SECRET kosong` | Compose membaca `.env` dari folder compose, sedangkan Dokploy menulisnya di tempat lain ([Dokploy#2777](https://github.com/Dokploy/dokploy/issues/2777)). Sekarang compose memakai `env_file` ke beberapa lokasi (butuh Compose >= 2.24) dan container berhenti dengan pesan jelas bila env kosong. | Isi Environment di Dokploy lalu **Redeploy**. Bila tetap kosong: cek `ls -la /etc/dokploy/compose/<app>/ /etc/dokploy/compose/<app>/code/` di VPS untuk lokasi `.env`. |
 | `configs.content` / `unknown field` | Docker Compose < 2.23 di VPS. | Update Docker/Compose di VPS (jendela 23:00–05:00). |
 | `no matching manifest for linux/arm64` | Digest image khusus amd64 tetapi VPS arm64. | Ganti digest dengan yang multi-arch. |
 | `network dokploy-network declared as external, but could not be found` | Network belum ada (Dokploy belum diinisialisasi di server ini). | Cek `docker network ls`. |
