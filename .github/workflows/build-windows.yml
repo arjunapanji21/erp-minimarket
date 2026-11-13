@@ -120,6 +120,20 @@ jobs:
           (cd apps/web/src-tauri/resources/pg && ./pg_restore.exe --version)
           echo "Portable pg_restore packaged OK"
 
+      - name: Package portable frpc (Windows x64, Akses Online #82)
+        shell: bash
+        run: |
+          set -euo pipefail
+          pnpm package:frpc
+          test -f apps/web/src-tauri/resources/frp/frpc.exe
+          # SHA256 arsip sudah diverifikasi script; di sini pastikan biner jalan & versinya sama dengan pin.
+          node scripts/pe-deps.mjs apps/web/src-tauri/resources/frp frpc.exe
+          PIN="$(grep -oE 'FRP_VERSION:-[0-9.]+' scripts/fetch-portable-frpc.sh | head -1 | cut -d- -f2)"
+          GOT="$(cd apps/web/src-tauri/resources/frp && ./frpc.exe -v | tr -d '\r')"
+          test "$GOT" = "$PIN" || { echo "frpc versi $GOT != pin $PIN" >&2; exit 1; }
+          test -f apps/web/src-tauri/resources/frp/LICENSE
+          echo "Portable frpc $GOT packaged OK"
+
       - name: Verify license env for production build
         shell: bash
         run: |
@@ -186,6 +200,9 @@ jobs:
           test -f "$REL/pg/vcruntime140.dll"
           node scripts/pe-deps.mjs "$REL/pg" pg_restore.exe
           (cd "$REL/pg" && ./pg_restore.exe --version)
+          test -f "$REL/frp/frpc.exe"
+          node scripts/pe-deps.mjs "$REL/frp" frpc.exe
+          (cd "$REL/frp" && ./frpc.exe -v)
           NSIS=$(ls $REL/bundle/nsis/*.exe | head -1)
           7z l "$NSIS" > nsis-list.txt
           grep -qiE 'api[\\/]main\.js' nsis-list.txt
@@ -194,6 +211,8 @@ jobs:
           grep -qiE 'pg[\\/]pg_restore\.exe' nsis-list.txt
           grep -qiE 'pg[\\/]vcruntime140\.dll' nsis-list.txt
           grep -qiE 'pg[\\/]libpq\.dll' nsis-list.txt
+          grep -qiE 'frp[\\/]frpc\.exe' nsis-list.txt
+          grep -qiE 'frp[\\/]LICENSE' nsis-list.txt
           echo "Installer berisi api/main.js + node/node.exe + web/index.html + pg/pg_restore.exe"
           # Isolasi dari monorepo node_modules — mirror PC toko (bukan cwd repo).
           SMOKE="$RUNNER_TEMP/sidecar-smoke-isolated"

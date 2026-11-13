@@ -26,6 +26,11 @@ apps/web/src-tauri/resources/pg/**
 !apps/web/src-tauri/resources/pg/.gitkeep
 !apps/web/src-tauri/resources/pg/LICENSE
 
+# frpc portable (hasil pnpm package:frpc, #82). Lisensi Apache-2.0 tetap di-commit.
+apps/web/src-tauri/resources/frp/**
+!apps/web/src-tauri/resources/frp/.gitkeep
+!apps/web/src-tauri/resources/frp/LICENSE
+
 # License vendor secrets — JANGAN PERNAH commit private key
 .license-keys/
 tools/license-generator/*.private*

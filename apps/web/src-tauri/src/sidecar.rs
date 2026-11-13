@@ -60,6 +60,33 @@ pub(crate) fn bundled_pg_restore_path(resource_dir: &Path) -> Option<String> {
     None
 }
 
+/// frpc bawaan (Akses Online, #75/#82). Hanya Windows installer yang membundelnya.
+pub(crate) fn bundled_frpc_path(resource_dir: &Path) -> Option<PathBuf> {
+    for layout in RESOURCE_LAYOUTS {
+        let dir = layout_dir(resource_dir, layout).join("frp");
+        for name in ["frpc.exe", "frpc"] {
+            let path = dir.join(name);
+            if path.is_file() {
+                return Some(path);
+            }
+        }
+    }
+    None
+}
+
+/// frpc: `KIT_FRPC_BIN` (dev/uji) → resource bundle. `None` = tidak tersedia (UI menampilkan error jelas).
+pub fn resolve_frpc_bin(resource_dir: Option<&Path>) -> Option<PathBuf> {
+    resolve_frpc_bin_with(non_empty(std::env::var("KIT_FRPC_BIN").ok()), resource_dir)
+}
+
+pub(crate) fn resolve_frpc_bin_with(env_override: Option<String>, resource_dir: Option<&Path>) -> Option<PathBuf> {
+    if let Some(from_env) = env_override {
+        let path = PathBuf::from(from_env);
+        return path.is_file().then_some(path);
+    }
+    resource_dir.and_then(bundled_frpc_path)
+}
+
 /// Entry Nest bawaan di resource bundle.
 pub(crate) fn bundled_api_entry(resource_dir: &Path) -> Option<PathBuf> {
     RESOURCE_LAYOUTS
@@ -314,6 +341,24 @@ mod tests {
         touch(&dir.join("pg").join("pg_restore.exe"));
         assert!(bundled_pg_restore_path(&dir).unwrap().ends_with("pg_restore.exe"));
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn frpc_is_resolved_from_bundle_and_env_override() {
+        let dir = temp_dir("frpc");
+        assert_eq!(resolve_frpc_bin_with(None, Some(&dir)), None);
+        touch(&dir.join("frp").join("frpc.exe"));
+        assert_eq!(resolve_frpc_bin_with(None, Some(&dir)), Some(dir.join("frp").join("frpc.exe")));
+        let custom = dir.join("custom").join("frpc");
+        touch(&custom);
+        assert_eq!(resolve_frpc_bin_with(Some(custom.to_string_lossy().into_owned()), Some(&dir)), Some(custom));
+        // Override yang menunjuk file tidak ada tidak diam-diam jatuh ke bundle.
+        assert_eq!(resolve_frpc_bin_with(Some("/tidak/ada/frpc".into()), Some(&dir)), None);
+        let legacy = temp_dir("frpc-legacy");
+        touch(&legacy.join("resources").join("frp").join("frpc.exe"));
+        assert!(bundled_frpc_path(&legacy).is_some());
+        let _ = fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&legacy);
     }
 
     #[test]

@@ -24,11 +24,25 @@
   kit_fw_done:
 !macroend
 
+; #75/#82: hentikan frpc.exe (Akses Online) milik instalasi INI sebelum file ditimpa/dihapus,
+; supaya update tidak gagal "file in use". Hanya proses dengan path di bawah $INSTDIR
+; (frpc lain milik pengguna tidak disentuh). `$$_` = literal `$_` PowerShell.
+!macro KIT_STOP_FRPC
+  nsExec::ExecToLog `powershell -NoProfile -NonInteractive -Command "Get-CimInstance Win32_Process -Filter \"Name='frpc.exe'\" | Where-Object { $$_.ExecutablePath -like '$INSTDIR\*' } | ForEach-Object { Stop-Process -Id $$_.ProcessId -Force -ErrorAction SilentlyContinue }"`
+  Pop $0
+  Sleep 500
+!macroend
+
+!macro NSIS_HOOK_PREINSTALL
+  !insertmacro KIT_STOP_FRPC
+!macroend
+
 !macro NSIS_HOOK_POSTINSTALL
   !insertmacro KIT_ADD_FIREWALL_RULE
 !macroend
 
 !macro NSIS_HOOK_PREUNINSTALL
+  !insertmacro KIT_STOP_FRPC
   nsExec::ExecToLog 'netsh advfirewall firewall delete rule name="${KIT_FW_RULE}"'
   Pop $0
 !macroend
