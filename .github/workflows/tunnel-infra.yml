@@ -1,0 +1,31 @@
+name: Tunnel infra (tunnel-auth + compose)
+
+# Hanya push/merge ke main (keputusan 12 Nov 2026). Tidak memicu rilis EXE.
+on:
+  push:
+    branches: [main, master]
+    paths:
+      - "infra/tunnel/**"
+      - ".github/workflows/tunnel-infra.yml"
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: docker-compose.yml sesuai sumber
+        run: node infra/tunnel/build-compose.mjs --check
+      - name: Tes unit plugin + CLI + aktivasi
+        run: node --test infra/tunnel/test/tunnel-auth.test.mjs
+      - name: Tes integrasi (frps/frpc asli, SHA256 terpin)
+        run: |
+          set -euo pipefail
+          V=0.72.0
+          curl -fsSL -o /tmp/frp.tgz "https://github.com/fatedier/frp/releases/download/v${V}/frp_${V}_linux_amd64.tar.gz"
+          echo "daf719b32ca2778770bb92955e231a07414d754378b9af328aa2642862479804  /tmp/frp.tgz" | sha256sum -c -
+          tar xzf /tmp/frp.tgz -C /tmp
+          FRPS_BIN=/tmp/frp_${V}_linux_amd64/frps FRPC_BIN=/tmp/frp_${V}_linux_amd64/frpc node infra/tunnel/test/integration.mjs
