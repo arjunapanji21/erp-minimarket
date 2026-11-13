@@ -119,6 +119,17 @@ export class SystemController {
     const actor = this.system.resolveToken(token);
     return this.system.factoryReset(actor.username, body?.ownerPin, body?.confirmPhrase);
   }
+
+  /**
+   * Restore non-darurat dari daftar backup: wajib token sesi + PIN pemilik diketik ulang.
+   * Boleh diakses lewat akses online (tunnel). Jalur darurat tetap di /system/emergency/restore (loopback saja).
+   */
+  @Post("restore")
+  @HttpCode(200)
+  restore(@Headers("x-system-token") token: string, @Body() body: { name?: string } & OwnerBody) {
+    const actor = this.system.resolveToken(token);
+    return this.system.restore(body?.name, actor.username, body?.ownerPin);
+  }
 }
 
 function assertLoopback(req: unknown): void {

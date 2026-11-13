@@ -161,7 +161,8 @@ const DENY_PREFIXES = [
   "/system/migration",
   "/migration",
   "/system/factory-reset",
-  "/system/restore",
+  // Restore non-darurat (POST /system/restore) sengaja TIDAK diblokir: owner boleh dari tunnel.
+  // Jalur darurat tetap diblokir lewat prefix /system/emergency di atas.
   "/public/publish",
 ];
 
