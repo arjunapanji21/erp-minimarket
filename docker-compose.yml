@@ -1,6 +1,10 @@
 # Local Postgres + Electric sync engine for offline-first development.
 # Start: pnpm db:up
 # Stop:  pnpm db:down
+#
+# Hanya untuk pengembangan lokal. Sandi wajib dari env (buat .env di root, JANGAN di-commit):
+#   POSTGRES_PASSWORD=<acak>
+# Port hanya terikat ke 127.0.0.1 (tidak terbuka ke LAN). ELECTRIC_INSECURE hanya aman untuk profil dev ini.
 
 services:
   postgres:
@@ -8,10 +12,10 @@ services:
     command: ["postgres", "-c", "wal_level=logical"]
     environment:
       POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: password
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?isi POSTGRES_PASSWORD di .env (lihat komentar di atas)}
       POSTGRES_DB: starter
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
       - ./infra/postgres/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
@@ -24,10 +28,10 @@ services:
   electric:
     image: electricsql/electric:latest
     environment:
-      DATABASE_URL: postgresql://postgres:password@postgres:5432/starter?sslmode=disable
+      DATABASE_URL: postgresql://postgres:${POSTGRES_PASSWORD}@postgres:5432/starter?sslmode=disable
       ELECTRIC_INSECURE: "true"
     ports:
-      - "3000:3000"
+      - "127.0.0.1:3000:3000"
     depends_on:
       postgres:
         condition: service_healthy

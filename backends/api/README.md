@@ -16,7 +16,7 @@ PORT=8787 DATABASE_FILE=./data/kit.db pnpm --filter @starter/api start
 | `PORT` | `8787` | Port dengar |
 | `DATABASE_KIND` | `sqlite` | Dialek penyimpanan: `sqlite` atau `postgres` |
 | `DATABASE_FILE` | `:memory:` | Berkas SQLite (mode persisten: arahkan ke berkas, mis. `./data/kit.db`) |
-| `DATABASE_URL` | `postgresql://postgres:password@127.0.0.1:5432/starter` | Koneksi PostgreSQL (dipakai bila `DATABASE_KIND=postgres`) |
+| `DATABASE_URL` | *(wajib bila `DATABASE_KIND=postgres`, tanpa default)* | Koneksi PostgreSQL |
 
 Penyimpanan diabstraksi di balik interface `DataStore` (`src/database.ts`) dengan
 dua implementasi berskema identik: `SqliteStore` (`node:sqlite` bawaan Node ≥22.5,
