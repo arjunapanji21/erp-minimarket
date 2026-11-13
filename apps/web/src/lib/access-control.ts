@@ -52,6 +52,8 @@ const SETTINGS_TAB_PERMISSION: Record<
   "pos-security": "settings:settings-home",
   "pos-exceptions": "settings:settings-home",
   lan: "settings:settings-home",
+  /** Akses Online (#84): izin tab = pengaturan; perubahan dibatasi owner/admin/manager di panel. */
+  online: "settings:settings-home",
   cloud: "settings:settings-home",
   printing: "settings:settings-home",
   /** Backup / restore / impor SQL — hanya owner/admin/superadmin. */
