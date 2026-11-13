@@ -43,7 +43,8 @@
       "resources/api/": "api/",
       "resources/web/": "web/",
       "resources/node/": "node/",
-      "resources/pg/": "pg/"
+      "resources/pg/": "pg/",
+      "resources/frp/": "frp/"
     },
     "icon": [
       "icons/32x32.png",
