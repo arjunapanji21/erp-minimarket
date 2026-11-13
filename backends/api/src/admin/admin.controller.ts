@@ -1,15 +1,31 @@
 import { BadRequestException, Body, Controller, ForbiddenException, HttpCode, Inject, NotImplementedException, Post, Req } from "@nestjs/common";
+import { createHash, timingSafeEqual } from "node:crypto";
 import { existsSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import { DATA_STORE, type DataStore } from "../database";
 import { type AuthedRequest, isLocalMasterRequest } from "../devices/device-auth.guard";
 import { requestShutdown } from "../lifecycle";
 
+/**
+ * Kunci admin = SHA-256("kit-admin:" + PAIRING_CODE) (#20). Kode pairing yang dibagikan ke slave /
+ * ditampilkan di UI sendiri tidak bisa dipakai sebagai header admin; shell Tauri menurunkan kunci yang sama.
+ */
+export function adminKeyFor(pairingCode: string): string {
+  return createHash("sha256").update(`kit-admin:${pairingCode}`).digest("hex");
+}
+
+function safeEqualStr(a: string, b: string): boolean {
+  const left = createHash("sha256").update(a).digest();
+  const right = createHash("sha256").update(b).digest();
+  return timingSafeEqual(left, right);
+}
+
 function assertLocalAdmin(req: unknown, message: string): void {
-  const expected = process.env.PAIRING_CODE?.trim();
+  const code = process.env.PAIRING_CODE?.trim();
+  const expected = code ? adminKeyFor(code) : "";
   const headers = (req as { headers?: Record<string, string | string[] | undefined> }).headers ?? {};
   const given = headers["x-kit-admin"];
-  if (!isLocalMasterRequest(req as AuthedRequest) || !expected || given !== expected) {
+  if (!isLocalMasterRequest(req as AuthedRequest) || !expected || typeof given !== "string" || !safeEqualStr(given, expected)) {
     throw new ForbiddenException(message);
   }
 }

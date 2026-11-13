@@ -8,7 +8,7 @@ import {
   ServiceUnavailableException,
   UnauthorizedException,
 } from "@nestjs/common";
-import { randomBytes, randomUUID, scryptSync, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes, randomUUID, scryptSync, timingSafeEqual } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, openSync, readFileSync, readSync, closeSync, readdirSync, rmSync, statSync, statfsSync, writeFileSync } from "node:fs";
 import { arch, platform, release } from "node:os";
 import { basename, dirname, join } from "node:path";
@@ -230,11 +230,16 @@ export class SystemService implements OnModuleInit, OnModuleDestroy {
     return { username: name, role };
   }
 
+  /** #30: kunci peta & file = SHA-256 token; token mentah hanya ada di klien. */
+  private tokenKey(token: string): string {
+    return createHash("sha256").update(token).digest("hex");
+  }
+
   async issueToken(username: unknown, pin: unknown): Promise<{ token: string; expiresAt: string; username: string; role: string }> {
     const who = await this.verifyOwnerPin(username, pin);
     const token = randomBytes(24).toString("base64url");
     const expiresAt = Date.now() + TOKEN_TTL_MS;
-    this.tokens.set(token, { ...who, expiresAt });
+    this.tokens.set(this.tokenKey(token), { ...who, expiresAt });
     for (const [k, v] of this.tokens) if (v.expiresAt < Date.now()) this.tokens.delete(k);
     this.saveSessions();
     logEvent("info", "system.auth", { username: who.username, role: who.role });
@@ -242,10 +247,11 @@ export class SystemService implements OnModuleInit, OnModuleDestroy {
   }
 
   resolveToken(token: unknown): { username: string; role: string } {
-    const row = typeof token === "string" ? this.tokens.get(token) : undefined;
+    const key = typeof token === "string" && token ? this.tokenKey(token) : "";
+    const row = key ? this.tokens.get(key) : undefined;
     if (!row || row.expiresAt < Date.now()) {
       if (row) {
-        this.tokens.delete(String(token));
+        this.tokens.delete(key);
         this.saveSessions();
       }
       throw new UnauthorizedException("Sesi Cek & Perbaiki Sistem berakhir — masukkan PIN pemilik lagi");
@@ -269,7 +275,8 @@ export class SystemService implements OnModuleInit, OnModuleDestroy {
       const parsed = JSON.parse(readFileSync(file, "utf8")) as Record<string, { username?: string; role?: string; expiresAt?: number }>;
       const now = Date.now();
       for (const [token, row] of Object.entries(parsed ?? {})) {
-        if (!token || !row) continue;
+        // Format lama (token mentah) diabaikan: pemilik cukup memasukkan PIN lagi (#30).
+        if (!/^[0-9a-f]{64}$/.test(token) || !row) continue;
         const role = String(row.role ?? "");
         const expiresAt = Number(row.expiresAt);
         if (!row.username || !SYSTEM_OWNER_ROLES.has(role) || !Number.isFinite(expiresAt) || expiresAt < now) continue;

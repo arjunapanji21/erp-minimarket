@@ -259,7 +259,14 @@ pub(crate) fn reclaim_port(port: u16, admin_code: &str, wait: Duration) -> bool 
         return true;
     }
     log::warn!("Port {port} masih dipakai (kemungkinan sidecar yatim) — meminta berhenti");
-    match request_admin_shutdown(port, admin_code) {
+    // Kunci admin diturunkan dari kode pairing (#20). Sidecar yatim dari versi lama masih
+    // mengharapkan kode mentah → coba kunci turunan dulu, lalu kode mentah sebagai cadangan.
+    let derived = crate::pairing::admin_key(admin_code);
+    let mut result = request_admin_shutdown(port, &derived);
+    if !matches!(result, Ok(200..=299)) {
+        result = request_admin_shutdown(port, admin_code);
+    }
+    match result {
         Ok(status) => log::info!("Shutdown sidecar lama: HTTP {status}"),
         Err(error) => log::warn!("Shutdown sidecar lama gagal: {error}"),
     }

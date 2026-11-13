@@ -227,6 +227,8 @@ async function main() {
     const auth = await call("POST", "/system/auth", master, { ownerUsername: "owner", ownerPin: OWNER_PIN });
     check("PIN pemilik benar → token sesi", auth.status === 200 && typeof auth.body.token === "string", auth);
     const sys = { "x-system-token": auth.body.token as string };
+    const sessFile = join(dataDir, "system-sessions.json");
+    check("#30 file sesi tidak memuat token mentah", existsSync(sessFile) && !readFileSync(sessFile, "utf8").includes(auth.body.token as string));
     const noDevice = await call("POST", "/system/check", null, {}, sys);
     check("jalur Pengaturan tetap wajib token perangkat", noDevice.status === 401, noDevice.status);
 
