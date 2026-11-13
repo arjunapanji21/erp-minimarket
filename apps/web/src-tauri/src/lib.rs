@@ -127,7 +127,8 @@ fn spawn_api_sidecar_locked(resource_dir: Option<PathBuf>) -> Option<Child> {
     log::info!("API sidecar node binary: {node_bin}");
     // E02: sidecar yatim dari sesi sebelumnya (crash/force-quit) masih memegang port.
     let port = sidecar::health_port();
-    if !sidecar::reclaim_port(port, &pairing_code, std::time::Duration::from_secs(6)) {
+    let admin_keys = pairing::admin_key_candidates();
+    if !sidecar::reclaim_port(port, &admin_keys[0], &admin_keys[1..], std::time::Duration::from_secs(6)) {
         log::error!(
             "API sidecar: port {port} dipakai proses lain (bukan sidecar ERP ini) — tutup aplikasi itu atau set KIT_API_PORT"
         );
@@ -174,6 +175,7 @@ fn spawn_api_sidecar_locked(resource_dir: Option<PathBuf>) -> Option<Child> {
         .env("KIT_BACKUPS_DIR", &backups_dir)
         .env("REQUIRE_DEVICE_TOKEN", "true")
         .env("PAIRING_CODE", pairing_code)
+        .env("KIT_ADMIN_KEY", pairing::ensure_admin_key())
         // E02: stdin = pipe milik app; tertutup saat app mati apa pun sebabnya → API berhenti.
         .env("KIT_PARENT_STDIN", "1")
         .env("KIT_PARENT_PID", std::process::id().to_string())
@@ -250,11 +252,8 @@ fn stop_sidecar_locked(app: &tauri::AppHandle) -> bool {
             // Handle yang tersimpan bisa proses yang kalah lomba; pemenang masih memegang port.
             let port = sidecar::health_port();
             if sidecar::port_in_use(port) {
-                let _ = sidecar::reclaim_port(
-                    port,
-                    &pairing::ensure_pairing_code(),
-                    std::time::Duration::from_secs(6),
-                );
+                let keys = pairing::admin_key_candidates();
+                let _ = sidecar::reclaim_port(port, &keys[0], &keys[1..], std::time::Duration::from_secs(6));
             }
             true
         }
@@ -263,11 +262,10 @@ fn stop_sidecar_locked(app: &tauri::AppHandle) -> bool {
         None => {
             let port = sidecar::health_port();
             sidecar::port_in_use(port)
-                && sidecar::reclaim_port(
-                    port,
-                    &pairing::ensure_pairing_code(),
-                    std::time::Duration::from_secs(6),
-                )
+                && {
+                    let keys = pairing::admin_key_candidates();
+                    sidecar::reclaim_port(port, &keys[0], &keys[1..], std::time::Duration::from_secs(6))
+                }
         }
     }
 }
