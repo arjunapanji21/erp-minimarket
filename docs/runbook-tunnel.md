@@ -1,6 +1,7 @@
 # Runbook — Akses Online (reverse tunnel frp)
 
 Epic #75. Dokumen operator untuk VPS (project Dokploy `erp-tunnel`) dan provisioning toko.
+**Toko pilot: `tokozidan`** (`https://tokozidan.lnkrs.cloud`). Contoh perintah memakai id ini.
 Sumber: `infra/tunnel/` (`docker-compose.yml` hasil generate, `tunnel-auth.mjs`, `frps.toml`, `offline.html`).
 
 > **Aturan emas:** deploy produksi hanya **setelah persetujuan** dan di jendela **23:00–05:00 WIB**.
@@ -79,13 +80,13 @@ Semua lewat container `tunnel-auth` (nama container lihat `docker ps`):
 
 ```bash
 C=$(docker ps -qf name=tunnel-auth)
-docker exec $C node /app/tunnel-auth.mjs add toko1            # subdomain = id; atau --subdomain tokosatu
+docker exec $C node /app/tunnel-auth.mjs add tokozidan            # subdomain = id; atau --subdomain tokosatu
 docker exec $C node /app/tunnel-auth.mjs list                 # tanpa rahasia
-docker exec $C node /app/tunnel-auth.mjs disable toko1        # putus ≤ ~40 dtk
-docker exec $C node /app/tunnel-auth.mjs enable toko1
-docker exec $C node /app/tunnel-auth.mjs rotate toko1         # token lama mati + kode baru (PC yang sama)
-docker exec $C node /app/tunnel-auth.mjs reset-hwid toko1     # ganti PC master + kode baru
-docker exec $C node /app/tunnel-auth.mjs remove toko1
+docker exec $C node /app/tunnel-auth.mjs disable tokozidan        # putus ≤ ~40 dtk
+docker exec $C node /app/tunnel-auth.mjs enable tokozidan
+docker exec $C node /app/tunnel-auth.mjs rotate tokozidan         # token lama mati + kode baru (PC yang sama)
+docker exec $C node /app/tunnel-auth.mjs reset-hwid tokozidan     # ganti PC master + kode baru
+docker exec $C node /app/tunnel-auth.mjs remove tokozidan
 ```
 
 Alur: `add` → cetak **kode aktivasi** (`XXXX-XXXX-XXXX-XXXX`, sekali pakai, TTL 24 jam) → kirim ke owner lewat jalur
