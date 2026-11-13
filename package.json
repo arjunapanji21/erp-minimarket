@@ -18,6 +18,7 @@
     "lint": "pnpm -r lint",
     "test": "pnpm -r --if-present test",
     "test:tunnel": "node infra/tunnel/build-compose.mjs --check && node --test infra/tunnel/test/tunnel-auth.test.mjs",
+    "qa:tunnel": "node scripts/tunnel-e2e-check.mjs",
     "assert:go-live": "node scripts/assert-go-live.mjs",
     "package:sidecar": "bash scripts/package-nest-sidecar.sh",
     "package:node": "bash scripts/fetch-portable-node.sh",
