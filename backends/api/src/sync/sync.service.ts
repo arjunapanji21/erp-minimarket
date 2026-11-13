@@ -34,6 +34,10 @@ type SyncChange = {
   changedAt: string;
 };
 
+/** Batas lompatan versi per perubahan (offline wajar: ratusan edit); lebih dari ini = hydrate ulang. */
+const MAX_VERSION_JUMP = 10_000;
+const MAX_CLOCK_AHEAD_MS = 10 * 60_000;
+
 @Injectable()
 export class SyncService {
   constructor(
@@ -124,6 +128,16 @@ export class SyncService {
         });
         continue;
       }
+      // #19: versi dari klien dibatasi — bukan angka bebas untuk "menang" atas baris orang lain.
+      const incomingVersion = Number(change.version);
+      if (!Number.isSafeInteger(incomingVersion) || incomingVersion < 0) {
+        rejected.push({ changeId: change.changeId, reason: "version-invalid" });
+        continue;
+      }
+      if (incomingVersion - Number(existing?.version ?? 0) > MAX_VERSION_JUMP) {
+        rejected.push({ changeId: change.changeId, reason: "version-jump" });
+        continue;
+      }
       if (existing && Number(existing.version) >= Number(change.version)) {
         rejected.push({ changeId: change.changeId, reason: "stale-version" });
         continue;
@@ -145,7 +159,10 @@ export class SyncService {
               id: change.entityId,
             };
       payload.version = Number(change.version);
-      payload.updatedAt = change.changedAt || now;
+      // #19: jam klien di masa depan jauh tidak dipercaya (menggeser urutan "terbaru").
+      const clientAt = Date.parse(String(change.changedAt ?? ""));
+      payload.updatedAt =
+        Number.isFinite(clientAt) && clientAt <= Date.now() + MAX_CLOCK_AHEAD_MS ? change.changedAt : now;
       payload.originDeviceId = deviceId;
       const stored =
         change.entity === "inventory" && existing && change.operation !== "delete"
