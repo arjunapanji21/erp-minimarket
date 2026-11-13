@@ -7,7 +7,7 @@ import {
   buildLatestJson,
   publicReleaseNotes,
 } from "../../../scripts/updater-manifest.mjs"
-import { appUpdateInstallBlock } from "../src/lib/app-update-policy.ts"
+import { appUpdateInstallBlock, downloadThenInstall } from "../src/lib/app-update-policy.ts"
 
 let pass = 0
 const eq = (actual: unknown, expected: unknown) => {
@@ -35,6 +35,34 @@ if (!both.ok) {
 
 eq(appUpdateInstallBlock({ shiftOpen: false, pendingOutbox: 0 }).ok, true)
 eq(appUpdateInstallBlock({ shiftOpen: false, pendingOutbox: -3 }).ok, true)
+
+// #27: penahan dicek ulang SETELAH unduhan; installer tidak jalan bila shift dibuka saat mengunduh.
+{
+  let shiftOpen = false
+  const calls: string[] = []
+  let release: () => void = () => {}
+  const gate = new Promise<void>((r) => (release = r))
+  const update = {
+    download: async () => { calls.push("download"); await gate },
+    install: async () => { calls.push("install") },
+  }
+  const run = downloadThenInstall(update, () => appUpdateInstallBlock({ shiftOpen, pendingOutbox: 0 }))
+  shiftOpen = true // kasir membuka shift selama unduhan tertahan
+  release()
+  const blockedAfter = await run
+  assert.equal(blockedAfter.ok, false)
+  assert.deepEqual(calls, ["download"])
+  pass += 2
+  shiftOpen = false
+  calls.length = 0
+  const okRun = await downloadThenInstall({ download: async () => { calls.push("download") }, install: async () => { calls.push("install") } }, () => appUpdateInstallBlock({ shiftOpen, pendingOutbox: 0 }))
+  assert.equal(okRun.ok, true)
+  assert.deepEqual(calls, ["download", "install"])
+  pass += 2
+  const boom = downloadThenInstall({ download: async () => { throw new Error("net") }, install: async () => { calls.push("x") } }, () => ({ ok: true }))
+  await assert.rejects(boom, /net/)
+  pass++
+}
 
 const notes = publicReleaseNotes("v1.2.3")
 assert.ok(notes.indexOf("PC master") !== -1 && notes.indexOf("PC master") < notes.indexOf("PC kasir"))
