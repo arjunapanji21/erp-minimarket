@@ -56,6 +56,11 @@ pub(crate) struct State {
 }
 
 impl State {
+    /// Konstruktor `const` agar bisa dipakai di `static` (supervisor tunnel #83).
+    pub(crate) const fn new() -> Self {
+        Self { failures: 0, restarts: VecDeque::new(), gave_up: false }
+    }
+
     /// Reset manual (tombol "Jalankan ulang layanan" di Cek & Perbaiki Sistem).
     pub(crate) fn reset(&mut self) {
         self.failures = 0;

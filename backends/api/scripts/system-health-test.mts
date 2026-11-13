@@ -167,6 +167,9 @@ async function main() {
   check("redaksi: token/PIN/email/telepon/lisensi disensor", !/864213|budi@toko\.id|081234567890|LIC1\.eyJ|ZZZZZZZZZZ/.test(red), red);
   const rv = JSON.stringify(redactValue({ pinHash: "aa", nested: { licenseKey: "LIC1.x.y", phone: "0812", name: "Budi" } }));
   check("redaksi objek: kunci rahasia & data pribadi", !rv.includes('"aa"') && !rv.includes("LIC1.x.y") && !rv.includes("0812") && rv.includes("Budi"), rv);
+  const frpLog = 'metadatas.token = "short-tunnel-tok" KIT_FRP_AUTH_TOKEN=glob-secret privilege_key: pk123abc auth.token = "g1"';
+  const frpRed = redactText(frpLog);
+  check("redaksi: rahasia tunnel/frpc disensor", !/short-tunnel-tok|glob-secret|pk123abc|g1"/.test(frpRed), frpRed);
   const backupName = "backup_pre-upgrade_20261103-140818-060_v1.0.15.db";
   check("redaksi: nama backup tidak jadi [TOKEN?]", redactText(backupName) === backupName, redactText(backupName));
   const needsPinObj = JSON.stringify(redactValue({ needsPin: true, fix: { action: "reconcile", needsPin: false } }));
