@@ -88,7 +88,8 @@ services:
       timeout: 3s
       retries: 3
       start_period: 5s
-    read_only: true
+    # Tanpa read_only: Compose menyalin configs.content ke rootfs container; read_only ditolak
+    # ("cannot create config ... in read-only service"). Hardening lain (cap_drop, no-new-privileges) tetap.
     tmpfs:
       - /tmp
     security_opt:
