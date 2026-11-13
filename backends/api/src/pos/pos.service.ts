@@ -17,6 +17,7 @@ import { isManagerUser, type AuthedUser } from "../auth/user-sessions.service";
 import { DEVICE_META, DevicesService } from "../devices/devices.service";
 import { STOCK_LEDGER, STOCK_MOVEMENTS, stockDeltaOf } from "../inventory/stock-ledger";
 import { decideIncomingNote } from "./sale-conflict";
+import { LAN_PIN_STEPS_MS, PinLockout, REMOTE_PIN_STEPS_MS, type PinOrigin } from "./pin-lockout";
 import {
   ALL_POS_ROLES,
   isApproverRole,
@@ -56,7 +57,8 @@ const INVENTORY = "inventory";
 
 const APPROVAL_TTL_MS = 60_000;
 const MAX_PIN_ATTEMPTS = 5;
-const PIN_LOCK_MS = 60_000;
+/** Plafon kegagalan PIN per username dari SEMUA IP remote (penyerang yang berganti IP). */
+const MAX_REMOTE_PIN_FAILS_PER_USER = 30;
 /** Penjualan dianggap "tertunda/offline" bila tiba > 2 menit setelah selesai. */
 const OFFLINE_GRACE_MS = 2 * 60_000;
 /** Approval dipakai belakangan (harga/diskon di keranjang) maksimal 12 jam. */
@@ -177,7 +179,9 @@ type SaleLine = Record<string, unknown> & {
 
 @Injectable()
 export class PosService {
-  private readonly attempts = new Map<string, { count: number; lockedUntil: number }>();
+  private readonly pinLan = new PinLockout({ maxFails: MAX_PIN_ATTEMPTS, stepsMs: LAN_PIN_STEPS_MS });
+  private readonly pinRemote = new PinLockout({ maxFails: MAX_PIN_ATTEMPTS, stepsMs: REMOTE_PIN_STEPS_MS });
+  private readonly pinRemoteUser = new PinLockout({ maxFails: MAX_REMOTE_PIN_FAILS_PER_USER, stepsMs: [15 * 60_000, 3_600_000] });
   /** Serialisasi mutasi stok/penjualan agar dua slave tidak saling menimpa qty. */
   /**
    * Antrian terpisah (perf Fase lanjutan):
@@ -358,7 +362,7 @@ export class PosService {
       updatedAt: now,
     };
     await this.save(USERS, user, live ? "update" : "insert", device.id);
-    this.attempts.delete(username);
+    this.pinLan.reset(username);
     return { username, name: user.name as string, role };
   }
 
@@ -392,26 +396,39 @@ export class PosService {
     return null;
   }
 
-  async verifyPin(username: string, pin: string): Promise<boolean> {
+  /**
+   * Verifikasi PIN (#22). Tanpa `origin` (jalur internal/LAN lama) kunci per username.
+   * Request remote: kunci per (username, IP) + plafon per username dari semua IP remote;
+   * kegagalan remote TIDAK mengunci PIN yang dipakai di LAN. Username tak dikenal dan
+   * format PIN salah dihitung sebagai kegagalan juga (tanpa membedakan waktu respons).
+   */
+  async verifyPin(username: string, pin: string, origin?: PinOrigin): Promise<boolean> {
     const key = norm(username);
-    const state = this.attempts.get(key);
-    if (state && state.lockedUntil > Date.now()) {
+    const remote = origin?.remote === true;
+    const ipKey = `${key}|${origin?.ip ?? "?"}`;
+    const locked = remote
+      ? Math.max(this.pinRemote.remainingMs(ipKey), this.pinRemoteUser.remainingMs(key))
+      : this.pinLan.remainingMs(key);
+    if (locked > 0) {
       throw new UnauthorizedException("PIN terkunci sementara akibat terlalu banyak percobaan");
     }
     const user = await this.db.get(USERS, key);
-    if (!user || user.deletedAt || !/^\d{4,6}$/.test(pin ?? "")) return false;
-    const candidate = Buffer.from(hashPin(pin, String(user.pinSalt ?? "")), "hex");
-    const stored = Buffer.from(String(user.pinHash ?? ""), "hex");
-    const ok = candidate.length === stored.length && timingSafeEqual(candidate, stored);
+    const valid = Boolean(user && !user.deletedAt && /^\d{4,6}$/.test(pin ?? ""));
+    // Selalu hitung hash agar waktu respons tidak membocorkan keberadaan username.
+    const candidate = Buffer.from(hashPin(valid ? pin : "000000", String(user?.pinSalt ?? "")), "hex");
+    const stored = Buffer.from(String(user?.pinHash ?? ""), "hex");
+    const ok = valid && candidate.length === stored.length && timingSafeEqual(candidate, stored);
     if (!ok) {
-      const count = (state?.count ?? 0) + 1;
-      this.attempts.set(key, {
-        count,
-        lockedUntil: count >= MAX_PIN_ATTEMPTS ? Date.now() + PIN_LOCK_MS : 0,
-      });
+      if (remote) {
+        this.pinRemote.fail(ipKey);
+        this.pinRemoteUser.fail(key);
+      } else {
+        this.pinLan.fail(key);
+      }
       return false;
     }
-    this.attempts.delete(key);
+    if (remote) this.pinRemote.reset(ipKey);
+    else this.pinLan.reset(key);
     return true;
   }
 
@@ -425,6 +442,7 @@ export class PosService {
       requestedByUsername: string;
       reason?: string;
     },
+    origin?: PinOrigin,
   ): Promise<{ approvalId: string; approverUsername: string; expiresAt: string }> {
     const approverName = norm(input.approverUsername);
     const requester = norm(input.requestedByUsername);
@@ -444,7 +462,7 @@ export class PosService {
     if (!isApproverRole(approver.role)) {
       throw new UnauthorizedException("Pengguna ini tidak berhak menyetujui aksi POS");
     }
-    const ok = await this.verifyPin(approverName, input.pin);
+    const ok = await this.verifyPin(approverName, input.pin, origin);
     if (!ok) throw new UnauthorizedException("PIN penyetuju tidak valid");
     const approval: EntityRow = {
       ...baseFields(device.id),

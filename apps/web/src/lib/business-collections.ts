@@ -34,7 +34,13 @@ import {
 } from "@/lib/inventory-row-storage"
 
 /** Koleksi yang di PC kasir hanya dibuka master untuk sesi owner/admin/manager (E14). */
-const MANAGER_READ_COLLECTIONS = new Set(["auth_accounts", "audit_logs"])
+// #18: cermin allow-list server (collection-policy.ts) — back-office ditolak server untuk kasir tanpa sesi manager.
+const MANAGER_READ_COLLECTIONS = new Set([
+  "auth_accounts", "audit_logs", "users", "payroll", "employees", "team", "projects", "vendors", "goods_receipts",
+  "purchase_orders", "purchase_requisitions", "rfqs", "stock_taking", "stock_movements", "material_issuance", "bom",
+  "work_orders", "quality_checks", "cash_bank", "finance", "ap", "ar", "gl", "budgeting", "fixed_assets", "valuations",
+  "performance", "files",
+])
 
 export type CollectionBinding = {
   collection: string

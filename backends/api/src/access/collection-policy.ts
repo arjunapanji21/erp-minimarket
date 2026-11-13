@@ -76,8 +76,87 @@ const SLAVE_CASHIER_WRITABLE = new Set([
   "audit_logs",
 ]);
 
-/** Data sensitif: dari slave hanya bisa dibaca dengan sesi manager+ (akun, jejak audit, gaji). */
-const SLAVE_MANAGER_READ_ONLY = new Set(["auth_accounts", "users", "audit_logs", "payroll"]);
+/**
+ * #18 — ALLOW-LIST baca untuk perangkat kasir (slave) tanpa sesi owner/admin/manager.
+ * Koleksi baru = tertutup sampai didaftarkan di sini. Daftar kasir mengikuti
+ * CASHIER_LIVE_COLLECTIONS di web (`store-sync-policy.ts`) + koleksi operasional yang
+ * boleh ditulis kasir + data POS. Back-office (keuangan, pengadaan, HR, arsip, kartu stok,
+ * akun, audit) hanya untuk master atau sesi manager+.
+ */
+const SLAVE_CASHIER_READABLE = new Set([
+  // katalog & konfigurasi toko yang harus seragam di tiap PC kasir
+  "inventory",
+  "promos",
+  "members",
+  "voucher_programs",
+  "pos_security_policy",
+  "unit_master",
+  "product_groups",
+  "product_categories",
+  "loyalty_config",
+  "company_profile",
+  "tax_settings",
+  "currency_settings",
+  "pos_payment_accounts",
+  "pos_server_settings",
+  "outlets",
+  "roles",
+  "stock_locations",
+  "erp_modules",
+  // status lisensi (trade-off ADR-008: slave perlu status; lihat issue #18 butir 3)
+  "license_status",
+  // data POS (nota, shift, approval) — rahasia PIN dibuang stripSecretFields
+  "pos_users",
+  "pos_sales",
+  "pos_shifts",
+  "pos_approvals",
+  "pos_exceptions",
+  "pos_cash_movements",
+  "pos_returns",
+  // operasional kasir yang juga boleh ditulis slave
+  "customers",
+  "sales_orders",
+  "delivery_orders",
+  "quotations",
+  "leads",
+  "notifications",
+  "messages",
+  "reminders",
+  "attendance",
+  "timesheets",
+]);
+
+/** Data sensitif eksplisit (untuk filter SQL /sync/pull); selebihnya ditolak oleh allow-list di atas. */
+const SLAVE_MANAGER_READ_ONLY = new Set([
+  "auth_accounts",
+  "users",
+  "audit_logs",
+  "payroll",
+  "employees",
+  "team",
+  "projects",
+  "vendors",
+  "goods_receipts",
+  "purchase_orders",
+  "purchase_requisitions",
+  "rfqs",
+  "stock_taking",
+  "stock_movements",
+  "material_issuance",
+  "bom",
+  "work_orders",
+  "quality_checks",
+  "cash_bank",
+  "finance",
+  "ap",
+  "ar",
+  "gl",
+  "budgeting",
+  "fixed_assets",
+  "valuations",
+  "performance",
+  "files",
+]);
 
 /**
  * Log append-only: hanya boleh menambah baris, tidak mengubah/menghapus — R10: berlaku
@@ -95,7 +174,8 @@ export function isAppendOnlyForSlave(name: string): boolean {
 export function mayReadCollection(name: string, device: AuthedDevice, user?: AuthedUser | null): boolean {
   if (isReservedCollection(name)) return false;
   if (device.role === "master") return true;
-  return !SLAVE_MANAGER_READ_ONLY.has(name) || isManagerUser(user);
+  if (isManagerUser(user)) return true;
+  return SLAVE_CASHIER_READABLE.has(name);
 }
 
 /** Koleksi yang disembunyikan dari /sync/pull untuk perangkat/pengguna ini. */

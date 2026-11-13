@@ -1,7 +1,17 @@
-import { Body, Controller, Get, Param, Post, Put, Query, Req, Res, UseGuards } from "@nestjs/common";
+import { Body, Controller, UnauthorizedException, Get, Param, Post, Put, Query, Req, Res, UseGuards } from "@nestjs/common";
 import { DeviceAuthGuard, requestDevice, requestUser, type AuthedRequest } from "../devices/device-auth.guard";
 import type { EntityRow } from "../database";
+import { requestOrigin } from "../net/request-origin";
 import { PosService } from "./pos.service";
+
+/** #22: asal untuk kunci PIN; request remote wajib punya sesi login (bukan sekadar token perangkat). */
+function pinOrigin(request: AuthedRequest): { remote: boolean; ip: string } {
+  const origin = requestOrigin(request);
+  if (origin.remote && !requestUser(request)) {
+    throw new UnauthorizedException("Login diperlukan");
+  }
+  return { remote: origin.remote, ip: origin.clientIp };
+}
 
 @Controller("pos")
 @UseGuards(DeviceAuthGuard)
@@ -26,8 +36,8 @@ export class PosController {
   }
 
   @Post("pins/verify")
-  async verifyPin(@Body() body: { username: string; pin: string }) {
-    return { ok: await this.pos.verifyPin(body?.username, body?.pin) };
+  async verifyPin(@Req() request: AuthedRequest, @Body() body: { username: string; pin: string }) {
+    return { ok: await this.pos.verifyPin(body?.username, body?.pin, pinOrigin(request)) };
   }
 
   @Post("approvals/verify")
@@ -43,7 +53,7 @@ export class PosController {
       reason?: string;
     },
   ) {
-    return this.pos.verifyApproval(requestDevice(request), body ?? ({} as never));
+    return this.pos.verifyApproval(requestDevice(request), body ?? ({} as never), pinOrigin(request));
   }
 
   @Post("shifts/open")

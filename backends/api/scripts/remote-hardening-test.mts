@@ -158,8 +158,22 @@ try {
   check("remote /devices/me tanpa sesi ok", me.status === 200, me);
   const noSess = await raw(REMOTE, "GET", "/collections/items", { ...dev, ...xff("203.0.113.10") });
   check("remote data tanpa sesi manager → 403", noSess.status === 403, noSess);
-  const lanNoSess = await raw(LAN, "GET", "/collections/items", dev);
-  check("LAN data tanpa sesi tetap seperti dulu (level kasir)", lanNoSess.status === 200, lanNoSess);
+  const lanNoSess = await raw(LAN, "GET", "/collections/inventory", dev);
+  check("LAN katalog tanpa sesi tetap terbuka (level kasir)", lanNoSess.status === 200, lanNoSess);
+  // #22: PIN lewat tunnel wajib sesi login (token perangkat saja bukan oracle PIN).
+  for (const path of ["/pos/pins/verify", "/pos/approvals/verify"]) {
+    const r = await raw(REMOTE, "POST", path, { ...dev, ...xff("203.0.113.10"), "content-type": "application/json" }, { username: "owner", pin: "0000", approverUsername: "owner", requestedByUsername: "x", action: "a", targetId: "t" });
+    check(`#22 remote ${path} tanpa sesi ditolak (401/403)`, r.status === 401 || r.status === 403, r);
+  }
+  // #18: allow-list baca — back-office & koleksi tak dikenal tertutup untuk kasir tanpa sesi manager.
+  for (const name of ["vendors", "goods_receipts", "cash_bank", "payroll", "items", "stock_movements"]) {
+    const r = await raw(LAN, "GET", `/collections/${name}`, dev);
+    check(`#18 kasir tanpa sesi tidak bisa baca ${name}`, r.status === 403, r);
+  }
+  for (const path of ["/system/migration/archive/summary", "/system/migration/archive/docs", "/system/migration/jobs/x"]) {
+    const r = await raw(LAN, "GET", path, dev);
+    check(`#18 arsip migrasi ${path} tertutup untuk slave tanpa sesi manager`, r.status === 403 || r.status === 401, r);
+  }
 
   // Login remote: kasir ditolak, owner diterima.
   const kasirRemote = await raw(REMOTE, "POST", "/auth/verify", { ...dev, ...xff("203.0.113.10") }, { login: "kasir1", password: "kasir12345" });

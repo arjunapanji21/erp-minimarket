@@ -1,5 +1,6 @@
 import { Body, Controller, ForbiddenException, Get, Header, Param, Post, Query, Req, Res, UseGuards } from "@nestjs/common";
-import { DeviceAuthGuard, isLocalMasterRequest, type AuthedRequest } from "../devices/device-auth.guard";
+import { DeviceAuthGuard, isLocalMasterRequest, requestDevice, requestUser, type AuthedRequest } from "../devices/device-auth.guard";
+import { isManagerUser } from "../auth/user-sessions.service";
 import { SystemService } from "../system/system.service";
 import { archiveDocs, archiveGrouped, archiveKind, archiveRange, archiveSummary } from "./archive-report";
 import { LegacyMigrationService } from "./migration.service";
@@ -11,6 +12,13 @@ type CsvResponse = {
   write(chunk: string): void;
   end(): void;
 };
+
+/** #18: arsip migrasi = data back-office; perangkat kasir ter-pair tanpa sesi manager tidak boleh membacanya. */
+function assertBackOffice(req: unknown): void {
+  const r = req as AuthedRequest;
+  if (requestDevice(r).role === "master" || isManagerUser(requestUser(r))) return;
+  throw new ForbiddenException("Arsip migrasi hanya untuk PC master atau sesi owner/admin/manager");
+}
 
 function assertLoopback(req: unknown): void {
   if (!isLocalMasterRequest(req as AuthedRequest)) {
@@ -56,32 +64,37 @@ export class LegacyMigrationController {
   }
 
   @Get("jobs/:id")
-  job(@Param("id") id: string) {
+  job(@Req() req: unknown, @Param("id") id: string) {
+    assertBackOffice(req);
     const row = this.migration.job(id);
     if (!row) return { id, done: true, error: "Pekerjaan tidak ditemukan.", percent: 0, detail: "", phase: "hilang" };
     return row;
   }
 
   @Get("archive/summary")
-  summary(@Query("from") from?: string, @Query("to") to?: string, @Query("source") source?: string) {
+  summary(@Req() req: unknown, @Query("from") from?: string, @Query("to") to?: string, @Query("source") source?: string) {
+    assertBackOffice(req);
     const range = archiveRange({ from, to });
     return archiveSummary(this.migration.store(), range.from, range.to, source?.trim() || undefined);
   }
 
   @Get("archive/items")
-  items(@Query("kind") kind?: string, @Query("from") from?: string, @Query("to") to?: string, @Query("q") q?: string) {
+  items(@Req() req: unknown, @Query("kind") kind?: string, @Query("from") from?: string, @Query("to") to?: string, @Query("q") q?: string) {
+    assertBackOffice(req);
     const range = archiveRange({ from, to });
     return archiveGrouped(this.migration.store(), archiveKind(kind), "item", range.from, range.to, String(q ?? ""));
   }
 
   @Get("archive/parties")
-  parties(@Query("kind") kind?: string, @Query("from") from?: string, @Query("to") to?: string, @Query("q") q?: string) {
+  parties(@Req() req: unknown, @Query("kind") kind?: string, @Query("from") from?: string, @Query("to") to?: string, @Query("q") q?: string) {
+    assertBackOffice(req);
     const range = archiveRange({ from, to });
     return archiveGrouped(this.migration.store(), archiveKind(kind), "party", range.from, range.to, String(q ?? ""));
   }
 
   @Get("archive/docs")
   docs(
+    @Req() req: unknown,
     @Query("kind") kind?: string,
     @Query("from") from?: string,
     @Query("to") to?: string,
@@ -89,6 +102,7 @@ export class LegacyMigrationController {
     @Query("limit") limit?: string,
     @Query("offset") offset?: string,
   ) {
+    assertBackOffice(req);
     const range = archiveRange({ from, to });
     const take = Math.min(200, Math.max(1, Number(limit) || 50));
     const skip = Math.max(0, Number(offset) || 0);
@@ -98,12 +112,14 @@ export class LegacyMigrationController {
   @Get("archive/export.csv")
   @Header("content-type", "text/csv; charset=utf-8")
   async exportCsv(
+    @Req() req: unknown,
     @Query("kind") kind: string | undefined,
     @Query("from") from: string | undefined,
     @Query("to") to: string | undefined,
     @Query("view") view: string | undefined,
     @Res() res: CsvResponse,
   ) {
+    assertBackOffice(req);
     const range = archiveRange({ from, to });
     const which = archiveKind(kind);
     res.setHeader("content-disposition", `attachment; filename="arsip-${which}.csv"`);
