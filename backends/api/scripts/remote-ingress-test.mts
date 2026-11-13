@@ -11,6 +11,8 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createHash as __ch } from "node:crypto";
+const adminKey = (c: string) => __ch("sha256").update(`kit-admin:${c}`).digest("hex");
 
 const require = createRequire(import.meta.url);
 const ro = require("../dist/net/request-origin.js") as typeof import("../src/net/request-origin");
@@ -189,10 +191,10 @@ try {
     ["GET", "/system/emergency/status", {}, undefined],
     ["GET", "/system/emergency/status", { "x-forwarded-for": "127.0.0.1" }, undefined],
     ["GET", "/system/Emergency/status", {}, undefined],
-    ["POST", "/admin/shutdown", { "x-kit-admin": CODE }, undefined],
-    ["POST", "//admin//shutdown/", { "x-kit-admin": CODE }, undefined],
-    ["POST", "/%61dmin/shutdown", { "x-kit-admin": CODE }, undefined],
-    ["POST", "/admin/backup", { "x-kit-admin": CODE }, { path: "/tmp/backup_x.db" }],
+    ["POST", "/admin/shutdown", { "x-kit-admin": adminKey(CODE) }, undefined],
+    ["POST", "//admin//shutdown/", { "x-kit-admin": adminKey(CODE) }, undefined],
+    ["POST", "/%61dmin/shutdown", { "x-kit-admin": adminKey(CODE) }, undefined],
+    ["POST", "/admin/backup", { "x-kit-admin": adminKey(CODE) }, { path: "/tmp/backup_x.db" }],
     ["POST", "/system/migration/legacy/import", {}, {}],
     ["POST", "/devices/pair", { "x-forwarded-for": "127.0.0.1" }, { code: CODE, name: "Master" }],
     ["POST", "/system/factory-reset", {}, {}],

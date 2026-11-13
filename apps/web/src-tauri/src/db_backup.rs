@@ -178,7 +178,7 @@ fn snapshot_via_sidecar(dest: &Path) -> Result<bool, String> {
     stream.set_read_timeout(Some(Duration::from_secs(120))).ok();
     stream.set_write_timeout(Some(Duration::from_secs(5))).ok();
     let body = serde_json::json!({ "path": dest.to_string_lossy() }).to_string();
-    let admin_key = crate::pairing::ensure_pairing_code();
+    let admin_key = crate::pairing::ensure_admin_key();
     let req = format!(
         "POST /admin/backup HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nx-kit-admin: {admin_key}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()

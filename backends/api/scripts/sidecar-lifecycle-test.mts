@@ -3,6 +3,8 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createHash as __ch } from "node:crypto";
+const adminKey = (c: string) => __ch("sha256").update(`kit-admin:${c}`).digest("hex");
 
 let passed = 0;
 const failures: string[] = [];
@@ -96,7 +98,7 @@ try {
   check("shutdown tanpa x-kit-admin → 403", noKey.status === 403, noKey.status);
   const wrong = await fetch(`http://127.0.0.1:${base + 2}/admin/shutdown`, { method: "POST", headers: { "x-kit-admin": "salah" } });
   check("shutdown dengan kode salah → 403", wrong.status === 403, wrong.status);
-  const ok = await fetch(`http://127.0.0.1:${base + 2}/admin/shutdown`, { method: "POST", headers: { "x-kit-admin": CODE } });
+  const ok = await fetch(`http://127.0.0.1:${base + 2}/admin/shutdown`, { method: "POST", headers: { "x-kit-admin": adminKey(CODE) } });
   check("shutdown dari loopback + kode master → 202", ok.status === 202, ok.status);
   check("sidecar lama berhenti setelah shutdown", await waitExit(c, 6_000));
   check("port bisa dipakai sidecar baru", await portFree(base + 2));

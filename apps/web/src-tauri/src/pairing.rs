@@ -80,10 +80,28 @@ pub fn ensure_pairing_code() -> String {
         if let Err(err) = fs::write(&path, &code) {
             log::warn!("Gagal menulis pairing-code.txt: {err}");
         }
+        // Izin ketat (#20): hanya pemilik. Windows: folder %APPDATA% sudah per-pengguna.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
+        }
         return code;
     }
 
     generate_code()
+}
+
+/// Kunci admin loopback (#20) = SHA-256("kit-admin:" + kode pairing), heksadesimal.
+/// Harus sama dengan `adminKeyFor` di backends/api/src/admin/admin.controller.ts.
+pub fn admin_key(pairing_code: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(format!("kit-admin:{pairing_code}").as_bytes());
+    digest.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+pub fn ensure_admin_key() -> String {
+    admin_key(&ensure_pairing_code())
 }
 
 #[tauri::command]
@@ -93,7 +111,14 @@ pub fn get_pairing_code() -> Result<String, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::generate_code;
+    use super::{admin_key, generate_code};
+
+    #[test]
+    fn admin_key_matches_node_derivation() {
+        // sha256("kit-admin:12345678") — dihitung dengan `printf 'kit-admin:12345678' | shasum -a 256`
+        assert!(admin_key("12345678").starts_with("ecd602b3bb74d076"));
+        assert_eq!(admin_key("12345678").len(), 64);
+    }
 
     #[test]
     fn pairing_code_is_eight_ascii_digits() {

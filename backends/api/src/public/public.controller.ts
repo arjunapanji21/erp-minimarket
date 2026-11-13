@@ -1,3 +1,4 @@
+import { createHash, timingSafeEqual } from "node:crypto";
 import {
   Body,
   Controller,
@@ -47,6 +48,13 @@ function ownerFileId(collection: string, month?: string): string | null {
  * GET  /public/owner-summary (header x-publish-secret wajib bila dipasang)
  * GET  /public/owner-auth (header x-publish-secret wajib) — verifier login owner
  */
+/** Banding konstan-waktu: hash SHA-256 kedua sisi agar panjang sama (#29). */
+function safeSecretEqual(supplied: unknown, expected: string): boolean {
+  const left = createHash("sha256").update(typeof supplied === "string" ? supplied : "").digest();
+  const right = createHash("sha256").update(expected).digest();
+  return timingSafeEqual(left, right) && typeof supplied === "string";
+}
+
 @Controller("public")
 export class PublicController {
   constructor(@Inject(DATA_STORE) private readonly db: DataStore) {}
@@ -63,7 +71,7 @@ export class PublicController {
         "PUBLISH_SECRET wajib dikonfigurasi (produksi / master LAN dengan REQUIRE_DEVICE_TOKEN)",
       );
     }
-    if (secret !== expected) {
+    if (!safeSecretEqual(secret, expected)) {
       throw new UnauthorizedException("Publish secret tidak valid");
     }
   }
@@ -121,7 +129,8 @@ export class PublicController {
   async site() {
     const site = await this.db.get(PUBLIC_COLLECTION, SITE_ID);
     if (!site) throw new NotFoundException({ status: "not-published" });
-    const { id: _id, ...rest } = site as Record<string, unknown> & { id: string };
+    // #29: metrik pemilik (omzet/void/refund) hanya lewat /public/owner-summary yang ber-secret.
+    const { id: _id, ownerMetrics: _metrics, ...rest } = site as Record<string, unknown> & { id: string };
     return rest;
   }
 

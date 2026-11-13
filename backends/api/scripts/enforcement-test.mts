@@ -8,6 +8,8 @@ import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { networkInterfaces, tmpdir } from "node:os";
 import { join } from "node:path";
 import { pbkdf2Sync, randomBytes } from "node:crypto";
+import { createHash as __ch } from "node:crypto";
+const adminKey = (c: string) => __ch("sha256").update(`kit-admin:${c}`).digest("hex");
 
 const PORT = 18000 + Math.floor(Math.random() * 2000);
 const MASTER_CODE = "M" + randomBytes(6).toString("hex");
@@ -1166,13 +1168,13 @@ async function main() {
       fetch(`${base}/admin/backup`, { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) });
     const noKey = await postAdmin({}, { path: backupPath });
     check("backup tanpa kunci admin → 403", noKey.status === 403);
-    const badPath = await postAdmin({ "x-kit-admin": MASTER_CODE }, { path: join(dir, "evil.db") });
+    const badPath = await postAdmin({ "x-kit-admin": adminKey(MASTER_CODE) }, { path: join(dir, "evil.db") });
     check("backup ke path tidak valid → 400", badPath.status === 400);
     if (LAN_BASE) {
-      const remote = await postAdmin({ "x-kit-admin": MASTER_CODE }, { path: backupPath }, LAN_BASE);
+      const remote = await postAdmin({ "x-kit-admin": adminKey(MASTER_CODE) }, { path: backupPath }, LAN_BASE);
       check("backup dari IP LAN (non-loopback) → 403", remote.status === 403);
     }
-    const ok = await postAdmin({ "x-kit-admin": MASTER_CODE }, { path: backupPath });
+    const ok = await postAdmin({ "x-kit-admin": adminKey(MASTER_CODE) }, { path: backupPath });
     check("backup snapshot dari loopback → 200 + file ada", ok.status === 200 && existsSync(backupPath));
     if (existsSync(backupPath)) {
       const { DatabaseSync } = await import("node:sqlite");
