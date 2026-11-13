@@ -49,6 +49,7 @@ const denied: Array<[string, string]> = [
   ["GET", "/system/Emergency/status"],
   ["POST", "/system/migration/legacy?y=1"],
   ["POST", "/system/factory-reset"],
+  ["POST", "/system/emergency/restore"],
   ["POST", "/devices/pair"],
   ["POST", "/Devices/Pair/"],
   ["POST", "/public/publish"],
@@ -56,6 +57,8 @@ const denied: Array<[string, string]> = [
 ];
 for (const [m, p] of denied) check(`deny ${m} ${p}`, ro.remoteDenyReason(m, p) !== null);
 const allowed: Array<[string, string]> = [
+  ["POST", "/system/restore"],
+  ["GET", "/system/backups"],
   ["POST", "/devices/pair-browser"],
   ["GET", "/devices/me"],
   ["GET", "/devices/pair"],
@@ -198,6 +201,10 @@ try {
     const r = await raw(REMOTE, m, p, h, b);
     check(`remote 403 ${m} ${p}`, r.status === 403, r);
   }
+  // Restore non-darurat: lolos kebijakan remote (bukan 403), tanpa token → ditolak auth (401).
+  const remoteRestore = await raw(REMOTE, "POST", "/system/restore", {}, { name: "x.db", ownerPin: "0000" });
+  check("remote restore non-darurat tidak 403", remoteRestore.status !== 403, remoteRestore);
+  check("remote restore tanpa token → 401", remoteRestore.status === 401, remoteRestore);
   const stillUp = await raw(LAN, "GET", "/health");
   check("server tetap hidup setelah shutdown remote", stillUp.status === 200);
 
