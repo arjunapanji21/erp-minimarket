@@ -74,23 +74,25 @@ docker ps --format '{{.Names}}\t{{.Image}}' | sort > /tmp/before-containers.txt
 **Sesudah:** bandingkan `docker ps` dan daftar router dengan baseline — hanya `erp-tunnel-*` yang baru. Jika ada yang
 berubah di project lain: **rollback** (bagian 9).
 
-## 5b. Deploy otomatis dari repo (Dokploy Git, trigger On Tag)
+## 5b. Deploy otomatis dari repo (Dokploy Git, On Push + Watch Paths)
 
-Tanpa API key. Dokploy membaca compose langsung dari repo dan men-deploy saat tag di-push.
+Tanpa API key dan tanpa tag. Dokploy membaca compose dari repo dan men-deploy saat push ke `main` mengubah file di Watch Paths.
 
 Setup satu kali di Dokploy (manusia, di jendela 23:00–05:00 WIB karena mengubah project produksi):
-1. Project `erp-tunnel` → Compose → Provider **GitHub** (atau Git), repo `arjunapanji21/erp-minimarket`, branch `main`,
-   Compose Path `./infra/tunnel/docker-compose.yml`, **Trigger Type = On Tag**, Autodeploy aktif.
-2. Environment (`FRP_AUTH_TOKEN`, `TUNNEL_PLUGIN_SECRET`) dan Domains yang sudah ada tetap; **Redeploy** setelah mengganti sumber.
+1. Project `erp-tunnel` → Compose → Provider **GitHub**, repo `arjunapanji21/erp-minimarket`, branch `main`,
+   Compose Path `./infra/tunnel/docker-compose.yml`, Trigger Type **On Push**, Autodeploy aktif.
+2. **Watch Paths:** `infra/tunnel/**` (satu pola cukup; semua sumber compose ada di folder itu).
+3. Environment (`FRP_AUTH_TOKEN`, `TUNNEL_PLUGIN_SECRET`) dan Domains yang sudah ada tetap; **Redeploy** setelah mengganti sumber.
 
-Rilis infra: setelah PR ke `main` ter-merge dan disetujui, beri tag di jendela deploy:
-`git tag tunnel-v2026.11.14 && git push origin tunnel-v2026.11.14`. Workflow `tunnel-release.yml` memvalidasi commit ber-tag
-(compose sesuai sumber, tes, digest image, commit ada di main) — ia tidak men-deploy.
-Rollback: tag baru pada commit lama yang sehat (`git tag tunnel-v… <sha>` lalu push).
-
-Catatan: Dokploy tidak mendokumentasikan filter pola tag. Tag rilis EXE (`v1.0.x`) mungkin ikut memicu redeploy; compose
-tidak berubah sehingga `up -d` tidak merestart kontainer, tapi **periksa daftar deployment Dokploy setelah rilis EXE berikutnya**.
-Bila terbukti memicu dan mengganggu, kembali ke trigger manual.
+Perilaku dan batasan:
+- Hanya perubahan di `infra/tunnel/**` yang men-deploy. Bump versi/rilis EXE, kode aplikasi, dan docs tidak memicu.
+- Dokploy men-deploy begitu merge terjadi — **tanpa gerbang persetujuan/jendela waktu**. Merge perubahan `infra/tunnel/**`
+  hanya di jendela 23:00–05:00 WIB dan setelah persetujuan. Workflow `tunnel-infra` (tes + cek compose + digest) jalan paralel,
+  bukan penghalang: pastikan hijau sebelum merge (PR tidak menjalankan CI, jadi jalankan `node infra/tunnel/build-compose.mjs --check`
+  dan `pnpm test:tunnel` lokal).
+- Ubah sumber (`frps.toml`, `tunnel-auth.mjs`, `offline.html`, template) → jalankan `node infra/tunnel/build-compose.mjs` dan commit
+  `docker-compose.yml` hasilnya; Dokploy memakai file hasil generate itu.
+- Rollback: `git revert` commit infra lalu merge (juga di jendela waktu).
 
 ## 6. Provisioning toko (#81)
 
