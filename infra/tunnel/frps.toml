@@ -1,0 +1,28 @@
+# frps untuk project Dokploy `erp-tunnel`. Env diisi lewat Environment Dokploy (bukan di repo).
+# Template `{{ .Envs.X }}` dirender frps sendiri; jangan ganti dengan ${X} (itu interpolasi Compose).
+bindAddr = "0.0.0.0"
+bindPort = 7000            # kontrol frpc (wss via Traefik → tunnel.lnkrs.cloud)
+vhostHTTPPort = 8080       # vhost HTTP per toko (via Traefik → <toko>.lnkrs.cloud)
+subDomainHost = "lnkrs.cloud"
+
+auth.method = "token"
+auth.token = "{{ .Envs.FRP_AUTH_TOKEN }}"   # lapisan 1 (ada di semua klien); keamanan utama = plugin tunnel-auth
+
+custom404Page = "/etc/frp/offline.html"
+detailedErrorsToClient = false
+maxPortsPerClient = 1
+userConnTimeout = 10
+transport.maxPoolCount = 10
+transport.heartbeatTimeout = 90
+
+log.to = "console"
+log.level = "info"
+
+# Plugin di jaringan internal; path memuat rahasia agar container lain di dokploy-network
+# tidak bisa memakai plugin sebagai oracle validasi token.
+[[httpPlugins]]
+name = "tunnel-auth"
+addr = "tunnel-auth:9000"
+path = "/frp/{{ .Envs.TUNNEL_PLUGIN_SECRET }}"
+# NewUserConn tidak dipanggil untuk proxy http; revoke bertumpu pada Ping + NewWorkConn.
+ops = ["Login", "NewProxy", "Ping", "NewWorkConn", "NewUserConn"]

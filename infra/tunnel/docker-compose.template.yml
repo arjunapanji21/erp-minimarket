@@ -1,0 +1,109 @@
+# GENERATED dari docker-compose.template.yml + frps.toml + offline.html + tunnel-auth.mjs.
+# Jangan edit docker-compose.yml langsung: ubah sumbernya lalu `node build-compose.mjs`.
+#
+# Project Dokploy: erp-tunnel (terisolasi). TANPA `ports:` (tidak ada port host), tanpa UDP.
+# Butuh Docker Compose >= 2.23 (configs.content). Environment (Dokploy, jangan commit):
+#   FRP_AUTH_TOKEN         token global frp (acak >= 32 karakter)
+#   TUNNEL_PLUGIN_SECRET   rahasia path plugin (acak >= 32 karakter)
+# Domain (tab Domains Dokploy, HTTPS Let's Encrypt; setelah mengubah domain WAJIB Redeploy):
+#   tunnel.lnkrs.cloud            -> service frps,        port 7000  (wss kontrol frpc)
+#   tunnel.lnkrs.cloud /activate  -> service tunnel-auth, port 9001  (aktivasi)
+#   <toko>.lnkrs.cloud            -> service frps,        port 8080  (satu entri per toko)
+# Port plugin 9000 TIDAK boleh diberi domain.
+services:
+  frps:
+    # Image terbukti di spike #76. Digest = amd64 (Docker Hub); verifikasi ulang sebelum deploy.
+    image: snowdreamtech/frps:0.72.0-alpine@sha256:141bf86433cf6a315eef37dd49fc2dcc86dc8b8b62ac262826e00c265bb7ac60
+    restart: unless-stopped
+    entrypoint: ["frps", "-c", "/etc/frp/frps.toml"]
+    environment:
+      - FRP_AUTH_TOKEN=${FRP_AUTH_TOKEN:?isi FRP_AUTH_TOKEN di Environment Dokploy}
+      - TUNNEL_PLUGIN_SECRET=${TUNNEL_PLUGIN_SECRET:?isi TUNNEL_PLUGIN_SECRET di Environment Dokploy}
+    configs:
+      - source: frps-toml
+        target: /etc/frp/frps.toml
+      - source: offline-page
+        target: /etc/frp/offline.html
+    depends_on:
+      tunnel-auth:
+        condition: service_healthy
+    networks:
+      - dokploy-network
+      - tunnel-internal
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    deploy:
+      resources:
+        limits:
+          cpus: "0.75"
+          memory: 192M
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  tunnel-auth:
+    image: node:22-alpine@sha256:12f54cafa58d0e96554ae05871e29663ff7241836377dc9a7916449b8adb062c
+    restart: unless-stopped
+    command: ["node", "/app/tunnel-auth.mjs", "serve"]
+    environment:
+      - REGISTRY_FILE=/data/clients.json
+      - FRP_AUTH_TOKEN=${FRP_AUTH_TOKEN:?isi FRP_AUTH_TOKEN di Environment Dokploy}
+      - TUNNEL_PLUGIN_SECRET=${TUNNEL_PLUGIN_SECRET:?isi TUNNEL_PLUGIN_SECRET di Environment Dokploy}
+      - TUNNEL_PUBLIC_HOST=tunnel.lnkrs.cloud
+      - TUNNEL_BASE_DOMAIN=lnkrs.cloud
+      - TUNNEL_RESERVED_SUBDOMAINS=${TUNNEL_RESERVED_SUBDOMAINS:-}
+    configs:
+      - source: tunnel-auth-mjs
+        target: /app/tunnel-auth.mjs
+    volumes:
+      - tunnel-data:/data
+    networks:
+      - dokploy-network   # hanya agar Traefik bisa menjangkau :9001 (/activate)
+      - tunnel-internal   # frps -> plugin :9000
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:9001/healthz"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    deploy:
+      resources:
+        limits:
+          cpus: "0.25"
+          memory: 96M
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+configs:
+  frps-toml:
+    content: |
+      #@INLINE:frps.toml
+  offline-page:
+    content: |
+      #@INLINE:offline.html
+  tunnel-auth-mjs:
+    content: |
+      #@INLINE:tunnel-auth.mjs
+
+volumes:
+  tunnel-data:
+
+networks:
+  dokploy-network:
+    external: true
+  tunnel-internal:
+    internal: true
