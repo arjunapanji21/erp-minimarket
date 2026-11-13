@@ -74,21 +74,23 @@ docker ps --format '{{.Names}}\t{{.Image}}' | sort > /tmp/before-containers.txt
 **Sesudah:** bandingkan `docker ps` dan daftar router dengan baseline — hanya `erp-tunnel-*` yang baru. Jika ada yang
 berubah di project lain: **rollback** (bagian 9).
 
-## 5b. Deploy otomatis dari repo (GitHub Actions → Dokploy)
+## 5b. Deploy otomatis dari repo (Dokploy Git, trigger On Tag)
 
-Workflow `.github/workflows/tunnel-deploy.yml` mengganti Compose di Dokploy dengan `infra/tunnel/docker-compose.yml`
-dari `main` lalu memicu deploy. Environment dan Domains di Dokploy **tidak disentuh**.
+Tanpa API key. Dokploy membaca compose langsung dari repo dan men-deploy saat tag di-push.
 
-- **Persetujuan:** paket GitHub repo ini tidak mendukung required reviewer, jadi *Actions → Tunnel deploy → Run workflow*
-  (manual) = persetujuan. Tetap ditolak di luar **23:00–05:00 WIB**.
-- **Otomatis (opt-in):** set variabel repo `TUNNEL_AUTO_DEPLOY=true` (Settings → Secrets and variables → Variables).
-  Push/merge ke `main` yang mengubah `infra/tunnel/**` lalu deploy sendiri bila terjadi di dalam jendela; di luar jendela
-  ditunda, dan jadwal 23:30 WIB men-deploy bila infra berubah sejak deploy sukses terakhir. Hapus variabel untuk mematikan.
-- Setup satu kali (manusia): di Dokploy buat API key (Settings → Profile → API/CLI) dan catat `composeId` project `erp-tunnel`;
-  di GitHub → Settings → Environments → `vps-tunnel` → Secrets isi `DOKPLOY_URL` (mis. `https://dokploy.<domain>`),
-  `DOKPLOY_API_KEY`, `DOKPLOY_TUNNEL_COMPOSE_ID`.
-- Migrasi dari Raw compose: project `erp-tunnel` tetap sama (sumber Raw); isi compose-nya akan ditimpa dari repo.
-- Rollback: Actions → Tunnel deploy → Run workflow dari commit/tag sebelumnya (workflow memakai file di ref yang dipilih).
+Setup satu kali di Dokploy (manusia, di jendela 23:00–05:00 WIB karena mengubah project produksi):
+1. Project `erp-tunnel` → Compose → Provider **GitHub** (atau Git), repo `arjunapanji21/erp-minimarket`, branch `main`,
+   Compose Path `./infra/tunnel/docker-compose.yml`, **Trigger Type = On Tag**, Autodeploy aktif.
+2. Environment (`FRP_AUTH_TOKEN`, `TUNNEL_PLUGIN_SECRET`) dan Domains yang sudah ada tetap; **Redeploy** setelah mengganti sumber.
+
+Rilis infra: setelah PR ke `main` ter-merge dan disetujui, beri tag di jendela deploy:
+`git tag tunnel-v2026.11.14 && git push origin tunnel-v2026.11.14`. Workflow `tunnel-release.yml` memvalidasi commit ber-tag
+(compose sesuai sumber, tes, digest image, commit ada di main) — ia tidak men-deploy.
+Rollback: tag baru pada commit lama yang sehat (`git tag tunnel-v… <sha>` lalu push).
+
+Catatan: Dokploy tidak mendokumentasikan filter pola tag. Tag rilis EXE (`v1.0.x`) mungkin ikut memicu redeploy; compose
+tidak berubah sehingga `up -d` tidak merestart kontainer, tapi **periksa daftar deployment Dokploy setelah rilis EXE berikutnya**.
+Bila terbukti memicu dan mengganggu, kembali ke trigger manual.
 
 ## 6. Provisioning toko (#81)
 
