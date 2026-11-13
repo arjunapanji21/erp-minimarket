@@ -74,6 +74,20 @@ docker ps --format '{{.Names}}\t{{.Image}}' | sort > /tmp/before-containers.txt
 **Sesudah:** bandingkan `docker ps` dan daftar router dengan baseline — hanya `erp-tunnel-*` yang baru. Jika ada yang
 berubah di project lain: **rollback** (bagian 9).
 
+## 5b. Deploy otomatis dari repo (GitHub Actions → Dokploy)
+
+Workflow `.github/workflows/tunnel-deploy.yml` mengganti Compose di Dokploy dengan `infra/tunnel/docker-compose.yml`
+dari `main` lalu memicu deploy. Environment dan Domains di Dokploy **tidak disentuh**.
+
+- Push/merge ke `main` yang mengubah `infra/tunnel/**` → job `test` otomatis → job `deploy` **menunggu persetujuan**
+  (GitHub Environment `vps-tunnel`, required reviewer). Setelah disetujui, langkah pertama menolak bila di luar
+  **23:00–05:00 WIB**; Re-run job saat jendela buka.
+- Setup satu kali (manusia): di Dokploy buat API key (Settings → Profile → API/CLI) dan catat `composeId` project `erp-tunnel`;
+  di GitHub → Settings → Environments → `vps-tunnel` → Secrets isi `DOKPLOY_URL` (mis. `https://dokploy.<domain>`),
+  `DOKPLOY_API_KEY`, `DOKPLOY_TUNNEL_COMPOSE_ID`.
+- Migrasi dari Raw compose: project `erp-tunnel` tetap sama (sumber Raw); isi compose-nya akan ditimpa dari repo.
+- Rollback: Actions → Tunnel deploy → Run workflow dari commit/tag sebelumnya (workflow memakai file di ref yang dipilih).
+
 ## 6. Provisioning toko (#81)
 
 Semua lewat container `tunnel-auth` (nama container lihat `docker ps`):

@@ -1,0 +1,109 @@
+name: Tunnel deploy (Dokploy VPS)
+
+# Deploy infra/tunnel/docker-compose.yml ke project Dokploy `erp-tunnel`.
+# Aturan emas (docs/runbook-tunnel.md): deploy produksi HANYA setelah persetujuan manusia
+# dan di jendela 23:00-05:00 WIB. Karena itu:
+#   1. job `test` jalan otomatis di push ke main (path infra/tunnel/**);
+#   2. job `deploy` memakai GitHub Environment `vps-tunnel` dengan required reviewer
+#      -> berhenti menunggu persetujuan;
+#   3. setelah disetujui, langkah "Jendela deploy" menolak bila di luar 23:00-05:00 WIB.
+#      Setujui di dalam jendela, atau Re-run job-nya saat jendela buka (approval diminta lagi).
+# Environment (FRP_AUTH_TOKEN, TUNNEL_PLUGIN_SECRET) dan domain tetap di Dokploy, bukan di repo.
+# Secret Environment `vps-tunnel`: DOKPLOY_URL, DOKPLOY_API_KEY, DOKPLOY_TUNNEL_COMPOSE_ID.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "infra/tunnel/**"
+      - ".github/workflows/tunnel-deploy.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: tunnel-deploy
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: docker-compose.yml sesuai sumber
+        run: node infra/tunnel/build-compose.mjs --check
+      - name: Tes unit plugin + CLI + aktivasi
+        run: node --test infra/tunnel/test/tunnel-auth.test.mjs
+      - name: Digest image terpin masih ada di registry
+        run: |
+          set -euo pipefail
+          grep -oE '(snowdreamtech/frps|node):[^[:space:]"]+@sha256:[0-9a-f]{64}' infra/tunnel/docker-compose.yml | sort -u | while read -r img; do
+            echo "cek $img"
+            docker buildx imagetools inspect "$img" >/dev/null
+          done
+
+  deploy:
+    needs: test
+    runs-on: ubuntu-latest
+    environment: vps-tunnel # required reviewer = gerbang persetujuan
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Jendela deploy 23:00-05:00 WIB
+        run: |
+          set -euo pipefail
+          H=$(TZ=Asia/Jakarta date +%H)
+          echo "Sekarang $(TZ=Asia/Jakarta date '+%F %T') WIB"
+          if [ "$H" -ge 5 ] && [ "$H" -lt 23 ]; then
+            echo "::error::Di luar jendela deploy 23:00-05:00 WIB. Re-run job ini saat jendela buka."
+            exit 1
+          fi
+
+      - name: Cek konfigurasi Dokploy
+        env:
+          DOKPLOY_URL: ${{ secrets.DOKPLOY_URL }}
+          DOKPLOY_API_KEY: ${{ secrets.DOKPLOY_API_KEY }}
+          DOKPLOY_TUNNEL_COMPOSE_ID: ${{ secrets.DOKPLOY_TUNNEL_COMPOSE_ID }}
+        run: |
+          for v in DOKPLOY_URL DOKPLOY_API_KEY DOKPLOY_TUNNEL_COMPOSE_ID; do
+            if [ -z "${!v}" ]; then echo "::error::Secret $v belum diisi di Environment vps-tunnel"; exit 1; fi
+          done
+
+      - name: Kirim compose + deploy
+        env:
+          DOKPLOY_URL: ${{ secrets.DOKPLOY_URL }}
+          DOKPLOY_API_KEY: ${{ secrets.DOKPLOY_API_KEY }}
+          DOKPLOY_TUNNEL_COMPOSE_ID: ${{ secrets.DOKPLOY_TUNNEL_COMPOSE_ID }}
+        run: |
+          set -euo pipefail
+          BASE="${DOKPLOY_URL%/}/api"
+          # Hanya composeFile yang diganti; Environment dan Domains di Dokploy tidak disentuh.
+          jq -n --arg id "$DOKPLOY_TUNNEL_COMPOSE_ID" --rawfile f infra/tunnel/docker-compose.yml \
+            '{composeId:$id, sourceType:"raw", composeFile:$f}' > /tmp/update.json
+          curl -fsS --max-time 30 -X POST "$BASE/compose.update" \
+            -H "x-api-key: $DOKPLOY_API_KEY" -H "content-type: application/json" \
+            --data @/tmp/update.json >/dev/null
+          echo "compose diperbarui ($(git rev-parse --short HEAD))"
+          curl -fsS --max-time 30 -X POST "$BASE/compose.deploy" \
+            -H "x-api-key: $DOKPLOY_API_KEY" -H "content-type: application/json" \
+            --data "$(jq -n --arg id "$DOKPLOY_TUNNEL_COMPOSE_ID" '{composeId:$id}')" >/dev/null
+          echo "deploy dipicu"
+
+      - name: Smoke test (tunnel-auth menjawab di /activate)
+        run: |
+          set -euo pipefail
+          # /healthz tidak dipublikasikan lewat Traefik; kode palsu harus dijawab 400 JSON oleh tunnel-auth
+          # (502/404 = Traefik/kontainer belum siap).
+          for i in $(seq 1 20); do
+            out=$(curl -s -w ' HTTP=%{http_code}' --max-time 10 -X POST https://tunnel.lnkrs.cloud/activate \
+              -H 'content-type: application/json' --data '{"code":"SMOK-ETES-TONL-YYYY","hwid":"smoke"}' || true)
+            echo "percobaan $i: ${out##* }"
+            case "$out" in *'"error"'*HTTP=400|*'"error"'*HTTP=429) echo "tunnel-auth hidup"; exit 0;; esac
+            sleep 15
+          done
+          echo "::error::tunnel-auth tidak menjawab setelah 5 menit; cek log di Dokploy"
+          exit 1
