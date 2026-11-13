@@ -307,6 +307,15 @@ async function main() {
         },
       ],
     }, BASE, ownerSession1);
+    // #19: versi klien yang melompat jauh / jam masa depan tidak dipercaya.
+    const jump = await call("POST", "/sync/push", slave1, {
+      changes: [{ changeId: "c-jump-1", entity: "inventory", entityId: "mie", operation: "update", payload: { name: "Dibajak" }, version: cur.body.version + 1_000_000, originDeviceId: "x", changedAt: new Date().toISOString() }],
+    }, BASE, ownerSession1);
+    check("#19 lompatan versi besar ditolak", jump.body?.rejected?.[0]?.reason === "version-jump", jump.body);
+    const nanv = await call("POST", "/sync/push", slave1, {
+      changes: [{ changeId: "c-nan-1", entity: "inventory", entityId: "mie", operation: "update", payload: { name: "X" }, version: "abc", originDeviceId: "x", changedAt: new Date().toISOString() }],
+    }, BASE, ownerSession1);
+    check("#19 versi tidak valid ditolak", nanv.body?.rejected?.[0]?.reason === "version-invalid", nanv.body);
     const after = await call("GET", "/collections/inventory/mie", master);
     check(
       "sync push parsial di-merge (harga/qty/konversi tetap)",
