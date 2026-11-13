@@ -94,6 +94,19 @@ Perilaku dan batasan:
   `docker-compose.yml` hasilnya; Dokploy memakai file hasil generate itu.
 - Rollback: `git revert` commit infra lalu merge (juga di jendela waktu).
 
+### Jika deploy gagal (Dokploy → Compose → Deployments → lihat log)
+
+| Pesan di log | Penyebab | Perbaikan |
+|---|---|---|
+| `isi FRP_AUTH_TOKEN di Environment Dokploy` / `required variable ... is missing` | Compose tidak menemukan `.env`. Dengan Compose Path di subfolder, Dokploy menulis `.env` di folder yang bisa berbeda dari folder compose (lihat [Dokploy#2777](https://github.com/Dokploy/dokploy/issues/2777)). | Pastikan Environment terisi, **Redeploy**. Bila tetap kosong, cek lokasi `.env` di VPS (`/etc/dokploy/compose/<app>/`) dan salin ke folder compose; laporkan agar compose dipindah ke root repo. |
+| `configs.content` / `unknown field` | Docker Compose < 2.23 di VPS. | Update Docker/Compose di VPS (jendela 23:00–05:00). |
+| `no matching manifest for linux/arm64` | Digest image khusus amd64 tetapi VPS arm64. | Ganti digest dengan yang multi-arch. |
+| `network dokploy-network declared as external, but could not be found` | Network belum ada (Dokploy belum diinisialisasi di server ini). | Cek `docker network ls`. |
+| `tunnel-auth` restart terus | Lihat log container: secret < 24 karakter, atau `/data` tidak bisa ditulis. | Perbaiki Environment; volume `tunnel-data` harus bisa ditulis root. |
+
+frps hanya menunggu `tunnel-auth` *started* (bukan healthy): bila plugin mati, frps tetap naik dan menolak semua login (fail-closed), jadi
+log kedua container tetap terbaca. Cek `https://tunnel.lnkrs.cloud/activate` (POST kosong → 400/429, bukan 502).
+
 ## 6. Provisioning toko (#81)
 
 Semua lewat container `tunnel-auth` (nama container lihat `docker ps`):

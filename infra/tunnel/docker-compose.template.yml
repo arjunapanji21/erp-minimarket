@@ -26,7 +26,9 @@ services:
         target: /etc/frp/offline.html
     depends_on:
       tunnel-auth:
-        condition: service_healthy
+        # started (bukan healthy): bila plugin gagal, frps tetap naik dan menolak login (fail-closed)
+        # sehingga deploy tidak gagal total dan log kedua container bisa dibaca di Dokploy.
+        condition: service_started
     networks:
       - dokploy-network
       - tunnel-internal
@@ -65,7 +67,7 @@ services:
       - dokploy-network   # hanya agar Traefik bisa menjangkau :9001 (/activate)
       - tunnel-internal   # frps -> plugin :9000
     healthcheck:
-      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:9001/healthz"]
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:9001/healthz').then((r)=>process.exit(r.ok?0:1),()=>process.exit(1))"]
       interval: 15s
       timeout: 3s
       retries: 3
