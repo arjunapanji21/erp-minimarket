@@ -64,6 +64,8 @@ jobs:
     needs: verify
     runs-on: windows-latest
     timeout-minutes: 120
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
         with:
@@ -244,7 +246,32 @@ jobs:
           test -s "$SIG"
           echo "Artefak updater siap: $(basename "$SIG")"
 
-      - name: Upload NSIS artifact
+      # Rilis: EXE dititipkan ke GitHub Release staging `ci-stage-<tag>` (aset rilis TIDAK memakai kuota
+      # artifact Actions yang sempat penuh dan memblokir rilis 13 Nov 2026). Job `release` mengunduhnya
+      # lalu menghapus staging. Run non-rilis (uji manual) tetap memakai artifact, gagal-aman.
+      - name: Titipkan installer ke Release staging
+        if: inputs.release_tag != '' || startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          STAGE="ci-stage-${RELEASE_TAG}"
+          NSIS_DIR=apps/web/src-tauri/target/release/bundle/nsis
+          FILES=("$NSIS_DIR"/*.exe "$NSIS_DIR"/*.sig)
+          test -s "${FILES[0]}"
+          gh release delete "$STAGE" --yes --cleanup-tag >/dev/null 2>&1 || true
+          gh release create "$STAGE" --prerelease \
+            --title "staging ${RELEASE_TAG} (dihapus otomatis)" \
+            --notes "Penitipan sementara installer untuk job release. Dihapus otomatis." \
+            --target "$(git rev-parse HEAD)" \
+            "${FILES[@]}"
+          echo "Staging ${STAGE} siap"
+
+      - name: Upload NSIS artifact (run uji non-rilis)
+        if: inputs.release_tag == '' && !startsWith(github.ref, 'refs/tags/v')
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: lunakeras-erp-windows
@@ -252,9 +279,7 @@ jobs:
             apps/web/src-tauri/target/release/bundle/nsis/*.exe
             apps/web/src-tauri/target/release/bundle/nsis/*.sig
           if-no-files-found: error
-          # Dikonsumsi job release di run yang sama; retensi pendek agar kuota penyimpanan Actions
-          # tidak penuh lagi (63 artifact ±2 GB menumpuk sampai 13 Nov 2026 dan memblokir rilis).
-          retention-days: 2
+          retention-days: 1
 
   release:
     needs: build-windows
@@ -272,10 +297,15 @@ jobs:
           RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
         run: node scripts/check-release-version.mjs "$RELEASE_TAG"
 
-      - uses: actions/download-artifact@v4
-        with:
-          name: lunakeras-erp-windows
-          path: dist-in
+      - name: Unduh installer dari Release staging
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist-in
+          gh release download "ci-stage-${RELEASE_TAG}" --repo "$GITHUB_REPOSITORY" --dir dist-in
+          ls -la dist-in
 
       - name: Siapkan aset rilis (nama file tanpa spasi + SHA256)
         id: assets
@@ -375,3 +405,10 @@ jobs:
               "dist/${EXE}" "dist/${EXE}.sig" dist/latest.json
           fi
           echo "Rilis publik ${TAG} terbit di ${REPO}"
+
+      - name: Hapus Release staging
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
+        run: gh release delete "ci-stage-${RELEASE_TAG}" --repo "$GITHUB_REPOSITORY" --yes --cleanup-tag || true
