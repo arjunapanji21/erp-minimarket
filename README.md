@@ -59,6 +59,7 @@ pnpm install
 pnpm dev:web
 
 # Optional: Postgres + Electric untuk sync online
+echo "POSTGRES_PASSWORD=$(openssl rand -hex 16)" > .env   # sekali; .env tidak di-commit
 pnpm db:up
 
 # Desktop (butuh Rust toolchain)

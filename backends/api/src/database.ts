@@ -1001,11 +1001,14 @@ export const DATA_STORE = "DATA_STORE";
 
 export async function createDataStore(): Promise<DataStore> {
   const kind = (process.env.DATABASE_KIND ?? "sqlite").toLowerCase();
+  // #31: tanpa default kredensial — mode Postgres wajib DATABASE_URL eksplisit.
+  const pgUrl = (process.env.DATABASE_URL ?? "").trim();
+  if (kind === "postgres" && !pgUrl) {
+    throw new Error("DATABASE_KIND=postgres membutuhkan DATABASE_URL (tidak ada kredensial bawaan)");
+  }
   const store: DataStore =
     kind === "postgres"
-      ? new PostgresStore(
-          process.env.DATABASE_URL ?? "postgresql://postgres:password@127.0.0.1:5432/starter",
-        )
+      ? new PostgresStore(pgUrl)
       : new SqliteStore(process.env.DATABASE_FILE ?? ":memory:");
   await store.init();
   if (store.filePath?.()) {
