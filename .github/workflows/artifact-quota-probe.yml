@@ -1,0 +1,17 @@
+name: Artifact quota probe
+
+# Manual. Mengunggah artifact 1 KB (retensi 1 hari) untuk mengecek apakah kuota penyimpanan Actions
+# masih penuh ("Artifact storage quota has been hit") sebelum menjalankan ulang build rilis.
+on:
+  workflow_dispatch:
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo probe > probe.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: quota-probe
+          path: probe.txt
+          retention-days: 1
