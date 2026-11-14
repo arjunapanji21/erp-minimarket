@@ -41,6 +41,12 @@ ok("DEPLOYMENT.md melarang postgres di toko offline", () => {
   assert.match(doc, /postgres/)
 })
 
+ok("master kategori di-cache per isi localStorage (guardrail: 25k SKU = 3 dtk tanpa cache)", () => {
+  const src = readFileSync(join(root, "apps/web/src/lib/category-master-store.ts"), "utf8")
+  assert.match(src, /groupsCache\.raw === raw/)
+  assert.match(src, /categoriesCache\.raw === raw && categoriesCache\.groupsRaw === groupsRaw/)
+})
+
 const brands = ["Indomie", "Aqua", "Teh Botol", "Ultra", "Chitato"]
 const items = Array.from({ length: 20_000 }, (_, i) => ({
   id: `itm-${i}`,
