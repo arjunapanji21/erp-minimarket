@@ -4,7 +4,7 @@
  * Picker SKU bersama (Wave 0 large-catalog): jangan mount 28k SelectItem
  * dan jangan alokasi 25k ProductSearchOption — cari lewat catalog index.
  */
-import { useMemo, useState } from "react"
+import { useDeferredValue, useMemo, useState } from "react"
 import {
   ProductSearchSelect,
   type ProductSearchOption,
@@ -69,19 +69,21 @@ export function InventoryProductPicker({
   const selectedOption = useMemo((): ProductSearchOption | null => {
     if (!value) return null
     if (optionsProp) return optionsProp.find((o) => o.id === value) ?? null
-    const fromIndex = index.items.find((item) => item.id === value)
-    if (fromIndex) return toOption(fromIndex)
+    // Baca per-id dulu (murah); scan linear 20k+ SKU per baris hanya sebagai cadangan.
     const row = loadInventoryRowsByIds<InventoryItem>([value])[0]
-    return row ? toOption(row) : null
+    if (row) return toOption(row)
+    const fromIndex = index.items.find((item) => item.id === value)
+    return fromIndex ? toOption(fromIndex) : null
   }, [value, optionsProp, index.items])
 
+  const deferredQuery = useDeferredValue(query)
   const options = useMemo(() => {
     if (optionsProp) return optionsProp
     if (!ready) return []
-    const q = query.trim()
+    const q = deferredQuery.trim()
     if (!q) return []
     return filterInventoryByQuery(index, q, { limit, accept }).map(toOption)
-  }, [optionsProp, ready, query, index, limit, accept])
+  }, [optionsProp, ready, deferredQuery, index, limit, accept])
 
   const usingIndex = !optionsProp
 
