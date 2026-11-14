@@ -328,7 +328,7 @@ pub(crate) fn sidecar_resource_dir(app: &tauri::AppHandle) -> Option<PathBuf> {
 }
 
 /// R10: "Jalankan ulang layanan" dari Cek & Perbaiki Sistem (hanya proses milik aplikasi ini).
-#[tauri::command]
+#[tauri::command(async)]
 fn restart_sidecar(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
     let stopped = restart_sidecar_controlled(&app);
     let until = std::time::Instant::now() + std::time::Duration::from_secs(20);

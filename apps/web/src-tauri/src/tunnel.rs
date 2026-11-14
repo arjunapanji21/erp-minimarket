@@ -795,11 +795,13 @@ fn publish(app: &tauri::AppHandle, rt: &mut Runtime, report: TunnelReport) {
 }
 
 pub(crate) fn tick(app: &tauri::AppHandle, resource_dir: Option<&Path>) {
-    let mut rt = runtime();
     let state = load_state();
     let master = lan_role::stored_lan_role().as_deref() == Some("master");
     let bin = frpc_available(resource_dir);
     let want = should_run(master, state.as_ref(), bin.is_some());
+    // #130: cek sidecar (TCP, hingga beberapa detik) dilakukan SEBELUM mengambil mutex runtime.
+    let sidecar_ok = want && sidecar::get_sidecar_health().is_ok();
+    let mut rt = runtime();
     let alive = match rt.child.as_mut() {
         Some(c) => Some(matches!(c.try_wait(), Ok(None))),
         None => None,
@@ -820,8 +822,7 @@ pub(crate) fn tick(app: &tauri::AppHandle, resource_dir: Option<&Path>) {
         publish(app, &mut rt, report);
         return;
     }
-    // Mulai hanya bila sidecar Nest sehat (listener remote hidup bersamanya).
-    let sidecar_ok = sidecar::get_sidecar_health().is_ok();
+    // Mulai hanya bila sidecar Nest sehat (listener remote hidup bersamanya; dicek di atas).
     let api_ok = alive == Some(true) && fetch_proxy_health(rt.admin_port, &rt.admin_pw).is_some();
     // Belum ada frpc hidup & sidecar belum sehat → tunggu (jangan menghabiskan budget restart watchdog).
     let action = if alive == Some(true) || sidecar_ok { rt.wd.decide(want, alive, api_ok, now) } else { watchdog::Action::Nothing };
@@ -872,8 +873,12 @@ fn current_report(app: &tauri::AppHandle) -> TunnelReport {
     build_report(&mut rt, resource_dir.as_deref())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_tunnel_status(app: tauri::AppHandle) -> TunnelReport {
+    // #130: pakai laporan terakhir dari supervisor (tanpa I/O di bawah mutex); hitung hanya bila belum ada.
+    if let Some(report) = runtime().last_report.clone() {
+        return report;
+    }
     current_report(&app)
 }
 

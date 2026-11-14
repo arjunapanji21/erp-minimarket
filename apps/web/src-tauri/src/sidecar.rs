@@ -284,7 +284,7 @@ pub(crate) fn reclaim_port(port: u16, admin_code: &str, extra_keys: &[String], w
 }
 
 /// GET /health pada sidecar loopback (hanya master lokal).
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_sidecar_health() -> Result<serde_json::Value, String> {
     let port = health_port();
     let mut stream = TcpStream::connect(format!("127.0.0.1:{port}"))

@@ -70,7 +70,7 @@ fn looks_like_google_login(body: &str) -> bool {
 
 /// POST teks (JSON sebagai text/plain). Redirect 302/303 diikuti dengan GET
 /// (kontrak Web App GAS); 307/308 mempertahankan POST + body.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn http_post_text(
     url: String,
     body: String,
