@@ -26,6 +26,8 @@ import {
   type ThemeColorId,
 } from "@/lib/theme-color"
 import { cn } from "@/lib/utils"
+import { isLanSlaveDevice } from "@/lib/lan-role-store"
+import { saveStoreTheme } from "@/lib/store-theme"
 import { Button } from "@starter/ui/button"
 import { useSidebar } from "@starter/ui/sidebar"
 
@@ -348,14 +350,24 @@ function ColorConfig() {
     setActive(getStoredThemeColorId())
   }, [])
 
+  // Warna toko diatur dari PC master; klien lain (slave/browser) mengikuti master.
+  const followsMaster = isLanSlaveDevice()
+
   function onSelect(id: ThemeColorId) {
+    if (followsMaster) return
     setActive(id)
     applyThemeColor(id, resolveThemeMode(resolvedTheme))
+    saveStoreTheme(id)
   }
 
   return (
     <div className="space-y-3">
       <SectionTitle title="Warna" />
+      {followsMaster ? (
+        <p className="text-sm text-muted-foreground">
+          Warna tema toko diatur dari PC master dan berlaku di semua perangkat.
+        </p>
+      ) : null}
       <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 xl:grid-cols-4">
         {SOLID_THEME_COLORS.map((color) => {
           const selected = active === color.id
@@ -363,6 +375,7 @@ function ColorConfig() {
             <button
               key={color.id}
               type="button"
+              disabled={followsMaster}
               onClick={() => onSelect(color.id)}
               className={cn(
                 "flex items-center gap-2 rounded-lg border p-2 text-left text-sm transition-colors hover:bg-muted",

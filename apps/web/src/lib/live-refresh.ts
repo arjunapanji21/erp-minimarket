@@ -55,6 +55,8 @@ export const LIVE_COLLECTIONS = [
   "tax_settings",
   "currency_settings",
   "pos_payment_accounts",
+  "theme_settings",
+  "branding_settings",
   "outlets",
   "vendors",
   "purchase_orders",
@@ -69,7 +71,7 @@ export const LIVE_COLLECTIONS = [
 ] as const
 
 /** Naikkan bila set LIVE_COLLECTIONS berubah — invalidasi cursor lama. */
-export const LIVE_COLLECTIONS_REV = 3
+export const LIVE_COLLECTIONS_REV = 4
 const LIVE_REV_KEY = "starter.sync.live-collections-rev"
 
 const CURSOR_KEY = "starter.sync.live-cursor"

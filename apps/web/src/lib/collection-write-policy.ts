@@ -21,6 +21,8 @@ export const CLIENT_MASTER_WRITE_ONLY = new Set([
   "tax_settings",
   "currency_settings",
   "pos_payment_accounts",
+  "theme_settings",
+  "branding_settings",
 ])
 
 /** Koleksi POS — tulis lewat `/pos/*`, bukan REST generik. */
