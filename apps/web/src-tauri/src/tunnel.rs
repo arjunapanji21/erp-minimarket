@@ -397,6 +397,33 @@ fn activate_url() -> Result<String, String> {
     Ok(url)
 }
 
+/// Konfigurasi TLS yang memakai penyimpanan sertifikat sistem (Windows: SChannel/CryptoAPI). `None` bila gagal
+/// dibangun → pemanggil jatuh ke daftar CA bawaan ureq (webpki-roots).
+fn system_tls_config() -> Option<std::sync::Arc<rustls::ClientConfig>> {
+    use rustls_platform_verifier::BuilderVerifierExt;
+    let provider = std::sync::Arc::new(rustls::crypto::ring::default_provider());
+    let built = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .and_then(|b| b.with_platform_verifier())
+        .map(|b| b.with_no_client_auth());
+    match built {
+        Ok(cfg) => Some(std::sync::Arc::new(cfg)),
+        Err(e) => {
+            log::warn!("Tunnel: verifier sertifikat sistem gagal dibangun ({e}); memakai CA bawaan");
+            None
+        }
+    }
+}
+
+/// Agent HTTP untuk panggilan tunnel: TLS memakai penyimpanan sertifikat sistem bila tersedia.
+fn tunnel_agent(connect: Duration, read: Duration) -> ureq::Agent {
+    let mut b = ureq::AgentBuilder::new().timeout_connect(connect).timeout_read(read).redirects(0);
+    if let Some(cfg) = system_tls_config() {
+        b = b.tls_config(cfg);
+    }
+    b.user_agent(concat!("LUNAKERAS-ERP/", env!("CARGO_PKG_VERSION"), " (tunnel)")).build()
+}
+
 fn friendly_activation_error(err: ureq::Error) -> String {
     match err {
         ureq::Error::Status(429, _) => "Terlalu banyak percobaan. Tunggu beberapa menit lalu coba lagi.".into(),
@@ -885,12 +912,7 @@ pub async fn tunnel_activate(app: tauri::AppHandle, code: String) -> Result<Tunn
             "hwid": tunnel_hwid(&raw_id),
             "appVersion": env!("CARGO_PKG_VERSION"),
         });
-        let agent = ureq::AgentBuilder::new()
-            .timeout_connect(Duration::from_secs(10))
-            .timeout_read(Duration::from_secs(15))
-            .redirects(0)
-            .user_agent(concat!("LUNAKERAS-ERP/", env!("CARGO_PKG_VERSION"), " (tunnel-activate)"))
-            .build();
+        let agent = tunnel_agent(Duration::from_secs(10), Duration::from_secs(15));
         let resp = agent
             .post(&activate_url()?)
             .set("Content-Type", "application/json")
@@ -952,11 +974,7 @@ pub struct TunnelTestResult {
 pub async fn tunnel_test() -> Result<TunnelTestResult, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let state = load_state().filter(|s| s.activated()).ok_or("Akses online belum diaktivasi.")?;
-        let agent = ureq::AgentBuilder::new()
-            .timeout_connect(Duration::from_secs(8))
-            .timeout_read(Duration::from_secs(10))
-            .redirects(0)
-            .build();
+        let agent = tunnel_agent(Duration::from_secs(8), Duration::from_secs(10));
         let started = Instant::now();
         let result = agent.get(&format!("{}/health", state.public_url.trim_end_matches('/'))).call();
         let ms = started.elapsed().as_millis() as u64;
@@ -980,6 +998,13 @@ pub async fn tunnel_test() -> Result<TunnelTestResult, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn system_tls_config_builds() {
+        // Tanpa jaringan: hanya memastikan verifier sistem + provider ring bisa dirakit (jalur utama aktivasi).
+        assert!(system_tls_config().is_some());
+        let _ = tunnel_agent(Duration::from_secs(1), Duration::from_secs(1));
+    }
 
     #[test]
     fn classify_transport_error_names_the_probable_cause() {

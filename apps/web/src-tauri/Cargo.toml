@@ -34,6 +34,11 @@ url = "2"
 getrandom = "0.2"
 # POST ke GAS Web App dari proses native (bukan WebView) — hindari CORS Failed to fetch.
 ureq = "2.12"
+# Aktivasi/tes tunnel memercayai penyimpanan sertifikat SISTEM (Windows), bukan hanya daftar CA bawaan webpki-roots:
+# antivirus/proxy yang memeriksa HTTPS memasang CA sendiri di Windows; tanpa ini panggilan ureq ditolak
+# (UnknownIssuer) padahal curl.exe/browser berhasil. Keduanya sudah ada di pohon dependensi (via tauri/reqwest).
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-platform-verifier = "0.7"
 # #83: HWID tunnel = SHA-256 machine id; rahasia tunnel di disk (base64 blob DPAPI).
 sha2 = "0.10"
 base64 = "0.22"
