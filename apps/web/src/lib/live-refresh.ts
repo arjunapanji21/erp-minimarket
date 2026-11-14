@@ -80,7 +80,26 @@ const CASHIER_CURSOR_KEY = "starter.sync.cashier-cursor"
 const FULL_AT_KEY = "starter.sync.live-full-at"
 /** Jaring pengaman: hydrate penuh koleksi live paling lambat tiap 12 jam. */
 const FULL_EVERY_MS = 12 * 60 * 60_000
-const INTERVAL_MS = 30_000
+/** Penyegaran delta tiap ~5 menit (jitter ±20% agar klien tidak serempak ke master). */
+const INTERVAL_MS = 5 * 60_000
+/** Fokus/visibility hanya memicu bila penyegaran terakhir lebih tua dari ini. */
+const FOCUS_MIN_GAP_MS = 60_000
+/** Data dianggap usang untuk banner bila penyegaran sukses terakhir lebih tua dari ini. */
+export const LIVE_STALE_AFTER_MS = 10 * 60_000
+export const LIVE_REFRESH_EVENT = "starter:live-refresh"
+
+let lastRefreshOkAt = 0
+let lastRefreshAttemptAt = 0
+
+/** Waktu penyegaran sukses terakhir (ms epoch); 0 = belum pernah di sesi ini. */
+export function getLastLiveRefreshOkAt(): number {
+  return lastRefreshOkAt
+}
+
+function markRefreshOk(): void {
+  lastRefreshOkAt = Date.now()
+  if (typeof window !== "undefined") window.dispatchEvent(new Event(LIVE_REFRESH_EVENT))
+}
 /** Halaman pull per tick. Admin/manager tidak menguras log sekaligus. */
 const CASHIER_PAGE_BUDGET = 2
 const STORE_PAGE_BUDGET = 2
@@ -465,32 +484,48 @@ export function refreshLiveCollections(): Promise<number> {
       console.warn("[live-refresh] gagal — pakai cache lokal:", error)
       return -1
     }
-  })().finally(() => {
-    running = null
-  })
+  })()
+    .then((n) => {
+      if (n >= 0) markRefreshOk()
+      return n
+    })
+    .finally(() => {
+      running = null
+    })
   return running
 }
 
 let started = false
-let timer: ReturnType<typeof setInterval> | null = null
+let timer: ReturnType<typeof setTimeout> | null = null
 
 export function startLiveRefresh(): void {
   if (started || typeof window === "undefined") return
   started = true
   let ticks = 0
-  const tick = () => {
+  const tick = (event?: Event) => {
     if (document.visibilityState === "hidden") return
     if (getLanStatus() === "offline") return
+    // Fokus/visibility berulang tidak boleh membebani master: minimal jeda 60 dtk.
+    const timed = !event
+    if (!timed && Date.now() - lastRefreshAttemptAt < FOCUS_MIN_GAP_MS) return
+    lastRefreshAttemptAt = Date.now()
     ticks += 1
-    // Tiap ~2 menit (4×30s): cek selisih count Nest vs cache, hydrate bila stale.
-    if (ticks === 1 || ticks % 4 === 0) {
+    // Tiap ~10 menit (2×5 menit): cek selisih count Nest vs cache, hydrate bila stale.
+    if (ticks === 1 || ticks % 2 === 0) {
       void ensureCollectionsCaughtUp().then((result) => {
         if (!result.ok) console.warn("[live-refresh] catch-up belum lengkap:", result.failed)
       })
     }
     void refreshLiveCollections()
   }
-  timer = setInterval(tick, INTERVAL_MS)
+  const schedule = () => {
+    const jitter = INTERVAL_MS * (0.8 + Math.random() * 0.4)
+    timer = setTimeout(() => {
+      tick()
+      schedule()
+    }, jitter)
+  }
+  schedule()
   window.addEventListener("online", () => void refreshLiveCollections())
   window.addEventListener(LAN_RECONNECTED_EVENT, () => void refreshLiveCollections())
   window.addEventListener("focus", tick)
@@ -499,7 +534,7 @@ export function startLiveRefresh(): void {
 }
 
 export function stopLiveRefreshForTests(): void {
-  if (timer) clearInterval(timer)
+  if (timer) clearTimeout(timer)
   timer = null
   started = false
 }
