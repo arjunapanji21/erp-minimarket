@@ -645,7 +645,12 @@ const POS_CATALOG_HYDRATE_COOLDOWN_MS = 10 * 60_000
  * Dipakai bila sync sebelumnya gagal / katalog lokal jauh lebih sedikit dari Nest.
  * Di layar POS hanya harga/stok — unduhan GR dan riwayat ditunda.
  */
-export async function forceFullResyncFromMaster(): Promise<ForceFullResyncResult> {
+export async function forceFullResyncFromMaster(
+  opts: {
+    /** #125: sync latar belakang — pertahankan cursor delta; hydrate hanya bila jumlah baris berselisih. */
+    incremental?: boolean
+  } = {},
+): Promise<ForceFullResyncResult> {
   const api = resolveKitApiBaseUrl()
   if (!api) {
     return {
@@ -695,7 +700,7 @@ export async function forceFullResyncFromMaster(): Promise<ForceFullResyncResult
     }
   }
 
-  invalidateLiveSyncState()
+  if (!opts.incremental) invalidateLiveSyncState()
   const catchup = await ensureCollectionsCaughtUp()
   const catalog = await checkCatalogSyncHealth()
   const applied = await refreshLiveCollections()

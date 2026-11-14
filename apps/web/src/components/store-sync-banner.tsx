@@ -14,6 +14,8 @@ import { runUnifiedStoreSync } from "@/lib/store-sync-now"
 import { useTx } from "@/lib/i18n"
 import { isCashierOnPos, subscribeCashierPresence } from "@/lib/cashier-presence"
 
+const BANNER_MIN_GAP_MS = 60_000
+
 /**
  * Slave: peringatan bila dasbor/GR/penjualan jauh di bawah Nest.
  * Satu tombol Sync (sama dengan Pengaturan → Peran LAN).
@@ -27,22 +29,26 @@ export function StoreSyncBanner() {
   React.useEffect(() => {
     if (!isLanSlaveDevice()) return
     let cancelled = false
+    let lastRun = 0
+    // #134: cek kesehatan = 3 request count + parse cache lokal → throttle minimal 60 dtk;
+    // tidak dipicu per penjualan (interval 60 dtk sudah cukup menangkap selisih).
     const refresh = () => {
+      const now = Date.now()
+      if (now - lastRun < BANNER_MIN_GAP_MS) return
+      lastRun = now
       void checkStoreSyncHealth().then((h) => {
         if (!cancelled) setHealth(h)
       })
     }
     refresh()
-    const id = window.setInterval(refresh, 60_000)
+    const id = window.setInterval(refresh, BANNER_MIN_GAP_MS)
     window.addEventListener("starter:catalog-resync", refresh)
     window.addEventListener("starter:hydrated", refresh)
-    window.addEventListener("starter:pos-sales-updated", refresh)
     return () => {
       cancelled = true
       window.clearInterval(id)
       window.removeEventListener("starter:catalog-resync", refresh)
       window.removeEventListener("starter:hydrated", refresh)
-      window.removeEventListener("starter:pos-sales-updated", refresh)
     }
   }, [])
 
