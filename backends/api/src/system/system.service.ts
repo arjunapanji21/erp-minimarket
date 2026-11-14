@@ -8,7 +8,7 @@ import {
   ServiceUnavailableException,
   UnauthorizedException,
 } from "@nestjs/common";
-import { createHash, randomBytes, randomUUID, scryptSync, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes, randomUUID, scrypt, timingSafeEqual } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, openSync, readFileSync, readSync, closeSync, readdirSync, rmSync, statSync, statfsSync, writeFileSync } from "node:fs";
 import { arch, platform, release } from "node:os";
 import { basename, dirname, join } from "node:path";
@@ -70,9 +70,12 @@ function norm(v: unknown): string {
   return String(v ?? "").trim().toLowerCase();
 }
 
-function pinMatches(user: EntityRow | null | undefined, pin: string): boolean {
+async function pinMatches(user: EntityRow | null | undefined, pin: string): Promise<boolean> {
   if (!user || user.deletedAt || !/^\d{4,6}$/.test(pin ?? "")) return false;
-  const candidate = Buffer.from(scryptSync(pin, String(user.pinSalt ?? ""), 32).toString("hex"), "hex");
+  const key = await new Promise<Buffer>((resolve, reject) => {
+    scrypt(pin, String(user.pinSalt ?? ""), 32, (error, derived) => (error ? reject(error) : resolve(derived)));
+  });
+  const candidate = Buffer.from(key.toString("hex"), "hex");
   const stored = Buffer.from(String(user.pinHash ?? ""), "hex");
   return candidate.length === stored.length && timingSafeEqual(candidate, stored);
 }
@@ -223,7 +226,7 @@ export class SystemService implements OnModuleInit, OnModuleDestroy {
       if (!file) throw new ServiceUnavailableException("Database rusak dan belum ada backup sehat untuk memverifikasi PIN");
       this.assertNotLocked(name);
       user = userFromFile(file, name);
-      if (!pinMatches(user, code)) {
+      if (!(await pinMatches(user, code))) {
         this.noteFailure(name);
         logEvent("warn", "system.pin_failed", { username: name, offline: true });
         throw new UnauthorizedException("PIN pemilik salah");

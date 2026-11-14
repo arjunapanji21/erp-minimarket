@@ -10,7 +10,7 @@ import {
   UnauthorizedException,
   UnprocessableEntityException,
 } from "@nestjs/common";
-import { randomBytes, randomUUID, scryptSync, timingSafeEqual } from "node:crypto";
+import { randomBytes, randomUUID, scrypt, timingSafeEqual } from "node:crypto";
 import { DATA_STORE, inTransaction, putAndLog, type DataStore, type EntityRow, type WhereClause } from "../database";
 import type { AuthedDevice } from "../devices/device-auth.guard";
 import { isManagerUser, type AuthedUser } from "../auth/user-sessions.service";
@@ -132,8 +132,11 @@ function optionalAmount(value: unknown, positiveOnly = false): number | null {
   return n;
 }
 
-function hashPin(pin: string, salt: string): string {
-  return scryptSync(pin, salt, 32).toString("hex");
+/** #137: scrypt async (thread pool libuv) — tidak memblok event loop kasir lain. */
+function hashPin(pin: string, salt: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    scrypt(pin, salt, 32, (error, key) => (error ? reject(error) : resolve(key.toString("hex"))));
+  });
 }
 
 /** Batas halaman API (B31): default per endpoint, maksimum 5000. */
@@ -358,7 +361,7 @@ export class PosService {
       name: input.name?.trim() || (live?.name as string | undefined) || username,
       role,
       pinSalt: salt,
-      pinHash: hashPin(input.pin, salt),
+      pinHash: await hashPin(input.pin, salt),
       updatedAt: now,
     };
     await this.save(USERS, user, live ? "update" : "insert", device.id);
@@ -415,7 +418,7 @@ export class PosService {
     const user = await this.db.get(USERS, key);
     const valid = Boolean(user && !user.deletedAt && /^\d{4,6}$/.test(pin ?? ""));
     // Selalu hitung hash agar waktu respons tidak membocorkan keberadaan username.
-    const candidate = Buffer.from(hashPin(valid ? pin : "000000", String(user?.pinSalt ?? "")), "hex");
+    const candidate = Buffer.from(await hashPin(valid ? pin : "000000", String(user?.pinSalt ?? "")), "hex");
     const stored = Buffer.from(String(user?.pinHash ?? ""), "hex");
     const ok = valid && candidate.length === stored.length && timingSafeEqual(candidate, stored);
     if (!ok) {
