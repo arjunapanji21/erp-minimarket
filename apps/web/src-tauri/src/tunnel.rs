@@ -404,8 +404,34 @@ fn friendly_activation_error(err: ureq::Error) -> String {
             "Kode aktivasi tidak valid atau sudah kedaluwarsa. Minta kode baru ke vendor.".into()
         }
         ureq::Error::Status(code, _) => format!("Server aktivasi bermasalah (HTTP {code}). Coba lagi nanti."),
-        ureq::Error::Transport(_) => "Tidak bisa terhubung ke server aktivasi. Periksa koneksi internet.".into(),
+        ureq::Error::Transport(t) => {
+            // Satu pesan generik menyembunyikan penyebab (DNS / TLS / firewall). Catat detail teknis ke log
+            // (tanpa kode aktivasi: hanya jenis galat + pesan pustaka) dan sebut penyebab paling mungkin ke pengguna.
+            let kind = format!("{:?}", t.kind());
+            let detail = t.to_string();
+            log::warn!("Tunnel: aktivasi gagal terhubung — kind={kind} detail={detail}");
+            classify_transport_error(&kind, &detail)
+        }
     }
+}
+
+/// Pesan yang bisa ditindaklanjuti untuk galat transport aktivasi. `kind` = nama `ureq::ErrorKind`,
+/// `detail` = teks galat pustaka (rustls/os). Murni (tanpa I/O) agar bisa diuji.
+pub(crate) fn classify_transport_error(kind: &str, detail: &str) -> String {
+    let d = detail.to_ascii_lowercase();
+    let short: String = detail.chars().filter(|c| !c.is_control()).take(160).collect();
+    let cause = if kind.contains("Dns") || d.contains("failed to lookup") || d.contains("no such host") || d.contains("name or service not known") {
+        "PC ini tidak bisa menemukan alamat tunnel.lnkrs.cloud (DNS). Ganti DNS PC/router (mis. 1.1.1.1 atau 8.8.8.8) atau minta ISP/IT membuka domain ini."
+    } else if d.contains("notvalidyet") || d.contains("not valid yet") || d.contains("expired") || d.contains("unknownissuer") || d.contains("invalid peer certificate") || d.contains("certificate") {
+        "Sertifikat keamanan server ditolak. Periksa tanggal dan jam PC (harus akurat, zona waktu benar), lalu pastikan antivirus tidak memeriksa/menyadap HTTPS."
+    } else if kind.contains("Proxy") {
+        "Koneksi lewat proxy gagal. Aplikasi belum memakai proxy Windows; minta IT mengizinkan koneksi langsung ke tunnel.lnkrs.cloud:443."
+    } else if kind.contains("ConnectionFailed") || d.contains("refused") || d.contains("timed out") || d.contains("reset") || d.contains("unreachable") || d.contains("blocked") {
+        "Koneksi ke tunnel.lnkrs.cloud:443 tidak sampai (diblokir firewall, antivirus, atau jaringan). Izinkan LUNAKERAS ERP.exe keluar ke alamat itu."
+    } else {
+        "Tidak bisa terhubung ke server aktivasi (tunnel.lnkrs.cloud:443). Periksa internet, firewall, dan antivirus."
+    };
+    format!("{cause} [teknis: {kind}{}{short}]", if short.is_empty() { "" } else { ": " })
 }
 
 /* ── Runtime (proses frpc) ─────────────────────────────────────── */
@@ -954,6 +980,25 @@ pub async fn tunnel_test() -> Result<TunnelTestResult, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn classify_transport_error_names_the_probable_cause() {
+        let dns = classify_transport_error("Dns", "Dns Failed: failed to lookup address information");
+        assert!(dns.contains("DNS") && dns.contains("[teknis: Dns"));
+        let clock = classify_transport_error("Io", "invalid peer certificate: NotValidYet");
+        assert!(clock.contains("tanggal dan jam"));
+        let issuer = classify_transport_error("Io", "invalid peer certificate: UnknownIssuer");
+        assert!(issuer.contains("tanggal dan jam"));
+        let blocked = classify_transport_error("ConnectionFailed", "Connection Failed: connection timed out");
+        assert!(blocked.contains("firewall"));
+        let proxy = classify_transport_error("ProxyConnect", "proxy");
+        assert!(proxy.contains("proxy"));
+        let other = classify_transport_error("Io", "boom");
+        assert!(other.contains("Periksa internet"));
+        // detail panjang/berkontrol dipangkas, tidak ada baris baru
+        let long = classify_transport_error("Io", &format!("x\n{}", "a".repeat(500)));
+        assert!(!long.contains('\n') && long.len() < 600);
+    }
 
     fn params() -> FrpcParams<'static> {
         FrpcParams {
