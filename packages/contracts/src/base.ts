@@ -43,4 +43,6 @@ export interface ListQuery {
   order?: "asc" | "desc"
   /** Sertakan salt/hash (hanya untuk hydrate auth_accounts ber-token). */
   includeSecrets?: boolean
+  /** Lewati COUNT(*) server (tanpa X-Total-Count) — dipakai hydrate berhalaman (#133). */
+  skipCount?: boolean
 }

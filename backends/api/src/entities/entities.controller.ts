@@ -131,6 +131,8 @@ export class EntitiesController {
     @Query("from") from?: string,
     @Query("to") to?: string,
     @Query("dateField") dateField?: string,
+    /** `count=0`: lewati COUNT(*) (hydrate berhalaman, #133). */
+    @Query("count") countFlag?: string,
   ) {
     assertCollectionReadable(name, requestDevice(request), requestUser(request));
     // Selalu berhalaman (default limit di service) agar X-Total-Count tersedia.
@@ -147,6 +149,7 @@ export class EntitiesController {
       dateField,
     };
     const rows = await this.entities.list(name, filter);
+    if (countFlag === "0") return rows;
     const total = await this.entities.count(name, {
       search,
       includeDeleted: includeDeleted === "true",
