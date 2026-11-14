@@ -52,10 +52,27 @@ export function isInventoryStorageKey(key: string): boolean {
   )
 }
 
+/**
+ * Parse meta di-cache per isi mentah: hydrate menulis meta tiap page dan membacanya
+ * ulang dua kali per page (readMeta + writeMeta) → parse O(n) berulang (kuadratik di 50k SKU).
+ */
+let metaCache: { raw: string; meta: InventoryMeta } | null = null
+
 function readMeta(): InventoryMeta | null {
   try {
     const raw = localStorage.getItem(INVENTORY_META_KEY)
     if (!raw) return null
+    if (metaCache && metaCache.raw === raw) return metaCache.meta
+    const meta = parseMeta(raw)
+    if (meta) metaCache = { raw, meta }
+    return meta
+  } catch {
+    return null
+  }
+}
+
+function parseMeta(raw: string): InventoryMeta | null {
+  try {
     const parsed = JSON.parse(raw) as unknown
     if (!parsed || typeof parsed !== "object") return null
     const ids = (parsed as { ids?: unknown }).ids
@@ -95,7 +112,9 @@ function writeMeta(ids: string[], stockStats?: InventoryStockStats | null): void
     ids,
     ...(nextStats ? { stockStats: nextStats } : {}),
   }
-  localStorage.setItem(INVENTORY_META_KEY, JSON.stringify(meta))
+  const raw = JSON.stringify(meta)
+  localStorage.setItem(INVENTORY_META_KEY, raw)
+  metaCache = { raw, meta }
 }
 
 function writePointer(): void {
