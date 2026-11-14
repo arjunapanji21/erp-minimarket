@@ -11,7 +11,7 @@ import {
   UnprocessableEntityException,
 } from "@nestjs/common";
 import { randomBytes, randomUUID, scryptSync, timingSafeEqual } from "node:crypto";
-import { DATA_STORE, putAndLog, type DataStore, type EntityRow, type WhereClause } from "../database";
+import { DATA_STORE, inTransaction, putAndLog, type DataStore, type EntityRow, type WhereClause } from "../database";
 import type { AuthedDevice } from "../devices/device-auth.guard";
 import { isManagerUser, type AuthedUser } from "../auth/user-sessions.service";
 import { DEVICE_META, DevicesService } from "../devices/devices.service";
@@ -1460,32 +1460,96 @@ export class PosService {
     // Potong stok (SoT master). Tanpa izin stok negatif: berhenti di 0 dan catat selisih.
     // Klaim ledger pending sebelum writeStock agar retry setelah gagal simpan nota
     // tidak memotong stok dua kali (#21).
-    const finalLines: SaleLine[] = [];
-    for (const { line, item, baseQty } of checked) {
-      const movementId = `pos-${id}-${finalLines.length}`;
-      const priorLedger = await this.db.get(STOCK_LEDGER, movementId);
-      const priorMovement = priorLedger ? null : await this.db.get(STOCK_MOVEMENTS, movementId);
-      if (priorLedger || priorMovement) {
-        const deducted = priorMovement
-          ? Number(priorMovement.quantity ?? 0) || 0
-          : Math.abs(Number(priorLedger!.delta ?? 0)) || 0;
-        if (
-          priorLedger &&
-          (priorLedger.status === "pending" || priorLedger.status === "pending-pos") &&
-          deducted > 0
-        ) {
-          const fresh = (await this.db.get(INVENTORY, String(item.id))) ?? item;
-          const before = Number(priorLedger.before ?? fresh.quantity ?? 0) || 0;
-          const after = Number(priorLedger.after ?? before - deducted);
-          const current = Number(fresh.quantity ?? 0) || 0;
-          if (current === before) await this.writeStock(fresh, after, device.id);
+    // #126: seluruh potong stok + movement + nota + exception dalam SATU transaksi (satu fsync, atomik).
+    return inTransaction(this.db, async () => {
+      const finalLines: SaleLine[] = [];
+      for (const { line, item, baseQty } of checked) {
+        const movementId = `pos-${id}-${finalLines.length}`;
+        const priorLedger = await this.db.get(STOCK_LEDGER, movementId);
+        const priorMovement = priorLedger ? null : await this.db.get(STOCK_MOVEMENTS, movementId);
+        if (priorLedger || priorMovement) {
+          const deducted = priorMovement
+            ? Number(priorMovement.quantity ?? 0) || 0
+            : Math.abs(Number(priorLedger!.delta ?? 0)) || 0;
+          if (
+            priorLedger &&
+            (priorLedger.status === "pending" || priorLedger.status === "pending-pos") &&
+            deducted > 0
+          ) {
+            const fresh = (await this.db.get(INVENTORY, String(item.id))) ?? item;
+            const before = Number(priorLedger.before ?? fresh.quantity ?? 0) || 0;
+            const after = Number(priorLedger.after ?? before - deducted);
+            const current = Number(fresh.quantity ?? 0) || 0;
+            if (current === before) await this.writeStock(fresh, after, device.id);
+            await this.postPosMovement(device.id, {
+              id: movementId,
+              type: "sales_out",
+              item: fresh,
+              quantity: deducted,
+              before,
+              after,
+              unit: String(line.baseUnit ?? fresh.unit ?? "pcs"),
+              refNumber: String(sale.saleNo ?? id),
+              at: typeof sale.completedAt === "string" ? sale.completedAt : undefined,
+              notes: `Penjualan POS ${String(sale.saleNo ?? id)} (${String(sale.cashierUsername ?? "-")})`,
+            });
+          }
+          finalLines.push({ ...line, stockDeducted: deducted });
+          continue;
+        }
+
+        const fresh = (await this.db.get(INVENTORY, String(item.id))) ?? item;
+        const current = Number(fresh.quantity ?? 0) || 0;
+        let deducted = baseQty;
+        let nextQty = current - baseQty;
+        if (nextQty < 0) {
+          // E09: stok sistem kurang dari yang terjual — selalu jadi exception untuk ditinjau.
+          if (!settings.allowNegativeStock) {
+            deducted = Math.max(0, current);
+            nextQty = current - deducted;
+          }
+          reviewReasons.push(`stok-kurang:${String(item.id)}`);
+          exceptions.push(
+            this.exception(device, "stock-shortage", {
+              saleId: id,
+              saleNo: sale.saleNo ?? null,
+              productId: item.id,
+              name: item.name ?? null,
+              requestedBaseQty: baseQty,
+              availableBaseQty: Math.max(0, current),
+              shortBy: baseQty - Math.max(0, current),
+              recordedNegative: nextQty < 0,
+            }),
+          );
+        }
+        if (deducted > 0 || nextQty !== current) {
+          const now = new Date().toISOString();
+          await this.db.put(STOCK_LEDGER, {
+            id: movementId,
+            createdAt: now,
+            updatedAt: now,
+            version: 1,
+            deletedAt: null,
+            originDeviceId: device.id,
+            itemId: String(fresh.id),
+            type: "sales_out",
+            delta: -deducted,
+            refNumber: String(sale.saleNo ?? id),
+            status: "pending-pos",
+            before: current,
+            after: nextQty,
+          });
+          await this.writeStock(fresh, nextQty, device.id);
+        }
+        if (deducted > 0) {
+          // E10: penjualan tercatat di kartu stok (sudah diterapkan → tandai di ledger).
           await this.postPosMovement(device.id, {
             id: movementId,
             type: "sales_out",
             item: fresh,
             quantity: deducted,
-            before,
-            after,
+            before: current,
+            after: nextQty,
             unit: String(line.baseUnit ?? fresh.unit ?? "pcs"),
             refNumber: String(sale.saleNo ?? id),
             at: typeof sale.completedAt === "string" ? sale.completedAt : undefined,
@@ -1493,94 +1557,33 @@ export class PosService {
           });
         }
         finalLines.push({ ...line, stockDeducted: deducted });
-        continue;
       }
 
-      const fresh = (await this.db.get(INVENTORY, String(item.id))) ?? item;
-      const current = Number(fresh.quantity ?? 0) || 0;
-      let deducted = baseQty;
-      let nextQty = current - baseQty;
-      if (nextQty < 0) {
-        // E09: stok sistem kurang dari yang terjual — selalu jadi exception untuk ditinjau.
-        if (!settings.allowNegativeStock) {
-          deducted = Math.max(0, current);
-          nextQty = current - deducted;
-        }
-        reviewReasons.push(`stok-kurang:${String(item.id)}`);
-        exceptions.push(
-          this.exception(device, "stock-shortage", {
-            saleId: id,
-            saleNo: sale.saleNo ?? null,
-            productId: item.id,
-            name: item.name ?? null,
-            requestedBaseQty: baseQty,
-            availableBaseQty: Math.max(0, current),
-            shortBy: baseQty - Math.max(0, current),
-            recordedNegative: nextQty < 0,
-          }),
-        );
-      }
-      if (deducted > 0 || nextQty !== current) {
-        const now = new Date().toISOString();
-        await this.db.put(STOCK_LEDGER, {
-          id: movementId,
-          createdAt: now,
-          updatedAt: now,
-          version: 1,
-          deletedAt: null,
-          originDeviceId: device.id,
-          itemId: String(fresh.id),
-          type: "sales_out",
-          delta: -deducted,
-          refNumber: String(sale.saleNo ?? id),
-          status: "pending-pos",
-          before: current,
-          after: nextQty,
-        });
-        await this.writeStock(fresh, nextQty, device.id);
-      }
-      if (deducted > 0) {
-        // E10: penjualan tercatat di kartu stok (sudah diterapkan → tandai di ledger).
-        await this.postPosMovement(device.id, {
-          id: movementId,
-          type: "sales_out",
-          item: fresh,
-          quantity: deducted,
-          before: current,
-          after: nextQty,
-          unit: String(line.baseUnit ?? fresh.unit ?? "pcs"),
-          refNumber: String(sale.saleNo ?? id),
-          at: typeof sale.completedAt === "string" ? sale.completedAt : undefined,
-          notes: `Penjualan POS ${String(sale.saleNo ?? id)} (${String(sale.cashierUsername ?? "-")})`,
-        });
-      }
-      finalLines.push({ ...line, stockDeducted: deducted });
-    }
-
-    const stored: EntityRow = {
-      ...baseFields(device.id),
-      ...sale,
-      id,
-      lines: finalLines,
-      subtotal,
-      discount: roundTo(discount, Math.max(digits, 2)),
-      tax: roundTo(tax, Math.max(digits, 2)),
-      total,
-      tendered,
-      change,
-      itemCount,
-      shiftId: shift.id,
-      deviceId: device.id,
-      originDeviceId: device.id,
-      status: "completed",
-      serverReceivedAt: new Date().toISOString(),
-      reviewRequired: reviewReasons.length > 0,
-      reviewReasons,
-    };
-    delete (stored as Record<string, unknown>).approvalId;
-    await this.save(SALES, stored, "insert", device.id);
-    for (const ex of exceptions) await this.save(EXCEPTIONS, ex, "insert", device.id);
-    return stored;
+      const stored: EntityRow = {
+        ...baseFields(device.id),
+        ...sale,
+        id,
+        lines: finalLines,
+        subtotal,
+        discount: roundTo(discount, Math.max(digits, 2)),
+        tax: roundTo(tax, Math.max(digits, 2)),
+        total,
+        tendered,
+        change,
+        itemCount,
+        shiftId: shift.id,
+        deviceId: device.id,
+        originDeviceId: device.id,
+        status: "completed",
+        serverReceivedAt: new Date().toISOString(),
+        reviewRequired: reviewReasons.length > 0,
+        reviewReasons,
+      };
+      delete (stored as Record<string, unknown>).approvalId;
+      await this.save(SALES, stored, "insert", device.id);
+      for (const ex of exceptions) await this.save(EXCEPTIONS, ex, "insert", device.id);
+      return stored;
+    });
   }
 
   /**

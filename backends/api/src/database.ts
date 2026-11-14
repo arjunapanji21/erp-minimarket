@@ -129,6 +129,17 @@ export interface DataStore {
   query?(sql: string, params?: Array<string | number | null>): Promise<EntityRow[]>;
   runInTransaction?(steps: Array<{ sql: string; params?: Array<string | number | null> }>): Promise<void>;
   putMany?(rows: Array<{ collection: string; entity: EntityRow; change: ChangeInput }>): Promise<number>;
+  /**
+   * Jalankan `fn` dalam SATU transaksi (satu fsync). Panggilan bersarang
+   * (putWithChange/putMany/runInTransaction) bergabung ke transaksi ini; error → rollback semua.
+   * `fn` sebaiknya hanya memanggil store (tanpa I/O jaringan). Store tanpa dukungan menjalankan `fn` apa adanya.
+   */
+  transaction?<T>(fn: () => Promise<T>): Promise<T>;
+}
+
+/** Jalankan `fn` atomik bila store mendukung (SQLite), selain itu langsung. */
+export function inTransaction<T>(db: DataStore, fn: () => Promise<T>): Promise<T> {
+  return db.transaction ? db.transaction(fn) : fn();
 }
 
 export type { RestoreOutcome } from "./system/db-restore";
@@ -303,6 +314,7 @@ class SqliteStore implements DataStore {
 
   private reopen(): void {
     this.stmts.clear();
+    this.txDepth = 0;
     this.db = new DatabaseSync(this.file);
   }
 
@@ -506,20 +518,52 @@ class SqliteStore implements DataStore {
     }
   }
 
-  async putWithChange(collection: string, entity: EntityRow, change: ChangeInput): Promise<boolean> {
-    // Sinkron penuh di antara BEGIN..COMMIT (tanpa await) — aman dari request lain.
+  private txDepth = 0;
+
+  /** Mulai transaksi bila belum ada; true = pemanggil pemilik (wajib memanggil `finish`). */
+  private begin(): boolean {
+    if (this.txDepth > 0) return false;
     this.db.exec("BEGIN IMMEDIATE");
+    this.txDepth = 1;
+    return true;
+  }
+
+  private finish(owner: boolean, ok: boolean): void {
+    if (!owner) return;
+    this.txDepth = 0;
+    if (ok) {
+      this.db.exec("COMMIT");
+      return;
+    }
+    try {
+      this.db.exec("ROLLBACK");
+    } catch {
+      /* sudah di-rollback SQLite */
+    }
+  }
+
+  async transaction<T>(fn: () => Promise<T>): Promise<T> {
+    const owner = this.begin();
+    try {
+      const result = await fn();
+      this.finish(owner, true);
+      return result;
+    } catch (error) {
+      this.finish(owner, false);
+      throw error;
+    }
+  }
+
+  async putWithChange(collection: string, entity: EntityRow, change: ChangeInput): Promise<boolean> {
+    // Sinkron penuh di antara begin..finish (tanpa await) — aman dari request lain.
+    const owner = this.begin();
     try {
       this.putSync(collection, entity);
       const added = this.appendSync(change);
-      this.db.exec("COMMIT");
+      this.finish(owner, true);
       return added;
     } catch (error) {
-      try {
-        this.db.exec("ROLLBACK");
-      } catch {
-        /* sudah di-rollback SQLite */
-      }
+      this.finish(owner, false);
       throw error;
     }
   }
@@ -623,40 +667,32 @@ class SqliteStore implements DataStore {
   }
 
   async runInTransaction(steps: Array<{ sql: string; params?: Array<string | number | null> }>): Promise<void> {
-    this.db.exec("BEGIN IMMEDIATE");
+    const owner = this.begin();
     try {
       for (const step of steps) {
         const params = step.params ?? [];
         if (params.length) this.stmt(step.sql).run(...params);
         else this.stmt(step.sql).run();
       }
-      this.db.exec("COMMIT");
+      this.finish(owner, true);
     } catch (error) {
-      try {
-        this.db.exec("ROLLBACK");
-      } catch {
-        /* sudah di-rollback */
-      }
+      this.finish(owner, false);
       throw error;
     }
   }
 
   async putMany(rows: Array<{ collection: string; entity: EntityRow; change: ChangeInput }>): Promise<number> {
     let written = 0;
-    this.db.exec("BEGIN IMMEDIATE");
+    const owner = this.begin();
     try {
       for (const row of rows) {
         this.putSync(row.collection, row.entity);
         if (this.appendSync(row.change)) written += 1;
       }
-      this.db.exec("COMMIT");
+      this.finish(owner, true);
       return written;
     } catch (error) {
-      try {
-        this.db.exec("ROLLBACK");
-      } catch {
-        /* sudah di-rollback */
-      }
+      this.finish(owner, false);
       throw error;
     }
   }
