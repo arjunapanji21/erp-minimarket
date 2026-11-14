@@ -195,22 +195,52 @@ function mergeCategories(
   return sortCategories([...byCode.values()])
 }
 
+function rawOf(key: string): string | null {
+  try {
+    return localStorage.getItem(key)
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Hasil parse di-cache per isi mentah localStorage. Fungsi ini dipanggil per item (label
+ * kategori, normalisasi, indeks pencarian): tanpa cache, katalog 25k SKU memicu puluhan
+ * ribu parse JSON + merge (±3 dtk di thread utama). Cache otomatis tidak berlaku bila
+ * isi berubah (persist* menulis localStorage), jadi tidak perlu invalidasi manual.
+ */
+let groupsCache: { raw: string | null; value: MasterProductGroup[] } | null = null
+let categoriesCache: {
+  raw: string | null
+  groupsRaw: string | null
+  value: MasterProductCategory[]
+} | null = null
+
 export function loadProductGroups(): MasterProductGroup[] {
+  const raw = rawOf(PRODUCT_GROUPS_KEY)
+  if (groupsCache && groupsCache.raw === raw) return groupsCache.value
   const stored = readArray(PRODUCT_GROUPS_KEY)
     .map((row) => normalizeGroup(row as Partial<MasterProductGroup>))
     .filter((row): row is MasterProductGroup => Boolean(row))
   const merged = mergeGroups(stored)
   if (stored.length === 0) persistProductGroups(merged)
+  groupsCache = { raw, value: merged }
   return merged
 }
 
 export function loadProductCategories(): MasterProductCategory[] {
+  const raw = rawOf(PRODUCT_CATEGORIES_KEY)
+  const groupsRaw = rawOf(PRODUCT_GROUPS_KEY)
+  if (categoriesCache && categoriesCache.raw === raw && categoriesCache.groupsRaw === groupsRaw) {
+    return categoriesCache.value
+  }
   const groups = loadProductGroups()
   const stored = readArray(PRODUCT_CATEGORIES_KEY)
     .map((row) => normalizeCategory(row as Partial<MasterProductCategory>))
     .filter((row): row is MasterProductCategory => Boolean(row))
   const merged = mergeCategories(stored, groups)
   if (stored.length === 0) persistProductCategories(merged)
+  categoriesCache = { raw, groupsRaw, value: merged }
   return merged
 }
 
