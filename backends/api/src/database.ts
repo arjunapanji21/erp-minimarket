@@ -1,4 +1,4 @@
-import { DatabaseSync } from "node:sqlite";
+import { DatabaseSync, type StatementSync } from "node:sqlite";
 import { copyFileSync, existsSync, mkdirSync, rmSync } from "node:fs";
 import { dirname } from "node:path";
 import { Pool } from "pg";
@@ -245,8 +245,11 @@ export function filterRowsInMemory(rows: EntityRow[], where: WhereClause = {}, o
 
 // ---------------------------------------------------------------- SQLite
 
+const STATEMENT_CACHE_MAX = 300;
+
 class SqliteStore implements DataStore {
   private db: DatabaseSync;
+  private readonly stmts = new Map<string, StatementSync>();
   private state: StoreHealth = { ok: true, state: "ok", detail: [], checkedAt: new Date().toISOString() };
 
   constructor(private readonly file: string) {
@@ -264,7 +267,7 @@ class SqliteStore implements DataStore {
 
   async integrityCheck(full = false): Promise<{ ok: boolean; detail: string[] }> {
     try {
-      const rows = this.db.prepare(full ? "PRAGMA integrity_check(50)" : "PRAGMA quick_check(50)").all() as Array<Record<string, unknown>>;
+      const rows = this.stmt(full ? "PRAGMA integrity_check(50)" : "PRAGMA quick_check(50)").all() as Array<Record<string, unknown>>;
       const detail = rows.map((r) => String(Object.values(r)[0] ?? ""));
       const ok = detail.length === 1 && detail[0] === "ok";
       return { ok, detail: ok ? [] : detail };
@@ -275,7 +278,7 @@ class SqliteStore implements DataStore {
 
   async dbEpoch(): Promise<number> {
     try {
-      const row = this.db.prepare("SELECT value FROM store_meta WHERE key = 'db_epoch'").get() as { value: string } | undefined;
+      const row = this.stmt("SELECT value FROM store_meta WHERE key = 'db_epoch'").get() as { value: string } | undefined;
       const epoch = Number(row?.value ?? 0);
       return Number.isFinite(epoch) && epoch > 0 ? epoch : 0;
     } catch {
@@ -284,8 +287,7 @@ class SqliteStore implements DataStore {
   }
 
   private writeEpoch(epoch: number): void {
-    this.db
-      .prepare(
+    this.stmt(
         `INSERT INTO store_meta (key, value) VALUES ('db_epoch', ?)
          ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
       )
@@ -300,7 +302,19 @@ class SqliteStore implements DataStore {
   }
 
   private reopen(): void {
+    this.stmts.clear();
     this.db = new DatabaseSync(this.file);
+  }
+
+  /** Cache prepared statement per teks SQL (node:sqlite tidak punya cache internal); dikosongkan saat koneksi dibuka ulang. */
+  private stmt(sql: string): StatementSync {
+    let st = this.stmts.get(sql);
+    if (!st) {
+      if (this.stmts.size >= STATEMENT_CACHE_MAX) this.stmts.clear();
+      st = this.db.prepare(sql);
+      this.stmts.set(sql, st);
+    }
+    return st;
   }
 
   /**
@@ -372,6 +386,7 @@ class SqliteStore implements DataStore {
       checkpointError = error instanceof Error ? error.message : String(error);
     }
     try {
+      this.stmts.clear();
       this.db.close();
     } catch {
       /* koneksi rusak — tetap lanjut */
@@ -396,6 +411,7 @@ class SqliteStore implements DataStore {
 
     const failAndRollback = async (error: string, manifest?: RestoreOutcome["manifest"]): Promise<RestoreOutcome> => {
       try {
+        this.stmts.clear();
         this.db.close();
       } catch {
         /* belum terbuka / sudah tertutup */
@@ -574,38 +590,35 @@ class SqliteStore implements DataStore {
     opts: Pick<FindOptions, "includeDeleted" | "search" | "dateField" | "dateFrom" | "dateTo"> = {},
   ): Promise<number> {
     const { sql, params } = this.whereSql(collection, where, opts);
-    const row = this.db.prepare(`SELECT COUNT(*) AS n FROM entities WHERE ${sql}`).get(...params) as { n: number };
+    const row = this.stmt(`SELECT COUNT(*) AS n FROM entities WHERE ${sql}`).get(...params) as { n: number };
     return Number(row.n);
   }
 
   async maxEntityBytes(collection: string): Promise<number> {
-    const row = this.db
-      .prepare("SELECT COALESCE(MAX(length(data)), 0) AS n FROM entities WHERE collection = ? AND deleted_at IS NULL")
+    const row = this.stmt("SELECT COALESCE(MAX(length(data)), 0) AS n FROM entities WHERE collection = ? AND deleted_at IS NULL")
       .get(collection) as { n: number };
     return Number(row?.n ?? 0);
   }
 
   async all(collection: string): Promise<EntityRow[]> {
-    const rows = this.db
-      .prepare("SELECT data FROM entities WHERE collection = ? ORDER BY updated_at ASC")
+    const rows = this.stmt("SELECT data FROM entities WHERE collection = ? ORDER BY updated_at ASC")
       .all(collection) as { data: string }[];
     return rows.map((row) => JSON.parse(row.data) as EntityRow);
   }
 
   async get(collection: string, id: string): Promise<EntityRow | null> {
-    const row = this.db
-      .prepare("SELECT data FROM entities WHERE collection = ? AND id = ?")
+    const row = this.stmt("SELECT data FROM entities WHERE collection = ? AND id = ?")
       .get(collection, id) as { data: string } | undefined;
     return row ? (JSON.parse(row.data) as EntityRow) : null;
   }
 
   async exec(sql: string, params: Array<string | number | null> = []): Promise<{ changes: number }> {
-    const result = params.length ? this.db.prepare(sql).run(...params) : this.db.prepare(sql).run();
+    const result = params.length ? this.stmt(sql).run(...params) : this.stmt(sql).run();
     return { changes: Number(result.changes ?? 0) };
   }
 
   async query(sql: string, params: Array<string | number | null> = []): Promise<EntityRow[]> {
-    const rows = params.length ? this.db.prepare(sql).all(...params) : this.db.prepare(sql).all();
+    const rows = params.length ? this.stmt(sql).all(...params) : this.stmt(sql).all();
     return rows as EntityRow[];
   }
 
@@ -614,8 +627,8 @@ class SqliteStore implements DataStore {
     try {
       for (const step of steps) {
         const params = step.params ?? [];
-        if (params.length) this.db.prepare(step.sql).run(...params);
-        else this.db.prepare(step.sql).run();
+        if (params.length) this.stmt(step.sql).run(...params);
+        else this.stmt(step.sql).run();
       }
       this.db.exec("COMMIT");
     } catch (error) {
@@ -653,8 +666,7 @@ class SqliteStore implements DataStore {
   }
 
   private putSync(collection: string, entity: EntityRow): void {
-    this.db
-      .prepare(
+    this.stmt(
         `INSERT INTO entities (collection, id, data, version, deleted_at, updated_at)
          VALUES (?, ?, ?, ?, ?, ?)
          ON CONFLICT(collection, id) DO UPDATE SET
@@ -672,27 +684,23 @@ class SqliteStore implements DataStore {
   }
 
   async addDevice(id: string, name: string, tokenHash: string): Promise<void> {
-    this.db
-      .prepare("INSERT INTO devices (id, name, token_hash, created_at) VALUES (?, ?, ?, ?)")
+    this.stmt("INSERT INTO devices (id, name, token_hash, created_at) VALUES (?, ?, ?, ?)")
       .run(id, name, tokenHash, new Date().toISOString());
   }
 
   async findDeviceByTokenHash(tokenHash: string): Promise<{ id: string; name: string } | null> {
-    const row = this.db
-      .prepare("SELECT id, name FROM devices WHERE token_hash = ? AND revoked_at IS NULL")
+    const row = this.stmt("SELECT id, name FROM devices WHERE token_hash = ? AND revoked_at IS NULL")
       .get(tokenHash) as { id: string; name: string } | undefined;
     return row ?? null;
   }
 
   async listDevices() {
-    return this.db
-      .prepare("SELECT id, name, created_at, revoked_at FROM devices ORDER BY created_at ASC")
+    return this.stmt("SELECT id, name, created_at, revoked_at FROM devices ORDER BY created_at ASC")
       .all() as { id: string; name: string; created_at: string; revoked_at: string | null }[];
   }
 
   async revokeDevice(id: string): Promise<boolean> {
-    const result = this.db
-      .prepare("UPDATE devices SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL")
+    const result = this.stmt("UPDATE devices SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL")
       .run(new Date().toISOString(), id);
     return result.changes > 0;
   }
@@ -702,8 +710,7 @@ class SqliteStore implements DataStore {
   }
 
   private appendSync(change: ChangeInput): boolean {
-    const result = this.db
-      .prepare(
+    const result = this.stmt(
         `INSERT OR IGNORE INTO sync_log
            (change_id, collection, entity_id, operation, payload, version, origin_device_id, changed_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -722,7 +729,7 @@ class SqliteStore implements DataStore {
   }
 
   async changeExists(changeId: string): Promise<boolean> {
-    return Boolean(this.db.prepare("SELECT change_id FROM sync_log WHERE change_id = ?").get(changeId));
+    return Boolean(this.stmt("SELECT change_id FROM sync_log WHERE change_id = ?").get(changeId));
   }
 
   async changesSince(
@@ -753,8 +760,7 @@ class SqliteStore implements DataStore {
       params.push(...excludeCollections);
     }
     params.push(take);
-    const rows = this.db
-      .prepare(`SELECT * FROM sync_log WHERE ${where.join(" AND ")} ORDER BY seq ASC LIMIT ?`)
+    const rows = this.stmt(`SELECT * FROM sync_log WHERE ${where.join(" AND ")} ORDER BY seq ASC LIMIT ?`)
       .all(...params) as unknown as ChangeRow[];
     const hasMore = rows.length === take;
     const page = hasMore ? rows.slice(0, take - 1) : rows;
@@ -763,14 +769,14 @@ class SqliteStore implements DataStore {
   }
 
   async latestCursor(): Promise<number> {
-    const row = this.db.prepare("SELECT COALESCE(MAX(seq), 0) AS seq FROM sync_log").get() as { seq: number };
+    const row = this.stmt("SELECT COALESCE(MAX(seq), 0) AS seq FROM sync_log").get() as { seq: number };
     return Number(row.seq);
   }
 
   async pruneSyncLog(keepMinSeq: number): Promise<{ deleted: number }> {
     const floor = Math.max(0, Math.floor(keepMinSeq));
     if (floor <= 0) return { deleted: 0 };
-    const result = this.db.prepare("DELETE FROM sync_log WHERE seq < ?").run(floor);
+    const result = this.stmt("DELETE FROM sync_log WHERE seq < ?").run(floor);
     return { deleted: Number(result.changes ?? 0) };
   }
 
