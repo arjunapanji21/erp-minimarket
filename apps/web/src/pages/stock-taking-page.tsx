@@ -477,7 +477,8 @@ export function StockTakingPage() {
     const freshMovements = loadMovementStore()
     const result = completeStockTakingSession(store, id, freshInventory, freshMovements)
     if ("error" in result) { toast.error(result.error); return }
-    if (!persistInventory(result.inventory)) { toast.error(tx("Could not update inventory — storage may be full", "Gagal memperbarui persediaan — penyimpanan mungkin penuh")); return }
+    const countedIds = (store.sessions.find((s) => s.id === id)?.lines ?? []).map((l) => l.itemId)
+    if (!persistInventory(result.inventory, { dirtyIds: countedIds })) { toast.error(tx("Could not update inventory — storage may be full", "Gagal memperbarui persediaan — penyimpanan mungkin penuh")); return }
     persistMovementStore(result.movements)
     setStore(result.stockTaking)
     if (!persistStockTakingStore(result.stockTaking, { upsertIds: [id] })) {

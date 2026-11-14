@@ -287,6 +287,7 @@ function deductStockForDeliveredOrder(order: SalesOrder): void {
     const byKey = new Map<string, InventoryItem>()
     for (const item of items) byKey.set(item.id, item)
     let changed = false
+    const changedIds = new Set<string>()
     const ledgerLines: Array<{ itemId: string; sku: string; name: string; unit: string; quantity: number }> = []
     for (const line of order.lines) {
       const item = lineStockItem(line, items)
@@ -296,9 +297,10 @@ function deductStockForDeliveredOrder(order: SalesOrder): void {
       const current = byKey.get(item.id) ?? item
       byKey.set(item.id, adjustInventoryQuantity(current, -qty))
       changed = true
+      changedIds.add(item.id)
       ledgerLines.push({ itemId: item.id, sku: item.sku, name: item.name, unit: item.unit, quantity: qty })
     }
-    if (changed) persistInventory([...byKey.values()])
+    if (changed) persistInventory([...byKey.values()], { dirtyIds: [...changedIds] })
     if (ledgerLines.length > 0) {
       const movementStore = loadMovementStore()
       persistMovementStore({
