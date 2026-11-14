@@ -23,6 +23,7 @@ import { UserSessionsService } from "./auth/user-sessions.service";
 import { StockLocationsSeeder } from "./inventory/stock-locations";
 import { SystemController as SystemToolsController, SystemEmergencyController } from "./system/system.controller";
 import { SystemService } from "./system/system.service";
+import { OffsiteBackupService } from "./system/offsite-backup.service";
 import { LegacyMigrationController } from "./migration/migration.controller";
 import { LegacyMigrationService } from "./migration/migration.service";
 import { LicenseEnforcementService } from "./licensing/license-enforcement.service";
@@ -87,6 +88,7 @@ class SystemController {
     UserSessionsService,
     StockLocationsSeeder,
     SystemService,
+    OffsiteBackupService,
     LegacyMigrationService,
     LicenseEnforcementService,
     { provide: APP_GUARD, useClass: LicenseMutationGuard },

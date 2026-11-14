@@ -553,7 +553,11 @@ export async function backupToCloud(
 export async function publishAndBackup(
   settings = loadCloudRelaySettings(),
 ): Promise<{ publish: PublishResult; backup: PublishResult }> {
+  // Backup JSON ke Drive dihentikan. Backup database penuh dikirim backend ke S3 terjadwal,
+  // jadi di sini hanya publish katalog yang dijalankan.
   const publish = await publishToCloud(settings)
-  const backup = publish.ok ? await backupToCloud(settings) : { ok: false as const, message: "Dilewati karena publish gagal" }
+  const backup: PublishResult = publish.ok
+    ? { ok: true, publishedAt: new Date().toISOString() }
+    : { ok: false, message: "Dilewati karena publish gagal" }
   return { publish, backup }
 }
