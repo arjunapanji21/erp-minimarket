@@ -3,7 +3,8 @@
 // Satu file, TANPA dependency (node:22-alpine). Sumber kebenaran; docker-compose.yml di-generate
 // dari file ini lewat `node build-compose.mjs` (jangan edit bagian inline compose manual).
 //
-//   node tunnel-auth.mjs serve                 plugin frps :9000 + /activate :9001
+//   node tunnel-auth.mjs serve                 plugin frps :9000 + /activate :9001 + admin API :9002
+//                                              (admin API hanya aktif bila TUNNEL_ADMIN_TOKEN >= 32 karakter)
 //   node tunnel-auth.mjs add <id> [--subdomain <sub>]
 //   node tunnel-auth.mjs list | enable|disable|remove|rotate|reset-hwid <id>
 //
@@ -204,6 +205,7 @@ export function listClients(store, now = Date.now()) {
     return {
       id: c.id, subdomain: c.subdomain, enabled: c.enabled, activation,
       hwid: c.hwid ? `${c.hwid.slice(0, 8)}…` : null, lastLoginAt: c.lastLoginAt, createdAt: c.createdAt,
+      appVersion: c.appVersion ?? null, codeExpiresAt: c.activation?.codeHash ? c.activation.expiresAt : null,
     };
   });
 }
@@ -387,6 +389,79 @@ export function createActivateServer(store, env, { log }) {
   });
 }
 
+/* ── Admin API (panel erp-lunakeras; jaringan internal Docker saja) ──────────── */
+
+export const ADMIN_TOKEN_MIN = 32;
+
+function adminStatusOf(err) {
+  const m = String(err?.message ?? "");
+  if (m.includes("tidak ditemukan")) return 404;
+  if (m.includes("sudah terdaftar") || m.includes("sudah dipakai")) return 409;
+  return 400;
+}
+
+/**
+ * API admin: dipanggil API erp-lunakeras lewat jaringan internal. JANGAN beri domain Dokploy.
+ * Pertahanan berlapis: (1) bearer token constant-time, (2) request yang membawa header proxy
+ * (X-Forwarded-*, X-Real-IP, Forwarded) ditolak 403 — artinya port ini keliru di-expose lewat Traefik,
+ * (3) batas laju kegagalan per IP + global, (4) respons `no-store`, kode aktivasi hanya di respons
+ * add/rotate/reset-hwid dan tidak pernah di-log.
+ */
+export function createAdminServer(store, env, { log }) {
+  const token = String(env.TUNNEL_ADMIN_TOKEN ?? "");
+  const reservedExtra = env.TUNNEL_RESERVED_SUBDOMAINS || "";
+  const failPerIp = createLimiter(20, 10 * 60_000);
+  const global = createLimiter(300, 60_000);
+  const PROXY_HEADERS = ["x-forwarded-for", "x-forwarded-host", "x-forwarded-proto", "x-real-ip", "forwarded"];
+  return createServer(async (req, res) => {
+    const ip = req.socket.remoteAddress ?? "?";
+    const url = new URL(req.url ?? "/", "http://x");
+    try {
+      if (PROXY_HEADERS.some((h) => req.headers[h] !== undefined)) {
+        log("admin: DITOLAK — request lewat proxy publik (port admin tidak boleh diberi domain)", ip);
+        send(res, 403, { error: "forbidden" }); return;
+      }
+      if (!global("*")) { send(res, 429, { error: "rate limit" }); return; }
+      const auth = String(req.headers.authorization ?? "");
+      const given = auth.startsWith("Bearer ") ? auth.slice(7) : "";
+      if (!token || !given || !safeEqualHex(given, token)) {
+        if (!failPerIp(ip)) { log("admin: rate limit (token salah berulang)", ip); send(res, 429, { error: "rate limit" }); return; }
+        log("admin: token salah", ip);
+        send(res, 401, { error: "unauthorized" }); return;
+      }
+      const parts = url.pathname.split("/").filter(Boolean); // ["admin","clients",id?,action?]
+      if (parts[0] !== "admin") { send(res, 404, { error: "not found" }); return; }
+      const [, resource, id, action] = parts;
+      if (resource === "health" && req.method === "GET") { send(res, 200, { ok: true }); return; }
+      if (resource !== "clients") { send(res, 404, { error: "not found" }); return; }
+      if (id !== undefined && !ID_RE.test(id)) { send(res, 400, { error: "id tidak valid" }); return; }
+
+      if (!id && req.method === "GET") { send(res, 200, { clients: listClients(store) }); return; }
+      if (!id && req.method === "POST") {
+        const body = await readJson(req);
+        const r = addClient(store, { id: body?.id, subdomain: body?.subdomain || undefined, reservedExtra });
+        log(`admin: add ${r.id}`, ip);
+        send(res, 201, r); return;
+      }
+      if (id && !action && req.method === "DELETE") { const r = removeClient(store, id); log(`admin: remove ${id}`, ip); send(res, 200, r); return; }
+      if (id && action && req.method === "POST") {
+        let r;
+        if (action === "enable") r = setEnabled(store, id, true);
+        else if (action === "disable") r = setEnabled(store, id, false);
+        else if (action === "rotate") r = rotateClient(store, id);
+        else if (action === "reset-hwid") r = resetHwid(store, id);
+        else { send(res, 404, { error: "not found" }); return; }
+        log(`admin: ${action} ${id}`, ip);
+        send(res, 200, r); return;
+      }
+      send(res, 405, { error: "method not allowed" });
+    } catch (err) {
+      log(`admin error: ${err.message}`, ip);
+      send(res, adminStatusOf(err), { error: String(err.message).slice(0, 200) });
+    }
+  });
+}
+
 /* ── CLI ───────────────────────────────────────────────────────── */
 
 const USAGE = `Pemakaian: tunnel-auth.mjs <perintah>
@@ -445,7 +520,14 @@ export function serve(env = process.env) {
   const act = createActivateServer(store, env, { log });
   plugin.listen(Number(env.PLUGIN_PORT || 9000), "0.0.0.0", () => log(`plugin frps :${plugin.address().port}`));
   act.listen(Number(env.ACTIVATE_PORT || 9001), "0.0.0.0", () => log(`activate :${act.address().port}`));
-  return { plugin, act, store };
+  let admin = null;
+  if (String(env.TUNNEL_ADMIN_TOKEN ?? "").length >= ADMIN_TOKEN_MIN) {
+    admin = createAdminServer(store, env, { log });
+    admin.listen(Number(env.ADMIN_PORT || 9002), "0.0.0.0", () => log(`admin API :${admin.address().port} (internal)`));
+  } else {
+    log(`admin API nonaktif (TUNNEL_ADMIN_TOKEN < ${ADMIN_TOKEN_MIN} karakter / kosong)`);
+  }
+  return { plugin, act, admin, store };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
