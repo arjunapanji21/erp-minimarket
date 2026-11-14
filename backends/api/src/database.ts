@@ -502,6 +502,14 @@ class SqliteStore implements DataStore {
         const cols = fields.map((f) => `json_extract(data, '$.${assertField(f)}')`).join(", ");
         this.db.exec(`CREATE INDEX IF NOT EXISTS ${name} ON entities(collection, ${cols})`);
       }
+      // #131: indeks hari bisnis (ekspresi identik dengan laporan penjualan & listSales) agar
+      // rentang tanggal tidak memindai seluruh pos_sales.
+      this.db.exec(
+        "CREATE INDEX IF NOT EXISTS idx_e_biz_day ON entities(collection, substr(COALESCE(json_extract(data, '$.completedAt'), json_extract(data, '$.businessDate'), ''), 1, 10))",
+      );
+      this.db.exec(
+        "CREATE INDEX IF NOT EXISTS idx_e_completed_day ON entities(collection, substr(COALESCE(json_extract(data, '$.completedAt'), ''), 1, 10))",
+      );
       this.db.exec("CREATE INDEX IF NOT EXISTS idx_sync_origin ON sync_log(origin_device_id, seq)");
       this.db.exec("CREATE TABLE IF NOT EXISTS store_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)");
       this.db.exec(
