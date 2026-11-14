@@ -5,11 +5,13 @@
 # Butuh Docker Compose >= 2.23 (configs.content). Environment (Dokploy, jangan commit):
 #   FRP_AUTH_TOKEN         token global frp (acak >= 32 karakter)
 #   TUNNEL_PLUGIN_SECRET   rahasia path plugin (acak >= 32 karakter)
+#   TUNNEL_ADMIN_TOKEN     bearer API admin untuk panel erp-lunakeras (acak >= 32 karakter; kosong = API admin mati)
 # Domain (tab Domains Dokploy, HTTPS Let's Encrypt; setelah mengubah domain WAJIB Redeploy):
 #   tunnel.lnkrs.cloud            -> service frps,        port 7000  (wss kontrol frpc)
 #   tunnel.lnkrs.cloud /activate  -> service tunnel-auth, port 9001  (aktivasi)
 #   <toko>.lnkrs.cloud            -> service frps,        port 8080  (satu entri per toko)
-# Port plugin 9000 TIDAK boleh diberi domain.
+# Port plugin 9000 dan port admin 9002 TIDAK boleh diberi domain (admin hanya via jaringan internal Docker,
+# alias `erp-tunnel-auth` di dokploy-network).
 services:
   frps:
     # Image terbukti di spike #76. Digest = amd64 (Docker Hub); verifikasi ulang sebelum deploy.
@@ -80,8 +82,10 @@ services:
     volumes:
       - tunnel-data:/data
     networks:
-      - dokploy-network   # hanya agar Traefik bisa menjangkau :9001 (/activate)
-      - tunnel-internal   # frps -> plugin :9000
+      dokploy-network:    # Traefik -> :9001 (/activate); API erp-lunakeras -> :9002 (admin, internal)
+        aliases:
+          - erp-tunnel-auth
+      tunnel-internal: {} # frps -> plugin :9000
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:9001/healthz').then((r)=>process.exit(r.ok?0:1),()=>process.exit(1))"]
       interval: 15s

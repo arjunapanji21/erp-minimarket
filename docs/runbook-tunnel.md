@@ -137,6 +137,20 @@ Template pesan ke owner (tanpa rahasia di grup):
 
 Cek `list` setelah aktivasi: status `active`, `login=` terisi. Kode kedaluwarsa tanpa dipakai → `rotate` atau `reset-hwid`.
 
+## 6b. Admin API (panel erp-lunakeras)
+
+Alternatif CLI: `tunnel-auth` menyediakan API admin di **port 9002** (internal). Dipanggil API `erp-lunakeras`
+(satu VPS, satu `dokploy-network`) lewat `http://erp-tunnel-auth:9002`. **Jangan beri domain Dokploy ke port 9002.**
+
+- Aktif hanya bila env `TUNNEL_ADMIN_TOKEN` (≥ 32 karakter, `openssl rand -base64 36`) terisi di Environment Dokploy project
+  LUNAKERAS HUB → compose `frps`, lalu **Redeploy**. Token yang sama diisi di env API erp-lunakeras (`TUNNEL_ADMIN_TOKEN`,
+  `TUNNEL_ADMIN_URL=http://erp-tunnel-auth:9002`). Kosong = API admin mati (CLI tetap jalan).
+- Endpoint (semua butuh `Authorization: Bearer <token>`): `GET /admin/clients`, `POST /admin/clients {id,subdomain?}`,
+  `POST /admin/clients/:id/{enable|disable|rotate|reset-hwid}`, `DELETE /admin/clients/:id`, `GET /admin/health`.
+- Pengaman: request yang membawa header proxy (`X-Forwarded-*`, `X-Real-IP`, `Forwarded`) ditolak 403 (tanda port keliru
+  di-expose lewat Traefik); token salah berulang → 429; kode aktivasi tidak pernah di-log dan tidak ada di `list`.
+- Rotasi token admin: ubah di kedua sisi (Dokploy `frps` + env API erp-lunakeras) → Redeploy keduanya.
+
 ## 7. Backup registry & rotasi
 
 - Backup volume `tunnel-data` (berisi `clients.json`, berisi hash + HWID):

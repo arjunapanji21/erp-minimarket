@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { request } from "node:http";
 import {
   createStore, addClient, activate, handlePluginOp, listClients, rotateClient, resetHwid, setEnabled, removeClient,
-  runCli, createActivateServer, createPluginServer, createLimiter, sha256, newActivationCode, ACTIVATION_TTL_MS, clientIpOf,
+  runCli, createActivateServer, createAdminServer, createPluginServer, createLimiter, sha256, newActivationCode, ACTIVATION_TTL_MS, clientIpOf,
 } from "../tunnel-auth.mjs";
 
 const ENV = { FRP_AUTH_TOKEN: "global-token", TUNNEL_PUBLIC_HOST: "tunnel.test.cloud", TUNNEL_BASE_DOMAIN: "test.cloud" };
@@ -255,4 +255,75 @@ test("limiter jendela geser", () => {
 test("clientIpOf memakai entri terkanan XFF", () => {
   assert.equal(clientIpOf({ headers: { "x-forwarded-for": "1.1.1.1, 2.2.2.2" }, socket: {} }), "2.2.2.2");
   assert.equal(clientIpOf({ headers: {}, socket: { remoteAddress: "3.3.3.3" } }), "3.3.3.3");
+});
+
+test("admin API: bearer wajib, CRUD penuh, kode hanya di add/rotate/reset-hwid, tanpa rahasia di list", async () => {
+  const store = fresh();
+  const TOKEN = "t".repeat(40);
+  const logs = [];
+  const srv = await listen(createAdminServer(store, { TUNNEL_ADMIN_TOKEN: TOKEN }, { log: (m) => logs.push(m) }));
+  const auth = { authorization: `Bearer ${TOKEN}` };
+  try {
+    assert.equal((await call(srv, "GET", "/admin/clients")).status, 401, "tanpa token");
+    assert.equal((await call(srv, "GET", "/admin/clients", undefined, { authorization: "Bearer salah" })).status, 401);
+    assert.equal((await call(srv, "GET", "/admin/health", undefined, auth)).status, 200);
+
+    const add = await call(srv, "POST", "/admin/clients", { id: "tokoadm" }, auth);
+    assert.equal(add.status, 201);
+    assert.match(add.body.code, /^[A-Z2-7]{4}(-[A-Z2-7]{4}){3}$/);
+    assert.equal(add.body.subdomain, "tokoadm");
+    assert.equal((await call(srv, "POST", "/admin/clients", { id: "tokoadm" }, auth)).status, 409, "duplikat");
+    assert.equal((await call(srv, "POST", "/admin/clients", { id: "www" }, auth)).status, 400, "nama cadangan");
+
+    const list = await call(srv, "GET", "/admin/clients", undefined, auth);
+    assert.equal(list.body.clients[0].activation, "code-pending");
+    assert.ok(!JSON.stringify(list.body).includes(add.body.code), "list tidak membocorkan kode");
+    assert.ok(!JSON.stringify(list.body).includes("tokenHash") && !JSON.stringify(list.body).includes("codeHash"));
+
+    const act = activate(store, { code: add.body.code, hwid: HW }, ENV);
+    assert.ok(act);
+    assert.equal((await call(srv, "GET", "/admin/clients", undefined, auth)).body.clients[0].activation, "active");
+
+    assert.equal((await call(srv, "POST", "/admin/clients/tokoadm/disable", undefined, auth)).body.enabled, false);
+    assert.equal(handlePluginOp(store, "Ping", { user: { user: "tokoadm", metas: { hwid: HW } } }).reject, true, "disable memutus");
+    assert.equal((await call(srv, "POST", "/admin/clients/tokoadm/enable", undefined, auth)).body.enabled, true);
+
+    const rot = await call(srv, "POST", "/admin/clients/tokoadm/rotate", undefined, auth);
+    assert.equal(rot.status, 200);
+    assert.ok(rot.body.code);
+    assert.equal(handlePluginOp(store, "Ping", { user: { user: "tokoadm", metas: { hwid: HW } } }).reject, true, "rotate mematikan token lama");
+    const rh = await call(srv, "POST", "/admin/clients/tokoadm/reset-hwid", undefined, auth);
+    assert.ok(rh.body.code && rh.body.code !== rot.body.code);
+
+    assert.equal((await call(srv, "POST", "/admin/clients/nope/rotate", undefined, auth)).status, 404);
+    assert.equal((await call(srv, "POST", "/admin/clients/tokoadm/hack", undefined, auth)).status, 404);
+    assert.equal((await call(srv, "GET", "/admin/clients/Bad_Id", undefined, auth)).status, 400);
+    assert.equal((await call(srv, "DELETE", "/admin/clients/tokoadm", undefined, auth)).status, 200);
+    assert.equal((await call(srv, "GET", "/admin/clients", undefined, auth)).body.clients.length, 0);
+    assert.ok(!logs.some((l) => l.includes(add.body.code) || l.includes(TOKEN)), "kode/token tidak pernah di-log");
+  } finally { srv.close(); }
+});
+
+test("admin API: request lewat proxy (X-Forwarded-*) ditolak walau token benar; brute force token → 429", async () => {
+  const store = fresh();
+  const TOKEN = "t".repeat(40);
+  const srv = await listen(createAdminServer(store, { TUNNEL_ADMIN_TOKEN: TOKEN }, { log() {} }));
+  try {
+    for (const h of ["x-forwarded-for", "x-forwarded-host", "x-real-ip", "forwarded"]) {
+      const r = await call(srv, "GET", "/admin/clients", undefined, { authorization: `Bearer ${TOKEN}`, [h]: "1.2.3.4" });
+      assert.equal(r.status, 403, h);
+    }
+    let got429 = false;
+    for (let i = 0; i < 30 && !got429; i += 1) {
+      got429 = (await call(srv, "GET", "/admin/clients", undefined, { authorization: "Bearer salah" })).status === 429;
+    }
+    assert.ok(got429, "token salah berulang kena 429");
+  } finally { srv.close(); }
+});
+
+test("admin API: token kosong/pendek → semua ditolak", async () => {
+  const srv = await listen(createAdminServer(fresh(), { TUNNEL_ADMIN_TOKEN: "" }, { log() {} }));
+  try {
+    assert.equal((await call(srv, "GET", "/admin/clients", undefined, { authorization: "Bearer " })).status, 401);
+  } finally { srv.close(); }
 });
