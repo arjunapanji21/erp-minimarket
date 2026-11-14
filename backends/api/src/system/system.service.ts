@@ -8,7 +8,7 @@ import {
   ServiceUnavailableException,
   UnauthorizedException,
 } from "@nestjs/common";
-import { createHash, randomBytes, randomUUID, scryptSync, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes, randomUUID, scrypt, timingSafeEqual } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, openSync, readFileSync, readSync, closeSync, readdirSync, rmSync, statSync, statfsSync, writeFileSync } from "node:fs";
 import { arch, platform, release } from "node:os";
 import { basename, dirname, join } from "node:path";
@@ -37,7 +37,7 @@ import { redactText, redactValue } from "./redact";
 import { appVersion } from "./version";
 import { buildZip, type ZipEntry } from "./zip";
 import { applyCostingRepair, planCostingRepair } from "./costing-repair";
-import { applyOrphanShiftRepair, collectOrphanSales } from "./orphan-shifts";
+import { applyOrphanShiftRepair, findOrphanSales } from "./orphan-shifts";
 
 /** Di bawah batas body 25mb; satu dokumen di atas ini tidak muat dikirim utuh. */
 const SYNC_DOC_WARN_BYTES = 20 * 1024 * 1024;
@@ -70,9 +70,12 @@ function norm(v: unknown): string {
   return String(v ?? "").trim().toLowerCase();
 }
 
-function pinMatches(user: EntityRow | null | undefined, pin: string): boolean {
+async function pinMatches(user: EntityRow | null | undefined, pin: string): Promise<boolean> {
   if (!user || user.deletedAt || !/^\d{4,6}$/.test(pin ?? "")) return false;
-  const candidate = Buffer.from(scryptSync(pin, String(user.pinSalt ?? ""), 32).toString("hex"), "hex");
+  const key = await new Promise<Buffer>((resolve, reject) => {
+    scrypt(pin, String(user.pinSalt ?? ""), 32, (error, derived) => (error ? reject(error) : resolve(derived)));
+  });
+  const candidate = Buffer.from(key.toString("hex"), "hex");
   const stored = Buffer.from(String(user.pinHash ?? ""), "hex");
   return candidate.length === stored.length && timingSafeEqual(candidate, stored);
 }
@@ -157,12 +160,19 @@ export class SystemService implements OnModuleInit, OnModuleDestroy {
     if (dataDirOf(this.db)) recordClockSeen(this.db, now);
   }
 
+  private lastPruneAt = 0;
+
   async scheduledTick(): Promise<void> {
     this.clockTick();
     if (!storeHealthy(this.db) || this.backupRunning) return;
     this.backupRunning = true;
     try {
-      await runScheduledBackups(this.db);
+      const outcomes = await runScheduledBackups(this.db);
+      // #136: pangkas sync_log secara berkala (sebelumnya hanya saat backup manual).
+      if (outcomes.some((o) => o.ok) && Date.now() - this.lastPruneAt > 6 * 3_600_000) {
+        this.lastPruneAt = Date.now();
+        await this.pruneSyncLogQuiet();
+      }
     } catch (error) {
       logEvent("error", "backup.schedule_failed", { detail: error instanceof Error ? error.message : String(error) });
     } finally {
@@ -216,7 +226,7 @@ export class SystemService implements OnModuleInit, OnModuleDestroy {
       if (!file) throw new ServiceUnavailableException("Database rusak dan belum ada backup sehat untuk memverifikasi PIN");
       this.assertNotLocked(name);
       user = userFromFile(file, name);
-      if (!pinMatches(user, code)) {
+      if (!(await pinMatches(user, code))) {
         this.noteFailure(name);
         logEvent("warn", "system.pin_failed", { username: name, offline: true });
         throw new UnauthorizedException("PIN pemilik salah");
@@ -961,12 +971,11 @@ export class SystemService implements OnModuleInit, OnModuleDestroy {
 
       // 7) Invarian lain.
       const problems: string[] = [];
-      const shiftIds = new Set((await this.db.find("pos_shifts", {}, { includeDeleted: true })).map((s) => String(s.id)));
-      const orphanSales = collectOrphanSales(await this.db.find("pos_sales", {}, { includeDeleted: false }), shiftIds);
+      const orphanSales = await findOrphanSales(this.db);
       if (orphanSales.length) {
         problems.push(`${orphanSales.length.toLocaleString("id-ID")} penjualan menunjuk shift yang tidak ada`);
       }
-      const skipped = (await this.db.all(STOCK_LEDGER)).filter((r) => r.status === "skipped").length;
+      const skipped = await this.db.count(STOCK_LEDGER, { status: "skipped" }, { includeDeleted: true });
       if (skipped) problems.push(`${skipped} mutasi stok dilewati karena barangnya sudah dihapus`);
       const openExc = Number(diag.counts.openExceptions ?? 0);
       if (openExc) problems.push(`${openExc.toLocaleString("id-ID")} catatan "Perlu ditinjau" di menu POS → Pengecualian belum diselesaikan`);

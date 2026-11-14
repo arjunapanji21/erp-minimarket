@@ -201,7 +201,7 @@ fn snapshot_via_sidecar(dest: &Path) -> Result<bool, String> {
 /// Snapshot `kit-master.db` → `backups/{fileName}` (disarankan dari UI).
 /// Sidecar berjalan → `VACUUM INTO` lewat API lokal; sidecar mati → salin file
 /// (aman karena tidak ada penulis).
-#[tauri::command]
+#[tauri::command(async)]
 pub fn backup_master_db(file_name: String) -> Result<String, String> {
     let src = db_path()?;
     if !src.is_file() {
@@ -224,7 +224,7 @@ pub fn backup_master_db(file_name: String) -> Result<String, String> {
 /// Restore file-copy tanpa PIN **tidak** diekspos ke WebView (P1 #14).
 /// Pemulihan wajib lewat Nest `/system/emergency/restore` (PIN pemilik) dari UI.
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn list_master_backups() -> Result<Vec<String>, String> {
     let dir = backups_dir()?;
     let mut names: Vec<String> = fs::read_dir(&dir)

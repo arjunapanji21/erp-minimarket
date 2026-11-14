@@ -5,6 +5,7 @@ import { verifyLic1 } from "./lic1-verify";
 const ENFORCEMENT = "_license_enforcement";
 const LICENSE_STATUS = "license_status";
 const TRIAL_DAYS = 30;
+const ACCESS_CACHE_MS = 30_000;
 const PRODUCT_ID = "offline-app-starter";
 const PLACEHOLDERS = new Set(["", "BELUM_DIKONFIGURASI", "PLACEHOLDER", "TODO"]);
 
@@ -69,9 +70,24 @@ export class LicenseEnforcementService {
     return seed;
   }
 
+  /** #128: hasil "full" di-cache singkat (verifikasi Ed25519 + baca DB tiap mutasi mahal). Readonly tidak di-cache agar aktivasi langsung berlaku. */
+  private fullUntil = 0;
+
+  /** Panggil bila status lisensi berubah agar keputusan berikutnya dihitung ulang. */
+  invalidateAccessCache(): void {
+    this.fullUntil = 0;
+  }
+
   async resolveAccess(): Promise<{ mode: "full" | "readonly"; reason?: string }> {
     const publicKey = configuredPublicKey();
     if (!publicKey) return { mode: "full" };
+    if (Date.now() < this.fullUntil) return { mode: "full" };
+    const access = await this.computeAccess(publicKey);
+    if (access.mode === "full") this.fullUntil = Date.now() + ACCESS_CACHE_MS;
+    return access;
+  }
+
+  private async computeAccess(publicKey: string): Promise<{ mode: "full" | "readonly"; reason?: string }> {
 
     const status = await this.readLicenseStatusRow();
     const key = typeof status?.licenseKey === "string" ? status.licenseKey : "";

@@ -59,6 +59,8 @@ type MemberFormState = {
   notes: string
 }
 
+const MEMBER_PAGE_SIZE = 100
+
 const EMPTY_FORM: MemberFormState = {
   name: "",
   phone: "",
@@ -127,16 +129,23 @@ export function MembersPage() {
     }
   }, [detail])
 
+  const deferredQuery = React.useDeferredValue(query)
   const filtered = React.useMemo(() => {
-    const q = query.trim().toLowerCase()
+    const q = deferredQuery.trim().toLowerCase()
     if (!q) return members
+    // #138: cocokkan telepon hanya bila query memuat digit (sebelumnya includes("") cocok ke semua).
+    const digits = q.replace(/\D/g, "")
     return members.filter(
       (member) =>
         member.name.toLowerCase().includes(q) ||
         member.code.toLowerCase().includes(q) ||
-        member.phone.includes(q.replace(/\D/g, "")),
+        (digits !== "" && member.phone.includes(digits)),
     )
-  }, [members, query])
+  }, [members, deferredQuery])
+  // Jumlah baris tampil terikat pada query: query berubah → kembali ke halaman pertama (tanpa effect).
+  const [pageState, setPageState] = React.useState({ q: "", n: MEMBER_PAGE_SIZE })
+  const visibleCount = pageState.q === deferredQuery ? pageState.n : MEMBER_PAGE_SIZE
+  const visibleMembers = React.useMemo(() => filtered.slice(0, visibleCount), [filtered, visibleCount])
 
   const stats = React.useMemo(
     () => ({
@@ -278,7 +287,7 @@ export function MembersPage() {
                   </TableCell>
                 </TableRow>
               ) : (
-                filtered.map((member) => {
+                visibleMembers.map((member) => {
                   const tier = memberTier(member)
                   return (
                     <TableRow key={member.id} className="cursor-pointer" onClick={() => { setDetail(member); setPointsDraft("") }}>
@@ -330,6 +339,16 @@ export function MembersPage() {
               )}
             </TableBody>
           </Table>
+          {filtered.length > visibleMembers.length ? (
+            <div className="flex items-center justify-between gap-2 border-t px-4 py-3 text-sm text-muted-foreground">
+              <span>
+                Menampilkan {visibleMembers.length.toLocaleString()} dari {filtered.length.toLocaleString()} member
+              </span>
+              <Button variant="outline" size="sm" onClick={() => setPageState({ q: deferredQuery, n: visibleCount + MEMBER_PAGE_SIZE })}>
+                Tampilkan lebih banyak
+              </Button>
+            </div>
+          ) : null}
         </CardContent>
       </Card>
 

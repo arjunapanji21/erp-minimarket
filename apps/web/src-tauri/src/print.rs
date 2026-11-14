@@ -82,7 +82,7 @@ fn base64_decode(input: &str) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn list_printers() -> Result<Vec<PrinterInfo>, String> {
     #[cfg(windows)]
     {
@@ -94,7 +94,7 @@ pub fn list_printers() -> Result<Vec<PrinterInfo>, String> {
     }
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn print_raw(printer_name: String, data_base64: String) -> Result<PrintResult, String> {
     let data = base64_decode(&data_base64)?;
     if data.is_empty() {

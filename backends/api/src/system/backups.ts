@@ -235,6 +235,27 @@ export function copyToExtraTarget(store: DataStore, file: string): { ok: boolean
   }
 }
 
+const verifiedCache = new Map<string, { size: number; mtimeMs: number; result: VerifyResult }>();
+
+/**
+ * #127: backup yang sudah lolos verifikasi dan file-nya tidak berubah (ukuran + mtime) tidak
+ * diverifikasi ulang — `integrity_check` sinkron memblok event loop POS pada DB besar.
+ */
+function verifyBackupFileCached(file: string): VerifyResult {
+  let st;
+  try {
+    st = statSync(file);
+  } catch {
+    return verifyBackupFile(file);
+  }
+  const hit = verifiedCache.get(file);
+  if (hit && hit.size === st.size && hit.mtimeMs === st.mtimeMs && hit.result.ok) return hit.result;
+  const result = verifyBackupFile(file);
+  if (result.ok) verifiedCache.set(file, { size: st.size, mtimeMs: st.mtimeMs, result });
+  else verifiedCache.delete(file);
+  return result;
+}
+
 export type BackupOutcome = { ok: true; record: BackupRecord; file: string } | { ok: false; detail: string };
 
 /** Snapshot → verifikasi → (target tambahan) → rotasi. Tidak pernah menimpa file yang ada. */
@@ -243,7 +264,7 @@ export async function createVerifiedBackup(store: DataStore, kind: Exclude<Backu
   if (!dir || !store.snapshotTo) return { ok: false, detail: "Backend ini tidak mendukung backup file" };
   const file = join(dir, name);
   if (existsSync(file)) {
-    const check = verifyBackupFile(file);
+    const check = verifyBackupFileCached(file);
     if (check.ok) {
       return { ok: true, file, record: { name, kind, at: statSync(file).mtime.toISOString(), bytes: check.bytes, entities: check.entities } };
     }

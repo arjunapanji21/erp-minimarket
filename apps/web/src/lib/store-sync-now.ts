@@ -119,7 +119,7 @@ export async function runUnifiedStoreSync(opts?: {
         })
       }
       const { forceFullResyncFromMaster } = await import("@/lib/live-refresh")
-      const pull = await forceFullResyncFromMaster()
+      const pull = await forceFullResyncFromMaster({ incremental: quiet })
       const remaining = posOutboxPendingCount()
       if (!pull.ok) {
         const err = pull.error ?? "Unduh dari master gagal"

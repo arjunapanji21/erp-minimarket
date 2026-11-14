@@ -230,17 +230,17 @@ pub struct LocalStoreStatus {
     pub synchronous: i64,
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn local_store_load_all(store: tauri::State<'_, LocalStore>) -> Result<Vec<(String, String)>, String> {
     store.load_all()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn local_store_load_boot(store: tauri::State<'_, LocalStore>) -> Result<Vec<(String, String)>, String> {
     store.load_boot()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn local_store_load_prefix(
     store: tauri::State<'_, LocalStore>,
     prefix: String,
@@ -248,17 +248,17 @@ pub fn local_store_load_prefix(
     store.load_prefix(&prefix)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn local_store_write_batch(store: tauri::State<'_, LocalStore>, entries: Vec<KvEntry>) -> Result<usize, String> {
     store.write_batch(&entries)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn local_store_status(store: tauri::State<'_, LocalStore>) -> Result<LocalStoreStatus, String> {
     store.status()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn local_store_mark_migrated(store: tauri::State<'_, LocalStore>, source: String) -> Result<(), String> {
     store.mark_migrated(&source)
 }

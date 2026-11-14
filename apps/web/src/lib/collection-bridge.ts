@@ -199,6 +199,7 @@ type HydrateListRepo = {
     limit?: number
     offset?: number
     order?: "asc" | "desc"
+    skipCount?: boolean
   }) => Promise<CollectionEntity[]>
 }
 
@@ -220,6 +221,7 @@ async function listHydratePage(
         limit: args.limit,
         offset: args.offset,
         order: args.order,
+        skipCount: true,
       })
       if (!Array.isArray(page)) throw new Error("respons list bukan array")
       return page

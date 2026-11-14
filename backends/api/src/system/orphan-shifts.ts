@@ -52,10 +52,28 @@ export function markerSeeds(orphans: OrphanSaleRef[]): OrphanSaleRef[] {
   return [...first.values()];
 }
 
+/**
+ * #132: cari nota yatim tanpa memuat seluruh pos_sales ke memori (SQLite: filter di SQL,
+ * hanya baris yatim yang di-parse). Store lain: jalur lama.
+ */
+export async function findOrphanSales(db: DataStore): Promise<OrphanSaleRef[]> {
+  if (db.filePath?.() && db.query) {
+    const rows = await db.query(
+      `SELECT data FROM entities
+        WHERE collection = 'pos_sales' AND deleted_at IS NULL
+          AND COALESCE(json_extract(data, '$.shiftId'), '') <> ''
+          AND json_extract(data, '$.shiftId') NOT IN (SELECT id FROM entities WHERE collection = 'pos_shifts')`,
+    );
+    const sales = rows.map((row) => JSON.parse(String(row.data)) as EntityRow);
+    return collectOrphanSales(sales, new Set());
+  }
+  const shiftIds = new Set((await db.find("pos_shifts", {}, { includeDeleted: true })).map((row) => String(row.id)));
+  return collectOrphanSales(await db.find("pos_sales", {}, { includeDeleted: false }), shiftIds);
+}
+
 export async function applyOrphanShiftRepair(db: DataStore): Promise<{ shiftsCreated: number; salesLinked: number }> {
   const shiftIds = new Set((await db.find("pos_shifts", {}, { includeDeleted: true })).map((row) => String(row.id)));
-  const sales = await db.find("pos_sales", {}, { includeDeleted: false });
-  const orphans = collectOrphanSales(sales, shiftIds);
+  const orphans = await findOrphanSales(db);
   const seeds = markerSeeds(orphans);
   const now = new Date().toISOString();
   let shiftsCreated = 0;
