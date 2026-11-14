@@ -780,7 +780,11 @@ function applyStockFromReceipt(
   direction: 1 | -1,
 ): { error?: string; stockLines: number; baseUnits: number } {
   const inventory = loadInventory()
-  let next = inventory
+  // Indeks id sekali + perubahan dikumpulkan lalu diterapkan sekali (katalog 25k SKU:
+  // sebelumnya find+map penuh per baris = O(baris × SKU)); hanya baris berubah yang disimpan.
+  const byId = new Map<string, InventoryItem>()
+  for (const row of inventory) byId.set(row.id, row)
+  const changed = new Map<string, InventoryItem>()
   let stockLines = 0
   let baseUnits = 0
   const movementLines: Array<{
@@ -793,7 +797,10 @@ function applyStockFromReceipt(
 
   for (const line of receipt.lines) {
     if (line.receivedQty <= 0) continue
-    const item = resolveInventoryForGrLine(line, next)
+    const resolved =
+      (line.itemId ? byId.get(line.itemId) : undefined) ?? resolveInventoryForGrLine(line, inventory)
+    // Baris GR berikutnya untuk item yang sama harus melihat stok yang sudah disesuaikan.
+    const item = resolved ? (changed.get(resolved.id) ?? resolved) : undefined
     if (!item) {
       return {
         error: `Tautkan Master Item untuk "${line.description}" sebelum posting (stok tidak bisa diperbarui tanpanya).`,
@@ -804,11 +811,7 @@ function applyStockFromReceipt(
     const baseQty = toBaseQuantity(item, line.receivedQty, line.unit)
     if (baseQty <= 0) continue
     // Izinkan hasil negatif saat reverse (stok boleh minus setelah jual dulu).
-    next = next.map((candidate) =>
-      candidate.id === item.id
-        ? adjustInventoryQuantity(item, direction * baseQty)
-        : candidate,
-    )
+    changed.set(item.id, adjustInventoryQuantity(item, direction * baseQty))
     stockLines += 1
     baseUnits += baseQty
     movementLines.push({
@@ -844,7 +847,8 @@ function applyStockFromReceipt(
     })
   }
 
-  if (stockLines > 0 && !persistInventory(next)) {
+  const next = changed.size > 0 ? inventory.map((row) => changed.get(row.id) ?? row) : inventory
+  if (stockLines > 0 && !persistInventory(next, { dirtyIds: [...changed.keys()] })) {
     return {
       error: "Gagal menyimpan persediaan setelah pembaruan stok penerimaan barang.",
       stockLines: 0,
@@ -1066,6 +1070,7 @@ function applyPricingFromReceipt(receipt: GoodsReceipt): { costsUpdated: number;
   const costPatch: Record<string, number> = {}
   let inventory = loadInventory()
   let inventoryDirty = false
+  const inventoryDirtyIds = new Set<string>()
 
   for (const line of receipt.lines) {
     if (line.receivedQty <= 0 || !line.itemId) continue
@@ -1087,6 +1092,7 @@ function applyPricingFromReceipt(receipt: GoodsReceipt): { costsUpdated: number;
             row.id === item.id ? { ...row, sellPrice: line.sellPrice!, updatedAt: today() } : row,
           )
           inventoryDirty = true
+          inventoryDirtyIds.add(item.id)
           pricesUpdated += 1
         }
       } else {
@@ -1111,6 +1117,7 @@ function applyPricingFromReceipt(receipt: GoodsReceipt): { costsUpdated: number;
             : row,
         )
         inventoryDirty = true
+        inventoryDirtyIds.add(item.id)
         pricesUpdated += 1
       }
     }
@@ -1118,7 +1125,7 @@ function applyPricingFromReceipt(receipt: GoodsReceipt): { costsUpdated: number;
 
   const costsUpdated = Object.keys(costPatch).length
   if (costsUpdated > 0) persistValuationCostPatch(costPatch)
-  if (inventoryDirty) persistInventory(inventory)
+  if (inventoryDirty) persistInventory(inventory, { dirtyIds: [...inventoryDirtyIds] })
   return { costsUpdated, pricesUpdated }
 }
 
