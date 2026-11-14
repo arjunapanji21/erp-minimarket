@@ -179,6 +179,29 @@ export function useInventorySnapshot(): InventoryItem[] {
  * selesai (hindari flash “Memuat…” di picker/POS/Master Item setelah sale/hydrate).
  * `ready` hanya false saat first load (items masih kosong).
  */
+/**
+ * Satu unduhan/parse katalog per revisi, dibagi semua pemakai hook (mis. satu picker
+ * per baris PO). Tanpa ini tiap picker memuat dan mengindeks ulang 20k+ SKU → UI freeze.
+ */
+let sharedInventory: { rev: number; promise: Promise<InventoryItem[]> } | null = null
+function sharedInventoryFor(rev: number): Promise<InventoryItem[]> {
+  if (sharedInventory && sharedInventory.rev === rev) return sharedInventory.promise
+  const promise = loadInventoryAsync()
+  sharedInventory = { rev, promise }
+  return promise
+}
+
+const catalogIndexCache = new WeakMap<InventoryItem[], InventoryCatalogIndex>()
+/** Indeks katalog dibangun sekali per array item; dipakai bersama semua komponen. */
+export function sharedCatalogIndex(items: InventoryItem[]): InventoryCatalogIndex {
+  let index = catalogIndexCache.get(items)
+  if (!index) {
+    index = buildInventoryCatalogIndex(items)
+    catalogIndexCache.set(items, index)
+  }
+  return index
+}
+
 export function useDeferredInventorySnapshot(): {
   items: InventoryItem[]
   ready: boolean
@@ -190,7 +213,7 @@ export function useDeferredInventorySnapshot(): {
   useEffect(() => {
     let cancelled = false
     // Jangan clear items / flip ready=false pada reload — SWR.
-    void loadInventoryAsync().then((next) => {
+    void sharedInventoryFor(inventoryRev).then((next) => {
       if (cancelled) return
       setItems(next)
       setReady(true)
@@ -206,7 +229,7 @@ export function useDeferredInventorySnapshot(): {
 /** Indeks katalog bersama (haystack + scan map) — Wave 1. */
 export function useInventoryCatalogIndex(): InventoryCatalogIndex {
   const items = useInventorySnapshot()
-  return useMemo(() => buildInventoryCatalogIndex(items), [items])
+  return useMemo(() => sharedCatalogIndex(items), [items])
 }
 
 /** Indeks dari snapshot deferred — aman untuk first paint. */
@@ -216,7 +239,7 @@ export function useDeferredInventoryCatalogIndex(): {
   ready: boolean
 } {
   const { items, ready } = useDeferredInventorySnapshot()
-  const index = useMemo(() => buildInventoryCatalogIndex(items), [items])
+  const index = useMemo(() => sharedCatalogIndex(items), [items])
   return { index, items, ready }
 }
 
