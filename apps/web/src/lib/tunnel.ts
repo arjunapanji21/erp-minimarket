@@ -58,7 +58,12 @@ async function start() {
     const { listen } = await import("@tauri-apps/api/event")
     const off = await listen<TunnelReport>("tunnel-status", (event) => emit(event.payload))
     if (timer === null) off()
-    else unlisten = off
+    else {
+      unlisten = off
+      // #130: event sudah mendorong perubahan; polling hanya jaring pengaman (30 dtk).
+      window.clearInterval(timer)
+      timer = window.setInterval(() => void poll(), 30_000)
+    }
   } catch {
     /* event tidak tersedia → polling saja */
   }
