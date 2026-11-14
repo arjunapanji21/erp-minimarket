@@ -397,6 +397,33 @@ fn activate_url() -> Result<String, String> {
     Ok(url)
 }
 
+/// Konfigurasi TLS yang memakai penyimpanan sertifikat sistem (Windows: SChannel/CryptoAPI). `None` bila gagal
+/// dibangun → pemanggil jatuh ke daftar CA bawaan ureq (webpki-roots).
+fn system_tls_config() -> Option<std::sync::Arc<rustls::ClientConfig>> {
+    use rustls_platform_verifier::BuilderVerifierExt;
+    let provider = std::sync::Arc::new(rustls::crypto::ring::default_provider());
+    let built = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .and_then(|b| b.with_platform_verifier())
+        .map(|b| b.with_no_client_auth());
+    match built {
+        Ok(cfg) => Some(std::sync::Arc::new(cfg)),
+        Err(e) => {
+            log::warn!("Tunnel: verifier sertifikat sistem gagal dibangun ({e}); memakai CA bawaan");
+            None
+        }
+    }
+}
+
+/// Agent HTTP untuk panggilan tunnel: TLS memakai penyimpanan sertifikat sistem bila tersedia.
+fn tunnel_agent(connect: Duration, read: Duration) -> ureq::Agent {
+    let mut b = ureq::AgentBuilder::new().timeout_connect(connect).timeout_read(read).redirects(0);
+    if let Some(cfg) = system_tls_config() {
+        b = b.tls_config(cfg);
+    }
+    b.user_agent(concat!("LUNAKERAS-ERP/", env!("CARGO_PKG_VERSION"), " (tunnel)")).build()
+}
+
 fn friendly_activation_error(err: ureq::Error) -> String {
     match err {
         ureq::Error::Status(429, _) => "Terlalu banyak percobaan. Tunggu beberapa menit lalu coba lagi.".into(),
@@ -404,8 +431,34 @@ fn friendly_activation_error(err: ureq::Error) -> String {
             "Kode aktivasi tidak valid atau sudah kedaluwarsa. Minta kode baru ke vendor.".into()
         }
         ureq::Error::Status(code, _) => format!("Server aktivasi bermasalah (HTTP {code}). Coba lagi nanti."),
-        ureq::Error::Transport(_) => "Tidak bisa terhubung ke server aktivasi. Periksa koneksi internet.".into(),
+        ureq::Error::Transport(t) => {
+            // Satu pesan generik menyembunyikan penyebab (DNS / TLS / firewall). Catat detail teknis ke log
+            // (tanpa kode aktivasi: hanya jenis galat + pesan pustaka) dan sebut penyebab paling mungkin ke pengguna.
+            let kind = format!("{:?}", t.kind());
+            let detail = t.to_string();
+            log::warn!("Tunnel: aktivasi gagal terhubung — kind={kind} detail={detail}");
+            classify_transport_error(&kind, &detail)
+        }
     }
+}
+
+/// Pesan yang bisa ditindaklanjuti untuk galat transport aktivasi. `kind` = nama `ureq::ErrorKind`,
+/// `detail` = teks galat pustaka (rustls/os). Murni (tanpa I/O) agar bisa diuji.
+pub(crate) fn classify_transport_error(kind: &str, detail: &str) -> String {
+    let d = detail.to_ascii_lowercase();
+    let short: String = detail.chars().filter(|c| !c.is_control()).take(160).collect();
+    let cause = if kind.contains("Dns") || d.contains("failed to lookup") || d.contains("no such host") || d.contains("name or service not known") {
+        "PC ini tidak bisa menemukan alamat tunnel.lnkrs.cloud (DNS). Ganti DNS PC/router (mis. 1.1.1.1 atau 8.8.8.8) atau minta ISP/IT membuka domain ini."
+    } else if d.contains("notvalidyet") || d.contains("not valid yet") || d.contains("expired") || d.contains("unknownissuer") || d.contains("invalid peer certificate") || d.contains("certificate") {
+        "Sertifikat keamanan server ditolak. Periksa tanggal dan jam PC (harus akurat, zona waktu benar), lalu pastikan antivirus tidak memeriksa/menyadap HTTPS."
+    } else if kind.contains("Proxy") {
+        "Koneksi lewat proxy gagal. Aplikasi belum memakai proxy Windows; minta IT mengizinkan koneksi langsung ke tunnel.lnkrs.cloud:443."
+    } else if kind.contains("ConnectionFailed") || d.contains("refused") || d.contains("timed out") || d.contains("reset") || d.contains("unreachable") || d.contains("blocked") {
+        "Koneksi ke tunnel.lnkrs.cloud:443 tidak sampai (diblokir firewall, antivirus, atau jaringan). Izinkan LUNAKERAS ERP.exe keluar ke alamat itu."
+    } else {
+        "Tidak bisa terhubung ke server aktivasi (tunnel.lnkrs.cloud:443). Periksa internet, firewall, dan antivirus."
+    };
+    format!("{cause} [teknis: {kind}{}{short}]", if short.is_empty() { "" } else { ": " })
 }
 
 /* ── Runtime (proses frpc) ─────────────────────────────────────── */
@@ -859,12 +912,7 @@ pub async fn tunnel_activate(app: tauri::AppHandle, code: String) -> Result<Tunn
             "hwid": tunnel_hwid(&raw_id),
             "appVersion": env!("CARGO_PKG_VERSION"),
         });
-        let agent = ureq::AgentBuilder::new()
-            .timeout_connect(Duration::from_secs(10))
-            .timeout_read(Duration::from_secs(15))
-            .redirects(0)
-            .user_agent(concat!("LUNAKERAS-ERP/", env!("CARGO_PKG_VERSION"), " (tunnel-activate)"))
-            .build();
+        let agent = tunnel_agent(Duration::from_secs(10), Duration::from_secs(15));
         let resp = agent
             .post(&activate_url()?)
             .set("Content-Type", "application/json")
@@ -926,11 +974,7 @@ pub struct TunnelTestResult {
 pub async fn tunnel_test() -> Result<TunnelTestResult, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let state = load_state().filter(|s| s.activated()).ok_or("Akses online belum diaktivasi.")?;
-        let agent = ureq::AgentBuilder::new()
-            .timeout_connect(Duration::from_secs(8))
-            .timeout_read(Duration::from_secs(10))
-            .redirects(0)
-            .build();
+        let agent = tunnel_agent(Duration::from_secs(8), Duration::from_secs(10));
         let started = Instant::now();
         let result = agent.get(&format!("{}/health", state.public_url.trim_end_matches('/'))).call();
         let ms = started.elapsed().as_millis() as u64;
@@ -954,6 +998,32 @@ pub async fn tunnel_test() -> Result<TunnelTestResult, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn system_tls_config_builds() {
+        // Tanpa jaringan: hanya memastikan verifier sistem + provider ring bisa dirakit (jalur utama aktivasi).
+        assert!(system_tls_config().is_some());
+        let _ = tunnel_agent(Duration::from_secs(1), Duration::from_secs(1));
+    }
+
+    #[test]
+    fn classify_transport_error_names_the_probable_cause() {
+        let dns = classify_transport_error("Dns", "Dns Failed: failed to lookup address information");
+        assert!(dns.contains("DNS") && dns.contains("[teknis: Dns"));
+        let clock = classify_transport_error("Io", "invalid peer certificate: NotValidYet");
+        assert!(clock.contains("tanggal dan jam"));
+        let issuer = classify_transport_error("Io", "invalid peer certificate: UnknownIssuer");
+        assert!(issuer.contains("tanggal dan jam"));
+        let blocked = classify_transport_error("ConnectionFailed", "Connection Failed: connection timed out");
+        assert!(blocked.contains("firewall"));
+        let proxy = classify_transport_error("ProxyConnect", "proxy");
+        assert!(proxy.contains("proxy"));
+        let other = classify_transport_error("Io", "boom");
+        assert!(other.contains("Periksa internet"));
+        // detail panjang/berkontrol dipangkas, tidak ada baris baru
+        let long = classify_transport_error("Io", &format!("x\n{}", "a".repeat(500)));
+        assert!(!long.contains('\n') && long.len() < 600);
+    }
 
     fn params() -> FrpcParams<'static> {
         FrpcParams {
