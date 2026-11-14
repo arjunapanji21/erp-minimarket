@@ -26,6 +26,9 @@ export const CASHIER_LIVE_COLLECTIONS = [
   "tax_settings",
   "currency_settings",
   "pos_payment_accounts",
+  /** Master = sumber kebenaran tampilan toko (warna & logo). */
+  "theme_settings",
+  "branding_settings",
 ] as const
 
 const CASHIER_LIVE = new Set<string>(CASHIER_LIVE_COLLECTIONS)

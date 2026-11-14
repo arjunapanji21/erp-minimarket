@@ -37,6 +37,8 @@ const MASTER_WRITE_ONLY = new Set([
   "tax_settings",
   "currency_settings",
   "pos_payment_accounts",
+  "theme_settings",
+  "branding_settings",
 ]);
 
 const POS_MANAGED = new Set(["pos_sales", "pos_shifts", "pos_approvals", "pos_exceptions", "pos_cash_movements", "pos_returns"]);
@@ -103,6 +105,8 @@ const SLAVE_CASHIER_READABLE = new Set([
   "roles",
   "stock_locations",
   "erp_modules",
+  "theme_settings",
+  "branding_settings",
   // status lisensi (trade-off ADR-008: slave perlu status; lihat issue #18 butir 3)
   "license_status",
   // data POS (nota, shift, approval) — rahasia PIN dibuang stripSecretFields

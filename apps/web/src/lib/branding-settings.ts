@@ -36,6 +36,9 @@ export function saveBrandingSettings(settings: BrandingSettings) {
   }
   localStorage.setItem(BRANDING_SETTINGS_KEY, JSON.stringify(next))
   applyBrandingFavicon(next)
+  void import("@/lib/business-collections").then(({ syncStorageKeyToNest }) => {
+    syncStorageKeyToNest(BRANDING_SETTINGS_KEY, next)
+  })
   window.dispatchEvent(new Event(BRANDING_SETTINGS_EVENT))
   return next
 }

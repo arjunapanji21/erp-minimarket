@@ -133,6 +133,12 @@ async function boot() {
           } else {
             // Master: pastikan penjualan + kas laci slave ter-posting ke Kas & Bank (idempotent).
             try {
+              // Master = SoT: pengaturan yang belum pernah sampai ke Nest didorong sekali.
+              const { pushMasterSettingsIfNestEmpty } = await import('@/lib/business-collections')
+              const pushedSettings = await pushMasterSettingsIfNestEmpty()
+              if (pushedSettings.length > 0) {
+                console.info(`[boot] pengaturan master didorong ke Nest: ${pushedSettings.join(',')}`)
+              }
               const { hydratePosSalesFromMaster } = await import('@/lib/pos-master-sync')
               await hydratePosSalesFromMaster({ limit: 800 })
               // Flush sync Kas & Bank ke Nest agar browser LAN segera melihat saldo.

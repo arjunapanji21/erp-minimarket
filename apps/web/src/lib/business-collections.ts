@@ -176,6 +176,40 @@ export const ACTIVE_COLLECTION_BINDINGS: CollectionBinding[] = [
       return rest
     },
   },
+  /** Warna tema toko — SoT master; semua klien mengikuti. Mode terang/gelap tetap per perangkat. */
+  {
+    collection: "theme_settings",
+    storageKey: "starter.store-theme",
+    shape: "raw",
+    toRows: (c) => {
+      const row = (c && typeof c === "object" ? c : {}) as Record<string, unknown>
+      return [{ id: "theme", ...row }]
+    },
+    fromRows: (rows) => {
+      const row = rows[0]
+      if (!row) return null
+      const rest = stripBase(row)
+      delete rest.id
+      return rest
+    },
+  },
+  /** Logo/branding toko — SoT master. */
+  {
+    collection: "branding_settings",
+    storageKey: "starter.branding",
+    shape: "raw",
+    toRows: (c) => {
+      const row = (c && typeof c === "object" ? c : {}) as Record<string, unknown>
+      return [{ id: "branding", ...row }]
+    },
+    fromRows: (rows) => {
+      const row = rows[0]
+      if (!row) return null
+      const rest = stripBase(row)
+      delete rest.id
+      return rest
+    },
+  },
   // print_settings sengaja TIDAK disinkronkan: printer, mode cetak & lebar kertas
   // berbeda per PC kasir (B29) — disimpan lokal di perangkat masing-masing.
   /** Status lisensi master (kunci + HWID master) — slave mengikuti (ADR-008, B08). */
@@ -716,6 +750,8 @@ const HYDRATE_EVENTS: Record<string, string> = {
   "starter.pos.loyalty": "loyalty-config-changed",
   "starter.tax-settings": "starter:tax-settings",
   "starter.currency-settings": "starter:currency-settings",
+  "starter.store-theme": "starter:store-theme",
+  "starter.branding": "starter:branding-settings",
   "starter.company-profile": "starter:company-profile",
   "starter.pos.payment-accounts": "starter:pos-payment-accounts",
   "starter.inventory": "starter:inventory-updated",
@@ -1414,6 +1450,41 @@ export function scheduleBindingSync(
     appendOnly: binding.appendOnly,
     dirty,
   })
+}
+
+/** Koleksi konfigurasi toko yang ditulis dari master (objek tunggal). */
+export const MASTER_SETTINGS_COLLECTIONS = [
+  "company_profile",
+  "erp_modules",
+  "tax_settings",
+  "currency_settings",
+  "loyalty_config",
+  "pos_security_policy",
+  "pos_payment_accounts",
+  "theme_settings",
+  "branding_settings",
+] as const
+
+/**
+ * Master = sumber kebenaran: pengaturan yang tersimpan di PC master tetapi belum pernah
+ * sampai ke Nest (diubah sebelum sinkron ada / Nest baru) didorong sekali agar klien lain
+ * mewarisinya. Hanya koleksi yang kosong di Nest; yang sudah ada tidak ditimpa (tidak ada
+ * unduh/unggah ulang massal).
+ */
+export async function pushMasterSettingsIfNestEmpty(): Promise<string[]> {
+  if (isLanSlaveDevice()) return []
+  const pushed: string[] = []
+  const { seedStoreThemeFromDevice } = await import("@/lib/store-theme")
+  seedStoreThemeFromDevice()
+  for (const name of MASTER_SETTINGS_COLLECTIONS) {
+    const binding = ALL_COLLECTION_BINDINGS.find((b) => b.collection === name)
+    if (!binding || !localCacheNonEmpty(binding.storageKey)) continue
+    const total = await peekCollectionTotal(name)
+    if (total !== 0) continue
+    scheduleBindingSync(binding, readLocalCache<unknown>(binding.storageKey, null))
+    pushed.push(name)
+  }
+  return pushed
 }
 
 export function bindingByStorageKey(key: string): CollectionBinding | undefined {
