@@ -785,16 +785,8 @@ export function localCollectionRowCount(collection: string): number {
 function localCacheNonEmpty(storageKey: string): boolean {
   try {
     if (storageKey === "starter.inventory") {
-      // Dynamic import sync dihindari; cek meta/pointer langsung.
-      const meta = localStorage.getItem("starter.inventory.meta")
-      if (meta) {
-        try {
-          const parsed = JSON.parse(meta) as { ids?: unknown }
-          return Array.isArray(parsed.ids) && parsed.ids.length > 0
-        } catch {
-          /* fall through */
-        }
-      }
+      // Meta ter-cache di inventory-row-storage: jangan parse 25k id lagi per panggilan.
+      if (localStorage.getItem("starter.inventory.meta")) return inventoryRowCount() > 0
     }
     const raw = localStorage.getItem(storageKey)
     if (!raw) return false
