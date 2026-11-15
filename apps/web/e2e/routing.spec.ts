@@ -8,7 +8,7 @@ const ROUTES: { path: string; knownIssue?: string }[] = [
   { path: "/sales/members" },
   { path: "/settings" },
   // Halaman kasir bentrok dengan prefiks API /pos (web-static API_PATH_PREFIXES).
-  { path: "/pos", knownIssue: "bentrok dengan prefiks API /pos" },
+  { path: "/pos" },
 ]
 
 test.describe.serial("deep link", () => {

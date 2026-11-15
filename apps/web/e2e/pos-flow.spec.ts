@@ -44,7 +44,6 @@ test.describe.serial("POS", () => {
   })
 
   test("klik Selesaikan ganda tidak membuat penjualan dobel", async ({ page }) => {
-    test.fail(true, "bug #145: completeSale() tanpa penjaga re-entrancy")
     const p = freshSku()
     await pairAndLogin(page)
     await openPos(page)

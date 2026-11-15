@@ -3639,7 +3639,22 @@ export function PosPage() {
     }
   }
 
+  // Kunci sinkron (ref, bukan state): dua klik dalam satu frame membaca closure lama yang sama.
+  const completingSaleRef = React.useRef(false)
   async function completeSale() {
+    if (completingSaleRef.current) return
+    completingSaleRef.current = true
+    try {
+      await completeSaleOnce()
+    } finally {
+      // Tahan sebentar agar render berikut (keranjang kosong, dialog tutup) sempat berlaku.
+      setTimeout(() => {
+        completingSaleRef.current = false
+      }, 1200)
+    }
+  }
+
+  async function completeSaleOnce() {
     if (cartDetails.length === 0) {
       toast.error(tx("Add at least one item before charging.", "Tambahkan minimal satu item sebelum membayar."))
       return
