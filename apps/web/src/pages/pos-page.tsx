@@ -131,6 +131,7 @@ import {
   type InventoryItem,
 } from "@/lib/inventory-store"
 import { useDeferredInventorySnapshot } from "@/lib/store-snapshots"
+import { readsCatalogFromMaster, scanCatalogRemote, searchCatalogRemote } from "@/lib/inventory-remote"
 import { unitLabel } from "@/lib/unit-master-store"
 import { cn } from "@/lib/utils"
 import { useTx } from "@/lib/i18n"
@@ -2626,6 +2627,7 @@ export function PosPage() {
     const items = loadInventory()
     let next = items
     let matched = 0
+    const dirtyIds = new Set<string>()
     for (const line of lines) {
       const item = matchInventoryItem(next, line.productId ?? line.sku, line.name)
       if (!item) continue
@@ -2635,16 +2637,17 @@ export function PosPage() {
         line.baseQuantity != null && line.baseQuantity > 0
           ? line.baseQuantity
           : toBaseQuantity(item, line.quantity, unit)
-      next = next.map((candidate) =>
-        candidate.id === item.id
-          ? adjustInventoryQuantity(item, direction * baseDelta)
-          : candidate,
-      )
+      // Salin array sekali, lalu ganti hanya baris yang berubah (bukan map 30k item per baris nota).
+      if (next === items) next = items.slice()
+      const index = next.findIndex((candidate) => candidate.id === item.id)
+      if (index >= 0) next[index] = adjustInventoryQuantity(next[index], direction * baseDelta)
+      dirtyIds.add(item.id)
     }
     if (matched > 0) {
       // Lokal saja — Nest submitSale/updateSaleStatus yang menulis SoT qty.
+      // Hanya baris kotor yang ditulis; tanpa dirtyIds seluruh katalog (30k baris) ditulis ulang per nota.
       // Event INVENTORY_UPDATED memicu useDeferredInventorySnapshot (coalesced).
-      persistInventoryLocal(next)
+      persistInventoryLocal(next, { dirtyIds: [...dirtyIds] })
     }
     return matched
   }
@@ -3375,6 +3378,48 @@ export function PosPage() {
     setGridLimit((n) => n + POS_GRID_STEP * 2)
   }, [])
 
+  // Klien server-only: katalog dibaca langsung dari master (pencarian & scan), bukan salinan 30k item.
+  const remoteCatalog = readsCatalogFromMaster()
+  const pendingRemoteScanRef = React.useRef<string | null>(null)
+  React.useEffect(() => {
+    if (!remoteCatalog) return
+    const q = query.trim()
+    let cancelled = false
+    const timer = setTimeout(() => {
+      if (!cancelled) void searchCatalogRemote(q)
+    }, q ? 200 : 0)
+    return () => {
+      cancelled = true
+      clearTimeout(timer)
+    }
+  }, [remoteCatalog, query])
+
+  /** Scan/Enter yang belum dikenal lokal: tanya master, lalu tambahkan begitu item masuk katalog. */
+  function resolveRemoteScan(code: string) {
+    const trimmed = code.trim()
+    pendingRemoteScanRef.current = trimmed
+    void scanCatalogRemote(trimmed).then((item) => {
+      if (pendingRemoteScanRef.current !== trimmed) return
+      if (item === undefined) {
+        pendingRemoteScanRef.current = null
+        toast.error(`Produk dengan kode "${trimmed}" tidak ditemukan.`)
+      } else if (item === null) {
+        pendingRemoteScanRef.current = null
+        toast.error("Master tidak terjangkau — coba lagi.")
+      }
+    })
+  }
+  React.useEffect(() => {
+    const code = pendingRemoteScanRef.current
+    if (!code) return
+    const hit = findInventoryByScanCode(inventoryItems, code)
+    const product = hit ? catalogIndex.byId.get(hit.item.id) : undefined
+    if (!product || !hit) return
+    pendingRemoteScanRef.current = null
+    if (addToCart(product.id, hit.unit)) playScanBeep()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [inventoryItems, catalogIndex])
+
   /**
    * Barcode scanner callback. Returns `true` on success so the scanner
    * closes immediately (single-scan mode for POS speed); `false` keeps it
@@ -3387,6 +3432,10 @@ export function PosPage() {
       findByCode(catalogIndex, code) ??
       findProductByScannedCode(code, catalog, inventoryItems)
     if (!product) {
+      if (remoteCatalog) {
+        resolveRemoteScan(code)
+        return true
+      }
       toast.error(`Produk dengan kode "${code.trim()}" tidak ditemukan.`)
       return false
     }
@@ -3427,6 +3476,11 @@ export function PosPage() {
       return added
     }
     const fresh = searchCatalog(catalogIndex, code, category, { limit: 2 }).items
+    if (fresh.length === 0 && remoteCatalog) {
+      // Item bisa saja belum ada di himpunan kerja: master yang memutuskan (kode tepat).
+      resolveRemoteScan(code)
+      return true
+    }
     if (fresh.length === 1) {
       return addToCart(fresh[0].id)
     }

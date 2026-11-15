@@ -200,6 +200,46 @@ export class PosService {
     private readonly devices: DevicesService,
   ) {}
 
+  /** Katalog inventory untuk kasir tanpa salinan lokal penuh: kode tepat dulu, lalu teks bebas. */
+  searchCatalog(term: string, limit = 40) {
+    return this.db.searchCatalog("inventory", term ?? "", limit);
+  }
+
+  /** Daftar berhalaman + facet untuk halaman Master Item klien server-only. */
+  catalogPage(opts: { q?: string; category?: string; status?: string; stock?: string; offset?: number; limit?: number }) {
+    const list = (v?: string) => (v ?? "").split(",").map((x) => x.trim()).filter(Boolean);
+    return this.db.catalogPage("inventory", {
+      q: opts.q ?? "",
+      categories: list(opts.category),
+      statuses: list(opts.status),
+      stocks: list(opts.stock),
+      offset: opts.offset ?? 0,
+      limit: opts.limit ?? 25,
+    });
+  }
+
+  async stockStats() {
+    const stats = await this.db.inventoryStockStats("inventory", 24);
+    const attention: Array<Record<string, unknown>> = [];
+    for (const id of stats.attentionIds) {
+      const row = await this.db.get("inventory", id);
+      if (row) attention.push(row);
+    }
+    return { ...stats, attention };
+  }
+
+  /** Scan satu kode (sku / barcode / barcode satuan konversi): satu item atau null. */
+  async scanCatalog(code: string) {
+    const rows = await this.db.searchCatalog("inventory", code ?? "", 5);
+    const up = String(code ?? "").trim().toUpperCase();
+    const exact = rows.find((r) => {
+      if (String(r.sku ?? "").toUpperCase() === up || String(r.barcode ?? "").toUpperCase() === up) return true;
+      const conv = Array.isArray(r.conversions) ? (r.conversions as Array<{ barcode?: unknown }>) : [];
+      return conv.some((c) => typeof c?.barcode === "string" && c.barcode.toUpperCase() === up);
+    });
+    return exact ?? null;
+  }
+
   private enqueue<T>(queue: "stock" | "register", fn: () => Promise<T>): Promise<T> {
     const prev = queue === "stock" ? this.stockQueue : this.registerQueue;
     const run = prev.then(fn, fn);

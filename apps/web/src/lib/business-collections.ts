@@ -832,6 +832,23 @@ function mergeLocalVerifiers(
   })
 }
 
+/** Gate modul menyalakan ini saat halaman non-POS butuh seluruh katalog di klien server-only. */
+let fullInventoryHydrateAllowed = false
+/** Katalog penuh sudah diunduh di sesi ini (server-only); reset bersama himpunan kerja. */
+let inventoryFullyLoaded = false
+export function setFullInventoryHydrateAllowed(allowed: boolean): void {
+  if (allowed && !inventoryFullyLoaded && isBrowserServerOnly()) {
+    // Sesi hydrate bisa sudah ditandai selesai (boot/sync inkremental) padahal katalog tak pernah diunduh.
+    resetHydrationSession(["inventory"])
+  }
+  fullInventoryHydrateAllowed = allowed
+}
+/** Himpunan kerja dibuang (boot/impor): katalog penuh perlu diunduh lagi bila ada halaman yang memintanya. */
+export function markInventoryCatalogDiscarded(): void {
+  inventoryFullyLoaded = false
+  resetHydrationSession(["inventory"])
+}
+
 type HydrateOutcome = "written" | "skipped" | "failed"
 
 export type HydrateBusinessOpts = {
@@ -859,6 +876,16 @@ async function hydrateBusinessCollectionDetailed(
   collection: string,
   opts: HydrateBusinessOpts = {},
 ): Promise<HydrateOutcome> {
+  const fullServerOnly = collection === "inventory" && isBrowserServerOnly() && fullInventoryHydrateAllowed
+  const outcome = await hydrateBusinessCollectionInner(collection, opts)
+  if (fullServerOnly && outcome === "written") inventoryFullyLoaded = true
+  return outcome
+}
+
+async function hydrateBusinessCollectionInner(
+  collection: string,
+  opts: HydrateBusinessOpts = {},
+): Promise<HydrateOutcome> {
   const hydrateStarted = typeof performance !== "undefined" ? performance.now() : 0
   const binding = ALL_COLLECTION_BINDINGS.find((b) => b.collection === collection)
   const finishHydrate = (outcome: HydrateOutcome, rows = 0): HydrateOutcome => {
@@ -876,6 +903,11 @@ async function hydrateBusinessCollectionDetailed(
     return outcome
   }
   if (!binding) return finishHydrate("skipped")
+  // Klien server-only membaca katalog langsung dari master (pencarian/scan); tanpa unduh 30k item,
+  // kecuali halaman modul yang memang butuh daftar lengkap membukanya (gate modul).
+  if (binding.collection === "inventory" && isBrowserServerOnly() && !fullInventoryHydrateAllowed) {
+    return finishHydrate("skipped")
+  }
   // Layar POS: jangan unduh GR/keuangan/riwayat — payload besar menjatuhkan WebView.
   if (limitsSyncToCashierData() && !isCashierLiveCollection(binding.collection)) {
     return finishHydrate("skipped")
@@ -1092,6 +1124,17 @@ const CHANGE_EVENTS: Record<string, string> = {
  * Hindari readLocalCache penuh + persistInventoryRowsFull.
  */
 function applyInventoryRemoteCollectionChanges(changes: RemoteChange[]): boolean {
+  if (isBrowserServerOnly() && !fullInventoryHydrateAllowed) {
+    // Himpunan kerja kecil: segarkan hanya item yang sedang dipegang klien ini.
+    const held = new Set(inventoryMetaIds())
+    const rows = changes
+      .filter((c) => c.entityId && held.has(c.entityId) && c.payload && !c.payload.deletedAt)
+      .map((c) => c.payload as Record<string, unknown>)
+    if (rows.length > 0) {
+      void import("@/lib/inventory-remote").then(({ mergeRemoteCatalogRows }) => mergeRemoteCatalogRows(rows))
+    }
+    return true
+  }
   const base = loadBase("inventory")
   if (!base) return false
   if (changes.length === 0) return true

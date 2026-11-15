@@ -1,5 +1,6 @@
 "use client"
 
+import { findCatalogCodeHolders, mergeRemoteCatalogRows, usesRemoteCatalog } from "@/lib/inventory-remote"
 import { useEffect, useMemo, useState } from "react"
 import { toast } from "sonner"
 import {
@@ -123,7 +124,7 @@ export function InventoryQuickAddDialog({
     setConflictMessage(null)
   }
 
-  function handleSubmit(event: React.FormEvent) {
+  async function handleSubmit(event: React.FormEvent) {
     event.preventDefault()
     if (busy) return
     if (!allowed) {
@@ -141,6 +142,15 @@ export function InventoryQuickAddDialog({
 
     setBusy(true)
     try {
+      if (usesRemoteCatalog()) {
+        // Hanya himpunan kerja kecil di perangkat ini: kode unik harus dicek ke master.
+        const holders = await findCatalogCodeHolders([form.sku, form.barcode])
+        if (!holders) {
+          toast.error(tx("Master is unreachable", "Master tidak terjangkau"))
+          return
+        }
+        mergeRemoteCatalogRows(holders as unknown as Array<Record<string, unknown>>)
+      }
       ensureCategoryExists(category)
       const result = persistQuickAddInventoryItem({
         name: form.name,

@@ -627,6 +627,8 @@ function gapStale(local: number, remote: number | null, cap?: number): boolean {
 
 /** Bandingkan jumlah SKU lokal vs Nest (X-Total-Count). */
 export async function checkCatalogSyncHealth(): Promise<CatalogSyncHealth> {
+  // Server-only tidak menyimpan salinan penuh: tidak ada selisih yang perlu "diperbaiki".
+  if (isBrowserServerOnly()) return { local: 0, remote: null, stale: false }
   const localRaw = readLocalCache<unknown>("starter.inventory", [])
   const local = Array.isArray(localRaw) ? localRaw.length : 0
   const remote = await fetchCollectionTotal("inventory")

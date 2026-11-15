@@ -1,6 +1,7 @@
-import { Body, Controller, UnauthorizedException, Get, Param, Post, Put, Query, Req, Res, UseGuards } from "@nestjs/common";
+import { Body, Controller, NotFoundException, UnauthorizedException, Get, Param, Post, Put, Query, Req, Res, UseGuards } from "@nestjs/common";
 import { DeviceAuthGuard, requestDevice, requestUser, type AuthedRequest } from "../devices/device-auth.guard";
 import type { EntityRow } from "../database";
+import { assertCollectionReadable } from "../access/collection-policy";
 import { requestOrigin } from "../net/request-origin";
 import { PosService } from "./pos.service";
 
@@ -234,6 +235,54 @@ export class PosController {
     });
     response.setHeader("X-Total-Count", String(total));
     return rows;
+  }
+
+  /** Pencarian katalog (nama/sku/barcode) — pengganti salinan lokal 30k item di klien server-only. */
+  @Get("catalog")
+  searchCatalog(@Req() request: AuthedRequest, @Query("q") q?: string, @Query("limit") limit?: string) {
+    assertCollectionReadable("inventory", requestDevice(request), requestUser(request));
+    return this.pos.searchCatalog(q ?? "", limit ? Number(limit) : 40);
+  }
+
+  /** Halaman katalog dengan filter + facet (Master Item di browser server-only). */
+  @Get("catalog/page")
+  async catalogPage(
+    @Req() request: AuthedRequest,
+    @Res({ passthrough: true }) response: { setHeader(name: string, value: string): void },
+    @Query("q") q?: string,
+    @Query("category") category?: string,
+    @Query("status") status?: string,
+    @Query("stock") stock?: string,
+    @Query("offset") offset?: string,
+    @Query("limit") limit?: string,
+  ) {
+    assertCollectionReadable("inventory", requestDevice(request), requestUser(request));
+    const page = await this.pos.catalogPage({
+      q,
+      category,
+      status,
+      stock,
+      offset: offset ? Number(offset) : 0,
+      limit: limit ? Number(limit) : 25,
+    });
+    response.setHeader("X-Total-Count", String(page.total));
+    return page;
+  }
+
+  /** Ringkasan stok (total/menipis/habis + id perhatian) untuk dasbor klien server-only. */
+  @Get("catalog/stats")
+  stockStats(@Req() request: AuthedRequest) {
+    assertCollectionReadable("inventory", requestDevice(request), requestUser(request));
+    return this.pos.stockStats();
+  }
+
+  /** Scan kode tunggal; 404 bila tidak ada. */
+  @Get("catalog/scan/:code")
+  async scanCatalog(@Req() request: AuthedRequest, @Param("code") code: string) {
+    assertCollectionReadable("inventory", requestDevice(request), requestUser(request));
+    const item = await this.pos.scanCatalog(code);
+    if (!item) throw new NotFoundException("Kode tidak ditemukan");
+    return item;
   }
 
   @Get("exceptions")

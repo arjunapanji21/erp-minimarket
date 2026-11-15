@@ -4,7 +4,8 @@
  * Picker SKU bersama (Wave 0 large-catalog): jangan mount 28k SelectItem
  * dan jangan alokasi 25k ProductSearchOption — cari lewat catalog index.
  */
-import { useDeferredValue, useMemo, useState } from "react"
+import { useDeferredValue, useEffect, useMemo, useState } from "react"
+import { ensureCatalogItemsRemote, readsCatalogFromMaster, searchCatalogRemote } from "@/lib/inventory-remote"
 import {
   ProductSearchSelect,
   type ProductSearchOption,
@@ -76,7 +77,22 @@ export function InventoryProductPicker({
     return fromIndex ? toOption(fromIndex) : null
   }, [value, optionsProp, index.items])
 
+  // Id terpilih di luar himpunan kerja (server-only): ambil barisnya dari master agar label tidak kosong.
+  const selectedMissing = Boolean(value) && !optionsProp && !selectedOption
+  useEffect(() => {
+    if (!selectedMissing || !readsCatalogFromMaster()) return
+    void ensureCatalogItemsRemote([value]).catch(() => {})
+  }, [selectedMissing, value])
+
   const deferredQuery = useDeferredValue(query)
+  // Klien server-only: master yang mencari; hasilnya masuk himpunan kerja → indeks lokal ikut terbarui.
+  useEffect(() => {
+    if (!readsCatalogFromMaster() || optionsProp) return
+    const q = query.trim()
+    if (!q) return
+    const timer = setTimeout(() => void searchCatalogRemote(q, limit), 200)
+    return () => clearTimeout(timer)
+  }, [query, optionsProp, limit])
   const options = useMemo(() => {
     if (optionsProp) return optionsProp
     if (!ready) return []

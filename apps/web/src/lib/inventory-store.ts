@@ -1,3 +1,4 @@
+import { isBrowserServerOnly } from "@/lib/runtime-mode"
 import { ensureUnitsExist, normalizeUnitCode } from "@/lib/unit-master-store"
 import {
   ensureCategoryExists,
@@ -716,6 +717,15 @@ export function invalidateInventoryParsedCache(): void {
   parsedCache = null
 }
 
+/** Normalisasi baris mentah dari master tanpa efek samping (tanpa seed/persist) — dipakai pembaca katalog remote. */
+export function normalizeInventoryRows(
+  rows: Array<Partial<InventoryItem> & { id: string }>,
+): InventoryItem[] {
+  return rows
+    .map((row) => normalizeItem(row))
+    .filter((item): item is InventoryItem => Boolean(item))
+}
+
 function finalizeLoadedInventory(
   fromRows: Array<Partial<InventoryItem> & { id: string }>,
 ): InventoryItem[] {
@@ -723,7 +733,8 @@ function finalizeLoadedInventory(
     .map((row) => normalizeItem(row))
     .filter((item): item is InventoryItem => Boolean(item))
   if (items.length === 0) {
-    if (isSeedBlank()) return []
+    // Server-only: himpunan kerja memang boleh kosong — jangan tanam data contoh.
+    if (isSeedBlank() || isBrowserServerOnly()) return []
     const seed = createSeedInventory()
     persistInventory(seed)
     return seed
