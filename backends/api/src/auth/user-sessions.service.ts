@@ -1,6 +1,6 @@
 import { Inject, Injectable } from "@nestjs/common";
 import { randomBytes } from "node:crypto";
-import { DATA_STORE, type DataStore, type EntityRow } from "../database";
+import { DATA_STORE, inTransaction, type DataStore, type EntityRow } from "../database";
 import { hashToken } from "../devices/devices.service";
 
 /**
@@ -121,21 +121,23 @@ export class UserSessionsService {
   async revokeAllForDevice(deviceId: string): Promise<number> {
     const id = String(deviceId ?? "").trim();
     if (!id) return 0;
-    const rows = await this.db.all(USER_SESSIONS);
+    // Hanya sesi hidup milik perangkat ini (filter di SQL, bukan memuat semua sesi), dalam satu transaksi.
+    const rows = await this.db.find(USER_SESSIONS, { deviceId: id });
     const now = new Date().toISOString();
-    let n = 0;
-    for (const row of rows) {
-      if (row.deletedAt) continue;
-      if (String(row.deviceId ?? "") !== id) continue;
-      await this.db.put(USER_SESSIONS, {
-        ...row,
-        deletedAt: now,
-        updatedAt: now,
-        version: Number(row.version ?? 1) + 1,
-      });
-      n += 1;
-    }
-    return n;
+    return inTransaction(this.db, async () => {
+      let n = 0;
+      for (const row of rows) {
+        if (row.deletedAt) continue;
+        await this.db.put(USER_SESSIONS, {
+          ...row,
+          deletedAt: now,
+          updatedAt: now,
+          version: Number(row.version ?? 1) + 1,
+        });
+        n += 1;
+      }
+      return n;
+    });
   }
 
   /** Sesi valid → user; token asing/kedaluwarsa/perangkat lain/akun hilang → null. */
