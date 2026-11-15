@@ -10,6 +10,7 @@ import {
 import { DevicesController } from "./devices/devices.controller";
 import { DevicesService } from "./devices/devices.service";
 import { EntitiesController } from "./entities/entities.controller";
+import { SettingsBundleController } from "./entities/settings-bundle.controller";
 import { EntitiesService } from "./entities/entities.service";
 import { SyncController } from "./sync/sync.controller";
 import { SyncService } from "./sync/sync.service";
@@ -75,7 +76,7 @@ class SystemController {
 }
 
 @Module({
-  controllers: [SystemController, EntitiesController, DevicesController, SyncController, PublicController, PosController, AuthController, AdminController, SystemToolsController, SystemEmergencyController, LegacyMigrationController],
+  controllers: [SystemController, EntitiesController, SettingsBundleController, DevicesController, SyncController, PublicController, PosController, AuthController, AdminController, SystemToolsController, SystemEmergencyController, LegacyMigrationController],
   providers: [
     { provide: DATA_STORE, useFactory: createDataStore },
     EntitiesService,
