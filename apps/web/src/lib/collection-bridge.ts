@@ -259,6 +259,30 @@ export async function peekCollectionTotal(name: string): Promise<number | null> 
 }
 
 /**
+ * Jumlah banyak koleksi dalam satu request (`GET /collections/_counts`).
+ * Master lama tanpa rute ini → `null` (pemanggil jatuh ke `peekCollectionTotal` per koleksi).
+ */
+export async function peekCollectionTotals(names: readonly string[]): Promise<Record<string, number> | null> {
+  const api = resolveKitApiBaseUrl()
+  if (!api || names.length === 0) return null
+  try {
+    const token = (await ensureLanDeviceToken().catch(() => null)) ?? loadLanDeviceToken()
+    const res = await fetch(`${api}/collections/_counts?names=${encodeURIComponent(names.join(","))}`, {
+      headers: token ? { "x-device-token": token, ...lanUserSessionHeaders() } : { ...lanUserSessionHeaders() },
+      cache: "no-store",
+    })
+    if (!res.ok) return null
+    const body = (await res.json()) as { counts?: Record<string, unknown> }
+    if (!body || typeof body.counts !== "object" || body.counts == null) return null
+    const out: Record<string, number> = {}
+    for (const [k, v] of Object.entries(body.counts)) if (typeof v === "number" && Number.isFinite(v)) out[k] = v
+    return out
+  } catch {
+    return null
+  }
+}
+
+/**
  * Ambil semua row hidup dari koleksi Nest (berhalaman agar LAN/katalog besar
  * tidak timeout satu request dan UI sempat bernapas).
  * `null` = gagal jaringan — biarkan cache lokal (jangan tulis kosong).
