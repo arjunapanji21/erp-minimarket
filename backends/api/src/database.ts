@@ -510,6 +510,7 @@ class SqliteStore implements DataStore {
       this.db.exec(
         "CREATE INDEX IF NOT EXISTS idx_e_completed_day ON entities(collection, substr(COALESCE(json_extract(data, '$.completedAt'), ''), 1, 10))",
       );
+      this.db.exec("CREATE INDEX IF NOT EXISTS idx_devices_token ON devices(token_hash)");
       this.db.exec("CREATE INDEX IF NOT EXISTS idx_sync_origin ON sync_log(origin_device_id, seq)");
       this.db.exec("CREATE TABLE IF NOT EXISTS store_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)");
       this.db.exec(
