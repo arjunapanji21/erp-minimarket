@@ -18,7 +18,7 @@ import {
 import type { RemoteChange } from "@/lib/collection-sync-plan"
 import { readLocalCache } from "@/lib/collection-bridge"
 import { resolveKitApiBaseUrl } from "@/lib/kit-data-client"
-import { ensureLanDeviceToken, loadLanDeviceToken } from "@/lib/lan-role-store"
+import { ensureLanDeviceToken, isBrowserServerOnly, isLanSlaveDevice, loadLanDeviceToken } from "@/lib/lan-role-store"
 import { getLanStatus, LAN_RECONNECTED_EVENT } from "@/lib/lan-status"
 import { lanUserSessionHeaders } from "@/lib/lan-user-session"
 import { subscribeCashierPresence } from "@/lib/cashier-presence"
@@ -401,6 +401,47 @@ let running: Promise<number> | null = null
  * Tarik perubahan sejak cursor. Mengembalikan jumlah perubahan yang diterapkan
  * (-1 = gagal/offline). Aman dipanggil berulang (satu proses sekaligus).
  */
+/** #119: pengaturan toko dari master lewat bundle ber-ETag (304 bila tidak berubah). Hanya slave/browser. */
+async function syncSettingsBundle(api: string): Promise<void> {
+  if (!isLanSlaveDevice() && !isBrowserServerOnly()) return
+  try {
+    const { refreshSettingsBundle, SETTINGS_BUNDLE_ETAGS_KEY } = await import("@/lib/settings-bundle-sync")
+    await refreshSettingsBundle({
+      fetchBundle: async (ifNoneMatch) => {
+        const controller = new AbortController()
+        const timer = setTimeout(() => controller.abort(), 8_000)
+        try {
+          const res = await fetch(`${api}/sync/settings-bundle`, {
+            headers: { ...(await headers()), ...(ifNoneMatch ? { "if-none-match": ifNoneMatch } : {}) },
+            cache: "no-store",
+            signal: controller.signal,
+          })
+          return { status: res.status, body: res.status === 200 ? await res.json() : null }
+        } finally {
+          clearTimeout(timer)
+        }
+      },
+      hydrate: (collection) => hydrateBusinessCollection(collection),
+      load: () => {
+        try {
+          return localStorage.getItem(SETTINGS_BUNDLE_ETAGS_KEY)
+        } catch {
+          return null
+        }
+      },
+      save: (value) => {
+        try {
+          localStorage.setItem(SETTINGS_BUNDLE_ETAGS_KEY, value)
+        } catch {
+          /* kuota penuh — dicoba lagi siklus berikutnya */
+        }
+      },
+    })
+  } catch (error) {
+    console.warn("[live-refresh] settings bundle gagal:", error)
+  }
+}
+
 export function refreshLiveCollections(): Promise<number> {
   if (running) return running
   running = (async () => {
@@ -413,6 +454,7 @@ export function refreshLiveCollections(): Promise<number> {
       verifiedApi = api
       return 0
     }
+    await syncSettingsBundle(api)
     const cashier = limitsSyncToCashierData()
     const entities = cashier ? CASHIER_LIVE_COLLECTIONS : LIVE_COLLECTIONS
     const cursorKey = cashier ? CASHIER_CURSOR_KEY : CURSOR_KEY
@@ -547,6 +589,7 @@ export function invalidateLiveSyncState(): void {
     localStorage.removeItem(FULL_AT_KEY)
     localStorage.removeItem(STORE_CHUNK_KEY)
     localStorage.removeItem(STORE_CHUNK_CURSOR_KEY)
+    localStorage.removeItem("starter.sync.settings-bundle-etags")
   } catch {
     /* ignore */
   }
