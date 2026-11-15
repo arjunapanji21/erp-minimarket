@@ -6,6 +6,7 @@ import {
   pendingModuleHydration,
   resetHydrationSession,
   bindingsForModules,
+  setFullInventoryHydrateAllowed,
 } from "@/lib/business-collections"
 import {
   getExtraHydrateCollectionsForPath,
@@ -14,6 +15,17 @@ import {
 import { isBrowserServerOnly } from "@/lib/runtime-mode"
 
 const GATE_TIMEOUT_MS = 5000
+/** Unduhan katalog penuh (puluhan ribu SKU, server-only) butuh waktu lebih lama dari modul biasa. */
+const FULL_CATALOG_GATE_TIMEOUT_MS = 90_000
+
+/** Modul yang membaca daftar katalog lengkap; POS, dasbor, dan sisanya memakai pencarian/ringkasan dari master. */
+const FULL_CATALOG_MODULES = new Set(["inventory", "procurement", "manufacturing", "sales"])
+function needsFullCatalog(key: string, pathname: string): boolean {
+  // Master Item memuat per halaman dari master (server-only); tidak perlu salinan penuh.
+  if (pathname.replace(/\/+$/, "") === "/inventory") return false
+  const [modulePart = ""] = key.split("|")
+  return modulePart.split(",").some((id) => FULL_CATALOG_MODULES.has(id))
+}
 
 type GateStatus = "loading" | "ready" | "failed"
 
@@ -33,6 +45,7 @@ function moduleKeyForPath(pathname: string): string {
 export function ModuleDataGate({ children }: { children: ReactNode }) {
   const { pathname } = useLocation()
   const moduleKey = moduleKeyForPath(pathname)
+  const catalogFreePath = pathname.replace(/\/+$/, "") === "/inventory"
   // POS: siap di first frame (hindari spinner satu frame).
   const [readyFor, setReadyFor] = useState<string | null>(() =>
     moduleKey === "" ? "" : null,
@@ -42,7 +55,9 @@ export function ModuleDataGate({ children }: { children: ReactNode }) {
   )
   const [retryToken, setRetryToken] = useState(0)
 
-  const runHydration = useCallback((key: string, isRetry: boolean) => {
+  const runHydration = useCallback((key: string, isRetry: boolean, path: string) => {
+    // POS dan dasbor membaca katalog langsung dari master; halaman modul non-POS boleh memuat penuh.
+    setFullInventoryHydrateAllowed(needsFullCatalog(key, path))
     if (!key) {
       setReadyFor("")
       setStatus("ready")
@@ -54,7 +69,12 @@ export function ModuleDataGate({ children }: { children: ReactNode }) {
 
     const [modulePart, extraPart = ""] = key.split("|")
     const moduleIds = modulePart.split(",").filter(Boolean)
-    const extraCollections = extraPart.split("+").filter(Boolean)
+    const fullCatalog = needsFullCatalog(key, path)
+    // `inventory` termasuk modul inti (hydrate saat boot, dilewati di server-only); minta eksplisit di sini.
+    const extraCollections = [
+      ...extraPart.split("+").filter(Boolean),
+      ...(fullCatalog && isBrowserServerOnly() ? ["inventory"] : []),
+    ]
     if (isRetry) {
       const collections = [
         ...bindingsForModules(moduleIds).map((b) => b.collection),
@@ -75,7 +95,7 @@ export function ModuleDataGate({ children }: { children: ReactNode }) {
     const timer = setTimeout(() => {
       if (cancelled) return
       setStatus("failed")
-    }, GATE_TIMEOUT_MS)
+    }, fullCatalog && isBrowserServerOnly() ? FULL_CATALOG_GATE_TIMEOUT_MS : GATE_TIMEOUT_MS)
 
     void pending
       .then(() => {
@@ -97,8 +117,8 @@ export function ModuleDataGate({ children }: { children: ReactNode }) {
   }, [])
 
   useEffect(() => {
-    return runHydration(moduleKey, retryToken > 0)
-  }, [moduleKey, retryToken, runHydration])
+    return runHydration(moduleKey, retryToken > 0, catalogFreePath ? "/inventory" : "")
+  }, [moduleKey, retryToken, runHydration, catalogFreePath])
 
   if (status === "failed") {
     return (

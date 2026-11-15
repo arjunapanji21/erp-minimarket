@@ -1,3 +1,4 @@
+import { isBrowserServerOnly } from "@/lib/runtime-mode"
 /**
  * Penyimpanan inventori per-id (fase 2b):
  * - `starter.inventory.meta` → { version, ids, stockStats? }
@@ -115,6 +116,18 @@ function writeMeta(ids: string[], stockStats?: InventoryStockStats | null): void
   const raw = JSON.stringify(meta)
   localStorage.setItem(INVENTORY_META_KEY, raw)
   metaCache = { raw, meta }
+}
+
+/** Kosongkan himpunan kerja katalog (klien server-only, awal sesi). Pointer row tetap ada. */
+export function clearInventoryRows(): void {
+  try {
+    const prev = readMeta()
+    for (const id of prev?.ids ?? []) localStorage.removeItem(inventoryRowKey(id))
+    writeMeta([], null)
+    writePointer()
+  } catch {
+    /* best-effort */
+  }
 }
 
 function writePointer(): void {
@@ -278,6 +291,15 @@ export function loadInventoryRowsByIds<T extends { id: string }>(ids: string[]):
 export async function refreshInventoryStockStatsAsync(
   yieldEvery = 250,
 ): Promise<InventoryStockStats | null> {
+  // Klien server-only: master yang menghitung (tanpa katalog lengkap di perangkat).
+  if (isBrowserServerOnly()) {
+    const { fetchRemoteStockStats } = await import("@/lib/inventory-remote")
+    const remote = await fetchRemoteStockStats()
+    if (remote) {
+      persistInventoryStockStats(remote)
+      return remote
+    }
+  }
   const meta = readMeta()
   if (!meta) return null
   const items: StockStatSource[] = []

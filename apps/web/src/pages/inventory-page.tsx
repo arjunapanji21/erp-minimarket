@@ -1,7 +1,7 @@
 "use client"
 
 import { formatTanggal } from "@/lib/format-date"
-import { useDeferredValue, useEffect, useMemo, useState, type FormEvent } from "react"
+import { useDeferredValue, useEffect, useMemo, useRef, useState, type FormEvent } from "react"
 import { useDeferredInventorySnapshot } from "@/lib/store-snapshots"
 import {
   filterInventoryByQuery,
@@ -137,6 +137,15 @@ import {
 import { businessDate } from "@/lib/business-day"
 import { useLatestHandlers } from "@/lib/use-latest-handlers"
 import { validateInventoryCodesUnique } from "@/lib/inventory-quick-add"
+import {
+  fetchCatalogPageRemote,
+  fetchRemoteStockStats,
+  findCatalogCodeHolders,
+  loadFullCatalogRemote,
+  resetRemoteCatalogWorkingSet,
+  usesRemoteCatalog,
+  type CatalogPage,
+} from "@/lib/inventory-remote"
 
 const columnHelper = createResourceColumnHelper<InventoryItem>()
 
@@ -320,16 +329,76 @@ function resolveFormCategory(form: ItemFormState): string {
 }
 
 const EMPTY_SEARCH_INDEX: InventorySearchIndex = { items: [], hay: [] }
+const EMPTY_ITEMS: InventoryItem[] = []
 const INDEX_BUILD_CHUNK = 500
 
 export function InventoryPage() {
   const tx = useTx()
-  const { items, ready: inventoryReady } = useDeferredInventorySnapshot()
+  const remote = usesRemoteCatalog()
+  const { items: snapItems, ready: snapReady } = useDeferredInventorySnapshot()
   const [query, setQuery] = useState("")
   const [categoryFilters, setCategoryFilters] = useState<string[]>([])
   const [statusFilters, setStatusFilters] = useState<string[]>([])
   const [stockFilters, setStockFilters] = useState<string[]>([])
   const [pagination, setPagination] = useState({ pageIndex: 0, pageSize: 25 })
+  // Browser server-only: daftar, total, dan facet datang per halaman dari master (tanpa hydrate 30k item).
+  const [remotePage, setRemotePage] = useState<CatalogPage | null>(null)
+  const [remoteError, setRemoteError] = useState(false)
+  const [remoteStats, setRemoteStats] = useState<{ total: number; low: number; out: number } | null>(null)
+  const [refreshTick, setRefreshTick] = useState(0)
+  const items = remote ? (remotePage?.items ?? EMPTY_ITEMS) : snapItems
+  const inventoryReady = remote ? remotePage !== null : snapReady
+
+  const firstSnapshot = useRef(true)
+  useEffect(() => {
+    if (!remote) return
+    if (firstSnapshot.current) {
+      firstSnapshot.current = false
+      return
+    }
+    // Perubahan lokal (simpan/hapus) baru tiba di master sesaat kemudian; muat ulang setelah jeda.
+    const timer = setTimeout(() => setRefreshTick((n) => n + 1), 800)
+    return () => clearTimeout(timer)
+  }, [remote, snapItems])
+
+  useEffect(() => {
+    if (remote) setPagination((prev) => (prev.pageIndex === 0 ? prev : { ...prev, pageIndex: 0 }))
+  }, [remote, query, categoryFilters, statusFilters, stockFilters])
+
+  useEffect(() => {
+    if (!remote) return
+    let cancelled = false
+    const timer = setTimeout(
+      () => {
+        void fetchCatalogPageRemote({
+          q: query,
+          categories: categoryFilters,
+          statuses: statusFilters,
+          stocks: stockFilters,
+          offset: pagination.pageIndex * pagination.pageSize,
+          limit: pagination.pageSize,
+        }).then((page) => {
+          if (cancelled) return
+          if (page) {
+            setRemotePage(page)
+            setRemoteError(false)
+          } else setRemoteError(true)
+        })
+      },
+      query.trim() ? 250 : 0,
+    )
+    return () => {
+      cancelled = true
+      clearTimeout(timer)
+    }
+  }, [remote, query, categoryFilters, statusFilters, stockFilters, pagination.pageIndex, pagination.pageSize, refreshTick])
+
+  useEffect(() => {
+    if (!remote) return
+    void fetchRemoteStockStats({ merge: false }).then((stats) => {
+      if (stats) setRemoteStats({ total: stats.total, low: stats.low, out: stats.out })
+    })
+  }, [remote, refreshTick])
   const [sheetOpen, setSheetOpen] = useState(false)
   const [editingId, setEditingId] = useState<string | null>(null)
   const [form, setForm] = useState<ItemFormState>(EMPTY_FORM)
@@ -373,7 +442,7 @@ export function InventoryPage() {
   const [indexReady, setIndexReady] = useState(false)
 
   useEffect(() => {
-    if (!inventoryReady) {
+    if (remote || !inventoryReady) {
       // First load only — keep previous index while deferred reload runs (SWR).
       return
     }
@@ -408,15 +477,17 @@ export function InventoryPage() {
     return () => {
       cancelled = true
     }
-  }, [inventoryReady, items])
+  }, [remote, inventoryReady, items])
 
-  const catalogUiReady = inventoryReady && indexReady
+  const catalogUiReady = remote ? inventoryReady : inventoryReady && indexReady
   const queryFiltered = useMemo(
     () =>
-      catalogUiReady
-        ? filterInventoryByQuery(searchIndex, deferredQuery)
-        : [],
-    [searchIndex, deferredQuery, catalogUiReady],
+      remote
+        ? items
+        : catalogUiReady
+          ? filterInventoryByQuery(searchIndex, deferredQuery)
+          : [],
+    [remote, items, searchIndex, deferredQuery, catalogUiReady],
   )
 
   const [catalogTick, setCatalogTick] = useState(0)
@@ -441,26 +512,35 @@ export function InventoryPage() {
         })
       }
     }
-    for (const item of items) {
-      const key = item.category
+    const extraKeys = remote
+      ? Object.keys(remotePage?.facets.category ?? {})
+      : items.map((item) => item.category)
+    for (const key of extraKeys) {
       if (!key || seen.has(key)) continue
       seen.add(key)
       opts.push({ label: categoryLabel(key), value: key })
     }
     return opts
-  }, [catalogOptions, items])
+  }, [catalogOptions, items, remote, remotePage])
 
   const categoryFacets = useMemo(
-    () => computeFacetCounts(queryFiltered, (item) => item.category),
-    [queryFiltered],
+    () =>
+      remote
+        ? new Map(Object.entries(remotePage?.facets.category ?? {}))
+        : computeFacetCounts(queryFiltered, (item) => item.category),
+    [remote, remotePage, queryFiltered],
   )
 
   const statusFacets = useMemo(
-    () => computeFacetCounts(queryFiltered, (item) => item.status),
-    [queryFiltered],
+    () =>
+      remote
+        ? new Map(Object.entries(remotePage?.facets.status ?? {}))
+        : computeFacetCounts(queryFiltered, (item) => item.status),
+    [remote, remotePage, queryFiltered],
   )
 
   const stockFacets = useMemo(() => {
+    if (remote) return new Map(Object.entries(remotePage?.facets.stock ?? {}))
     const map = new Map<string, number>()
     for (const item of queryFiltered) {
       const key =
@@ -470,13 +550,14 @@ export function InventoryPage() {
       map.set(key, (map.get(key) ?? 0) + 1)
     }
     return map
-  }, [queryFiltered])
+  }, [remote, remotePage, queryFiltered])
 
   const filtered = useMemo(() => {
     if (
-      categoryFilters.length === 0 &&
-      statusFilters.length === 0 &&
-      stockFilters.length === 0
+      remote ||
+      (categoryFilters.length === 0 &&
+        statusFilters.length === 0 &&
+        stockFilters.length === 0)
     ) {
       return queryFiltered
     }
@@ -500,12 +581,13 @@ export function InventoryPage() {
       }
       return true
     })
-  }, [queryFiltered, categoryFilters, statusFilters, stockFilters])
+  }, [remote, queryFiltered, categoryFilters, statusFilters, stockFilters])
 
   const pageRows = useMemo(() => {
+    if (remote) return filtered
     const start = pagination.pageIndex * pagination.pageSize
     return filtered.slice(start, start + pagination.pageSize)
-  }, [filtered, pagination.pageIndex, pagination.pageSize])
+  }, [remote, filtered, pagination.pageIndex, pagination.pageSize])
 
   const isFiltered =
     query.trim().length > 0 ||
@@ -521,6 +603,7 @@ export function InventoryPage() {
   }
 
   const counts = useMemo(() => {
+    if (remote) return remoteStats ?? { total: remotePage?.total ?? 0, low: 0, out: 0 }
     let low = 0
     let out = 0
     for (const item of items) {
@@ -528,7 +611,7 @@ export function InventoryPage() {
       else if (item.status === "out_of_stock") out += 1
     }
     return { total: items.length, low, out }
-  }, [items])
+  }, [remote, remoteStats, remotePage, items])
 
   function updateItems(
     next: InventoryItem[],
@@ -541,7 +624,26 @@ export function InventoryPage() {
           "Penyimpanan penuh — gambar mungkin terlalu besar. Coba gambar lebih kecil atau hapus beberapa gambar.",
         ),
       )
+      return
     }
+    // Server-only: tampilkan perubahan seketika; muat ulang dari master menyusul.
+    if (remote) {
+      setRemotePage((prev) =>
+        prev ? { ...prev, items: next, total: Math.max(0, prev.total + next.length - prev.items.length) } : prev,
+      )
+    }
+  }
+
+  /** Seluruh katalog untuk aksi yang memang butuh semuanya (ekspor/impor/laporan); null bila master tak terjangkau. */
+  async function getAllItems(): Promise<InventoryItem[] | null> {
+    if (!remote) return items
+    const toastId = toast.loading(tx("Loading all items from master…", "Memuat seluruh item dari master…"))
+    const all = await loadFullCatalogRemote((done, total) =>
+      toast.loading(tx(`Loading ${done}/${total}…`, `Memuat ${done}/${total}…`), { id: toastId }),
+    )
+    toast.dismiss(toastId)
+    if (!all) toast.error(tx("Master is unreachable", "Master tidak terjangkau"))
+    return all
   }
 
   function resetForm() {
@@ -651,7 +753,7 @@ export function InventoryPage() {
     setAdjustOpen(true)
   }
 
-  function onSaveItem(event: FormEvent) {
+  async function onSaveItem(event: FormEvent) {
     event.preventDefault()
     if (!form.name.trim()) {
       toast.error(tx("Name is required", "Nama wajib diisi"))
@@ -680,8 +782,23 @@ export function InventoryPage() {
     const editingItem = editingId
       ? items.find((item) => item.id === editingId)
       : undefined
+    let codePool = items
+    if (remote) {
+      // Hanya satu halaman yang dimuat: kode unik harus dicek ke master.
+      const holders = await findCatalogCodeHolders([
+        sku,
+        form.barcode,
+        ...(editingItem?.extraBarcodes ?? []),
+        ...conversions.map((c) => c.barcode ?? ""),
+      ])
+      if (!holders) {
+        toast.error(tx("Master is unreachable", "Master tidak terjangkau"))
+        return
+      }
+      codePool = [...items, ...holders.filter((h) => !items.some((i) => i.id === h.id))]
+    }
     const codeCheck = validateInventoryCodesUnique(
-      items,
+      codePool,
       {
         sku,
         barcode: form.barcode.trim(),
@@ -830,33 +947,37 @@ export function InventoryPage() {
     })
   }
 
-  function onExportImportCsv() {
+  async function onExportImportCsv() {
+    const all = await getAllItems()
+    if (!all) return
     const stamp = businessDate(new Date())
     const costs = loadValuationStore().costs
     downloadCsv(
       `inventory-master-${stamp}.csv`,
       [...INVENTORY_CSV_HEADERS],
-      inventoryToCsvRows(items, costs),
+      inventoryToCsvRows(all, costs),
       { title: tx("Inventory master (re-import)", "Master persediaan (untuk impor ulang)") },
     )
     toast.success(
       tx(
-        `${items.length} item diekspor`,
-        `Diekspor ${items.length} item (format impor)`,
+        `${all.length} item diekspor`,
+        `Diekspor ${all.length} item (format impor)`,
       ),
     )
     recordAudit({
       action: "export",
       module: "Inventory & Warehouse",
       entity: "Item Master",
-      details: `Exported ${items.length} inventory items to re-import CSV.`,
-      metadata: { format: "csv", kind: "import", rows: items.length },
+      details: `Exported ${all.length} inventory items to re-import CSV.`,
+      metadata: { format: "csv", kind: "import", rows: all.length },
     })
   }
 
-  function onExportPersediaanReport() {
+  async function onExportPersediaanReport() {
+    const all = await getAllItems()
+    if (!all) return
     const stamp = businessDate(new Date())
-    const rows = buildPersediaanReportRows(items)
+    const rows = buildPersediaanReportRows(all)
     const summary = summarizePersediaanReport(rows)
     downloadCsv(
       `laporan-persediaan-${stamp}.csv`,
@@ -890,7 +1011,9 @@ export function InventoryPage() {
     await new Promise<void>((resolve) => {
       window.setTimeout(resolve, 0)
     })
-    const rows = buildPersediaanReportRows(items)
+    const all = await getAllItems()
+    if (!all) return
+    const rows = buildPersediaanReportRows(all)
     const summary = summarizePersediaanReport(rows)
     if (rows.length === 0) {
       toast.dismiss()
@@ -1050,7 +1173,7 @@ export function InventoryPage() {
     }
   }
 
-  function onConfirmImport() {
+  async function onConfirmImport() {
     if (!importFileText) {
       toast.error(
         tx("Choose a CSV/XLSX file first", "Pilih file CSV/XLSX dulu"),
@@ -1071,7 +1194,9 @@ export function InventoryPage() {
         )
         return
       }
-      const result = applyInventoryImport(items, parsed.drafts, importMode)
+      const all = await getAllItems()
+      if (!all) return
+      const result = applyInventoryImport(all, parsed.drafts, importMode)
       if (!persistInventory(result.items)) {
         toast.error(
           tx(
@@ -1088,8 +1213,13 @@ export function InventoryPage() {
       recordStockAdjustments({
         refNumber: "ADJ-IMPORT",
         notes: tx("CSV import quantity update", "Impor CSV memperbarui qty"),
-        lines: quantityAdjustmentLines(items, result.items),
+        lines: quantityAdjustmentLines(all, result.items),
       })
+      // Server-only: jangan simpan 30k baris hasil impor sebagai himpunan kerja di perangkat ini.
+      if (remote) {
+        resetRemoteCatalogWorkingSet()
+        setRefreshTick((n) => n + 1)
+      }
       setImportOpen(false)
       setImportPreview(null)
       setImportFileText(null)
@@ -1392,8 +1522,19 @@ export function InventoryPage() {
 
       {!catalogUiReady ? (
         <div className="flex min-h-[30vh] flex-col items-center justify-center gap-2 rounded-lg border border-dashed text-sm text-muted-foreground">
-          <Loader2Icon className="size-5 animate-spin" />
-          <p>{tx("Loading catalog…", "Memuat katalog…")}</p>
+          {remote && remoteError ? (
+            <>
+              <p>{tx("Master is unreachable.", "Master tidak terjangkau.")}</p>
+              <Button type="button" size="sm" onClick={() => setRefreshTick((n) => n + 1)}>
+                {tx("Retry", "Coba lagi")}
+              </Button>
+            </>
+          ) : (
+            <>
+              <Loader2Icon className="size-5 animate-spin" />
+              <p>{tx("Loading catalog…", "Memuat katalog…")}</p>
+            </>
+          )}
         </div>
       ) : (
       <ResourceDataTable
@@ -1408,7 +1549,7 @@ export function InventoryPage() {
         initialPageSize={25}
         pageSizes={[10, 25, 50, 100]}
         manualPagination
-        rowCount={filtered.length}
+        rowCount={remote ? (remotePage?.total ?? 0) : filtered.length}
         pagination={pagination}
         onPaginationChange={setPagination}
         batchEntityName="item"

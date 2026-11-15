@@ -27,6 +27,106 @@ import { appVersion } from "./system/version";
 
 export type EntityRow = Record<string, unknown>;
 
+export type InventoryStockStatsRow = { total: number; low: number; out: number; attentionIds: string[] };
+
+/** Aturan status stok yang sama dengan klien (`resolveRowStatus`): archived dilewati; qty<=0 habis; qty<=ambang menipis. */
+export function stockStatusOf(row: EntityRow): "archived" | "out" | "low" | "ok" {
+  if (row.status === "archived") return "archived";
+  const qty = Number(row.quantity);
+  const threshold = Number(row.lowStockThreshold);
+  if (Number.isFinite(qty)) {
+    if (qty <= 0) return "out";
+    if (Number.isFinite(threshold) && qty <= threshold) return "low";
+    return "ok";
+  }
+  if (row.status === "out_of_stock") return "out";
+  if (row.status === "low_stock") return "low";
+  return "ok";
+}
+
+export function computeStockStats(rows: EntityRow[], attentionLimit: number): InventoryStockStatsRow {
+  let total = 0;
+  let low = 0;
+  let out = 0;
+  const attention: Array<{ id: string; qty: number; rank: number }> = [];
+  for (const row of rows) {
+    const st = stockStatusOf(row);
+    if (st === "archived") continue;
+    total += 1;
+    if (st === "out") {
+      out += 1;
+      attention.push({ id: String(row.id), qty: Number(row.quantity) || 0, rank: 0 });
+    } else if (st === "low") {
+      low += 1;
+      attention.push({ id: String(row.id), qty: Number(row.quantity) || 0, rank: 1 });
+    }
+  }
+  attention.sort((a, b) => a.rank - b.rank || a.qty - b.qty);
+  return { total, low, out, attentionIds: attention.slice(0, attentionLimit).map((a) => a.id) };
+}
+
+export type CatalogPageOptions = {
+  q: string;
+  categories: string[];
+  statuses: string[];
+  stocks: string[];
+  offset: number;
+  limit: number;
+};
+
+export type CatalogPageResult = {
+  items: EntityRow[];
+  total: number;
+  facets: { category: Record<string, number>; status: Record<string, number>; stock: Record<string, number> };
+};
+
+/** Status yang dipakai filter UI (sama dengan `resolveRowStatus` klien). */
+function resolvedStatusOf(row: EntityRow): string {
+  const status = typeof row.status === "string" ? row.status : "";
+  if (status === "archived") return "archived";
+  const qty = Number(row.quantity);
+  const threshold = Number(row.lowStockThreshold);
+  if (row.quantity !== null && row.quantity !== undefined && Number.isFinite(qty)) {
+    if (qty <= 0) return "out_of_stock";
+    if (Number.isFinite(threshold) && row.lowStockThreshold !== null && qty <= threshold) return "low_stock";
+  }
+  if (status === "low_stock" || status === "out_of_stock" || status === "in_stock") return status;
+  return "in_stock";
+}
+
+function clampPage(opts: CatalogPageOptions): { offset: number; limit: number } {
+  const offset = Number.isFinite(opts.offset) ? Math.max(0, Math.floor(opts.offset)) : 0;
+  const limit = Number.isFinite(opts.limit) ? Math.min(200, Math.max(1, Math.floor(opts.limit))) : 25;
+  return { offset, limit };
+}
+
+/**
+ * Terapkan filter facet pada baris ringan (id, category, quantity, lowStockThreshold, status) yang sudah
+ * lolos kueri teks: hitung facet (atas hasil kueri), total, dan id halaman yang diminta.
+ */
+export function pageCatalogRows(rows: EntityRow[], opts: CatalogPageOptions): { total: number; pageIds: string[]; facets: CatalogPageResult["facets"] } {
+  const facets: CatalogPageResult["facets"] = { category: {}, status: {}, stock: {} };
+  const ids: string[] = [];
+  for (const row of rows) {
+    const status = resolvedStatusOf(row);
+    const category = typeof row.category === "string" ? row.category : "";
+    const stock = status === "low_stock" || status === "out_of_stock" ? "attention" : "healthy";
+    facets.category[category] = (facets.category[category] ?? 0) + 1;
+    facets.status[status] = (facets.status[status] ?? 0) + 1;
+    facets.stock[stock] = (facets.stock[stock] ?? 0) + 1;
+    if (opts.categories.length && !opts.categories.includes(category)) continue;
+    if (opts.statuses.length && !opts.statuses.includes(status)) continue;
+    if (opts.stocks.length && !opts.stocks.includes(stock)) continue;
+    ids.push(String(row.id));
+  }
+  const { offset, limit } = clampPage(opts);
+  return { total: ids.length, pageIds: ids.slice(offset, offset + limit), facets };
+}
+
+function catalogPageText(row: EntityRow): string {
+  return [row.name, row.sku, row.barcode, row.brand].map((v) => (typeof v === "string" ? v : "")).join(" ").toLowerCase();
+}
+
 export interface ChangeInput {
   changeId: string;
   collection: string;
@@ -81,6 +181,14 @@ export interface DataStore {
     opts?: Pick<FindOptions, "includeDeleted" | "search" | "dateField" | "dateFrom" | "dateTo">,
   ): Promise<number>;
   get(collection: string, id: string): Promise<EntityRow | null>;
+  /**
+   * Katalog POS: kode tepat (sku/barcode/barcode konversi) lebih dulu, lalu teks bebas
+   * (semua kata harus cocok di nama/sku/barcode). Tanpa memuat seluruh koleksi.
+   */
+  searchCatalog(collection: string, term: string, limit: number): Promise<EntityRow[]>;
+  /** Hitungan stok (total/menipis/habis) + id yang perlu perhatian — tanpa memuat katalog ke klien. */
+  inventoryStockStats(collection: string, attentionLimit: number): Promise<InventoryStockStatsRow>;
+  catalogPage(collection: string, opts: CatalogPageOptions): Promise<CatalogPageResult>;
   put(collection: string, entity: EntityRow): Promise<void>;
   addDevice(id: string, name: string, tokenHash: string): Promise<void>;
   findDeviceByTokenHash(tokenHash: string): Promise<{ id: string; name: string } | null>;
@@ -214,6 +322,32 @@ const SQLITE_JSON_INDEXES: Array<[string, string[]]> = [
   ["idx_e_register", ["registerCode"]],
   ["idx_e_sale_id", ["saleId"]],
 ];
+
+
+/** Pecah kueri bebas jadi kata huruf kecil (maks 6) — dipakai kedua dialek. */
+export function catalogTokens(term: string): string[] {
+  return term
+    .toLowerCase()
+    .split(/\s+/)
+    .map((t) => t.trim())
+    .filter(Boolean)
+    .slice(0, 6);
+}
+
+function catalogText(row: EntityRow): string {
+  return [row.name, row.sku, row.barcode].map((v) => (typeof v === "string" ? v : "")).join(" ").toLowerCase();
+}
+
+function catalogExact(row: EntityRow, code: string): boolean {
+  const up = code.toUpperCase();
+  if (String(row.sku ?? "").toUpperCase() === up || String(row.barcode ?? "").toUpperCase() === up) return true;
+  const conv = Array.isArray(row.conversions) ? (row.conversions as Array<{ barcode?: unknown }>) : [];
+  return conv.some((c) => typeof c?.barcode === "string" && c.barcode.toUpperCase() === up);
+}
+
+function clampCatalogLimit(limit: number): number {
+  return Number.isFinite(limit) ? Math.min(200, Math.max(1, Math.floor(limit))) : 40;
+}
 
 function clampLimit(limit: number | undefined): number | undefined {
   if (limit === undefined || limit === null || !Number.isFinite(Number(limit))) return undefined;
@@ -647,6 +781,88 @@ class SqliteStore implements DataStore {
     return Number(row.n);
   }
 
+  async inventoryStockStats(collection: string, attentionLimit: number): Promise<InventoryStockStatsRow> {
+    const rows = this.stmt(
+      "SELECT json_extract(data, '$.id') AS id, json_extract(data, '$.quantity') AS quantity, json_extract(data, '$.lowStockThreshold') AS lowStockThreshold, json_extract(data, '$.status') AS status FROM entities WHERE collection = ? AND deleted_at IS NULL",
+    ).all(collection) as EntityRow[];
+    return computeStockStats(rows, attentionLimit);
+  }
+
+  async catalogPage(collection: string, opts: CatalogPageOptions): Promise<CatalogPageResult> {
+    const tokens = catalogTokens(opts.q);
+    const textExpr =
+      "lower(COALESCE(json_extract(data, '$.name'), '') || ' ' || COALESCE(json_extract(data, '$.sku'), '') || ' ' || COALESCE(json_extract(data, '$.barcode'), '') || ' ' || COALESCE(json_extract(data, '$.brand'), ''))";
+    const like = tokens.map(() => ` AND ${textExpr} LIKE ? ESCAPE '\\'`).join("");
+    const params = tokens.map((t) => `%${t.replace(/[\\%_]/g, (c) => `\\${c}`)}%`);
+    const light = this.stmt(
+      `SELECT id, json_extract(data, '$.category') AS category, json_extract(data, '$.quantity') AS quantity, json_extract(data, '$.lowStockThreshold') AS lowStockThreshold, json_extract(data, '$.status') AS status FROM entities WHERE collection = ? AND deleted_at IS NULL${like} ORDER BY +updated_at DESC, id DESC`,
+    ).all(collection, ...params) as EntityRow[];
+    const { total, pageIds, facets } = pageCatalogRows(light, opts);
+    const items: EntityRow[] = [];
+    for (const id of pageIds) {
+      const row = this.stmt("SELECT data FROM entities WHERE collection = ? AND id = ?").get(collection, id) as { data: string } | undefined;
+      if (row) items.push(JSON.parse(row.data) as EntityRow);
+    }
+    return { items, total, facets };
+  }
+
+  async searchCatalog(collection: string, term: string, limit: number): Promise<EntityRow[]> {
+    const q = term.trim();
+    const max = clampCatalogLimit(limit);
+    if (!q) {
+      const rows = this.stmt(
+        "SELECT data FROM entities WHERE collection = ? AND deleted_at IS NULL ORDER BY +updated_at DESC, id DESC LIMIT ?",
+      ).all(collection, max) as { data: string }[];
+      return rows.map((row) => JSON.parse(row.data) as EntityRow);
+    }
+    const seen = new Set<string>();
+    const out: EntityRow[] = [];
+    const push = (rows: { data: string }[]) => {
+      for (const row of rows) {
+        const entity = JSON.parse(row.data) as EntityRow;
+        const id = String(entity.id ?? "");
+        if (seen.has(id) || out.length >= max) continue;
+        seen.add(id);
+        out.push(entity);
+      }
+    };
+    // 1) Kode tepat lewat indeks idx_e_sku / idx_e_barcode (tanpa scan).
+    for (const field of ["barcode", "sku"]) {
+      for (const candidate of new Set([q, q.toUpperCase()])) {
+        push(
+          this.stmt(
+            `SELECT data FROM entities WHERE collection = ? AND json_extract(data, '$.${field}') = ? AND deleted_at IS NULL LIMIT ?`,
+          ).all(collection, candidate, max) as { data: string }[],
+        );
+      }
+    }
+    // 2) Teks bebas: semua kata cocok di nama/sku/barcode.
+    // Kode tepat tanpa spasi = scan: cukup hasil tepat (hindari scan teks 30k baris).
+    if (out.length < max && !(out.length > 0 && !/\s/.test(q))) {
+      const tokens = catalogTokens(q);
+      if (tokens.length) {
+        const textExpr =
+          "lower(COALESCE(json_extract(data, '$.name'), '') || ' ' || COALESCE(json_extract(data, '$.sku'), '') || ' ' || COALESCE(json_extract(data, '$.barcode'), ''))";
+        const where = tokens.map(() => `${textExpr} LIKE ? ESCAPE '\\'`).join(" AND ");
+        const params = tokens.map((t) => `%${t.replace(/[\\%_]/g, (c) => `\\${c}`)}%`);
+        push(
+          this.stmt(
+            `SELECT data FROM entities WHERE collection = ? AND deleted_at IS NULL AND ${where} ORDER BY +updated_at DESC, id DESC LIMIT ?`,
+          ).all(collection, ...params, max) as { data: string }[],
+        );
+      }
+    }
+    // 3) Barcode satuan konversi (dus/karton) hanya bila belum ada hasil — satu-satunya jalur yang memindai.
+    if (out.length === 0 && !/\s/.test(q)) {
+      push(
+        this.stmt(
+          "SELECT data FROM entities WHERE collection = ? AND deleted_at IS NULL AND EXISTS (SELECT 1 FROM json_each(entities.data, '$.conversions') c WHERE upper(json_extract(c.value, '$.barcode')) = upper(?)) LIMIT ?",
+        ).all(collection, q, max) as { data: string }[],
+      );
+    }
+    return out;
+  }
+
   async maxEntityBytes(collection: string): Promise<number> {
     const row = this.stmt("SELECT COALESCE(MAX(length(data)), 0) AS n FROM entities WHERE collection = ? AND deleted_at IS NULL")
       .get(collection) as { n: number };
@@ -903,6 +1119,32 @@ class PostgresStore implements DataStore {
     opts: Pick<FindOptions, "includeDeleted" | "search" | "dateField" | "dateFrom" | "dateTo"> = {},
   ): Promise<number> {
     return filterRowsInMemory(await this.all(collection), where, opts).length;
+  }
+
+  async inventoryStockStats(collection: string, attentionLimit: number): Promise<InventoryStockStatsRow> {
+    return computeStockStats((await this.all(collection)).filter((r) => !r.deletedAt), attentionLimit);
+  }
+
+  async catalogPage(collection: string, opts: CatalogPageOptions): Promise<CatalogPageResult> {
+    const tokens = catalogTokens(opts.q);
+    const rows = (await this.all(collection))
+      .filter((r) => !r.deletedAt)
+      .filter((r) => tokens.every((t) => catalogPageText(r).includes(t)))
+      .reverse();
+    const { total, pageIds, facets } = pageCatalogRows(rows, opts);
+    const byId = new Map(rows.map((r) => [String(r.id), r]));
+    return { items: pageIds.map((id) => byId.get(id)!).filter(Boolean), total, facets };
+  }
+
+  async searchCatalog(collection: string, term: string, limit: number): Promise<EntityRow[]> {
+    const q = term.trim();
+    const max = clampCatalogLimit(limit);
+    const rows = (await this.all(collection)).filter((r) => !r.deletedAt);
+    if (!q) return rows.slice(-max).reverse();
+    const exact = rows.filter((r) => catalogExact(r, q));
+    const tokens = catalogTokens(q);
+    const text = tokens.length ? rows.filter((r) => tokens.every((t) => catalogText(r).includes(t))) : [];
+    return [...new Set([...exact, ...text])].slice(0, max);
   }
 
   async maxEntityBytes(collection: string): Promise<number> {

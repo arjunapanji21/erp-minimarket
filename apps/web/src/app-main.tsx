@@ -12,6 +12,8 @@ import { isSetupCompleted } from '@/lib/setup-store'
 import { probeMaster, setLanStatus } from '@/lib/lan-status'
 
 purgeDemoStorageIfNeeded()
+// Klien server-only: katalog dibaca langsung dari master; buang sisa himpunan kerja sesi lalu.
+void import('@/lib/inventory-remote').then((m) => m.resetRemoteCatalogWorkingSet())
 ensureTrialStarted()
 void reconcileLanRoleOnBoot(isSetupCompleted())
 void import('@/lib/app-window-title').then((m) => void m.applyAppWindowTitle())

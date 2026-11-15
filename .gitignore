@@ -45,3 +45,6 @@ tools/license-generator/*.private*
 
 # Scratch / local diagnostics — jangan commit
 tmp/
+
+# Playwright
+apps/web/e2e/.results/
