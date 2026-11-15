@@ -241,8 +241,9 @@ async function pollShifts(): Promise<void> {
   for (const id of ids) seen.add(id)
   writeSeen(seen)
   if (fresh.length === 0) return
-  const complete = fresh.some((row) => row.ledgerIncomplete !== true)
-  schedule("shift", complete)
+  // Backup JSON ke Drive dihentikan: GAS hanya publish katalog publik.
+  // Backup database penuh ke S3 dijalankan backend (06:00 & 18:00 WIB).
+  schedule("shift", false)
 }
 
 export function startCloudPublishScheduler(): void {
