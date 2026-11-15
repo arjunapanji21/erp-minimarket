@@ -114,6 +114,26 @@ export class EntitiesController {
     return this.entities.create(name, body, device.id);
   }
 
+  /**
+   * Jumlah baris banyak koleksi sekaligus (satu request menggantikan puluhan `?limit=1`, #147).
+   * Koleksi yang tidak boleh dibaca perangkat ini dilewati (bukan error).
+   * Dideklarasikan sebelum `:name` agar tidak tertangkap rute itu.
+   */
+  @Get("_counts")
+  async counts(@Req() request: AuthedRequest, @Query("names") names?: string) {
+    const wanted = [...new Set((names ?? "").split(",").map((n) => n.trim()).filter(Boolean))].slice(0, 60);
+    const counts: Record<string, number> = {};
+    for (const name of wanted) {
+      try {
+        assertCollectionReadable(name, requestDevice(request), requestUser(request));
+      } catch {
+        continue;
+      }
+      counts[name] = await this.entities.count(name, { includeDeleted: false });
+    }
+    return { counts };
+  }
+
   @Get(":name")
   async list(
     @Req() request: AuthedRequest,

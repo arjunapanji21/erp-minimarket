@@ -686,7 +686,24 @@ export async function checkStoreSyncHealth(): Promise<StoreSyncHealth> {
   }
 }
 
+/** Hasil batch `_counts`; dipakai sekali per koleksi agar hitung ulang pasca-hydrate selalu segar. */
+const prefetchedTotals = new Map<string, number>()
+
+/** Satu request untuk semua jumlah koleksi (menggantikan puluhan `?limit=1`). Gagal → per-koleksi seperti sebelumnya. */
+async function prefetchCollectionTotals(names: readonly string[]): Promise<void> {
+  prefetchedTotals.clear()
+  if (names.length < 2) return
+  const { peekCollectionTotals } = await import("@/lib/collection-bridge")
+  const totals = await peekCollectionTotals(names)
+  if (totals) for (const [k, v] of Object.entries(totals)) prefetchedTotals.set(k, v)
+}
+
 async function fetchCollectionTotal(collection: string): Promise<number | null> {
+  const cached = prefetchedTotals.get(collection)
+  if (cached !== undefined) {
+    prefetchedTotals.delete(collection)
+    return cached
+  }
   const { peekCollectionTotal } = await import("@/lib/collection-bridge")
   return peekCollectionTotal(collection)
 }
@@ -824,6 +841,7 @@ async function listStaleCriticalCollections(): Promise<string[]> {
     ? CRITICAL_CATCHUP_COLLECTIONS.filter((name) => isCashierLiveCollection(name))
     : [...CRITICAL_CATCHUP_COLLECTIONS]
   const stale: string[] = []
+  await prefetchCollectionTotals(names)
   for (const name of names) {
     const gap = await collectionCountGap(name)
     if (gap.stale) stale.push(name)
@@ -843,6 +861,7 @@ export async function ensureCollectionsCaughtUp(
     ? collections.filter((name) => isCashierLiveCollection(name))
     : [...collections]
   let gaps: CollectionCountGap[] = []
+  await prefetchCollectionTotals(wanted)
   for (const name of wanted) gaps.push(await collectionCountGap(name))
   let stale = gaps.filter((gap) => gap.stale)
   if (stale.length === 0) return { ok: true, failed: [], gaps }
@@ -871,6 +890,7 @@ export async function ensureCollectionsCaughtUp(
       /* lanjut hitung ulang */
     }
     gaps = []
+    await prefetchCollectionTotals(wanted)
     for (const name of wanted) gaps.push(await collectionCountGap(name))
     stale = gaps.filter((gap) => gap.stale)
   }

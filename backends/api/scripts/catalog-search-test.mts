@@ -132,6 +132,10 @@ async function main() {
       check("page: filter kategori + status", r.body.total > 0 && r.body.items.every((x: any) => x.category === "K3"), r.body?.total);
       r = await get("/pos/catalog/page?q=cokelat&limit=10");
       check("page: pencarian nama", r.body.total === 1 && r.body.items[0].id === "sku-777", r.body?.total);
+      r = await get("/collections/_counts?names=inventory,promos,tidak_ada_koleksi_ini");
+      check("_counts: satu request memuat jumlah banyak koleksi", r.body?.counts?.inventory > SKU - 5 && typeof r.body.counts.promos === "number", JSON.stringify(r.body?.counts));
+      const one = await fetch(`${BASE}/collections/inventory?limit=1`, { headers: { "x-device-token": token } });
+      check("_counts: sama dengan X-Total-Count", Number(one.headers.get("X-Total-Count")) === r.body?.counts?.inventory);
       const noToken = await fetch(`${BASE}/pos/catalog?q=x`);
       check("tanpa token perangkat ditolak", noToken.status === 401 || noToken.status === 403, noToken.status);
     } finally {
