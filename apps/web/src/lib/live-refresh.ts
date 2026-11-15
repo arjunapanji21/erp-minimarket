@@ -82,6 +82,12 @@ const FULL_AT_KEY = "starter.sync.live-full-at"
 const FULL_EVERY_MS = 12 * 60 * 60_000
 /** Penyegaran delta tiap ~5 menit (jitter ±20% agar klien tidak serempak ke master). */
 const INTERVAL_MS = 5 * 60_000
+/** Saat layar kasir (/pos) terbuka: delta ringan lebih sering agar stok kasir lain tidak basi. */
+const POS_INTERVAL_MS = 30_000
+/** Panggilan beruntun dalam jendela ini memakai hasil siklus yang baru selesai (hindari siklus ganda). */
+const COALESCE_WINDOW_MS = 3_000
+/** Cek jumlah koleksi kritis (mahal: puluhan request) tetap tiap ~10 menit. */
+const CATCHUP_EVERY_MS = 10 * 60_000
 /** Fokus/visibility hanya memicu bila penyegaran terakhir lebih tua dari ini. */
 const FOCUS_MIN_GAP_MS = 60_000
 /** Data dianggap usang untuk banner bila penyegaran sukses terakhir lebih tua dari ini. */
@@ -396,6 +402,8 @@ export function commitFullBootSync(primed: string | null): void {
 let verifiedApi: string | null = null
 
 let running: Promise<number> | null = null
+let lastFinishedAt = 0
+let lastResult = 0
 
 /**
  * Tarik perubahan sejak cursor. Mengembalikan jumlah perubahan yang diterapkan
@@ -444,6 +452,8 @@ async function syncSettingsBundle(api: string): Promise<void> {
 
 export function refreshLiveCollections(): Promise<number> {
   if (running) return running
+  // Siklus baru saja selesai (mis. flush outbox + mount POS berurutan): pakai hasilnya.
+  if (lastResult >= 0 && Date.now() - lastFinishedAt < COALESCE_WINDOW_MS) return Promise.resolve(lastResult)
   running = (async () => {
     const api = resolveKitApiBaseUrl()
     if (!api) return -1
@@ -529,6 +539,8 @@ export function refreshLiveCollections(): Promise<number> {
   })()
     .then((n) => {
       if (n >= 0) markRefreshOk()
+      lastResult = n
+      lastFinishedAt = Date.now()
       return n
     })
     .finally(() => {
@@ -543,17 +555,22 @@ let timer: ReturnType<typeof setTimeout> | null = null
 export function startLiveRefresh(): void {
   if (started || typeof window === "undefined") return
   started = true
-  let ticks = 0
+  let lastCatchUpAt = 0
+  const onPosScreen = () => window.location.pathname.replace(/\/+$/, "") === "/pos"
   const tick = (event?: Event) => {
     if (document.visibilityState === "hidden") return
     if (getLanStatus() === "offline") return
     // Fokus/visibility berulang tidak boleh membebani master: minimal jeda 60 dtk.
     const timed = !event
     if (!timed && Date.now() - lastRefreshAttemptAt < FOCUS_MIN_GAP_MS) return
+    if (timed) {
+      const due = onPosScreen() ? POS_INTERVAL_MS * 0.8 : INTERVAL_MS * (0.8 + Math.random() * 0.4)
+      if (Date.now() - lastRefreshAttemptAt < due) return
+    }
     lastRefreshAttemptAt = Date.now()
-    ticks += 1
-    // Tiap ~10 menit (2×5 menit): cek selisih count Nest vs cache, hydrate bila stale.
-    if (ticks === 1 || ticks % 2 === 0) {
+    // Tiap ~10 menit: cek selisih count Nest vs cache, hydrate bila stale.
+    if (lastCatchUpAt === 0 || Date.now() - lastCatchUpAt >= CATCHUP_EVERY_MS - 30_000) {
+      lastCatchUpAt = Date.now()
       void ensureCollectionsCaughtUp().then((result) => {
         if (!result.ok) console.warn("[live-refresh] catch-up belum lengkap:", result.failed)
       })
@@ -561,7 +578,8 @@ export function startLiveRefresh(): void {
     void refreshLiveCollections()
   }
   const schedule = () => {
-    const jitter = INTERVAL_MS * (0.8 + Math.random() * 0.4)
+    // Detak dasar 30 dtk; di luar layar kasir siklus hanya jalan bila sudah lewat ~5 menit (jitter ±20%).
+    const jitter = POS_INTERVAL_MS * (0.9 + Math.random() * 0.2)
     timer = setTimeout(() => {
       tick()
       schedule()

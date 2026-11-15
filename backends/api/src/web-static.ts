@@ -10,7 +10,11 @@ import { logEvent } from "./system/logger";
 type ExpressLike = {
   use: (
     fn: (
-      req: { method?: string; path?: string },
+      req: {
+        method?: string;
+        path?: string;
+        headers?: Record<string, string | string[] | undefined>;
+      },
       res: {
         setHeader: (k: string, v: string) => void;
         sendFile: (path: string, cb?: (err?: Error | null) => void) => void;
@@ -191,7 +195,11 @@ export function mountSpaFallback(
       return;
     }
     const path = String(req.path || "/");
-    if (isApiPath(path)) {
+    // `/pos` persis = halaman kasir SPA bila peramban meminta HTML; `/pos/...` tetap API.
+    const isPosPage =
+      (path === "/pos" || path === "/pos/") &&
+      String(req.headers?.accept ?? "").includes("text/html");
+    if (!isPosPage && isApiPath(path)) {
       next();
       return;
     }
