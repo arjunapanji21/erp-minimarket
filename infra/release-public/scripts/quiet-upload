@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# Kirim log kegagalan ke DRAFT release di repo privat (hanya kolaborator yang bisa melihat). Jalankan dengan if: failure().
+# Env: GH_TOKEN (PAT tulis repo privat), SRC_REPO. Argumen 1: nama job.
+set -u
+dir="${RUNNER_TEMP:-/tmp}/qlogs"
+if ! ls "$dir"/*.log >/dev/null 2>&1; then
+  echo "Tidak ada log untuk dikirim"
+  exit 0
+fi
+tag="ci-logs-${GITHUB_RUN_ID}-${1:-job}"
+gh release create "$tag" --repo "$SRC_REPO" --draft \
+  --title "CI logs run ${GITHUB_RUN_ID} (${1:-job})" \
+  --notes "Log kegagalan build repo publik. Hapus setelah dibaca." >/dev/null 2>&1 || true
+if gh release upload "$tag" "$dir"/*.log --repo "$SRC_REPO" --clobber >/dev/null 2>&1; then
+  echo "Log terkirim ke draft release ${tag} di repo privat"
+else
+  echo "Gagal mengirim log ke repo privat"
+fi
