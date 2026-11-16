@@ -37,6 +37,7 @@ import {
   isForbiddenSyncError,
   mayPushCollectionToMaster,
 } from "@/lib/collection-write-policy"
+import { markSyncFailing, markSyncHealthy } from "@/lib/sync-queue-status"
 import { isStaleEpochMessage } from "@/lib/db-epoch"
 import { snapshotsMayPush } from "@/lib/db-epoch-client"
 import {
@@ -788,6 +789,7 @@ const syncLatest = new Map<string, { rows: SyncRow[]; options: SyncOptions }>()
 const syncRetry = new Map<string, ReturnType<typeof setTimeout>>()
 
 function forgetPendingSync(name: string): void {
+  markSyncHealthy(name)
   syncPending.delete(name)
   syncLatest.delete(name)
   collectionDirty.delete(name)
@@ -801,6 +803,7 @@ export function scheduleCollectionSync(name: string, rows: SyncRow[], options: S
     syncPending.delete(name)
     syncLatest.delete(name)
     collectionDirty.delete(name)
+    markSyncHealthy(name)
     const timer = syncRetry.get(name)
     if (timer) {
       clearTimeout(timer)
@@ -828,6 +831,8 @@ export function scheduleCollectionSync(name: string, rows: SyncRow[], options: S
     } finally {
       syncRunning.delete(name)
     }
+    if (failed) markSyncFailing(name)
+    else markSyncHealthy(name)
     if (failed && !syncRetry.has(name)) {
       syncRetry.set(
         name,

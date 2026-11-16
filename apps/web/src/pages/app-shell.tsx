@@ -16,6 +16,7 @@ import { LicenseReadonlyBanner } from "@/components/licensing/license-readonly-b
 import { AppUpdateBanner } from "@/components/app-update-banner"
 import { SidecarHealthBanner } from "@/components/sidecar-health-banner"
 import { StoreSyncBanner } from "@/components/store-sync-banner"
+import { SyncQueueBanner } from "@/components/sync-queue-banner"
 import { useLicenseReadOnly } from "@/components/licensing/license-access-context"
 import { SidebarInset, SidebarProvider } from "@starter/ui/sidebar"
 import { cn } from "@/lib/utils"
@@ -229,6 +230,7 @@ function AuthenticatedShell() {
             <AppUpdateBanner />
             <SidecarHealthBanner />
             <StoreSyncBanner />
+            <SyncQueueBanner />
             <HeavyWorkBanner />
             <SiteHeader />
             {/*
