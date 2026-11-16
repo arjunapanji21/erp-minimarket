@@ -20,7 +20,7 @@ import { readLocalCache } from "@/lib/collection-bridge"
 import { resolveKitApiBaseUrl } from "@/lib/kit-data-client"
 import { ensureLanDeviceToken, isBrowserServerOnly, isLanSlaveDevice, loadLanDeviceToken } from "@/lib/lan-role-store"
 import { getLanStatus, LAN_RECONNECTED_EVENT } from "@/lib/lan-status"
-import { lanUserSessionHeaders } from "@/lib/lan-user-session"
+import { hasManagerLanSession, lanUserSessionHeaders } from "@/lib/lan-user-session"
 import { subscribeCashierPresence } from "@/lib/cashier-presence"
 import { limitsSyncToCashierData } from "@/lib/sync-scope"
 import {
@@ -657,7 +657,9 @@ export async function checkCatalogSyncHealth(): Promise<CatalogSyncHealth> {
 export async function checkStoreSyncHealth(): Promise<StoreSyncHealth> {
   const catalog = await checkCatalogSyncHealth()
   const grLocal = wrapCount(readLocalCache<unknown>("starter.procurement.gr", null))
-  const grRemote = await fetchCollectionTotal("goods_receipts")
+  // GR = data back-office: kasir tanpa sesi manager ditolak master (403), jadi jangan ditanyakan.
+  const grReadable = !(isLanSlaveDevice() || isBrowserServerOnly()) || hasManagerLanSession()
+  const grRemote = grReadable ? await fetchCollectionTotal("goods_receipts") : null
   let salesLocal = 0
   try {
     const { loadPosSales } = await import("@/lib/pos-sales-store")
@@ -688,14 +690,19 @@ export async function checkStoreSyncHealth(): Promise<StoreSyncHealth> {
 
 /** Hasil batch `_counts`; dipakai sekali per koleksi agar hitung ulang pasca-hydrate selalu segar. */
 const prefetchedTotals = new Map<string, number>()
+/** Nama yang diminta ke `_counts` tetapi dilewati server (tidak boleh dibaca peran ini): jangan di-`limit=1` → 403. */
+const unreadableTotals = new Set<string>()
 
 /** Satu request untuk semua jumlah koleksi (menggantikan puluhan `?limit=1`). Gagal → per-koleksi seperti sebelumnya. */
 async function prefetchCollectionTotals(names: readonly string[]): Promise<void> {
   prefetchedTotals.clear()
+  unreadableTotals.clear()
   if (names.length < 2) return
   const { peekCollectionTotals } = await import("@/lib/collection-bridge")
   const totals = await peekCollectionTotals(names)
-  if (totals) for (const [k, v] of Object.entries(totals)) prefetchedTotals.set(k, v)
+  if (!totals) return
+  for (const [k, v] of Object.entries(totals)) prefetchedTotals.set(k, v)
+  for (const name of names) if (!(name in totals)) unreadableTotals.add(name)
 }
 
 async function fetchCollectionTotal(collection: string): Promise<number | null> {
@@ -704,6 +711,7 @@ async function fetchCollectionTotal(collection: string): Promise<number | null> 
     prefetchedTotals.delete(collection)
     return cached
   }
+  if (unreadableTotals.has(collection)) return null
   const { peekCollectionTotal } = await import("@/lib/collection-bridge")
   return peekCollectionTotal(collection)
 }
