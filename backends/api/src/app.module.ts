@@ -21,7 +21,8 @@ import { AuthController } from "./auth/auth.controller";
 import { AdminController } from "./admin/admin.controller";
 import { UserSessionsService } from "./auth/user-sessions.service";
 import { StockLocationsSeeder } from "./inventory/stock-locations";
-import { SystemController as SystemToolsController, SystemEmergencyController } from "./system/system.controller";
+import { SystemController as SystemToolsController, SystemEmergencyController, ReplicaController } from "./system/system.controller";
+import { ReplicaService } from "./system/replica.service";
 import { SystemService } from "./system/system.service";
 import { OffsiteBackupService } from "./system/offsite-backup.service";
 import { LegacyMigrationController } from "./migration/migration.controller";
@@ -77,7 +78,7 @@ class SystemController {
 }
 
 @Module({
-  controllers: [SystemController, EntitiesController, SettingsBundleController, DevicesController, SyncController, PublicController, PosController, AuthController, AdminController, SystemToolsController, SystemEmergencyController, LegacyMigrationController],
+  controllers: [SystemController, EntitiesController, SettingsBundleController, DevicesController, SyncController, PublicController, PosController, AuthController, AdminController, SystemToolsController, SystemEmergencyController, ReplicaController, LegacyMigrationController],
   providers: [
     { provide: DATA_STORE, useFactory: createDataStore },
     EntitiesService,
@@ -89,6 +90,7 @@ class SystemController {
     StockLocationsSeeder,
     SystemService,
     OffsiteBackupService,
+    ReplicaService,
     LegacyMigrationService,
     LicenseEnforcementService,
     { provide: APP_GUARD, useClass: LicenseMutationGuard },

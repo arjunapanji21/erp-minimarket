@@ -1,7 +1,10 @@
 import { BadRequestException, Body, Controller, ForbiddenException, Get, Headers, HttpCode, Post, Put, Query, Req, Res, UseGuards } from "@nestjs/common";
+import { requestOrigin } from "../net/request-origin";
 import { DeviceAuthGuard, isLocalMasterRequest, type AuthedRequest } from "../devices/device-auth.guard";
 import { SystemService } from "./system.service";
 import { OffsiteBackupService } from "./offsite-backup.service";
+import { ReplicaService } from "./replica.service";
+import { createReadStream } from "node:fs";
 
 type OwnerBody = { ownerUsername?: string; ownerPin?: string };
 type ZipResponse = { setHeader(name: string, value: string): void; status(code: number): ZipResponse; send(body: Buffer): void };
@@ -315,4 +318,45 @@ export class SystemEmergencyController {
     res.setHeader("x-bundle-entries", out.entries.join(","));
     res.status(200).send(out.zip);
   }
+}
+
+type StreamResponse = { setHeader(name: string, value: string | number): void; status(code: number): StreamResponse };
+
+/**
+ * #116: replika DB untuk slave. Token perangkat wajib; hanya LAN (ditolak dari tunnel lewat
+ * DENY_PREFIXES `/system/replica`). Isi = seluruh database → hanya perangkat terpasang yang sudah dipercaya.
+ */
+@Controller("system/replica")
+@UseGuards(DeviceAuthGuard)
+export class ReplicaController {
+  constructor(private readonly replica: ReplicaService) {}
+
+  @Get("manifest")
+  manifest(@Req() req: unknown) {
+    assertLanOnly(req);
+    return this.replica.manifest();
+  }
+
+  @Get("snapshot")
+  async snapshot(@Req() req: unknown, @Res() res: StreamResponse & NodeJS.WritableStream) {
+    assertLanOnly(req);
+    let snap;
+    try {
+      snap = await this.replica.snapshot();
+    } catch (error) {
+      throw new BadRequestException(error instanceof Error ? error.message : "Snapshot replika gagal");
+    }
+    res.status(200);
+    res.setHeader("content-type", "application/gzip");
+    res.setHeader("content-length", snap.bytes);
+    res.setHeader("x-snapshot-sha256", snap.sha256);
+    res.setHeader("x-db-epoch", snap.epoch);
+    res.setHeader("x-sync-cursor", snap.cursor);
+    res.setHeader("x-snapshot-at", snap.takenAt);
+    createReadStream(snap.file).pipe(res);
+  }
+}
+
+function assertLanOnly(req: unknown): void {
+  if (requestOrigin(req as AuthedRequest).remote) throw new ForbiddenException("Replika hanya tersedia di LAN");
 }

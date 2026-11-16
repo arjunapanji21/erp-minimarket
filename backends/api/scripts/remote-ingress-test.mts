@@ -51,6 +51,8 @@ const denied: Array<[string, string]> = [
   ["GET", "/system/Emergency/status"],
   ["POST", "/system/migration/legacy?y=1"],
   ["POST", "/system/factory-reset"],
+  ["GET", "/system/replica/snapshot"],
+  ["GET", "/system/Replica/manifest"],
   ["POST", "/system/emergency/restore"],
   ["POST", "/devices/pair"],
   ["POST", "/Devices/Pair/"],
