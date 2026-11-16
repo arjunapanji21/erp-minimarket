@@ -214,6 +214,61 @@ pub(crate) fn replica_sync(master_url: String, token: String) -> Result<SyncOutc
     sync_into(&dir, &base, token, now_secs(), MIN_REFRESH_SECS)
 }
 
+const PROMOTE_MARKER: &str = "promote.json";
+
+#[derive(Debug, Serialize, Deserialize, PartialEq)]
+struct PromoteMarker {
+    file: String,
+    sha256: String,
+}
+
+/// Tulis penanda promosi untuk generasi terbaru. Sidecar membacanya lewat env saat spawn berikutnya.
+pub(crate) fn write_promote_marker(dir: &Path) -> Result<Generation, String> {
+    let meta = load_meta(dir);
+    let g = meta.generations.first().cloned().ok_or("Belum ada salinan replika di PC ini")?;
+    if !dir.join(&g.file).is_file() {
+        return Err("Berkas replika hilang; unduh ulang dari master".into());
+    }
+    let marker = PromoteMarker { file: g.file.clone(), sha256: g.sha256.clone() };
+    let json = serde_json::to_string(&marker).map_err(|e| e.to_string())?;
+    fs::write(dir.join(PROMOTE_MARKER), json).map_err(|e| e.to_string())?;
+    Ok(g)
+}
+
+/// Env promosi untuk sidecar selama penanda belum dikonfirmasi sukses. Sidecar menulis `<snapshot>.promoted`
+/// setelah DB terpasang; sebelum itu setiap boot mengulang promosi (dan keluar bila gagal), sehingga
+/// tidak pernah ada database kosong yang dibuat diam-diam. Sesudahnya penanda tidak berlaku lagi.
+pub(crate) fn promote_env(dir: &Path) -> Vec<(&'static str, String)> {
+    let Ok(raw) = fs::read_to_string(dir.join(PROMOTE_MARKER)) else { return Vec::new() };
+    let Ok(m) = serde_json::from_str::<PromoteMarker>(&raw) else { return Vec::new() };
+    let path = dir.join(&m.file);
+    let done = dir.join(format!("{}.promoted", m.file));
+    if !path.is_file() || done.exists() {
+        return Vec::new();
+    }
+    vec![("KIT_PROMOTE_SNAPSHOT", path.to_string_lossy().into_owned()), ("KIT_PROMOTE_SHA256", m.sha256)]
+}
+
+pub(crate) fn sidecar_env() -> Vec<(&'static str, String)> {
+    crate::db_backup::data_dir().map(|d| promote_env(&replica_dir(&d))).unwrap_or_default()
+}
+
+/// Jadikan PC slave ini master memakai salinan replika terbaru (failover manual, atas perintah operator).
+/// Urutan: penanda → peran master → sidecar start (promosi terjadi di sidecar sebelum DB dibuka).
+#[tauri::command(async)]
+pub(crate) fn replica_promote(app: tauri::AppHandle) -> Result<Generation, String> {
+    if crate::lan_role::stored_lan_role().as_deref() == Some("master") {
+        return Err("PC ini sudah berperan master".into());
+    }
+    let dir = replica_dir(&crate::db_backup::data_dir()?);
+    let g = write_promote_marker(&dir)?;
+    if let Err(e) = crate::lan_role::set_lan_device_role(app, "master".into()) {
+        let _ = fs::remove_file(dir.join(PROMOTE_MARKER));
+        return Err(e);
+    }
+    Ok(g)
+}
+
 /// Status replika lokal (tanpa jaringan).
 #[tauri::command]
 pub(crate) fn get_replica_status() -> Result<ReplicaMeta, String> {
@@ -319,6 +374,23 @@ mod tests {
         let err = sync_into(&dir, &base, "rahasia-salah", 5, 900).unwrap_err();
         drop(h);
         assert!(err.contains("ditolak") && !err.contains("rahasia-salah"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn promote_marker_retries_until_confirmed_and_needs_a_copy() {
+        let dir = temp("promote");
+        assert!(write_promote_marker(&dir).is_err(), "tanpa salinan tidak bisa promosi");
+        let g = Generation { sha256: "ab".repeat(32), ..mk_gen("s.db.gz", 2, 10) };
+        fs::write(dir.join("s.db.gz"), b"x").unwrap();
+        save_meta(&dir, &ReplicaMeta { generations: vec![g.clone()] }).unwrap();
+        write_promote_marker(&dir).unwrap();
+        let env = promote_env(&dir);
+        assert_eq!(env.len(), 2);
+        assert!(env.iter().any(|(k, v)| *k == "KIT_PROMOTE_SHA256" && *v == g.sha256));
+        assert_eq!(promote_env(&dir).len(), 2, "sebelum dikonfirmasi, boot berikutnya mengulang promosi");
+        fs::write(dir.join("s.db.gz.promoted"), b"").unwrap();
+        assert!(promote_env(&dir).is_empty(), "setelah sukses penanda tidak berlaku lagi");
         let _ = fs::remove_dir_all(&dir);
     }
 
