@@ -1,6 +1,6 @@
 "use client"
 
-import { useCallback, useEffect, useState, type ReactNode } from "react"
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import {
   HardDriveIcon,
   Loader2Icon,
@@ -86,6 +86,10 @@ export function DbBackupPanel() {
   const [resetOpen, setResetOpen] = useState(false)
   const [resetPhrase, setResetPhrase] = useState("")
   const [resetBusy, setResetBusy] = useState(false)
+  // #114: daftar backup di S3 (setelah login pemilik) + sesi API yang dipakai untuk unduh.
+  const [s3Open, setS3Open] = useState(false)
+  const [s3List, setS3List] = useState<Array<{ key: string; name: string; bytes: number; at: string }>>([])
+  const s3Api = useRef<SystemApi | null>(null)
 
   const refresh = useCallback(async () => {
     if (!isMaster) return
@@ -136,6 +140,41 @@ export function DbBackupPanel() {
       })
       toast.success(tx("Backup saved", "Backup disimpan") + `: ${path}`)
       await refresh()
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : String(error))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function onListS3(credentials: OwnerCredentials) {
+    setBusy(true)
+    try {
+      const api = await ensureApiAuthed(credentials)
+      s3Api.current = api
+      setS3List(await api.request<typeof s3List>("GET", "/offsite/backups"))
+      setS3Open(false)
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : String(error))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function onFetchS3(key: string) {
+    setBusy(true)
+    try {
+      const api = s3Api.current
+      if (!api) throw new Error("Sesi berakhir — muat ulang daftar")
+      const out = await api.request<{ name: string }>("POST", "/offsite/fetch", { key })
+      await refresh()
+      setSelectedBackup(out.name)
+      toast.success(
+        tx(
+          `Downloaded and verified as ${out.name}. Press Restore and enter the owner PIN.`,
+          `Diunduh dan terverifikasi sebagai ${out.name}. Tekan Pulihkan lalu isi PIN pemilik.`,
+        ),
+      )
     } catch (error) {
       toast.error(error instanceof Error ? error.message : String(error))
     } finally {
@@ -378,6 +417,26 @@ export function DbBackupPanel() {
               )}
             >
               <OffsiteBackupSettings />
+              <div className="space-y-2 border-t pt-3">
+                <p className="text-sm font-medium">{tx("Restore from S3", "Pulihkan dari S3")}</p>
+                <Button type="button" variant="outline" disabled={busy} onClick={() => setS3Open(true)}>
+                  {tx("Show backups in S3", "Tampilkan backup di S3")}
+                </Button>
+                {s3List.length ? (
+                  <ul className="divide-y rounded-md border text-sm">
+                    {s3List.map((b) => (
+                      <li key={b.key} className="flex items-center justify-between gap-2 p-2">
+                        <span>
+                          {new Date(b.at).toLocaleString("id-ID")} · {(b.bytes / 1048576).toFixed(1)} MB
+                        </span>
+                        <Button type="button" size="sm" disabled={busy} onClick={() => void onFetchS3(b.key)}>
+                          {tx("Download & prepare", "Unduh & siapkan")}
+                        </Button>
+                      </li>
+                    ))}
+                  </ul>
+                ) : null}
+              </div>
             </PanelCard>
           ) : null}
         </>
@@ -448,6 +507,16 @@ export function DbBackupPanel() {
         confirmTestId="backup-restore-confirm"
         busy={busy}
         onConfirm={onRestore}
+      />
+
+      <OwnerCredentialsDialog
+        open={s3Open}
+        onOpenChange={setS3Open}
+        title={tx("Show S3 backups", "Tampilkan backup S3")}
+        description={tx("Enter the owner PIN to list and download offsite backups.", "Masukkan PIN pemilik untuk melihat dan mengunduh backup offsite.")}
+        confirmLabel={tx("Continue", "Lanjut")}
+        busy={busy}
+        onConfirm={onListS3}
       />
 
       <OwnerCredentialsDialog

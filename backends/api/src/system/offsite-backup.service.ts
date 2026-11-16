@@ -30,6 +30,7 @@ import {
   OFFSITE_KEY_RE,
   slugForKey,
 } from "./offsite-policy";
+import { fetchRemoteBackup, listRemoteBackups, type RemoteBackup } from "./offsite-restore";
 import { logEvent } from "./logger";
 
 export type OffsiteConfig = {
@@ -224,6 +225,22 @@ export class OffsiteBackupService implements OnModuleInit, OnModuleDestroy {
       );
     }
     return expired.length;
+  }
+
+  /** #114: daftar backup di S3 (terbaru dulu). */
+  async listRemote(): Promise<RemoteBackup[]> {
+    if (!this.config || !this.s3) throw new Error("Backup offsite belum diaktifkan di PC ini");
+    return listRemoteBackups(this.s3, this.config);
+  }
+
+  /** #114: unduh+dekripsi+verifikasi ke folder backup; hasilnya dipasang lewat POST /system/restore. */
+  async fetchRemote(key: unknown): Promise<{ name: string }> {
+    if (!this.config || !this.s3) throw new Error("Backup offsite belum diaktifkan di PC ini");
+    const dir = backupsDirOf(this.db);
+    if (!dir) throw new Error("Folder backup tidak tersedia");
+    const name = await fetchRemoteBackup(this.s3, this.config, key as string, dir);
+    logEvent("info", "offsite-backup.fetched", { key, name });
+    return { name };
   }
 
   private stateFile(): string | null {
