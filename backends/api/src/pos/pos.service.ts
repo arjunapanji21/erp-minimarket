@@ -16,6 +16,7 @@ import type { AuthedDevice } from "../devices/device-auth.guard";
 import { isManagerUser, type AuthedUser } from "../auth/user-sessions.service";
 import { DEVICE_META, DevicesService } from "../devices/devices.service";
 import { STOCK_LEDGER, STOCK_MOVEMENTS, stockDeltaOf } from "../inventory/stock-ledger";
+import { buildValuationReport, type ValuationReportQuery } from "./valuation-report";
 import { decideIncomingNote } from "./sale-conflict";
 import { LAN_PIN_STEPS_MS, PinLockout, REMOTE_PIN_STEPS_MS, type PinOrigin } from "./pin-lockout";
 import {
@@ -216,6 +217,12 @@ export class PosService {
       offset: opts.offset ?? 0,
       limit: opts.limit ?? 25,
     });
+  }
+
+  /** Laporan valuasi dihitung di master: ringkasan penuh + satu halaman baris. */
+  async valuationReport(query: ValuationReportQuery) {
+    const [rows, costs] = await Promise.all([this.db.inventoryValuationRows("inventory"), this.runningCosts()]);
+    return buildValuationReport(rows, (row) => this.baseCostFor(costs, row), query);
   }
 
   async stockStats() {

@@ -21,6 +21,8 @@ const FULL_CATALOG_GATE_TIMEOUT_MS = 90_000
 /** Modul yang membaca daftar katalog lengkap; POS, dasbor, dan sisanya memakai pencarian/ringkasan dari master. */
 const FULL_CATALOG_MODULES = new Set(["inventory", "procurement", "manufacturing", "sales"])
 const CATALOG_FREE_PATHS = new Set(["/inventory", "/inventory/stock", "/sales/legacy-archive"])
+/** Hanya klien server-only: laporan valuasi dihitung di master (PC dengan salinan lokal tetap memakai salinannya). */
+const SERVER_ONLY_CATALOG_FREE_PATHS = new Set(["/inventory/valuation"])
 function needsFullCatalog(key: string, pathname: string): boolean {
   // Master Item memuat per halaman dari master (server-only); tidak perlu salinan penuh.
   if (pathname.replace(/\/+$/, "") === "/inventory") return false
@@ -47,7 +49,8 @@ export function ModuleDataGate({ children }: { children: ReactNode }) {
   const { pathname } = useLocation()
   const moduleKey = moduleKeyForPath(pathname)
   // Master Item (per halaman dari master), tampilan stok (tabel berhalaman dari master), dan arsip nota lama (SystemApi) tidak memakai salinan katalog.
-  const catalogFreePath = CATALOG_FREE_PATHS.has(pathname.replace(/\/+$/, ""))
+  const barePath = pathname.replace(/\/+$/, "")
+  const catalogFreePath = CATALOG_FREE_PATHS.has(barePath) || (isBrowserServerOnly() && SERVER_ONLY_CATALOG_FREE_PATHS.has(barePath))
   // POS: siap di first frame (hindari spinner satu frame).
   const [readyFor, setReadyFor] = useState<string | null>(() =>
     moduleKey === "" ? "" : null,

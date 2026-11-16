@@ -178,3 +178,62 @@ export async function findCatalogCodeHolders(codes: string[]): Promise<Inventory
   }
   return [...found.values()]
 }
+
+export type RemoteValuationSummary = {
+  totalValue: number
+  totalUnits: number
+  skuCount: number
+  lowStockCount: number
+  outOfStockCount: number
+  lowStockValue: number
+  missingCostCount: number
+}
+export type RemoteValuationGroup = { key: string; skuCount: number; units: number; value: number; share: number }
+export type RemoteValuationLine = {
+  id: string
+  sku: string
+  name: string
+  category: string
+  unit: string
+  status: string
+  quantity: number
+  unitCost: number
+  totalValue?: number
+  threshold?: number
+  shortage?: number
+  reorderQty?: number
+  value?: number
+}
+export type RemoteValuationReport = {
+  summary: RemoteValuationSummary
+  byCategory: RemoteValuationGroup[]
+  byStatus: RemoteValuationGroup[]
+  total: number
+  filteredValue: number
+  facets: Record<string, number>
+  lowStockTotal: number
+  items: RemoteValuationLine[]
+}
+export type RemoteValuationQuery = { view: "valuation" | "low-stock"; q: string; filter: string[]; offset: number; limit: number }
+
+/** Laporan valuasi dihitung di master (ringkasan penuh + satu halaman baris). null = master tak terjangkau. */
+export async function fetchValuationReportRemote(query: RemoteValuationQuery): Promise<RemoteValuationReport | null> {
+  const params = new URLSearchParams({ view: query.view, offset: String(query.offset), limit: String(query.limit) })
+  if (query.q.trim()) params.set("q", query.q.trim())
+  if (query.filter.length) params.set("filter", query.filter.join(","))
+  return (await getJson<RemoteValuationReport>(`/pos/valuation/report?${params.toString()}`)).body
+}
+
+/** Seluruh baris laporan (ekspor/cetak) per 500 baris; null bila master putus di tengah jalan. */
+export async function fetchValuationLinesAllRemote(view: "valuation" | "low-stock"): Promise<RemoteValuationLine[] | null> {
+  const out: RemoteValuationLine[] = []
+  let total = Infinity
+  while (out.length < total) {
+    const page = await fetchValuationReportRemote({ view, q: "", filter: [], offset: out.length, limit: 500 })
+    if (!page) return null
+    total = page.total
+    if (!page.items.length) break
+    out.push(...page.items)
+  }
+  return out
+}
