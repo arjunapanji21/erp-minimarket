@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   Body,
   Controller,
   Delete,
@@ -97,6 +98,17 @@ export class DevicesController {
     // Baca daftar: cukup token master (monitoring). Cabut/pairing tetap wajib sesi manager.
     assertMasterDevice(request, "Melihat daftar perangkat");
     return this.devices.list();
+  }
+
+  /** #116: tandai/lepas perangkat sebagai replika failover (boleh unduh snapshot DB). */
+  @Post(":id/replica")
+  @UseGuards(DeviceAuthGuard)
+  async setReplica(@Req() request: AuthedRequest, @Param("id") id: string, @Body() body: { enabled?: unknown }) {
+    assertMasterDevice(request, "Mengatur replika failover");
+    assertManagerUser(requestUser(request), "Mengatur replika failover");
+    if (typeof body?.enabled !== "boolean") throw new BadRequestException("enabled harus boolean");
+    if (!(await this.devices.setReplica(id, body.enabled))) throw new NotFoundException("Perangkat tidak ditemukan");
+    return { id, replica: body.enabled };
   }
 
   @Delete(":id")

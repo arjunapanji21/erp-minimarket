@@ -17,7 +17,7 @@ import { DATA_STORE, inTransaction, putAndLog, type DataStore } from "../databas
 import { withPriceHistory } from "../pos/pos-rules";
 import { PosService } from "../pos/pos.service";
 import { STOCK_MOVEMENTS } from "../inventory/stock-ledger";
-import { clientEpochIsStale } from "../system/db-epoch";
+import { clientEpochIsStale, masterIsBehind } from "../system/db-epoch";
 import {
   LICENSE_WRITE_ALLOWLIST,
   LicenseEnforcementService,
@@ -56,10 +56,12 @@ export class SyncService {
     const accepted: string[] = [];
     const rejected: { changeId: string; reason: string }[] = [];
     const masterEpoch = this.db.dbEpoch ? await this.db.dbEpoch() : 0;
-    if (clientEpochIsStale(masterEpoch, clientEpoch)) {
+    const grace = this.db.epochGrace ? await this.db.epochGrace() : null;
+    const behind = masterIsBehind(masterEpoch, clientEpoch);
+    if (behind || clientEpochIsStale(masterEpoch, clientEpoch, grace)) {
       return {
         acceptedChangeIds: accepted,
-        rejected: changes.map((change) => ({ changeId: change.changeId, reason: "stale-epoch" })),
+        rejected: changes.map((change) => ({ changeId: change.changeId, reason: behind ? "master-behind" : "stale-epoch" })),
         cursor: String(await this.db.latestCursor()),
         epoch: masterEpoch,
       };

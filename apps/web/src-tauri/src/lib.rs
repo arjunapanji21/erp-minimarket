@@ -8,6 +8,7 @@ mod machine_id;
 mod offsite_config;
 mod pairing;
 mod print;
+mod replica;
 mod sidecar;
 mod tunnel;
 mod tunnel_secret;
@@ -170,6 +171,10 @@ fn spawn_api_sidecar_locked(resource_dir: Option<PathBuf>) -> Option<Child> {
     }
     // #113: backup offsite S3 (rahasia dibuka dari DPAPI, hanya ke env sidecar, tidak dicetak).
     for (key, value) in offsite_config::sidecar_env() {
+        cmd.env(key, value);
+    }
+    // #116: promosi replika → sidecar memasang snapshot sebelum membuka DB (penanda gugur setelah sidecar mengonfirmasi).
+    for (key, value) in replica::sidecar_env() {
         cmd.env(key, value);
     }
     let child = cmd
@@ -413,6 +418,9 @@ pub fn run() {
             restart_sidecar,
             offsite_config::get_offsite_config,
             offsite_config::set_offsite_config,
+            replica::replica_sync,
+            replica::get_replica_status,
+            replica::replica_promote,
             tunnel::get_tunnel_status,
             tunnel::tunnel_activate,
             tunnel::tunnel_set_enabled,

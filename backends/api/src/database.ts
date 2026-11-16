@@ -14,6 +14,7 @@ import {
   swapDatabaseFile,
   type RestoreOutcome,
 } from "./system/db-restore";
+import type { EpochGrace } from "./system/db-epoch";
 import { logEvent } from "./system/logger";
 import { appVersion } from "./system/version";
 
@@ -228,6 +229,9 @@ export interface DataStore {
   dbEpoch?(): Promise<number>;
   /** Naikkan epoch agar klien membuang snapshot lokal yang basi. */
   bumpDbEpoch?(): Promise<number>;
+  /** #116: jendela penerimaan antrean epoch lama setelah promosi replika (null = tidak ada). */
+  epochGrace?(): Promise<EpochGrace | null>;
+  setEpochGrace?(grace: EpochGrace | null): Promise<void>;
   /** Path file database (null = memori / Postgres). */
   filePath?(): string | null;
   /** Byte JSON terbesar satu dokumen di koleksi (0 bila kosong / tidak didukung). */
@@ -437,6 +441,28 @@ class SqliteStore implements DataStore {
          ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
       )
       .run(String(epoch));
+  }
+
+  async epochGrace(): Promise<EpochGrace | null> {
+    try {
+      const row = this.stmt("SELECT value FROM store_meta WHERE key = 'epoch_grace'").get() as { value: string } | undefined;
+      if (!row) return null;
+      const g = JSON.parse(row.value) as Partial<EpochGrace>;
+      return Number.isFinite(g.fromEpoch) && Number.isFinite(g.toEpoch) && Number.isFinite(g.until) ? (g as EpochGrace) : null;
+    } catch {
+      return null;
+    }
+  }
+
+  async setEpochGrace(grace: EpochGrace | null): Promise<void> {
+    if (!grace) {
+      this.stmt("DELETE FROM store_meta WHERE key = 'epoch_grace'").run();
+      return;
+    }
+    this.stmt(
+      `INSERT INTO store_meta (key, value) VALUES ('epoch_grace', ?)
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+    ).run(JSON.stringify(grace));
   }
 
   async bumpDbEpoch(): Promise<number> {
