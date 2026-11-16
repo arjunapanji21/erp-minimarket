@@ -8,6 +8,7 @@ import { Input } from "@starter/ui/input"
 import { Label } from "@starter/ui/label"
 import { useTx } from "@/lib/i18n"
 import { LanDevicesCard } from "@/components/lan-devices-card"
+import { ReplicaFailoverPanel } from "@/components/replica-failover-panel"
 import { LanBrowserUrlCard } from "@/components/lan-browser-url-card"
 import { LanBrowserRegistersCard } from "@/components/lan-browser-registers-card"
 import { resetKitDataClient } from "@/lib/kit-data-client"
@@ -583,6 +584,7 @@ export function LanRoleSettingsPanel() {
               )}
             </p>
           </div>
+          <ReplicaFailoverPanel />
           <div
             className={
               "rounded-lg border p-3 text-sm " +

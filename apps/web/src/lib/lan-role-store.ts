@@ -466,6 +466,8 @@ export type LanDeviceInfo = {
   role: "master" | "slave"
   registerCode: string | null
   clientKind?: string | null
+  /** #116: boleh mengunduh salinan DB master untuk failover. */
+  replica?: boolean
 }
 
 export type BrowserRegisterInfo = {
@@ -582,6 +584,15 @@ export async function listLanDevices(): Promise<LanDeviceInfo[]> {
   const res = await masterDeviceRequest("/devices")
   if (!res.ok) throw new Error(await readErrorMessage(res, `Gagal memuat perangkat (HTTP ${res.status})`))
   return (await res.json()) as LanDeviceInfo[]
+}
+
+/** Master (owner/manager): tandai/lepas perangkat sebagai replika failover (#116). */
+export async function setLanDeviceReplica(id: string, enabled: boolean): Promise<void> {
+  const res = await masterDeviceRequest(`/devices/${encodeURIComponent(id)}/replica`, {
+    method: "POST",
+    body: JSON.stringify({ enabled }),
+  })
+  if (!res.ok) throw new Error(await readErrorMessage(res, `Gagal mengatur replika (HTTP ${res.status})`))
 }
 
 /** Master (owner/manager): cabut token perangkat — perangkat itu harus pairing ulang. */

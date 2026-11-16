@@ -13,6 +13,7 @@ import {
   loadLanDeviceId,
   repairMasterDeviceToken,
   revokeLanDevice,
+  setLanDeviceReplica,
   type LanDeviceInfo,
 } from "@/lib/lan-role-store"
 import { isManagerRoleName } from "@/lib/lan-user-session"
@@ -69,6 +70,24 @@ export function LanDevicesCard() {
       toast.error(e instanceof Error ? e.message : String(e))
     } finally {
       setRepairing(false)
+    }
+  }
+
+  async function toggleReplica(device: LanDeviceInfo) {
+    if (!canManage) return
+    setBusyId(device.id)
+    try {
+      await setLanDeviceReplica(device.id, !device.replica)
+      toast.success(
+        device.replica
+          ? `"${device.name}" tidak lagi menjadi replika`
+          : `"${device.name}" akan menyimpan salinan database untuk failover`,
+      )
+      await refresh()
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : String(e))
+    } finally {
+      setBusyId(null)
     }
   }
 
@@ -151,9 +170,21 @@ export function LanDevicesCard() {
                 </Badge>
                 {d.registerCode ? <code className="text-xs">{d.registerCode}</code> : null}
                 {isSelf ? <Badge variant="outline">{tx("This PC", "PC ini")}</Badge> : null}
+                {d.replica ? <Badge variant="outline">{tx("Failover replica", "Replika failover")}</Badge> : null}
                 {d.revoked_at ? <Badge variant="destructive">{tx("Revoked", "Dicabut")}</Badge> : null}
                 <span className="text-xs text-muted-foreground">{formatWib(d.created_at)}</span>
               </div>
+              {!d.revoked_at && !isSelf && canManage && d.role === "slave" && d.clientKind !== "browser" ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={busyId === d.id}
+                  onClick={() => void toggleReplica(d)}
+                >
+                  {d.replica ? tx("Stop replica", "Hentikan replika") : tx("Make replica", "Jadikan replika")}
+                </Button>
+              ) : null}
               {!d.revoked_at && !isSelf && canManage ? (
                 <Button
                   type="button"
