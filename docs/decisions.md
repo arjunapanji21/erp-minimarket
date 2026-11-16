@@ -220,3 +220,26 @@ Indeks:
 - Sesi: yang terbit lewat tunnel punya `expiresAt` (umur `KIT_REMOTE_SESSION_MAX_AGE_MS`, default 7 hari); setiap sesi yang dipakai lewat tunnel juga dibatasi umur + idle (`KIT_REMOTE_SESSION_IDLE_MS`, default 12 jam). Sesi LAN tetap tanpa kedaluwarsa (B4 hanya untuk jalur internet).
 - Security headers (HSTS, CSP UI, XFO DENY, nosniff, Referrer-Policy, Permissions-Policy, COOP) dan kompresi gzip/brotli (`compression`) hanya untuk respons tunnel.
 
+
+---
+
+## ADR-012 — Replikasi DB master ke slave untuk failover tanpa internet (#116)
+
+**Konteks.** ADR-006 menetapkan single-writer dan promosi manual. Backup S3 (offsite) butuh internet dan waktu. Kehilangan PC master saat jam operasional harus bisa dipulihkan dari PC slave tanpa internet, dengan kehilangan data dibatasi interval snapshot + outbox.
+
+**Keputusan.**
+
+- **Snapshot berkala lewat LAN, tanpa delta baru.** Master menyajikan `GET /system/replica/snapshot` (gzip dari `VACUUM INTO`, header `x-db-epoch`, `x-sync-cursor`, `x-snapshot-sha256`, `x-snapshot-at`) dan `GET /system/replica/manifest`. Wajib token perangkat; **ditolak dari tunnel** (`DENY_PREFIXES`). Snapshot dibuat satu kali per 5 menit walau diminta banyak slave (cegah blokir I/O master).
+- **Delta di antara snapshot = mekanisme yang sudah ada.** Slave sudah menarik `GET /sync/pull?sinceCursor` ke cache-nya; setelah promosi, data setelah snapshot terakhir dipulihkan dari **outbox** slave (penjualan kasir) dan dari cache pull slave. Tidak dibuat protokol delta kedua.
+- **Promosi tetap manual dan sengaja** (tanpa leader election). Prosedur di `docs/runbook-failover.md`: konfirmasi master lama mati → slave memasang replika sebagai `kit-master.db` → peran jadi master → `bumpDbEpoch` agar semua klien membuang snapshot lokal yang basi. Epoch mencegah split-brain di sisi klien: klien yang masih menunjuk master lama dengan epoch lama ditolak (`stale-epoch`).
+- **Nomor nota tidak bentrok**: nomor nota sudah `TRX-<KodeRegister>-<YYYYMMDD>-<seq>` per register (`pos-sales-store.ts`); asalkan kode register unik per perangkat, tidak perlu rentang tambahan. Master lama yang kembali **tidak boleh** dinyalakan sebagai master (lihat runbook).
+- **Slave tidak menjalankan Nest (B09)**; replika disimpan sebagai berkas di folder data slave dan baru dijalankan saat promosi.
+
+**Fase.** (1) Endpoint snapshot + tes — **selesai**. (2) Unduh berkala di Tauri slave (Rust, verifikasi SHA-256, tulis atomik, simpan 2 generasi) + perintah promosi + UI. (3) Uji failover di PC nyata.
+
+**Risiko terbuka (harus diputuskan sebelum fase 2 dirilis).**
+1. **Outbox lintas epoch.** `bumpDbEpoch` membuat push klien dengan epoch lama ditolak `stale-epoch`; penjualan slave yang belum terkirim saat master mati bisa tertolak. Perlu jalur "promosi": master baru menerima outbox ber-epoch lama **sekali** secara idempoten (kunci `saleId`/`changeId`) dalam jendela pasca-promosi, tanpa membuka jalur replay umum.
+2. **Snapshot berisi seluruh database** (termasuk hash PIN). Hanya perangkat terpasang yang sudah dipercaya yang boleh mengunduhnya; pertimbangkan opt-in per perangkat (mis. hanya slave bertanda "replika").
+3. **Master lama kembali hidup** dengan DB lebih lama → harus ditolak/di-reset (runbook: hapus/arsipkan DB lama sebelum dinyalakan).
+
+**Konsekuensi.** Kehilangan data maksimum = interval snapshot (default 30 menit) dikurangi yang tertutup outbox/pull; RTO beberapa menit tanpa internet.
