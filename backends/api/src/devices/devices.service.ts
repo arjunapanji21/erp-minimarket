@@ -282,6 +282,19 @@ export class DevicesService implements OnModuleInit {
     return this.db.get(DEVICE_META, deviceId);
   }
 
+  /** #116: hanya perangkat yang diberi tanda "replika" boleh mengunduh snapshot DB penuh. */
+  async isReplica(deviceId: string): Promise<boolean> {
+    const meta = await this.getMeta(deviceId);
+    return meta?.replica === true;
+  }
+
+  async setReplica(deviceId: string, enabled: boolean): Promise<boolean> {
+    const active = (await this.db.listDevices()).some((d) => d.id === deviceId && !d.revoked_at);
+    if (!active) return false;
+    await this.setMeta(deviceId, { replica: enabled });
+    return true;
+  }
+
   async setMeta(deviceId: string, patch: EntityRow): Promise<EntityRow> {
     const existing = (await this.db.get(DEVICE_META, deviceId)) ?? {};
     const now = new Date().toISOString();
@@ -414,6 +427,7 @@ export class DevicesService implements OnModuleInit {
       role: byId.get(d.id)?.role === "master" ? "master" : "slave",
       registerCode: (byId.get(d.id)?.registerCode as string | undefined) ?? null,
       clientKind: (byId.get(d.id)?.clientKind as string | undefined) ?? null,
+      replica: byId.get(d.id)?.replica === true,
     }));
   }
 

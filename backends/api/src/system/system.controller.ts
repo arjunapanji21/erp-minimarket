@@ -4,6 +4,7 @@ import { DeviceAuthGuard, isLocalMasterRequest, type AuthedRequest } from "../de
 import { SystemService } from "./system.service";
 import { OffsiteBackupService } from "./offsite-backup.service";
 import { ReplicaService } from "./replica.service";
+import { DevicesService } from "../devices/devices.service";
 import { createReadStream } from "node:fs";
 
 type OwnerBody = { ownerUsername?: string; ownerPin?: string };
@@ -329,17 +330,30 @@ type StreamResponse = { setHeader(name: string, value: string | number): void; s
 @Controller("system/replica")
 @UseGuards(DeviceAuthGuard)
 export class ReplicaController {
-  constructor(private readonly replica: ReplicaService) {}
+  constructor(
+    private readonly replica: ReplicaService,
+    private readonly devices: DevicesService,
+  ) {}
+
+  /** Snapshot = seluruh database: hanya perangkat yang ditandai "replika" oleh manager di master. */
+  private async assertReplicaDevice(req: unknown): Promise<void> {
+    const device = (req as AuthedRequest).device;
+    if (!device || !(await this.devices.isReplica(device.id))) {
+      throw new ForbiddenException("Perangkat ini belum ditandai sebagai replika failover");
+    }
+  }
 
   @Get("manifest")
-  manifest(@Req() req: unknown) {
+  async manifest(@Req() req: unknown) {
     assertLanOnly(req);
+    await this.assertReplicaDevice(req);
     return this.replica.manifest();
   }
 
   @Get("snapshot")
   async snapshot(@Req() req: unknown, @Res() res: StreamResponse & NodeJS.WritableStream) {
     assertLanOnly(req);
+    await this.assertReplicaDevice(req);
     let snap;
     try {
       snap = await this.replica.snapshot();
