@@ -872,14 +872,25 @@ export async function hydrateBusinessCollection(
   return (await hydrateBusinessCollectionDetailed(collection, opts)) === "written"
 }
 
-async function hydrateBusinessCollectionDetailed(
+/** Hidrasi yang sedang berjalan per koleksi: pemanggil serentak ikut satu unduhan (bukan dua kali). */
+const inflightHydrate = new Map<string, Promise<HydrateOutcome>>()
+
+function hydrateBusinessCollectionDetailed(
   collection: string,
   opts: HydrateBusinessOpts = {},
 ): Promise<HydrateOutcome> {
-  const fullServerOnly = collection === "inventory" && isBrowserServerOnly() && fullInventoryHydrateAllowed
-  const outcome = await hydrateBusinessCollectionInner(collection, opts)
-  if (fullServerOnly && outcome === "written") inventoryFullyLoaded = true
-  return outcome
+  const running = inflightHydrate.get(collection)
+  if (running) return running
+  const run = (async () => {
+    const fullServerOnly = collection === "inventory" && isBrowserServerOnly() && fullInventoryHydrateAllowed
+    const outcome = await hydrateBusinessCollectionInner(collection, opts)
+    if (fullServerOnly && outcome === "written") inventoryFullyLoaded = true
+    return outcome
+  })().finally(() => {
+    if (inflightHydrate.get(collection) === run) inflightHydrate.delete(collection)
+  })
+  inflightHydrate.set(collection, run)
+  return run
 }
 
 async function hydrateBusinessCollectionInner(

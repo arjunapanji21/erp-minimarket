@@ -121,7 +121,15 @@ export async function startStack(opts: SeedOptions): Promise<{ info: StackInfo; 
   await waitHealthy(base, child)
   child.kill()
   await new Promise((r) => child.once("exit", r))
-  seedInventory(dbFile, opts.skuCount)
+  if (process.env.E2E_CLIENT_DB) {
+    // Opsi: pakai salinan DB hasil impor klien (VACUUM INTO = salinan konsisten termasuk WAL).
+    for (const ext of ["", "-wal", "-shm"]) rmSync(dbFile + ext, { force: true })
+    const src = new DatabaseSync(process.env.E2E_CLIENT_DB, { readOnly: true })
+    src.exec(`VACUUM INTO '${dbFile.replace(/'/g, "''")}'`)
+    src.close()
+  } else {
+    seedInventory(dbFile, opts.skuCount)
+  }
 
   child = spawnApi(port, dbFile, code)
   await waitHealthy(base, child)
