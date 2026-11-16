@@ -16,6 +16,7 @@ purgeDemoStorageIfNeeded()
 void import('@/lib/inventory-remote').then((m) => m.resetRemoteCatalogWorkingSet())
 ensureTrialStarted()
 void reconcileLanRoleOnBoot(isSetupCompleted())
+void import('@/lib/replica-sync').then((m) => m.startReplicaAutoSync())
 void import('@/lib/app-window-title').then((m) => void m.applyAppWindowTitle())
 
 function sleep(ms: number) {
