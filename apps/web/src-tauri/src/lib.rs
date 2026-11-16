@@ -8,6 +8,7 @@ mod machine_id;
 mod offsite_config;
 mod pairing;
 mod print;
+mod replica;
 mod sidecar;
 mod tunnel;
 mod tunnel_secret;
@@ -413,6 +414,8 @@ pub fn run() {
             restart_sidecar,
             offsite_config::get_offsite_config,
             offsite_config::set_offsite_config,
+            replica::replica_sync,
+            replica::get_replica_status,
             tunnel::get_tunnel_status,
             tunnel::tunnel_activate,
             tunnel::tunnel_set_enabled,
