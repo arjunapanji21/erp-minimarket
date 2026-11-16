@@ -76,6 +76,19 @@ Gejala: layar error, data tidak muncul, atau Cek & Perbaiki menampilkan *Databas
   ke `…\LUNAKERAS-ERP-backup`. Bila flashdisk dicabut, backup utama tetap jalan dan
   Cek & Perbaiki menampilkan kuning.
 
+## 4b. Pulihkan dari backup offsite (S3)
+
+Backup S3 terenkripsi (`.db.gz.enc`). Butuh **passphrase** yang sama dengan saat backup dibuat.
+
+**Aplikasi berjalan (cara biasa):** Pengaturan → Backup & Pemulihan → kartu *Backup offsite (S3)*. Pada PC baru, isi dulu konfigurasi S3 dan passphrase lalu simpan. Klik *Tampilkan backup di S3* (PIN pemilik) → *Unduh & siapkan*. File diverifikasi (`integrity_check`) dan muncul di daftar backup; lanjutkan dengan *Pulihkan* + PIN pemilik seperti biasa.
+
+**Aplikasi tidak bisa jalan (manual):**
+1. Unduh objek `erp-minimarket/<toko>/backup_YYYYMMDD-HHmm.db.gz.enc` dari bucket (klien S3 mana pun).
+2. Di folder `backends/api` (setelah `pnpm build`): `OFFSITE_BACKUP_PASSPHRASE='…' node scripts/offsite-decrypt.mts <file.enc> <hasil.db>`.
+3. Skrip memverifikasi hasilnya. Tutup aplikasi, salin `hasil.db` ke `%APPDATA%\LUNAKERAS ERP\kit-master.db` (simpan dulu salinan file lama), lalu buka aplikasi.
+
+Passphrase hilang = backup tidak bisa dibuka. Simpan salinannya terpisah dari PC toko.
+
 ## 5. PC kasir tidak terhubung ke PC master
 
 Penjualan **tetap bisa** di PC kasir; semua tersimpan dan dikirim otomatis nanti.

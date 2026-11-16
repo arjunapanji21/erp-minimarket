@@ -30,6 +30,7 @@ import {
   OFFSITE_KEY_RE,
   slugForKey,
 } from "./offsite-policy";
+import { fetchRemoteBackup, listRemoteBackups, type RemoteBackup } from "./offsite-restore";
 import { logEvent } from "./logger";
 
 export type OffsiteConfig = {
@@ -49,6 +50,7 @@ export type OffsiteState = { lastSuccessAt: string | null; lastKey: string | nul
 
 const TICK_MS = 5 * 60_000;
 const REACH_TIMEOUT_MS = 15_000;
+const FAILURE_COOLDOWN_MS = 30 * 60_000;
 
 function truthy(v: string | undefined): boolean {
   return ["1", "true", "yes", "on"].includes(String(v || "").trim().toLowerCase());
@@ -91,6 +93,7 @@ export function loadOffsiteConfig(
 export class OffsiteBackupService implements OnModuleInit, OnModuleDestroy {
   private timers: NodeJS.Timeout[] = [];
   private running = false;
+  private retryNotBefore = 0;
   private readonly config: OffsiteConfig | null;
   private readonly s3: S3Client | null;
 
@@ -102,22 +105,32 @@ export class OffsiteBackupService implements OnModuleInit, OnModuleDestroy {
       this.s3 = null;
       return;
     }
-    this.config = loaded.enabled === true ? loaded.config : null;
-    this.s3 = this.config
-      ? new S3Client({
-          endpoint: this.config.endpoint,
-          region: this.config.region,
-          forcePathStyle: this.config.forcePathStyle,
-          credentials: { accessKeyId: this.config.accessKeyId, secretAccessKey: this.config.secretAccessKey },
-        })
-      : null;
+    // Backup offsite tidak boleh menghalangi aplikasi: konfigurasi/klien S3 yang bermasalah → fitur mati, aplikasi jalan.
+    let config: OffsiteConfig | null = loaded.enabled === true ? loaded.config : null;
+    let s3: S3Client | null = null;
+    if (config) {
+      try {
+        s3 = new S3Client({
+          endpoint: config.endpoint,
+          region: config.region,
+          forcePathStyle: config.forcePathStyle,
+          credentials: { accessKeyId: config.accessKeyId, secretAccessKey: config.secretAccessKey },
+        });
+      } catch (error) {
+        logEvent("error", "offsite-backup.init-failed", { reason: error instanceof Error ? error.message : String(error) });
+        config = null;
+      }
+    }
+    this.config = config;
+    this.s3 = s3;
   }
 
   onModuleInit(): void {
     if (!this.config || !this.s3) return;
-    const first = setTimeout(() => void this.tick(), 30_000);
+    const safeTick = () => void this.tick().catch((error) => logEvent("error", "offsite-backup.tick-crashed", { reason: error instanceof Error ? error.message : String(error) }));
+    const first = setTimeout(safeTick, 30_000);
     first.unref();
-    const loop = setInterval(() => void this.tick(), TICK_MS);
+    const loop = setInterval(safeTick, TICK_MS);
     loop.unref();
     this.timers.push(first, loop);
     logEvent("info", "offsite-backup.enabled", { bucket: this.config.bucket, prefix: this.config.prefix, outlet: this.config.outletSlug });
@@ -131,11 +144,19 @@ export class OffsiteBackupService implements OnModuleInit, OnModuleDestroy {
   /** Dipanggil berkala. Aman dipanggil berulang: hanya jalan bila jadwal jatuh tempo. */
   async tick(now = new Date()): Promise<"skipped" | "not-due" | "offline" | "uploaded" | "failed"> {
     if (!this.config || this.running) return "skipped";
+    // Setelah gagal, jangan ulang tiap 5 menit (snapshot + enkripsi memakai CPU/disk PC kasir).
+    if (now.getTime() < this.retryNotBefore) return "skipped";
     const state = this.readState();
     if (!isOffsiteUploadDue(now, state.lastSuccessAt)) return "not-due";
     this.running = true;
     try {
-      return await this.runUpload(now);
+      const outcome = await this.runUpload(now);
+      if (outcome === "failed") this.retryNotBefore = now.getTime() + FAILURE_COOLDOWN_MS;
+      return outcome;
+    } catch (error) {
+      logEvent("error", "offsite-backup.failed", { reason: error instanceof Error ? error.message : String(error) });
+      this.retryNotBefore = now.getTime() + FAILURE_COOLDOWN_MS;
+      return "failed";
     } finally {
       this.running = false;
     }
@@ -224,6 +245,22 @@ export class OffsiteBackupService implements OnModuleInit, OnModuleDestroy {
       );
     }
     return expired.length;
+  }
+
+  /** #114: daftar backup di S3 (terbaru dulu). */
+  async listRemote(): Promise<RemoteBackup[]> {
+    if (!this.config || !this.s3) throw new Error("Backup offsite belum diaktifkan di PC ini");
+    return listRemoteBackups(this.s3, this.config);
+  }
+
+  /** #114: unduh+dekripsi+verifikasi ke folder backup; hasilnya dipasang lewat POST /system/restore. */
+  async fetchRemote(key: unknown): Promise<{ name: string }> {
+    if (!this.config || !this.s3) throw new Error("Backup offsite belum diaktifkan di PC ini");
+    const dir = backupsDirOf(this.db);
+    if (!dir) throw new Error("Folder backup tidak tersedia");
+    const name = await fetchRemoteBackup(this.s3, this.config, key as string, dir);
+    logEvent("info", "offsite-backup.fetched", { key, name });
+    return { name };
   }
 
   private stateFile(): string | null {

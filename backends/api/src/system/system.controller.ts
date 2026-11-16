@@ -1,6 +1,7 @@
-import { Body, Controller, ForbiddenException, Get, Headers, HttpCode, Post, Put, Query, Req, Res, UseGuards } from "@nestjs/common";
+import { BadRequestException, Body, Controller, ForbiddenException, Get, Headers, HttpCode, Post, Put, Query, Req, Res, UseGuards } from "@nestjs/common";
 import { DeviceAuthGuard, isLocalMasterRequest, type AuthedRequest } from "../devices/device-auth.guard";
 import { SystemService } from "./system.service";
+import { OffsiteBackupService } from "./offsite-backup.service";
 
 type OwnerBody = { ownerUsername?: string; ownerPin?: string };
 type ZipResponse = { setHeader(name: string, value: string): void; status(code: number): ZipResponse; send(body: Buffer): void };
@@ -12,7 +13,10 @@ type ZipResponse = { setHeader(name: string, value: string): void; status(code: 
 @Controller("system")
 @UseGuards(DeviceAuthGuard)
 export class SystemController {
-  constructor(private readonly system: SystemService) {}
+  constructor(
+    private readonly system: SystemService,
+    private readonly offsite: OffsiteBackupService,
+  ) {}
 
   @Post("auth")
   @HttpCode(200)
@@ -107,6 +111,29 @@ export class SystemController {
   @Put("settings")
   updateSettings(@Headers("x-system-token") token: string, @Body() body: { extraBackupDir?: string | null }) {
     return this.system.updateSettings(this.system.resolveToken(token), body ?? {});
+  }
+
+  /** #114: daftar backup offsite di S3 (hanya baca; butuh token sesi). */
+  @Get("offsite/backups")
+  async offsiteBackups(@Headers("x-system-token") token: string) {
+    this.system.resolveToken(token);
+    return this.wrapOffsite(() => this.offsite.listRemote());
+  }
+
+  /** #114: unduh+dekripsi backup S3 ke folder backup lokal. Pemasangan tetap lewat POST /system/restore + PIN. */
+  @Post("offsite/fetch")
+  @HttpCode(200)
+  async offsiteFetch(@Headers("x-system-token") token: string, @Body() body: { key?: string }) {
+    this.system.resolveToken(token);
+    return this.wrapOffsite(() => this.offsite.fetchRemote(body?.key));
+  }
+
+  private async wrapOffsite<T>(fn: () => Promise<T>): Promise<T> {
+    try {
+      return await fn();
+    } catch (error) {
+      throw new BadRequestException(error instanceof Error ? error.message : "Gagal mengakses backup offsite");
+    }
   }
 
   /** Factory reset: wajib token sesi + PIN pemilik + frasa KOSONGKAN. */
