@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# Jalankan perintah TANPA mencetak outputnya (log repo publik terbaca siapa saja).
+# Output disimpan di $RUNNER_TEMP/qlogs; hanya diunggah ke repo PRIVAT (draft release) bila job gagal.
+# Pakai: quiet "<label>" <perintah> [argumen…]
+set -u
+label="$1"; shift
+dir="${RUNNER_TEMP:-/tmp}/qlogs"
+mkdir -p "$dir"
+slug="$(printf '%s' "$label" | tr -c 'A-Za-z0-9' '_')"
+log="$dir/$(date +%H%M%S)-${slug}.log"
+start="$(date +%s)"
+"$@" >"$log" 2>&1
+code=$?
+secs=$(( $(date +%s) - start ))
+if [ "$code" -eq 0 ]; then
+  echo "OK    ${label} (${secs}s)"
+  rm -f "$log"
+  exit 0
+fi
+echo "GAGAL ${label} (exit ${code}, ${secs}s) - log lengkap dikirim ke repo privat"
+exit "$code"

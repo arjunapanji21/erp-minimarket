@@ -1,0 +1,31 @@
+name: Bersihkan log run
+
+# DRAFT: dipasang di repo publik (.github/workflows/purge-logs.yml). Menghapus LOG semua run yang sudah selesai
+# (status run tetap ada; log tidak bisa dibaca lagi). Berjalan setelah tiap rilis dan tiap jam.
+# Tambahkan juga: Settings → Actions → General → Artifact and log retention = 1 hari.
+
+on:
+  schedule:
+    - cron: "17 * * * *"
+  workflow_dispatch:
+  workflow_run:
+    workflows: ["Release (build di repo publik)"]
+    types: [completed]
+
+permissions:
+  actions: write
+
+jobs:
+  purge:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Hapus log run selesai
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -u
+          n=0
+          for id in $(gh run list --repo "$GITHUB_REPOSITORY" --status completed --limit 200 --json databaseId --jq '.[].databaseId'); do
+            gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/runs/$id/logs" >/dev/null 2>&1 && n=$((n+1)) || true
+          done
+          echo "Log dihapus untuk $n run"
