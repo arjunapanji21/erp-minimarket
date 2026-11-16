@@ -64,6 +64,15 @@ check("epoch klien lebih tua ditolak", epochMod.clientEpochIsStale(4, "3") === t
 check("tanpa header epoch tidak ditolak", epochMod.clientEpochIsStale(4, undefined) === false);
 check("epoch sama tidak basi", epochMod.clientEpochIsStale(4, "4") === false);
 
+// #116: jendela grace pasca-promosi — antrean epoch master lama diterima sebentar saja, dan hanya epoch itu.
+const grace = { fromEpoch: 4, toEpoch: 5, until: 10_000 };
+check("grace: epoch master lama diterima dalam jendela", epochMod.clientEpochIsStale(5, "4", grace, 9_999) === false);
+check("grace: kedaluwarsa setelah jendela", epochMod.clientEpochIsStale(5, "4", grace, 10_000) === true);
+check("grace: epoch yang lebih tua lagi tetap ditolak", epochMod.clientEpochIsStale(5, "3", grace, 1) === true);
+check("grace: tidak berlaku bila master naik epoch lagi (restore)", epochMod.clientEpochIsStale(6, "4", grace, 1) === true);
+check("master basi: klien lebih baru dari master → ditolak", epochMod.masterIsBehind(4, "5") === true);
+check("master basi: sama/lebih tua/tanpa header → tidak", !epochMod.masterIsBehind(5, "5") && !epochMod.masterIsBehind(5, "4") && !epochMod.masterIsBehind(5, undefined));
+
 const same = { id: "s1", saleNo: "TRX-1", registerCode: "K1", total: 1000 };
 check("id yang sudah ada di master tidak ditimpa", conflictMod.decideIncomingNote(same, null, { ...same, total: 50 }) === "keep-existing");
 check(
@@ -91,6 +100,11 @@ const backup = join(dir, "backup_toko.db");
 await store.snapshotTo(backup);
 await store.put("inventory", row("b", "Kopi"));
 const before = await store.dbEpoch();
+check("grace awalnya kosong", (await store.epochGrace()) === null);
+await store.setEpochGrace({ fromEpoch: 1, toEpoch: 2, until: Date.now() + 1000 });
+check("grace tersimpan di store", (await store.epochGrace())?.toEpoch === 2);
+await store.setEpochGrace(null);
+check("grace bisa dihapus", (await store.epochGrace()) === null);
 const restored = await store.restoreFrom(backup);
 check("restore ok dan epoch naik", restored.ok === true && restored.epoch === before + 1, restored);
 check("manifest backup vs database cocok", restored.manifest?.ok === true, restored.manifest);

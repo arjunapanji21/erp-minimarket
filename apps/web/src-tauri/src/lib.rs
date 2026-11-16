@@ -173,6 +173,10 @@ fn spawn_api_sidecar_locked(resource_dir: Option<PathBuf>) -> Option<Child> {
     for (key, value) in offsite_config::sidecar_env() {
         cmd.env(key, value);
     }
+    // #116: promosi replika → sidecar memasang snapshot sebelum membuka DB (penanda gugur setelah sidecar mengonfirmasi).
+    for (key, value) in replica::sidecar_env() {
+        cmd.env(key, value);
+    }
     let child = cmd
         .arg(&entry)
         .env("PORT", port.to_string())
@@ -416,6 +420,7 @@ pub fn run() {
             offsite_config::set_offsite_config,
             replica::replica_sync,
             replica::get_replica_status,
+            replica::replica_promote,
             tunnel::get_tunnel_status,
             tunnel::tunnel_activate,
             tunnel::tunnel_set_enabled,

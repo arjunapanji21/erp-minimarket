@@ -12,7 +12,7 @@ import { DATA_STORE, putAndLog, type DataStore } from "../database";
 import { withPriceHistory } from "../pos/pos-rules";
 import { PosService } from "../pos/pos.service";
 import { STOCK_MOVEMENTS } from "../inventory/stock-ledger";
-import { clientEpochIsStale, STALE_EPOCH_MESSAGE } from "../system/db-epoch";
+import { clientEpochIsStale, MASTER_BEHIND_MESSAGE, masterIsBehind, STALE_EPOCH_MESSAGE } from "../system/db-epoch";
 
 /** R10: entitas + log sinkron dalam satu transaksi SQLite (tahan mati listrik). */
 async function saveWithChange(
@@ -62,7 +62,9 @@ export class EntitiesService {
   /** Tolak tulis cache yang epoch-nya lebih tua dari pemulihan terakhir. */
   async assertClientEpoch(header: string | string[] | undefined): Promise<void> {
     const master = this.db.dbEpoch ? await this.db.dbEpoch() : 0;
-    if (clientEpochIsStale(master, header)) throw new ConflictException(STALE_EPOCH_MESSAGE);
+    if (masterIsBehind(master, header)) throw new ConflictException(MASTER_BEHIND_MESSAGE);
+    const grace = this.db.epochGrace ? await this.db.epochGrace() : null;
+    if (clientEpochIsStale(master, header, grace)) throw new ConflictException(STALE_EPOCH_MESSAGE);
   }
 
   /** P1 #15: koleksi sensitif di PC master butuh sesi manager (bootstrap akun pertama OK). */

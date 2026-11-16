@@ -11,6 +11,7 @@ import {
 } from "./net/remote-hardening";
 import { createRemoteIngressMiddleware, remoteIngressConfig } from "./net/request-origin";
 import { logEvent } from "./system/logger";
+import { promoteFromEnvIfRequested } from "./system/promote";
 import {
   logWebStaticMount,
   mountSpaFallback,
@@ -49,6 +50,13 @@ function isAllowedOrigin(origin: string | undefined): boolean {
 }
 
 async function bootstrap() {
+  // #116: promosi replika harus selesai SEBELUM database dibuka oleh modul Nest.
+  const promoted = await promoteFromEnvIfRequested();
+  if (promoted && !promoted.ok) {
+    // Jangan lanjut: tanpa DB hasil promosi, Nest akan membuat database kosong dan kasir melihat toko kosong.
+    console.error(`Promosi replika gagal: ${promoted.reason}`);
+    process.exit(78);
+  }
   // Matikan bodyParser bawaan lalu pasang ulang dengan limit lebih besar (hindari HTTP 413).
   const app = await NestFactory.create<NestExpressApplication>(AppModule, {
     bodyParser: false,
