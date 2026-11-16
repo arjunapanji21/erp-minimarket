@@ -269,6 +269,27 @@ export class PosController {
     return page;
   }
 
+  /** Laporan valuasi (ringkasan + halaman baris) dihitung di master. */
+  @Get("valuation/report")
+  async valuationReport(
+    @Req() request: AuthedRequest,
+    @Query("view") view?: string,
+    @Query("q") q?: string,
+    @Query("filter") filter?: string,
+    @Query("offset") offset?: string,
+    @Query("limit") limit?: string,
+  ) {
+    assertCollectionReadable("inventory", requestDevice(request), requestUser(request));
+    assertCollectionReadable("valuations", requestDevice(request), requestUser(request));
+    return this.pos.valuationReport({
+      view: view === "low-stock" ? "low-stock" : "valuation",
+      q,
+      filter,
+      offset: offset ? Number(offset) : 0,
+      limit: limit ? Number(limit) : 25,
+    });
+  }
+
   /** Ringkasan stok (total/menipis/habis + id perhatian) untuk dasbor klien server-only. */
   @Get("catalog/stats")
   stockStats(@Req() request: AuthedRequest) {

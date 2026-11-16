@@ -75,6 +75,13 @@ import {
   type ValuationStore,
 } from "@/lib/valuation-store"
 import { isLanSlaveDevice } from "@/lib/lan-role-store"
+import {
+  fetchValuationLinesAllRemote,
+  fetchValuationReportRemote,
+  usesRemoteCatalog,
+  type RemoteValuationLine,
+  type RemoteValuationReport,
+} from "@/lib/inventory-remote"
 import { cn } from "@/lib/utils"
 import { businessDate } from "@/lib/business-day"
 
@@ -177,6 +184,31 @@ function buildSummaryRows(rows: ValuationRow[], dimension: "category" | "status"
   return [...map.values()].map((r) => ({ ...r, share: (r.value / total) * 100 })).sort((a, b) => b.value - a.value)
 }
 
+/** Baris dari master → bentuk baris laporan yang sama dengan hitungan lokal. */
+function lineToItem(l: RemoteValuationLine): InventoryItem {
+  return {
+    id: l.id, sku: l.sku, name: l.name, category: l.category, unit: l.unit, status: l.status,
+    quantity: l.quantity, lowStockThreshold: l.threshold ?? 0, images: [], conversions: [],
+  } as unknown as InventoryItem
+}
+function remoteValuationRow(l: RemoteValuationLine, method: ValuationMethod): ValuationRow {
+  return { id: l.id, item: lineToItem(l), unitCost: l.unitCost, quantity: l.quantity, totalValue: l.totalValue ?? l.quantity * l.unitCost, method }
+}
+function remoteLowStockRow(l: RemoteValuationLine): LowStockRow {
+  return {
+    id: l.id, item: lineToItem(l), unitCost: l.unitCost,
+    shortage: l.shortage ?? 0, reorderQty: l.reorderQty ?? 1, value: l.value ?? l.quantity * l.unitCost,
+  }
+}
+function remoteSummaryRows(report: RemoteValuationReport, dimension: "category" | "status"): SummaryRow[] {
+  const groups = dimension === "category" ? report.byCategory : report.byStatus
+  return groups.map((g) => ({
+    id: `${dimension}:${g.key}`,
+    label: dimension === "category" ? categoryLabel(g.key) : statusLabel(g.key as InventoryItem["status"]),
+    skuCount: g.skuCount, units: g.units, value: g.value, share: g.share,
+  }))
+}
+
 function buildMovementRows(
   store: MovementStore,
   period: PeriodRange | null,
@@ -266,6 +298,13 @@ export function ValuationsReportsPage() {
   const tx = useTx()
   const [items, setItems] = useState<InventoryItem[]>([])
   const [itemsReady, setItemsReady] = useState(false)
+  // Klien server-only: laporan dihitung di master (tanpa mengunduh katalog).
+  const [remote] = useState(() => usesRemoteCatalog())
+  const [remoteReports, setRemoteReports] = useState<Partial<Record<"valuation" | "low-stock", RemoteValuationReport>>>({})
+  const remoteReport = remoteReports.valuation ?? remoteReports["low-stock"] ?? null
+  const [remoteFailed, setRemoteFailed] = useState(false)
+  const [remoteTick, setRemoteTick] = useState(0)
+  const [printData, setPrintData] = useState<{ rows: ValuationRow[]; low: LowStockRow[] } | null>(null)
   const [valuation, setValuation] = useState<ValuationStore>(() => loadValuationStore())
   const [movements, setMovements] = useState<MovementStore>({ transfers: [], movements: [] })
   const [stockTaking, setStockTaking] = useState<StockTakingStore>({ sessions: [] })
@@ -296,6 +335,11 @@ export function ValuationsReportsPage() {
   }
 
   function refreshInventory() {
+    if (remote) {
+      setItemsReady(true)
+      setRemoteTick((n) => n + 1)
+      return
+    }
     void loadInventoryAsync().then((next) => {
       setItems(next)
       setItemsReady(true)
@@ -325,6 +369,33 @@ export function ValuationsReportsPage() {
     }
   }, [])
 
+  // Klien server-only: ambil ringkasan + satu halaman dari master (tanpa mengunduh katalog).
+  const remoteView: "valuation" | "low-stock" = activeTab === "reports" && reportType === "low-stock" ? "low-stock" : "valuation"
+  useEffect(() => {
+    if (!remote) return
+    let cancelled = false
+    const low = remoteView === "low-stock"
+    const pg = low ? lowPagination : valPagination
+    const timer = setTimeout(() => {
+      void fetchValuationReportRemote({
+        view: remoteView,
+        q: low ? lowQuery : valQuery,
+        filter: low ? lowStatusFilters : categoryFilters,
+        offset: pg.pageIndex * pg.pageSize,
+        limit: pg.pageSize,
+      }).then((r) => {
+        if (cancelled) return
+        if (!r) return setRemoteFailed(true)
+        setRemoteFailed(false)
+        setRemoteReports((prev) => ({ ...prev, [remoteView]: r }))
+      })
+    }, 250)
+    return () => {
+      cancelled = true
+      clearTimeout(timer)
+    }
+  }, [remote, remoteView, remoteTick, valQuery, categoryFilters, valPagination, lowQuery, lowStatusFilters, lowPagination])
+
   function commitValuation(next: ValuationStore, success?: string) {
     setValuation(next)
     if (!persistValuationStore(next)) {
@@ -342,7 +413,13 @@ export function ValuationsReportsPage() {
   }
   /* ── Derived data ─────────────────────────────────────────────── */
   const rows = useMemo(() => buildValuationRows(items, valuation), [items, valuation])
-  const summary = useMemo(() => summarizeValuation(rows), [rows])
+  const localSummary = useMemo(() => summarizeValuation(rows), [rows])
+  const summary = useMemo(() => {
+    if (!remote) return localSummary
+    const s = remoteReport?.summary
+    if (!s) return localSummary
+    return { ...s, attentionCount: s.lowStockCount + s.outOfStockCount }
+  }, [remote, remoteReport, localSummary])
 
   const varianceReport = useMemo<VarianceRow[]>(() => {
     const out: VarianceRow[] = []
@@ -386,14 +463,25 @@ export function ValuationsReportsPage() {
       return true
     })
   }, [rows, valQuery, categoryFilters])
+  const remoteVal = remoteReports.valuation
   const valPageRows = useMemo(
-    () => pageSlice(valFiltered, valPagination),
-    [valFiltered, valPagination],
+    () => remote ? (remoteVal?.items ?? []).map((l) => remoteValuationRow(l, valuation.method)) : pageSlice(valFiltered, valPagination),
+    [remote, remoteVal, valuation.method, valFiltered, valPagination],
   )
-  const valCategoryFacets = useMemo(() => computeFacetCounts(rows, (r) => r.item.category), [rows])
-  const valTotal = useMemo(() => valFiltered.reduce((s, r) => s + r.totalValue, 0), [valFiltered])
+  const valCategoryFacets = useMemo(
+    () => remote ? new Map(Object.entries(remoteVal?.facets ?? {})) : computeFacetCounts(rows, (r) => r.item.category),
+    [remote, remoteVal, rows],
+  )
+  const valTotal = useMemo(
+    () => remote ? (remoteVal?.filteredValue ?? 0) : valFiltered.reduce((s, r) => s + r.totalValue, 0),
+    [remote, remoteVal, valFiltered],
+  )
+  const valCount = remote ? (remoteVal?.total ?? 0) : valFiltered.length
 
-  const summaryRows = useMemo(() => buildSummaryRows(rows, summaryDimension, summary.totalValue), [rows, summaryDimension, summary.totalValue])
+  const summaryRows = useMemo(
+    () => remote && remoteReport ? remoteSummaryRows(remoteReport, summaryDimension) : buildSummaryRows(rows, summaryDimension, summary.totalValue),
+    [remote, remoteReport, rows, summaryDimension, summary.totalValue],
+  )
   const summaryFiltered = useMemo(() => {
     const q = summaryQuery.trim().toLowerCase()
     return q ? summaryRows.filter((r) => r.label.toLowerCase().includes(q)) : summaryRows
@@ -415,11 +503,17 @@ export function ValuationsReportsPage() {
       return true
     })
   }, [lowStockRows, lowQuery, lowStatusFilters])
+  const remoteLow = remoteReports["low-stock"]
   const lowPageRows = useMemo(
-    () => pageSlice(lowFiltered, lowPagination),
-    [lowFiltered, lowPagination],
+    () => remote ? (remoteLow?.items ?? []).map(remoteLowStockRow) : pageSlice(lowFiltered, lowPagination),
+    [remote, remoteLow, lowFiltered, lowPagination],
   )
-  const lowStatusFacets = useMemo(() => computeFacetCounts(lowStockRows, (r) => r.item.status), [lowStockRows])
+  const lowStatusFacets = useMemo(
+    () => remote ? new Map(Object.entries(remoteLow?.facets ?? {})) : computeFacetCounts(lowStockRows, (r) => r.item.status),
+    [remote, remoteLow, lowStockRows],
+  )
+  const lowCount = remote ? (remoteLow?.total ?? 0) : lowFiltered.length
+  const lowTotalAll = remote ? (remoteReport?.lowStockTotal ?? 0) : lowStockRows.length
 
   const movementRows = useMemo(() => buildMovementRows(movements, movePeriod), [movements, movePeriod])
   const movementFiltered = useMemo(() => {
@@ -527,15 +621,29 @@ export function ValuationsReportsPage() {
   // search/filter/pagination-limited `*Filtered` arrays shown on screen.
   // Report-defining choices (group-by dimension, movement period) are kept;
   // search text, facet filters and table pagination are ignored.
+  const printRows = remote ? (printData?.rows ?? []) : rows
+  const printLow = remote ? (printData?.low ?? []) : lowStockRows
+
+  /** Klien server-only: seluruh baris dari master (per 500) untuk ekspor/cetak. */
+  async function loadRemoteFull(need: "valuation" | "low-stock" | "both") {
+    const [v, l] = await Promise.all([
+      need !== "low-stock" ? fetchValuationLinesAllRemote("valuation") : Promise.resolve([] as RemoteValuationLine[]),
+      need !== "valuation" ? fetchValuationLinesAllRemote("low-stock") : Promise.resolve([] as RemoteValuationLine[]),
+    ])
+    if (!v || !l) throw new Error(tx("Master unreachable — try again", "Master tidak terjangkau — coba lagi"))
+    return { rows: v.map((x) => remoteValuationRow(x, valuation.method)), low: l.map(remoteLowStockRow) }
+  }
+
   async function onExportCsv() {
     const stamp = businessDate(new Date())
     try {
       if (activeTab === "valuation") {
+        const exportRows = remote ? (await loadRemoteFull("valuation")).rows : rows
         await downloadCsv(`valuation-${stamp}.csv`,
           [tx("SKU", "SKU"), tx("Item", "Item"), tx("Category", "Kategori"), tx("Qty on Hand", "Qty di tangan"), tx("Unit", "Satuan"), tx("Unit Cost", "HPP satuan"), tx("Method", "Metode"), tx("Total Value", "Nilai persediaan"), tx("Status", "Status")],
-          rows.map((r) => [r.item.sku, r.item.name, categoryLabel(r.item.category), r.quantity, r.item.unit, r.unitCost, methodLabelTx(r.method, tx), Number(r.totalValue.toFixed(2)), statusLabel(r.item.status)]),
+          exportRows.map((r) => [r.item.sku, r.item.name, categoryLabel(r.item.category), r.quantity, r.item.unit, r.unitCost, methodLabelTx(r.method, tx), Number(r.totalValue.toFixed(2)), statusLabel(r.item.status)]),
           { title: `${tx("Inventory Valuation", "Valuasi Persediaan")} — ${methodLabelTx(valuation.method, tx)}` })
-        toast.success(tx(`Exported all ${rows.length} valuation rows`, `Diekspor semua ${rows.length} baris valuasi`))
+        toast.success(tx(`Exported all ${exportRows.length} valuation rows`, `Diekspor semua ${exportRows.length} baris valuasi`))
         return
       }
       if (reportType === "summary") {
@@ -545,11 +653,12 @@ export function ValuationsReportsPage() {
           { title: `${tx("Stock Summary by", "Ringkasan Persediaan per")} ${summaryDimension === "category" ? tx("Category", "Kategori") : tx("Status", "Status")}` })
         toast.success(tx(`Exported all ${summaryRows.length} summary rows`, `Diekspor semua ${summaryRows.length} baris ringkasan`))
       } else if (reportType === "low-stock") {
+        const exportLow = remote ? (await loadRemoteFull("low-stock")).low : lowStockRows
         await downloadCsv(`low-stock-report-${stamp}.csv`,
           [tx("SKU", "SKU"), tx("Item", "Item"), tx("Category", "Kategori"), tx("Status", "Status"), tx("Qty on Hand", "Qty di tangan"), tx("Unit", "Satuan"), tx("Reorder Threshold", "Ambang reorder"), tx("Shortage", "Kekurangan"), tx("Suggested Reorder", "Saran reorder"), tx("Unit Cost", "HPP satuan"), tx("Value on Hand", "Nilai di tangan")],
-          lowStockRows.map((r) => [r.item.sku, r.item.name, categoryLabel(r.item.category), statusLabel(r.item.status), r.item.quantity, r.item.unit, r.item.lowStockThreshold, r.shortage, r.reorderQty, r.unitCost, Number(r.value.toFixed(2))]),
+          exportLow.map((r) => [r.item.sku, r.item.name, categoryLabel(r.item.category), statusLabel(r.item.status), r.item.quantity, r.item.unit, r.item.lowStockThreshold, r.shortage, r.reorderQty, r.unitCost, Number(r.value.toFixed(2))]),
           { title: tx("Low Stock / Reorder Report", "Laporan Stok Rendah / Reorder") })
-        toast.success(tx(`Exported all ${lowStockRows.length} low-stock rows`, `Diekspor semua ${lowStockRows.length} baris stok rendah`))
+        toast.success(tx(`Exported all ${exportLow.length} low-stock rows`, `Diekspor semua ${exportLow.length} baris stok rendah`))
       } else if (reportType === "movement") {
         await downloadCsv(`movement-summary-${stamp}.csv`,
           [tx("SKU", "SKU"), tx("Item", "Item"), tx("Unit", "Satuan"), tx("Transferred In", "Transfer masuk"), tx("Transferred Out", "Transfer keluar"), tx("Adjustment Net", "Penyesuaian neto"), tx("Ledger Entries", "Entri buku"), tx("Last Movement", "Pergerakan terakhir")],
@@ -569,6 +678,19 @@ export function ValuationsReportsPage() {
   }
 
   async function onPrint() {
+    if (remote) {
+      try {
+        const need = activeTab === "valuation" ? "valuation" : reportType === "low-stock" ? "low-stock" : null
+        if (need) {
+          const full = await loadRemoteFull(need)
+          setPrintData({ rows: full.rows, low: full.low })
+          await new Promise((r) => setTimeout(r, 80))
+        }
+      } catch (error) {
+        toast.error(error instanceof Error ? error.message : tx("Print failed", "Cetak gagal"))
+        return
+      }
+    }
     toast.message(tx("Opening print dialog…", "Membuka dialog cetak…"), {
       description: tx(
         "Desktop uses the system print dialog; browser uses the web print dialog.",
@@ -664,8 +786,8 @@ export function ValuationsReportsPage() {
   const printSubtitle =
     activeTab === "valuation"
       ? tx(
-          `Inventory valuation (${methodLabelTx(valuation.method, tx)}) · ${rows.length} SKUs · Total ${formatMoney(summary.totalValue)}`,
-          `Valuasi persediaan (${methodLabelTx(valuation.method, tx)}) · ${rows.length} SKU · Total ${formatMoney(summary.totalValue)}`,
+          `Inventory valuation (${methodLabelTx(valuation.method, tx)}) · ${printRows.length} SKUs · Total ${formatMoney(summary.totalValue)}`,
+          `Valuasi persediaan (${methodLabelTx(valuation.method, tx)}) · ${printRows.length} SKU · Total ${formatMoney(summary.totalValue)}`,
         )
       : reportType === "summary"
         ? tx(
@@ -674,8 +796,8 @@ export function ValuationsReportsPage() {
           )
         : reportType === "low-stock"
           ? tx(
-              `Low stock / reorder · ${lowStockRows.length} SKUs`,
-              `Stok rendah / reorder · ${lowStockRows.length} SKU`,
+              `Low stock / reorder · ${printLow.length} SKUs`,
+              `Stok rendah / reorder · ${printLow.length} SKU`,
             )
           : reportType === "movement"
             ? tx(
@@ -721,6 +843,11 @@ export function ValuationsReportsPage() {
             </div>
           </div>
 
+          {remote && remoteFailed ? (
+            <p className="rounded-lg border border-destructive/30 bg-destructive/10 px-4 py-3 text-sm text-destructive print:hidden">
+              {tx("Master PC is unreachable — the valuation report is computed on the master.", "PC master tidak terjangkau — laporan valuasi dihitung di master.")}
+            </p>
+          ) : null}
           {!itemsReady ? (
             <p className="rounded-lg border border-dashed px-4 py-6 text-center text-sm text-muted-foreground print:hidden">
               {tx("Loading inventory…", "Memuat persediaan…")}
@@ -750,7 +877,7 @@ export function ValuationsReportsPage() {
                 full-data section below. */}
             <Tabs value={activeTab} onValueChange={setActiveTab} className="min-w-0 gap-4 print:hidden">
               <TabsList variant="line" className="w-full justify-start print:hidden">
-                <TabsTrigger value="valuation">{tx("Valuation", "Valuasi")}<Badge variant="secondary" className="ms-1 h-5 px-1.5 text-[10px]">{rows.length}</Badge></TabsTrigger>
+                <TabsTrigger value="valuation">{tx("Valuation", "Valuasi")}<Badge variant="secondary" className="ms-1 h-5 px-1.5 text-[10px]">{summary.skuCount}</Badge></TabsTrigger>
                 <TabsTrigger value="reports">{tx("Stock Reports", "Laporan Stok")}</TabsTrigger>
               </TabsList>
 
@@ -790,26 +917,26 @@ export function ValuationsReportsPage() {
                     data={valPageRows}
                     columns={valuationColumns}
                     searchValue={valQuery}
-                    onSearchChange={setValQuery}
+                    onSearchChange={(v) => { setValQuery(v); setValPagination((p) => ({ ...p, pageIndex: 0 })) }}
                     searchPlaceholder={tx("Search item, SKU, category…", "Cari item, SKU, kategori…")}
                     batchEntityName="item"
                     showToolbarAddButton={false}
                     manualPagination
-                    rowCount={valFiltered.length}
+                    rowCount={valCount}
                     pagination={valPagination}
                     onPaginationChange={setValPagination}
                     initialPageSize={25}
                     pageSizes={[10, 25, 50, 100]}
                     filterSlot={
                       <div className="flex flex-wrap items-center gap-2 print:hidden">
-                        <DataTableFacetedFilter title={tx("Category", "Kategori")} options={INVENTORY_CATEGORIES} value={categoryFilters} onValueChange={setCategoryFilters} facets={valCategoryFacets} />
+                        <DataTableFacetedFilter title={tx("Category", "Kategori")} options={INVENTORY_CATEGORIES} value={categoryFilters} onValueChange={(v) => { setCategoryFilters(v); setValPagination((p) => ({ ...p, pageIndex: 0 })) }} facets={valCategoryFacets} />
                         {(valQuery || categoryFilters.length > 0) ? <DataTableToolbarReset onReset={() => { setValQuery(""); setCategoryFilters([]) }} /> : null}
                       </div>
                     }
                   />
 
                   <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-muted/30 px-4 py-3">
-                    <span className="text-sm text-muted-foreground">{tx(`${valFiltered.length} of ${rows.length} items`, `${valFiltered.length} dari ${rows.length} item`)} · {methodLabelTx(valuation.method, tx)}</span>
+                    <span className="text-sm text-muted-foreground">{tx(`${valCount} of ${summary.skuCount} items`, `${valCount} dari ${summary.skuCount} item`)} · {methodLabelTx(valuation.method, tx)}</span>
                     <span className="text-sm">{tx("Total Valuation", "Total Valuasi")} <span className="ms-2 text-base font-semibold tabular-nums">{formatMoney(valTotal)}</span></span>
                   </div>
                 </div>
@@ -819,7 +946,7 @@ export function ValuationsReportsPage() {
                 <Tabs value={reportType} onValueChange={(v) => setReportType(v as ReportType)} className="min-w-0 gap-4">
                   <TabsList variant="line" className="w-full justify-start print:hidden">
                     <TabsTrigger value="summary">{tx("Stock Summary", "Ringkasan Stok")}</TabsTrigger>
-                    <TabsTrigger value="low-stock">{tx("Low Stock / Reorder", "Stok Rendah / Reorder")}<Badge variant="secondary" className="ms-1 h-5 px-1.5 text-[10px]">{lowStockRows.length}</Badge></TabsTrigger>
+                    <TabsTrigger value="low-stock">{tx("Low Stock / Reorder", "Stok Rendah / Reorder")}<Badge variant="secondary" className="ms-1 h-5 px-1.5 text-[10px]">{lowTotalAll}</Badge></TabsTrigger>
                     <TabsTrigger value="movement">{tx("Movement Summary", "Ringkasan Pergerakan")}<Badge variant="secondary" className="ms-1 h-5 px-1.5 text-[10px]">{movementRows.length}</Badge></TabsTrigger>
                     <TabsTrigger value="variance">{tx("Variance Report", "Laporan Selisih")}<Badge variant="secondary" className="ms-1 h-5 px-1.5 text-[10px]">{varianceReport.length}</Badge></TabsTrigger>
                   </TabsList>
@@ -873,19 +1000,19 @@ export function ValuationsReportsPage() {
                         data={lowPageRows}
                         columns={lowStockColumns}
                         searchValue={lowQuery}
-                        onSearchChange={setLowQuery}
+                        onSearchChange={(v) => { setLowQuery(v); setLowPagination((p) => ({ ...p, pageIndex: 0 })) }}
                         searchPlaceholder={tx("Search item, SKU, category…", "Cari item, SKU, kategori…")}
                         batchEntityName="item"
                         showToolbarAddButton={false}
                         manualPagination
-                        rowCount={lowFiltered.length}
+                        rowCount={lowCount}
                         pagination={lowPagination}
                         onPaginationChange={setLowPagination}
                         initialPageSize={25}
                         pageSizes={[10, 25, 50, 100]}
                         filterSlot={
                           <div className="flex flex-wrap items-center gap-2 print:hidden">
-                            <DataTableFacetedFilter title={tx("Status", "Status")} options={INVENTORY_STATUSES.filter((s) => s.value === "low_stock" || s.value === "out_of_stock")} value={lowStatusFilters} onValueChange={setLowStatusFilters} facets={lowStatusFacets} />
+                            <DataTableFacetedFilter title={tx("Status", "Status")} options={INVENTORY_STATUSES.filter((s) => s.value === "low_stock" || s.value === "out_of_stock")} value={lowStatusFilters} onValueChange={(v) => { setLowStatusFilters(v); setLowPagination((p) => ({ ...p, pageIndex: 0 })) }} facets={lowStatusFacets} />
                             {(lowQuery || lowStatusFilters.length > 0) ? <DataTableToolbarReset onReset={() => { setLowQuery(""); setLowStatusFilters([]) }} /> : null}
                           </div>
                         }
@@ -977,9 +1104,9 @@ export function ValuationsReportsPage() {
               {activeTab === "valuation" ? (
                 <PrintSection
                   title={`${tx("Inventory Valuation", "Valuasi Persediaan")} — ${methodLabelTx(valuation.method, tx)}`}
-                  subtitle={tx(`${rows.length} items · all rows`, `${rows.length} item · semua baris`)}
+                  subtitle={tx(`${printRows.length} items · all rows`, `${printRows.length} item · semua baris`)}
                   headers={[tx("SKU", "SKU"), tx("Item", "Item"), tx("Category", "Kategori"), tx("Qty on Hand", "Qty"), tx("Unit Cost", "HPP"), tx("Method", "Metode"), tx("Total Value", "Nilai persediaan"), tx("Status", "Status")]}
-                  rows={rows.map((r) => [r.item.sku, r.item.name, categoryLabel(r.item.category), `${fmtQty(r.quantity)} ${r.item.unit}`, formatMoney(r.unitCost), methodShortTx(r.method, tx), formatMoney(r.totalValue), statusLabel(r.item.status)])}
+                  rows={printRows.map((r) => [r.item.sku, r.item.name, categoryLabel(r.item.category), `${fmtQty(r.quantity)} ${r.item.unit}`, formatMoney(r.unitCost), methodShortTx(r.method, tx), formatMoney(r.totalValue), statusLabel(r.item.status)])}
                   footer={`${tx("Total Valuation", "Total valuasi")} ${formatMoney(summary.totalValue)} · ${fmtQty(summary.totalUnits)} ${tx("units", "unit")} · ${summary.skuCount} SKU`}
                   emptyText={tx("No valuation items.", "Tidak ada item valuasi.")}
                   alignEndFrom={3}
@@ -1000,9 +1127,9 @@ export function ValuationsReportsPage() {
               {activeTab === "reports" && reportType === "low-stock" ? (
                 <PrintSection
                   title={tx("Low Stock / Reorder Report", "Laporan Stok Rendah / Reorder")}
-                  subtitle={tx(`${lowStockRows.length} items at or below reorder threshold · all rows`, `${lowStockRows.length} item pada atau di bawah ambang reorder · semua baris`)}
+                  subtitle={tx(`${printLow.length} items at or below reorder threshold · all rows`, `${printLow.length} item pada atau di bawah ambang reorder · semua baris`)}
                   headers={[tx("SKU", "SKU"), tx("Item", "Item"), tx("Category", "Kategori"), tx("Status", "Status"), tx("Qty on Hand", "Qty"), tx("Reorder Threshold", "Ambang"), tx("Shortage", "Kurang"), tx("Suggested Reorder", "Saran reorder"), tx("Value on Hand", "Nilai di tangan")]}
-                  rows={lowStockRows.map((r) => [r.item.sku, r.item.name, categoryLabel(r.item.category), statusLabel(r.item.status), `${fmtQty(r.item.quantity)} ${r.item.unit}`, fmtQty(r.item.lowStockThreshold), fmtQty(r.shortage), `${fmtQty(r.reorderQty)} ${r.item.unit}`, formatMoney(r.value)])}
+                  rows={printLow.map((r) => [r.item.sku, r.item.name, categoryLabel(r.item.category), statusLabel(r.item.status), `${fmtQty(r.item.quantity)} ${r.item.unit}`, fmtQty(r.item.lowStockThreshold), fmtQty(r.shortage), `${fmtQty(r.reorderQty)} ${r.item.unit}`, formatMoney(r.value)])}
                   emptyText={tx("No low-stock or out-of-stock items.", "Tidak ada item stok rendah atau habis.")}
                   alignEndFrom={4}
                 />

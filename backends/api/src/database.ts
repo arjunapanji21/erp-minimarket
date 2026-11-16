@@ -190,6 +190,8 @@ export interface DataStore {
   /** Hitungan stok (total/menipis/habis) + id yang perlu perhatian — tanpa memuat katalog ke klien. */
   inventoryStockStats(collection: string, attentionLimit: number): Promise<InventoryStockStatsRow>;
   catalogPage(collection: string, opts: CatalogPageOptions): Promise<CatalogPageResult>;
+  /** Kolom ringan seluruh item aktif (laporan valuasi) — tanpa memuat JSON penuh. */
+  inventoryValuationRows(collection: string): Promise<EntityRow[]>;
   put(collection: string, entity: EntityRow): Promise<void>;
   addDevice(id: string, name: string, tokenHash: string): Promise<void>;
   findDeviceByTokenHash(tokenHash: string): Promise<{ id: string; name: string } | null>;
@@ -814,6 +816,12 @@ class SqliteStore implements DataStore {
     return computeStockStats(rows, attentionLimit);
   }
 
+  async inventoryValuationRows(collection: string): Promise<EntityRow[]> {
+    return this.stmt(
+      "SELECT json_extract(data, '$.id') AS id, json_extract(data, '$.sku') AS sku, json_extract(data, '$.name') AS name, json_extract(data, '$.category') AS category, json_extract(data, '$.unit') AS unit, json_extract(data, '$.status') AS status, json_extract(data, '$.quantity') AS quantity, json_extract(data, '$.lowStockThreshold') AS lowStockThreshold FROM entities WHERE collection = ? AND deleted_at IS NULL",
+    ).all(collection) as EntityRow[];
+  }
+
   async catalogPage(collection: string, opts: CatalogPageOptions): Promise<CatalogPageResult> {
     const tokens = catalogTokens(opts.q);
     const textExpr =
@@ -1149,6 +1157,10 @@ class PostgresStore implements DataStore {
 
   async inventoryStockStats(collection: string, attentionLimit: number): Promise<InventoryStockStatsRow> {
     return computeStockStats((await this.all(collection)).filter((r) => !r.deletedAt), attentionLimit);
+  }
+
+  async inventoryValuationRows(collection: string): Promise<EntityRow[]> {
+    return (await this.all(collection)).filter((r) => !r.deletedAt);
   }
 
   async catalogPage(collection: string, opts: CatalogPageOptions): Promise<CatalogPageResult> {
