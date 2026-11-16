@@ -10,7 +10,6 @@ import { useSearchParams } from "react-router-dom"
 import {
   HistoryIcon,
   LayersIcon,
-  PackageIcon,
   ScaleIcon,
 } from "lucide-react"
 import {
@@ -20,6 +19,8 @@ import {
 } from "@/components/resource-data-table"
 import { InventoryProductPicker } from "@/components/inventory-product-picker"
 import { pageSlice } from "@/lib/table-page"
+import { fetchCatalogPageRemote, usesRemoteCatalog } from "@/lib/inventory-remote"
+import { Link } from "react-router-dom"
 import { useDeferredInventorySnapshot } from "@/lib/store-snapshots"
 import { ShellMainContent } from "@/components/shell-main-content"
 import { Badge } from "@starter/ui/badge"
@@ -90,6 +91,34 @@ export function StockViewsPage() {
   const [cardPagination, setCardPagination] = useState({ pageIndex: 0, pageSize: 25 })
   const [batchPagination, setBatchPagination] = useState({ pageIndex: 0, pageSize: 25 })
   const [query, setQuery] = useState("")
+  // Klien browser (server-only) tidak menyimpan katalog penuh: saldo dibaca per halaman dari master.
+  const remoteBalance = usesRemoteCatalog()
+  const [remotePage, setRemotePage] = useState<{ items: InventoryItem[]; total: number } | null>(null)
+  const [remoteFailed, setRemoteFailed] = useState(false)
+  const filterSku = itemFilter === "__all__" ? "" : (items.find((i) => i.id === itemFilter)?.sku ?? "")
+
+  useEffect(() => {
+    if (!remoteBalance || activeTab !== "balance") return
+    let cancelled = false
+    const timer = setTimeout(() => {
+      void fetchCatalogPageRemote({
+        q: filterSku || query,
+        categories: [],
+        statuses: [],
+        stocks: [],
+        offset: balancePagination.pageIndex * balancePagination.pageSize,
+        limit: balancePagination.pageSize,
+      }).then((page) => {
+        if (cancelled) return
+        setRemoteFailed(!page)
+        if (page) setRemotePage({ items: page.items, total: page.total })
+      })
+    }, 250)
+    return () => {
+      cancelled = true
+      clearTimeout(timer)
+    }
+  }, [remoteBalance, activeTab, query, filterSku, balancePagination.pageIndex, balancePagination.pageSize])
 
   useEffect(() => {
     const refresh = () => {
@@ -212,13 +241,15 @@ export function StockViewsPage() {
       const prev = lastAt.get(m.itemId)
       if (!prev || m.date > prev) lastAt.set(m.itemId, m.date)
     }
-    return items
+    const source = remoteBalance ? (remotePage?.items ?? []) : items
+    return source
       .map((item) => ({
         ...item,
         ledgerNet: ledgerNet.get(item.id) ?? 0,
         lastMovementAt: lastAt.get(item.id) ?? "—",
       }))
       .filter((row) => {
+        if (remoteBalance) return true // sudah disaring master
         if (itemFilter !== "__all__" && row.id !== itemFilter) return false
         if (!query.trim()) return true
         const q = query.trim().toLowerCase()
@@ -228,13 +259,14 @@ export function StockViewsPage() {
           row.category.toLowerCase().includes(q)
         )
       })
-      .sort((a, b) => a.name.localeCompare(b.name))
-  }, [items, movements, itemFilter, query])
+      .sort((a, b) => (remoteBalance ? 0 : a.name.localeCompare(b.name)))
+  }, [items, movements, itemFilter, query, remoteBalance, remotePage])
 
   const balancePageRows = useMemo(
-    () => pageSlice(balanceRows, balancePagination),
-    [balanceRows, balancePagination],
+    () => (remoteBalance ? balanceRows : pageSlice(balanceRows, balancePagination)),
+    [remoteBalance, balanceRows, balancePagination],
   )
+  const balanceTotal = remoteBalance ? (remotePage?.total ?? 0) : balanceRows.length
   const cardPageRows = useMemo(
     () => pageSlice(cardRows, cardPagination),
     [cardRows, cardPagination],
@@ -245,12 +277,9 @@ export function StockViewsPage() {
   )
 
   const summary = useMemo(() => {
-    const skuCount = items.length
-    const withStock = items.filter((i) => i.quantity > 0).length
-    const totalUnits = items.reduce((sum, i) => sum + (Number(i.quantity) || 0), 0)
     const openBatches = batchRows.filter((b) => b.remaining > 0).length
-    return { skuCount, withStock, totalUnits, openBatches, cardCount: cardRows.length }
-  }, [items, batchRows, cardRows.length])
+    return { openBatches, cardCount: cardRows.length }
+  }, [batchRows, cardRows.length])
 
   const cardColumns = useMemo(
     () => cardHelper.columns([
@@ -456,29 +485,19 @@ export function StockViewsPage() {
             </p>
           </div>
 
-          <div className="grid grid-cols-1 gap-4 @xl/main:grid-cols-4">
-            <Card>
-              <CardHeader className="pb-2">
-                <CardDescription className="flex items-center gap-1.5">
-                  <PackageIcon className="size-3.5" />
-                  {tx("SKU", "SKU")}
-                </CardDescription>
-                <CardTitle className="text-2xl tabular-nums">{summary.skuCount}</CardTitle>
-              </CardHeader>
-              <CardContent>
-                <p className="text-muted-foreground text-sm">
-                  {summary.withStock} {tx("with stock", "punya stok")}
-                </p>
-              </CardContent>
-            </Card>
+          <div className="grid grid-cols-1 gap-4 @xl/main:grid-cols-3">
             <Card>
               <CardHeader className="pb-2">
                 <CardDescription className="flex items-center gap-1.5">
                   <ScaleIcon className="size-3.5" />
-                  {tx("Units on hand", "Unit di tangan")}
+                  {tx("Stock valuation & summary", "Ringkasan & valuasi stok")}
                 </CardDescription>
-                <CardTitle className="text-2xl tabular-nums">{summary.totalUnits}</CardTitle>
               </CardHeader>
+              <CardContent>
+                <Link to="/inventory/valuation" className="text-sm font-medium underline-offset-2 hover:underline">
+                  {tx("Open valuation report →", "Buka laporan valuasi →")}
+                </Link>
+              </CardContent>
             </Card>
             <Card>
               <CardHeader className="pb-2">
@@ -506,7 +525,10 @@ export function StockViewsPage() {
               <Input
                 id="stock-views-search"
                 value={query}
-                onChange={(e) => setQuery(e.target.value)}
+                onChange={(e) => {
+                  setQuery(e.target.value)
+                  setBalancePagination((p) => ({ ...p, pageIndex: 0 }))
+                }}
                 placeholder={tx("SKU, name, ref…", "SKU, nama, ref…")}
               />
             </div>
@@ -514,7 +536,10 @@ export function StockViewsPage() {
               <Label>{tx("Item filter", "Filter barang")}</Label>
               <InventoryProductPicker
                 value={itemFilter === "__all__" ? "" : itemFilter}
-                onValueChange={(id) => setItemFilter(id || "__all__")}
+                onValueChange={(id) => {
+                  setItemFilter(id || "__all__")
+                  setBalancePagination((p) => ({ ...p, pageIndex: 0 }))
+                }}
                 placeholder={tx("Search item (empty = all)", "Cari barang (kosong = semua)")}
               />
               {itemFilter !== "__all__" ? (
@@ -615,13 +640,18 @@ export function StockViewsPage() {
                   )}
                 </p>
               </div>
+              {remoteBalance && remoteFailed ? (
+                <p className="text-destructive mb-2 text-sm" role="alert">
+                  {tx("Master is unreachable; showing the last loaded page.", "Master tidak terjangkau; menampilkan halaman terakhir yang dimuat.")}
+                </p>
+              ) : null}
               <ResourceDataTable
                 data={balancePageRows}
                 columns={balanceColumns}
                 showToolbarAddButton={false}
                 batchEntityName="saldo"
                 manualPagination
-                rowCount={balanceRows.length}
+                rowCount={balanceTotal}
                 pagination={balancePagination}
                 onPaginationChange={setBalancePagination}
                 initialPageSize={25}
