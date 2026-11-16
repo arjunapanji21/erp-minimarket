@@ -1,4 +1,4 @@
-import { businessDate } from "../business-day";
+import { businessDate, businessDayKey, saleDaySql } from "../business-day";
 import {
   BadRequestException,
   ConflictException,
@@ -2348,7 +2348,7 @@ export class PosService {
       try {
         const dayRows = await this.db.query(
           `SELECT
-             substr(COALESCE(json_extract(data, '$.completedAt'), json_extract(data, '$.businessDate'), ''), 1, 10) AS day,
+             ${saleDaySql("data")} AS day,
              COUNT(*) AS transactions,
              COALESCE(SUM(
                COALESCE(CAST(json_extract(data, '$.total') AS REAL), 0)
@@ -2364,8 +2364,8 @@ export class PosService {
            WHERE collection = ?
              AND deleted_at IS NULL
              AND COALESCE(json_extract(data, '$.status'), 'completed') = 'completed'
-             AND substr(COALESCE(json_extract(data, '$.completedAt'), json_extract(data, '$.businessDate'), ''), 1, 10) >= ?
-             AND substr(COALESCE(json_extract(data, '$.completedAt'), json_extract(data, '$.businessDate'), ''), 1, 10) <= ?
+             AND ${saleDaySql("data")} >= ?
+             AND ${saleDaySql("data")} <= ?
            GROUP BY day
            ORDER BY day ASC`,
           [SALES, from, to],
@@ -2382,8 +2382,8 @@ export class PosService {
            WHERE collection = ?
              AND deleted_at IS NULL
              AND COALESCE(json_extract(data, '$.status'), 'completed') = 'completed'
-             AND substr(COALESCE(json_extract(data, '$.completedAt'), json_extract(data, '$.businessDate'), ''), 1, 10) >= ?
-             AND substr(COALESCE(json_extract(data, '$.completedAt'), json_extract(data, '$.businessDate'), ''), 1, 10) <= ?
+             AND ${saleDaySql("data")} >= ?
+             AND ${saleDaySql("data")} <= ?
            GROUP BY paymentMethod
            ORDER BY revenue DESC`,
           [SALES, from, to],
@@ -2411,8 +2411,8 @@ export class PosService {
            WHERE e.collection = ?
              AND e.deleted_at IS NULL
              AND COALESCE(json_extract(e.data, '$.status'), 'completed') = 'completed'
-             AND substr(COALESCE(json_extract(e.data, '$.completedAt'), json_extract(e.data, '$.businessDate'), ''), 1, 10) >= ?
-             AND substr(COALESCE(json_extract(e.data, '$.completedAt'), json_extract(e.data, '$.businessDate'), ''), 1, 10) <= ?`,
+             AND ${saleDaySql("e.data")} >= ?
+             AND ${saleDaySql("e.data")} <= ?`,
           [SALES, from, to],
         );
         const byDay = dayRows
@@ -2465,7 +2465,7 @@ export class PosService {
       for (const row of rows) {
         scanned += 1;
         if (String(row.status ?? "completed") !== "completed") continue;
-        const day = String(row.completedAt ?? row.businessDate ?? "").slice(0, 10);
+        const day = businessDayKey(row.completedAt ?? row.businessDate ?? "");
         if (day.length !== 10 || day < from || day > to) continue;
         const revenue =
           Math.max(0, (Number(row.total) || 0) - (Number(row.returnedAmount) || 0));

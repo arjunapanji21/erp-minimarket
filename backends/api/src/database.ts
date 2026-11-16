@@ -2,6 +2,7 @@ import { DatabaseSync, type StatementSync } from "node:sqlite";
 import { copyFileSync, existsSync, mkdirSync, rmSync } from "node:fs";
 import { dirname } from "node:path";
 import { Pool } from "pg";
+import { businessDayKey, saleDaySql, wibDaySql } from "./business-day";
 import { LEGACY_ARCHIVE_DDL } from "./migration/schema";
 import { preUpgradeBackup } from "./system/backups";
 import { recordClockSeen } from "./system/clock";
@@ -361,7 +362,7 @@ function clampLimit(limit: number | undefined): number | undefined {
 }
 
 function dayKey(value: unknown): string {
-  return String(value ?? "").slice(0, 10);
+  return businessDayKey(value);
 }
 
 /** Filter generik (dipakai Postgres / fallback) — semantik sama dengan SQL SQLite. */
@@ -667,11 +668,14 @@ class SqliteStore implements DataStore {
       // #131: indeks hari bisnis (ekspresi identik dengan laporan penjualan & listSales) agar
       // rentang tanggal tidak memindai seluruh pos_sales.
       this.db.exec(
-        "CREATE INDEX IF NOT EXISTS idx_e_biz_day ON entities(collection, substr(COALESCE(json_extract(data, '$.completedAt'), json_extract(data, '$.businessDate'), ''), 1, 10))",
+        `CREATE INDEX IF NOT EXISTS idx_e_wib_day ON entities(collection, ${saleDaySql("data")})`,
       );
       this.db.exec(
-        "CREATE INDEX IF NOT EXISTS idx_e_completed_day ON entities(collection, substr(COALESCE(json_extract(data, '$.completedAt'), ''), 1, 10))",
+        `CREATE INDEX IF NOT EXISTS idx_e_wib_completed_day ON entities(collection, ${wibDaySql("json_extract(data, '$.completedAt')")})`,
       );
+      // Indeks lama berbasis tanggal UTC tidak lagi dipakai (#167).
+      this.db.exec("DROP INDEX IF EXISTS idx_e_biz_day");
+      this.db.exec("DROP INDEX IF EXISTS idx_e_completed_day");
       this.db.exec("CREATE INDEX IF NOT EXISTS idx_devices_token ON devices(token_hash)");
       this.db.exec("CREATE INDEX IF NOT EXISTS idx_sync_origin ON sync_log(origin_device_id, seq)");
       this.db.exec("CREATE TABLE IF NOT EXISTS store_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)");
@@ -757,7 +761,7 @@ class SqliteStore implements DataStore {
       }
     }
     if (opts.dateField && (opts.dateFrom || opts.dateTo)) {
-      const dayExpr = `substr(COALESCE(json_extract(data, '$.${assertField(opts.dateField)}'), ''), 1, 10)`;
+      const dayExpr = wibDaySql(`json_extract(data, '$.${assertField(opts.dateField)}')`);
       if (opts.dateFrom) {
         parts.push(`${dayExpr} >= ?`);
         params.push(opts.dateFrom.slice(0, 10));
