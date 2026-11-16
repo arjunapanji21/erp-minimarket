@@ -118,6 +118,13 @@ assert.equal(existsSync(join(storeDir, "offsite-state.json")), false);
 writeFileSync(join(storeDir, "offsite-state.json"), JSON.stringify({ lastSuccessAt: wib("2026-11-15T06:10:00+07:00").toISOString(), lastKey: null, lastBytes: 1 }));
 assert.equal(await service.tick(wib("2026-11-15T12:00:00+07:00")), "not-due");
 
+// Konfigurasi/endpoint sampah tidak boleh membuat aplikasi gagal start atau tick melempar.
+process.env.OFFSITE_S3_ENDPOINT = "bukan-url";
+const broken = new OffsiteBackupService(fakeStore);
+broken.onModuleInit();
+assert.ok(["offline", "failed", "skipped"].includes(await broken.tick(new Date())));
+broken.onModuleDestroy();
+
 service.onModuleDestroy();
 rmSync(dir, { recursive: true, force: true });
 console.log("offsite-backup-test: OK");

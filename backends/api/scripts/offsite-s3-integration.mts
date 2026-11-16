@@ -96,6 +96,14 @@ try {
   const { name } = await svc.fetchRemote(remote[0].key);
   assert.match(name, /^backup_offsite-\d+\.db$/);
 
+  step("gagal snapshot: tidak melempar, tidak mencatat sukses, dan tidak diulang tiap 5 menit (cooldown)");
+  const brokenStore = { ...fakeStore, snapshotTo: async () => { throw new Error("disk penuh"); } };
+  makeService(); // env tetap valid
+  const failing = new svcMod.OffsiteBackupService(brokenStore);
+  const later = new Date(now.getTime() + 24 * 3600_000);
+  assert.equal(await failing.tick(later), "failed");
+  assert.equal(await failing.tick(new Date(later.getTime() + 5 * 60_000)), "skipped");
+
   step("retensi: objek > 30 hari terhapus; objek baru & di luar pola tetap");
   const at = (d: string) => `${prefix}/${slug}/${d}`;
   const oldKey = at("backup_20200101-0600.db.gz.enc");
