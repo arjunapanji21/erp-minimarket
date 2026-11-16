@@ -14,6 +14,7 @@ import { reloadAppAfterFactoryReset } from "@/lib/factory-reset-client"
 import { Button } from "@starter/ui/button"
 import { Input } from "@starter/ui/input"
 import { Label } from "@starter/ui/label"
+import { OffsiteBackupSettings } from "@/components/offsite-backup-settings"
 import { LegacyImportPanel } from "@/components/legacy-import-panel"
 import {
   OwnerCredentialsDialog,
@@ -367,6 +368,18 @@ export function DbBackupPanel() {
           >
             <LegacyImportPanel busy={busy} setBusy={setBusy} />
           </PanelCard>
+
+          {isTauri() ? (
+            <PanelCard
+              title={tx("Offsite backup (S3)", "Backup offsite (S3)")}
+              description={tx(
+                "Encrypted full database backup to your S3 bucket, twice a day. Secrets are stored encrypted on this PC and never shown again.",
+                "Backup database penuh terenkripsi ke bucket S3 dua kali sehari. Rahasia disimpan terenkripsi di PC ini dan tidak ditampilkan lagi.",
+              )}
+            >
+              <OffsiteBackupSettings />
+            </PanelCard>
+          ) : null}
         </>
       ) : (
         <p className="text-muted-foreground rounded-xl border p-4 text-sm">

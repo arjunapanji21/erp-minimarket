@@ -5,6 +5,7 @@ mod http_client;
 mod lan_role;
 mod local_store;
 mod machine_id;
+mod offsite_config;
 mod pairing;
 mod print;
 mod sidecar;
@@ -166,6 +167,10 @@ fn spawn_api_sidecar_locked(resource_dir: Option<PathBuf>) -> Option<Child> {
     if let Some(remote_port) = tunnel::sidecar_ingress_port() {
         log::info!("Akses online aktif — listener remote Nest di 127.0.0.1:{remote_port}");
         cmd.env("KIT_REMOTE_INGRESS", "1").env("KIT_REMOTE_PORT", remote_port.to_string());
+    }
+    // #113: backup offsite S3 (rahasia dibuka dari DPAPI, hanya ke env sidecar, tidak dicetak).
+    for (key, value) in offsite_config::sidecar_env() {
+        cmd.env(key, value);
     }
     let child = cmd
         .arg(&entry)
@@ -406,6 +411,8 @@ pub fn run() {
             desktop_prefs::configure_autorun,
             sidecar::get_sidecar_health,
             restart_sidecar,
+            offsite_config::get_offsite_config,
+            offsite_config::set_offsite_config,
             tunnel::get_tunnel_status,
             tunnel::tunnel_activate,
             tunnel::tunnel_set_enabled,
