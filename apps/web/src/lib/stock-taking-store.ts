@@ -1,3 +1,4 @@
+import { countedToQuantity } from "@/lib/count-quantity"
 import { isSeedBlank } from "@/lib/seed-profile"
 import { isKnownStockLocation } from "@/lib/stock-locations"
 import {
@@ -945,7 +946,7 @@ export function completeStockTakingSession(
   const nextInventory = inventory.map((item) => {
     const line = countedById.get(item.id)
     if (!line || line.countedQty === null) return item
-    const quantity = Math.max(0, Math.floor(line.countedQty))
+    const quantity = countedToQuantity(line.countedQty)
     return {
       ...item,
       quantity,
