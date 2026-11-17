@@ -617,18 +617,19 @@ export function AccountsReceivablePage() {
 
   function onBulkDeleteCustomers(ids: string[]) {
     let next = store
+    let deleted = 0
     for (const id of ids) {
       const result = deleteArCustomer(next, id)
       if ("error" in result) continue
       next = result
+      deleted += 1
     }
     commitStore(next)
     if (selectedCustomerId && ids.includes(selectedCustomerId)) {
       setSelectedCustomerId(next.customers[0]?.id ?? null)
     }
-    toast.success(
-      `${ids.length} pelanggan dihapus`,
-    )
+    if (deleted > 0) toast.success(`${deleted} pelanggan dihapus`)
+    if (deleted < ids.length) toast.error(`${ids.length - deleted} pelanggan dilewati (sudah diterima/dibayar atau punya dokumen aktif)`)
   }
 
   function onSaveInvoice(event: FormEvent) {
@@ -699,15 +700,16 @@ export function AccountsReceivablePage() {
 
   function onBulkDeleteInvoices(ids: string[]) {
     let next = store
+    let deleted = 0
     for (const id of ids) {
       const result = deleteArInvoice(next, id)
       if ("error" in result) continue
       next = result
+      deleted += 1
     }
     commitStore(next)
-    toast.success(
-      `${ids.length} faktur dihapus`,
-    )
+    if (deleted > 0) toast.success(`${deleted} faktur dihapus`)
+    if (deleted < ids.length) toast.error(`${ids.length - deleted} faktur dilewati (sudah diterima/dibayar atau punya dokumen aktif)`)
   }
 
   function onMarkSent(invoice: ArInvoice) {

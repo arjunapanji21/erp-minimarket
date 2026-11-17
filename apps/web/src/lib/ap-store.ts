@@ -695,12 +695,22 @@ export function updateApBill(
   }
 }
 
+/** #198: deletable only while still a draft with no payment recorded. */
+export function isDeletableApBill(store: ApStore, item: ApBill): boolean {
+  return item.status === "draft" && item.amountPaid <= 0 && !store.payments.some((payment) => payment.billId === item.id)
+}
+
 export function deleteApBill(
   store: ApStore,
   id: string,
 ): ApStore | { error: string } {
   if (!store.bills.some((item) => item.id === id)) {
     return { error: "Tagihan tidak ditemukan" }
+  }
+  // #198: only an untouched draft may be deleted; anything received/paid is part of the books.
+  const target = store.bills.find((item) => item.id === id)
+  if (target && !isDeletableApBill(store, target)) {
+    return { error: "Tagihan sudah diterima/dibayar — tidak bisa dihapus" }
   }
   return {
     ...store,
@@ -715,6 +725,13 @@ export function deleteApVendor(
 ): ApStore | { error: string } {
   if (!store.vendors.some((item) => item.id === id)) {
     return { error: "Pemasok tidak ditemukan" }
+  }
+  // #198: refuse while the party still has received/paid documents (open balances or history).
+  const locked = store.bills.filter(
+    (item) => item.vendorId === id && !isDeletableApBill(store, item),
+  ).length
+  if (locked > 0) {
+    return { error: `Pemasok masih punya ${locked} dokumen aktif — tidak bisa dihapus` }
   }
   const billIds = new Set(
     store.bills

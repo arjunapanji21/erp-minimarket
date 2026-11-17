@@ -617,18 +617,19 @@ export function AccountsPayablePage() {
 
   function onBulkDeleteVendors(ids: string[]) {
     let next = store
+    let deleted = 0
     for (const id of ids) {
       const result = deleteApVendor(next, id)
       if ("error" in result) continue
       next = result
+      deleted += 1
     }
     commitStore(next)
     if (selectedVendorId && ids.includes(selectedVendorId)) {
       setSelectedVendorId(next.vendors[0]?.id ?? null)
     }
-    toast.success(
-      `${ids.length} pemasok dihapus`,
-    )
+    if (deleted > 0) toast.success(`${deleted} pemasok dihapus`)
+    if (deleted < ids.length) toast.error(`${ids.length - deleted} pemasok dilewati (sudah diterima/dibayar atau punya dokumen aktif)`)
   }
 
   function onSaveBill(event: FormEvent) {
@@ -699,15 +700,16 @@ export function AccountsPayablePage() {
 
   function onBulkDeleteBills(ids: string[]) {
     let next = store
+    let deleted = 0
     for (const id of ids) {
       const result = deleteApBill(next, id)
       if ("error" in result) continue
       next = result
+      deleted += 1
     }
     commitStore(next)
-    toast.success(
-      `${ids.length} tagihan dihapus`,
-    )
+    if (deleted > 0) toast.success(`${deleted} tagihan dihapus`)
+    if (deleted < ids.length) toast.error(`${ids.length - deleted} tagihan dilewati (sudah diterima/dibayar atau punya dokumen aktif)`)
   }
 
   function onMarkReceived(bill: ApBill) {
