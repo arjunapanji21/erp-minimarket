@@ -120,6 +120,8 @@ type PullResponse = {
   changes?: Array<RemoteChange & { entity?: string }>
   nextCursor?: string
   hasMore?: boolean
+  /** Master memangkas log melewati cursor ini: perubahan hilang, wajib hydrate penuh (#172). */
+  gap?: boolean
 }
 
 function loadCursor(api: string, key = CURSOR_KEY): string | null {
@@ -493,6 +495,14 @@ export function refreshLiveCollections(): Promise<number> {
         if (signal.aborted || limitsSyncToCashierData() !== cashier) return applied
         const url: string = `${api}/sync/pull?sinceCursor=${encodeURIComponent(cursor)}&limit=${pageLimit}&entities=${entities.join(",")}`
         const body: PullResponse = await getJson<PullResponse>(url, signal)
+        if (body.gap) {
+          console.warn("[live-refresh] cursor tertinggal melewati log yang dipangkas — hydrate penuh")
+          // Jumlah baris bisa sama (edit/hapus hilang) → unduh ulang penuh, bukan pembanding jumlah.
+          invalidateLiveSyncState()
+          const full = await forceFullResyncFromMaster()
+          if (full.ok && !cashier) verifiedApi = api
+          return full.ok ? 0 : -1
+        }
         const byCollection = new Map<string, RemoteChange[]>()
         for (const change of body.changes ?? []) {
           const entity = String(change.entity ?? "")

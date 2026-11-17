@@ -394,7 +394,8 @@ export class SystemService implements OnModuleInit, OnModuleDestroy {
       const keepMinSeq = Math.max(0, latest - keep);
       if (keepMinSeq <= 0) return { deleted: 0 };
       return await this.db.pruneSyncLog(keepMinSeq);
-    } catch {
+    } catch (error) {
+      console.warn("[system] pruneSyncLog gagal:", error instanceof Error ? error.message : error);
       return { deleted: 0 };
     }
   }

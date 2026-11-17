@@ -215,6 +215,8 @@ export interface DataStore {
    * Perangkat dengan cursor lebih tua akan full-hydrate (sudah ditangani live-refresh).
    */
   pruneSyncLog?(keepMinSeq: number): Promise<{ deleted: number }>;
+  /** Seq terkecil yang masih ada di sync_log (0 bila kosong) — untuk mendeteksi celah setelah pemangkasan. */
+  oldestSyncSeq?(): Promise<number>;
   /** Snapshot konsisten (SQLite `VACUUM INTO`) — aman saat server berjalan (B32). */
   snapshotTo?(file: string): Promise<void>;
   /**
@@ -1072,6 +1074,11 @@ class SqliteStore implements DataStore {
     return Number(row.seq);
   }
 
+  async oldestSyncSeq(): Promise<number> {
+    const row = this.stmt("SELECT COALESCE(MIN(seq), 0) AS seq FROM sync_log").get() as { seq: number };
+    return Number(row.seq);
+  }
+
   async pruneSyncLog(keepMinSeq: number): Promise<{ deleted: number }> {
     const floor = Math.max(0, Math.floor(keepMinSeq));
     if (floor <= 0) return { deleted: 0 };
@@ -1313,6 +1320,11 @@ class PostgresStore implements DataStore {
 
   async latestCursor(): Promise<number> {
     const { rows } = await this.pool.query("SELECT COALESCE(MAX(seq), 0) AS seq FROM sync_log");
+    return Number(rows[0]?.seq ?? 0);
+  }
+
+  async oldestSyncSeq(): Promise<number> {
+    const { rows } = await this.pool.query("SELECT COALESCE(MIN(seq), 0) AS seq FROM sync_log");
     return Number(rows[0]?.seq ?? 0);
   }
 

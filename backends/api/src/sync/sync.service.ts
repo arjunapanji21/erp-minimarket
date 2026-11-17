@@ -213,6 +213,9 @@ export class SyncService {
       .map((name) => name.trim())
       .filter((name) => /^[a-z0-9_]{1,64}$/.test(name))
       .slice(0, 50);
+    // #172: log dipangkas melewati cursor perangkat → perubahan di celah itu hilang; klien harus hydrate penuh.
+    const oldest = this.db.oldestSyncSeq ? await this.db.oldestSyncSeq() : 0;
+    const gap = cursor > 0 && oldest > 0 && cursor < oldest - 1;
     const { rows, nextCursor, hasMore } = await this.db.changesSince(
       cursor,
       deviceId,
@@ -238,6 +241,7 @@ export class SyncService {
       })),
       nextCursor: String(nextCursor),
       hasMore,
+      ...(gap ? { gap: true } : {}),
       epoch: this.db.dbEpoch ? await this.db.dbEpoch() : 0,
     };
   }
