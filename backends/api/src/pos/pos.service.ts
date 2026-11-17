@@ -220,9 +220,21 @@ export class PosService {
   }
 
   /** Laporan valuasi dihitung di master: ringkasan penuh + satu halaman baris. */
+  private valuationCache: { key: string; result: ReturnType<typeof buildValuationReport> } | null = null;
+
   async valuationReport(query: ValuationReportQuery) {
+    const rev = this.db.collectionRevision
+      ? `${this.db.collectionRevision("inventory")}:${this.db.collectionRevision("valuations")}`
+      : null;
+    const key = rev === null ? null : `${rev}|${JSON.stringify(query)}`;
+    if (key !== null && this.valuationCache?.key === key) return this.valuationCache.result;
     const [rows, costs] = await Promise.all([this.db.inventoryValuationRows("inventory"), this.runningCosts()]);
-    return buildValuationReport(rows, (row) => this.baseCostFor(costs, row), query);
+    const result = buildValuationReport(rows, (row) => this.baseCostFor(costs, row), query);
+    // Same revision pair + same query = same answer; any write to either collection changes the key (#170).
+    if (key !== null && rev === `${this.db.collectionRevision!("inventory")}:${this.db.collectionRevision!("valuations")}`) {
+      this.valuationCache = { key, result };
+    }
+    return result;
   }
 
   async stockStats() {
