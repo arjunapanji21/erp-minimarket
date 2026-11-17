@@ -968,31 +968,34 @@ export class PosService {
         version: Number(shift.version ?? 1) + 1,
         updatedAt: now,
       };
-      await this.save(SHIFTS, closed, "update", device.id);
-      const variance = closed.variance as number | null;
-      for (const exc of varianceReview.exceptions) await this.save(EXCEPTIONS, exc, "insert", device.id);
-      // Toleransi belum diatur (default) → selisih cukup tercatat di shift/Z-report, tanpa exception.
-      if (tolerance !== null && variance !== null && Math.abs(variance) > tolerance) {
-        // E16: selisih besar wajib muncul di Pengecualian POS / Inbox Persetujuan.
-        await this.save(
-          EXCEPTIONS,
-          this.exception(device, "cash-variance", {
-            id: `exc-variance-${id}`,
-            shiftId: id,
-            registerCode: shift.registerCode ?? null,
-            cashierUsername: shift.cashierUsername ?? null,
-            closedByUsername: closer,
-            expectedCash: server.expectedCash,
-            countedCash: counted,
-            variance,
-            tolerance,
-            approved: Boolean(input.varianceApprovalId || input.varianceOfflineApproval || varianceReview.reviewReasons.length),
-            message: `Selisih kas ${rupiah(variance)} (toleransi ${rupiah(tolerance)}) saat tutup shift ${String(shift.registerCode ?? id)}`,
-          }),
-          "insert",
-          device.id,
-        );
-      }
+      // #180: shift tertutup dan exception selisih kas tersimpan atomik.
+      await inTransaction(this.db, async () => {
+        await this.save(SHIFTS, closed, "update", device.id);
+        const variance = closed.variance as number | null;
+        for (const exc of varianceReview.exceptions) await this.save(EXCEPTIONS, exc, "insert", device.id);
+        // Toleransi belum diatur (default) → selisih cukup tercatat di shift/Z-report, tanpa exception.
+        if (tolerance !== null && variance !== null && Math.abs(variance) > tolerance) {
+          // E16: selisih besar wajib muncul di Pengecualian POS / Inbox Persetujuan.
+          await this.save(
+            EXCEPTIONS,
+            this.exception(device, "cash-variance", {
+              id: `exc-variance-${id}`,
+              shiftId: id,
+              registerCode: shift.registerCode ?? null,
+              cashierUsername: shift.cashierUsername ?? null,
+              closedByUsername: closer,
+              expectedCash: server.expectedCash,
+              countedCash: counted,
+              variance,
+              tolerance,
+              approved: Boolean(input.varianceApprovalId || input.varianceOfflineApproval || varianceReview.reviewReasons.length),
+              message: `Selisih kas ${rupiah(variance)} (toleransi ${rupiah(tolerance)}) saat tutup shift ${String(shift.registerCode ?? id)}`,
+            }),
+            "insert",
+            device.id,
+          );
+        }
+      });
       return closed;
     });
   }
@@ -2076,31 +2079,34 @@ export class PosService {
         version: Number(sale.version ?? 1) + 1,
         updatedAt: now,
       };
-      await this.save(SALES, updated, "update", device.id);
-      for (const ex of review.exceptions) await this.save(EXCEPTIONS, ex, "insert", device.id);
-      // Kembalikan stok sebesar yang benar-benar dipotong.
-      const lines = Array.isArray(sale.lines) ? (sale.lines as SaleLine[]) : [];
-      for (const [index, line] of lines.entries()) {
-        const back = Number(line.stockDeducted ?? line.baseQuantity ?? 0);
-        if (!(back > 0)) continue;
-        const item = line.inventoryId
-          ? await this.db.get(INVENTORY, String(line.inventoryId))
-          : await this.findInventoryItem(line);
-        if (!item) continue;
-        const before = Number(item.quantity ?? 0) || 0;
-        await this.writeStock(item, before + back, device.id);
-        await this.postPosMovement(device.id, {
-          id: `pos-${id}-${status}-${index}`,
-          type: "sales_return_in",
-          item,
-          quantity: back,
-          before,
-          after: before + back,
-          unit: String(line.baseUnit ?? item.unit ?? "pcs"),
-          refNumber: String(sale.saleNo ?? id),
-          notes: `${status === "voided" ? "Void" : "Refund"} POS ${String(sale.saleNo ?? id)}`,
-        });
-      }
+      // #180: nota, exception dan stok berubah atomik — crash di tengah tidak meninggalkan void setengah jalan.
+      await inTransaction(this.db, async () => {
+        await this.save(SALES, updated, "update", device.id);
+        for (const ex of review.exceptions) await this.save(EXCEPTIONS, ex, "insert", device.id);
+        // Kembalikan stok sebesar yang benar-benar dipotong.
+        const lines = Array.isArray(sale.lines) ? (sale.lines as SaleLine[]) : [];
+        for (const [index, line] of lines.entries()) {
+          const back = Number(line.stockDeducted ?? line.baseQuantity ?? 0);
+          if (!(back > 0)) continue;
+          const item = line.inventoryId
+            ? await this.db.get(INVENTORY, String(line.inventoryId))
+            : await this.findInventoryItem(line);
+          if (!item) continue;
+          const before = Number(item.quantity ?? 0) || 0;
+          await this.writeStock(item, before + back, device.id);
+          await this.postPosMovement(device.id, {
+            id: `pos-${id}-${status}-${index}`,
+            type: "sales_return_in",
+            item,
+            quantity: back,
+            before,
+            after: before + back,
+            unit: String(line.baseUnit ?? item.unit ?? "pcs"),
+            refNumber: String(sale.saleNo ?? id),
+            notes: `${status === "voided" ? "Void" : "Refund"} POS ${String(sale.saleNo ?? id)}`,
+          });
+        }
+      });
       return updated;
     });
   }
@@ -2192,90 +2198,93 @@ export class PosService {
       const subtotal = Number(sale.subtotal ?? 0) || 0;
       const total = Number(sale.total ?? 0) || 0;
       const ratio = subtotal > 0 ? total / subtotal : 0;
-      const nextReturned = [...returned];
-      const docLines: EntityRow[] = [];
-      let amount = 0;
-      for (const [idx, qty] of qtyByLine) {
-        const line = saleLines[idx];
-        const sold = Number(line.quantity ?? 0) || 0;
-        const deducted = Number(line.stockDeducted ?? line.baseQuantity ?? sold) || 0;
-        const before = returned[idx];
-        const after = before + qty;
-        nextReturned[idx] = after;
-        // Stok kumulatif yang kembali = deducted × (diretur/terjual) → tidak pernah > deducted.
-        const restore = sold > 0 ? (deducted * after) / sold - (deducted * before) / sold : 0;
-        const unitPrice = Number(line.unitPrice ?? 0) || 0;
-        const lineAmount = unitPrice * qty * ratio;
-        amount += lineAmount;
-        docLines.push({ lineIndex: idx, productId: line.productId ?? null, sku: line.sku ?? null, name: line.name ?? null, unit: line.unit ?? null, quantity: qty, baseQuantity: restore, amount: roundTo(lineAmount, digits) });
-        if (restore > 0) {
-          const item = line.inventoryId
-            ? await this.db.get(INVENTORY, String(line.inventoryId))
-            : await this.findInventoryItem(line);
-          if (item) {
-            const beforeQty = Number(item.quantity ?? 0) || 0;
-            await this.writeStock(item, beforeQty + restore, device.id);
-            await this.postPosMovement(device.id, {
-              id: `pos-${returnId}-${idx}`,
-              type: "sales_return_in",
-              item,
-              quantity: restore,
-              before: beforeQty,
-              after: beforeQty + restore,
-              unit: String(line.baseUnit ?? item.unit ?? "pcs"),
-              refNumber: String(sale.saleNo ?? saleId),
-              notes: `Retur POS ${String(sale.saleNo ?? saleId)}`,
-            });
+      // #180: stok, dokumen retur dan nota disimpan atomik; retry setelah crash memproses ulang dari awal.
+      return inTransaction(this.db, async () => {
+        const nextReturned = [...returned];
+        const docLines: EntityRow[] = [];
+        let amount = 0;
+        for (const [idx, qty] of qtyByLine) {
+          const line = saleLines[idx];
+          const sold = Number(line.quantity ?? 0) || 0;
+          const deducted = Number(line.stockDeducted ?? line.baseQuantity ?? sold) || 0;
+          const before = returned[idx];
+          const after = before + qty;
+          nextReturned[idx] = after;
+          // Stok kumulatif yang kembali = deducted × (diretur/terjual) → tidak pernah > deducted.
+          const restore = sold > 0 ? (deducted * after) / sold - (deducted * before) / sold : 0;
+          const unitPrice = Number(line.unitPrice ?? 0) || 0;
+          const lineAmount = unitPrice * qty * ratio;
+          amount += lineAmount;
+          docLines.push({ lineIndex: idx, productId: line.productId ?? null, sku: line.sku ?? null, name: line.name ?? null, unit: line.unit ?? null, quantity: qty, baseQuantity: restore, amount: roundTo(lineAmount, digits) });
+          if (restore > 0) {
+            const item = line.inventoryId
+              ? await this.db.get(INVENTORY, String(line.inventoryId))
+              : await this.findInventoryItem(line);
+            if (item) {
+              const beforeQty = Number(item.quantity ?? 0) || 0;
+              await this.writeStock(item, beforeQty + restore, device.id);
+              await this.postPosMovement(device.id, {
+                id: `pos-${returnId}-${idx}`,
+                type: "sales_return_in",
+                item,
+                quantity: restore,
+                before: beforeQty,
+                after: beforeQty + restore,
+                unit: String(line.baseUnit ?? item.unit ?? "pcs"),
+                refNumber: String(sale.saleNo ?? saleId),
+                notes: `Retur POS ${String(sale.saleNo ?? saleId)}`,
+              });
+            }
           }
         }
-      }
-      const fully = saleLines.every((l, i) => nextReturned[i] + 1e-9 >= (Number(l.quantity ?? 0) || 0));
-      const prevAmount = Number(sale.returnedAmount ?? 0) || 0;
-      amount = fully ? roundTo(total - prevAmount, digits) : roundTo(Math.min(amount, total - prevAmount), digits);
-      const now = new Date().toISOString();
-      const doc: EntityRow = {
-        ...baseFields(device.id),
-        id: returnId,
-        saleId,
-        saleNo: sale.saleNo ?? null,
-        registerCode: sale.registerCode ?? null,
-        saleShiftId: sale.shiftId ?? null,
-        shiftId: refundShiftId,
-        paymentMethod: String(sale.paymentMethod ?? "cash"),
-        // Nota tunai selalu dikembalikan tunai; nota non-tunai default ke metode asal.
-        refundMethod:
-          String(sale.paymentMethod ?? "cash") === "cash" || input.refundMethod === "cash" ? "cash" : "original",
-        lines: docLines,
-        amount,
-        reason: String(input.reason ?? ""),
-        cashierUsername: norm(input.cashierUsername),
-        approvalId: input.approvalId ?? null,
-        deviceId: device.id,
-      };
-      await this.save(RETURNS, doc, "insert", device.id);
-      const updated: EntityRow = {
-        ...sale,
-        returnMode: "lines",
-        returnedQuantities: nextReturned,
-        returnedAmount: roundTo(prevAmount + amount, digits),
-        returnIds: [...(Array.isArray(sale.returnIds) ? (sale.returnIds as string[]) : []), returnId],
-        status: fully ? "refunded" : "completed",
-        ...(fully ? { statusUpdatedAt: now, statusUpdatedByDeviceId: device.id, refundedInShiftId: refundShiftId } : {}),
-        ...(review.reviewReasons.length
-          ? {
-              reviewRequired: true,
-              reviewReasons: [
-                ...(Array.isArray(sale.reviewReasons) ? (sale.reviewReasons as string[]) : []),
-                ...review.reviewReasons,
-              ],
-            }
-          : {}),
-        version: Number(sale.version ?? 1) + 1,
-        updatedAt: now,
-      };
-      await this.save(SALES, updated, "update", device.id);
-      for (const ex of review.exceptions) await this.save(EXCEPTIONS, ex, "insert", device.id);
-      return { sale: updated, return: doc };
+        const fully = saleLines.every((l, i) => nextReturned[i] + 1e-9 >= (Number(l.quantity ?? 0) || 0));
+        const prevAmount = Number(sale.returnedAmount ?? 0) || 0;
+        amount = fully ? roundTo(total - prevAmount, digits) : roundTo(Math.min(amount, total - prevAmount), digits);
+        const now = new Date().toISOString();
+        const doc: EntityRow = {
+          ...baseFields(device.id),
+          id: returnId,
+          saleId,
+          saleNo: sale.saleNo ?? null,
+          registerCode: sale.registerCode ?? null,
+          saleShiftId: sale.shiftId ?? null,
+          shiftId: refundShiftId,
+          paymentMethod: String(sale.paymentMethod ?? "cash"),
+          // Nota tunai selalu dikembalikan tunai; nota non-tunai default ke metode asal.
+          refundMethod:
+            String(sale.paymentMethod ?? "cash") === "cash" || input.refundMethod === "cash" ? "cash" : "original",
+          lines: docLines,
+          amount,
+          reason: String(input.reason ?? ""),
+          cashierUsername: norm(input.cashierUsername),
+          approvalId: input.approvalId ?? null,
+          deviceId: device.id,
+        };
+        await this.save(RETURNS, doc, "insert", device.id);
+        const updated: EntityRow = {
+          ...sale,
+          returnMode: "lines",
+          returnedQuantities: nextReturned,
+          returnedAmount: roundTo(prevAmount + amount, digits),
+          returnIds: [...(Array.isArray(sale.returnIds) ? (sale.returnIds as string[]) : []), returnId],
+          status: fully ? "refunded" : "completed",
+          ...(fully ? { statusUpdatedAt: now, statusUpdatedByDeviceId: device.id, refundedInShiftId: refundShiftId } : {}),
+          ...(review.reviewReasons.length
+            ? {
+                reviewRequired: true,
+                reviewReasons: [
+                  ...(Array.isArray(sale.reviewReasons) ? (sale.reviewReasons as string[]) : []),
+                  ...review.reviewReasons,
+                ],
+              }
+            : {}),
+          version: Number(sale.version ?? 1) + 1,
+          updatedAt: now,
+        };
+        await this.save(SALES, updated, "update", device.id);
+        for (const ex of review.exceptions) await this.save(EXCEPTIONS, ex, "insert", device.id);
+        return { sale: updated, return: doc };
+      });
     });
   }
 
