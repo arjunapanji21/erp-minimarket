@@ -24,6 +24,7 @@ await db.put("inventory", { ...base, id: "item-a", name: "A", sku: "A", unit: "p
 await db.put("pos_shifts", { ...base, id: "sh1", registerCode: "K1", deviceId: device.id, cashierUsername: "kasir", cashierName: "Kasir", openingCash: 0, status: "open", openedAt: now });
 await db.put("promos", { ...base, id: "promo-ok", name: "Diskon", active: true });
 await db.put("promos", { ...base, id: "promo-off", name: "Mati", active: false });
+await db.put("promos", { ...base, id: "promo-ltd", name: "Terbatas", active: true, usageLimit: 2 });
 await db.put("members", { ...base, id: "mem1", name: "Budi", points: 500 });
 
 let n = 0;
@@ -46,6 +47,14 @@ check("promoDiscount without promoId is flagged", reasons(await sell({ promoDisc
 check("real member points not flagged", !reasons(await sell({ memberId: "mem1", pointsRedeemed: 100, pointsRedeemValue: 1000 }, 1000)).includes("poin-tidak-terverifikasi"));
 check("points without member flagged", reasons(await sell({ pointsRedeemed: 100, pointsRedeemValue: 1000 }, 1000)).includes("poin-tidak-terverifikasi"));
 check("points for unknown member flagged", reasons(await sell({ memberId: "ghost", pointsRedeemed: 100, pointsRedeemValue: 1000 }, 1000)).includes("poin-tidak-terverifikasi"));
+// #197: quota is counted from sales, not from the client counter.
+check("1st use of a limited promo is fine", !reasons(await sell({ promoId: "promo-ltd", promoDiscount: 500 }, 500)).includes("promo-kuota-terlampaui"));
+check("2nd use is fine", !reasons(await sell({ promoId: "promo-ltd", promoDiscount: 500 }, 500)).includes("promo-kuota-terlampaui"));
+const third = await sell({ promoId: "promo-ltd", promoDiscount: 500 }, 500);
+check("3rd use exceeds the quota and is flagged", reasons(third).includes("promo-kuota-terlampaui"), reasons(third));
+await pos.updateSaleStatus(device, third.id, "voided");
+await pos.updateSaleStatus(device, "sale-" + (n - 1), "voided");
+check("voided sales release quota", !reasons(await sell({ promoId: "promo-ltd", promoDiscount: 500 }, 500)).includes("promo-kuota-terlampaui"));
 const plain = await sell({}, 0);
 check("plain sale has no review reasons", reasons(plain).length === 0, reasons(plain));
 const exc = await db.find("pos_exceptions", {});

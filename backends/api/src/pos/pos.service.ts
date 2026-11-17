@@ -1477,6 +1477,20 @@ export class PosService {
       if (!promo || promo.deletedAt || promo.active === false) {
         reviewReasons.push("promo-tidak-terverifikasi");
         exceptions.push(this.exception(device, "promo-unverified", { saleId: id, promoId: promoId || null, amount: promoDiscount }));
+      } else {
+        // #197: `usedCount` is a per-device counter that loses increments across devices, so the
+        // quota is enforced from the sales themselves (voided/refunded sales release their use).
+        const limit = Math.floor(Number(promo.usageLimit ?? 0) || 0);
+        if (limit > 0) {
+          const used = await this.db.count(SALES, { promoId, status: "completed" }, { includeDeleted: false });
+          // A retry of the same sale must not count itself.
+          const self = await this.db.get(SALES, id);
+          const others = self && self.promoId === promoId && String(self.status ?? "completed") === "completed" ? used - 1 : used;
+          if (others >= limit) {
+            reviewReasons.push("promo-kuota-terlampaui");
+            exceptions.push(this.exception(device, "promo-quota-exceeded", { saleId: id, promoId, usageLimit: limit, used: others, amount: promoDiscount }));
+          }
+        }
       }
     }
     if (pointsValue > 0.5) {
