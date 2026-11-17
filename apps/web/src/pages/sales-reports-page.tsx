@@ -386,6 +386,14 @@ export function SalesReportsPage() {
     <div className="flex flex-1 flex-col">
       <ShellMainContent className="@container/main flex flex-1 flex-col gap-2">
         <div className="flex flex-col gap-4 py-4 md:gap-5 md:py-6">
+          {digest?.partial ? (
+            <p className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-sm text-amber-800 dark:text-amber-300">
+              {tx(
+                "This period has too many sales to total in one pass — figures may be lower than actual. Narrow the date range.",
+                "Periode ini terlalu banyak nota untuk dijumlahkan sekaligus — angka bisa lebih kecil dari sebenarnya. Persempit rentang tanggal.",
+              )}
+            </p>
+          ) : null}
           <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
             <div>
               <h2 className="text-lg font-semibold tracking-tight">
