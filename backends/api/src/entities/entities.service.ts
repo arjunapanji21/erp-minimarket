@@ -96,6 +96,22 @@ export class EntitiesService {
     // Terima id klien (LAN offline-first / sync) bila valid; else UUID server.
     const clientId =
       typeof input.id === "string" && input.id.trim() ? input.id.trim() : null;
+    // #182: a create for an id that already exists (outbox retry, stale client) must not
+    // reset the live row to version 1 or overwrite stock/price history.
+    const prior = clientId ? ((await this.db.get(collection, clientId)) as Entity | null) : null;
+    if (prior && prior.deletedAt === null) {
+      if (collection === STOCK_MOVEMENTS) {
+        // Idempotent replay: re-run the (ledger-guarded) apply so a half-finished earlier attempt completes (#23).
+        await this.pos.applyStockMovement(prior, prior.originDeviceId);
+        return prior;
+      }
+      const { version: _ignored, ...rest } = input;
+      const incoming = stripBase(rest);
+      // Identical payload = pure retry: no new version / sync_log entry.
+      if (Object.entries(incoming).every(([key, value]) => JSON.stringify(prior[key]) === JSON.stringify(value))) return prior;
+      const updated = await this.update(collection, clientId as string, rest, deviceId);
+      if (updated) return updated;
+    }
     const entity = {
       ...stripBase(input),
       id: clientId ?? randomUUID(),
@@ -104,7 +120,8 @@ export class EntitiesService {
           ? input.createdAt
           : now,
       updatedAt: now,
-      version: 1,
+      // Re-creating a soft-deleted id continues its version line so other devices accept it.
+      version: prior ? prior.version + 1 : 1,
       deletedAt: null,
       originDeviceId: this.deviceOf(input, deviceId),
     } as Entity;
@@ -290,6 +307,11 @@ export class EntitiesService {
           }
           let entity = await this.update(collection, id, op.body ?? {}, deviceId);
           if (!entity) {
+            // #183: a soft-deleted row is a conflict, not "missing"; only a truly absent row is re-created.
+            if (await this.db.get(collection, id)) {
+              results.push({ ok: false, kind: "update", id, error: `Baris ${collection}/${id} sudah dihapus` });
+              continue;
+            }
             // Sama seperti bridge: baris hilang → create ulang.
             entity = await this.create(collection, { ...(op.body ?? {}), id }, deviceId);
           }
