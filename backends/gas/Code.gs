@@ -823,6 +823,30 @@ function readOwnerAuth_() {
   }
 }
 
+/**
+ * #196: anti-replay untuk POST bertanda tangan. Klien baru menyertakan `ts` (epoch ms) dan `nonce`
+ * di dalam payload yang ditandatangani. Bila ada: harus dalam ±REPLAY_WINDOW_MS dan nonce belum pernah
+ * dipakai (CacheService). Bila tidak ada: klien lama tetap diterima, kecuali Script Property
+ * REQUIRE_TS = "true" (aktifkan setelah semua EXE toko diperbarui).
+ * Mengembalikan kode error, atau "" bila lolos.
+ */
+var REPLAY_WINDOW_MS = 10 * 60 * 1000;
+function checkReplay_(body) {
+  var hasTs = body && body.ts !== undefined && body.ts !== null;
+  if (!hasTs) {
+    return prop_("REQUIRE_TS") === "true" ? "timestamp-required" : "";
+  }
+  var ts = Number(body.ts);
+  if (!isFinite(ts) || Math.abs(Date.now() - ts) > REPLAY_WINDOW_MS) return "stale-request";
+  var nonce = String(body.nonce || "");
+  if (!nonce || nonce.length > 100) return "nonce-required";
+  var cache = CacheService.getScriptCache();
+  var key = "nonce:" + nonce;
+  if (cache.get(key)) return "replayed-request";
+  cache.put(key, "1", 21600); // 6 jam >= 2x jendela
+  return "";
+}
+
 function doPost_(e) {
   var parsed = parseSignedPost_(e);
   var bodyText = parsed.bodyText;
@@ -858,6 +882,9 @@ function doPost_(e) {
   } catch (err) {
     return jsonOut({ error: "bad-json" });
   }
+
+  var replay = checkReplay_(body);
+  if (replay) return jsonOut({ error: replay });
 
   var lock = LockService.getScriptLock();
   lock.waitLock(10000);

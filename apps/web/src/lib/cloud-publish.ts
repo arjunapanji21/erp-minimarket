@@ -288,6 +288,25 @@ export async function postCloudRelayJson(
   }
 }
 
+/** Adds `ts` (epoch ms) and `nonce` to a JSON-object payload; anything else is sent unchanged. */
+export function stampPayload(payload: string, now = Date.now(), nonce = randomNonce()): string {
+  try {
+    const parsed = JSON.parse(payload) as unknown
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      return JSON.stringify({ ...(parsed as Record<string, unknown>), ts: now, nonce })
+    }
+  } catch {
+    /* not JSON: leave as is */
+  }
+  return payload
+}
+
+function randomNonce(): string {
+  return typeof crypto !== "undefined" && "randomUUID" in crypto
+    ? crypto.randomUUID()
+    : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`
+}
+
 async function postToGasWebApp(
   baseUrl: string,
   publishSecret: string,
@@ -297,10 +316,12 @@ async function postToGasWebApp(
   if (!base) throw new Error("URL Web App GAS wajib diisi")
   const secret = publishSecret.trim()
   if (!secret) throw new Error("PUBLISH_SECRET wajib diisi")
-  const signature = await hmacSha256Hex(secret, payload)
+  // #196: timestamp + nonce inside the signed payload so a captured request cannot be replayed.
+  const stamped = stampPayload(payload)
+  const signature = await hmacSha256Hex(secret, stamped)
   // Query + envelope: tahan bila Google mengabaikan ?signature=; fallback body mentah untuk Code.gs lama.
   const url = `${base}?signature=${encodeURIComponent(signature)}`
-  const envelope = JSON.stringify({ payload, signature })
+  const envelope = JSON.stringify({ payload: stamped, signature })
 
   const first = await postGasOnce(url, envelope)
   if (first.status >= 200 && first.status < 300 && !peekGasError(first.bodyText)) {
@@ -309,7 +330,7 @@ async function postToGasWebApp(
   const err = peekGasError(first.bodyText)
   // Code.gs lama memverifikasi HMAC atas seluruh body → envelope gagal; kirim payload mentah.
   if (err === "bad-signature" || err === "bad-json" || err === "unknown-action") {
-    return postGasOnce(url, payload)
+    return postGasOnce(url, stamped)
   }
   return first
 }
