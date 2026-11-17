@@ -1114,8 +1114,12 @@ export async function hydratePosSalesFromMaster(opts?: { limit?: number }): Prom
 
 /** Total nota di Nest (header X-Total-Count). */
 export async function fetchPosSalesTotalFromMaster(): Promise<number | null> {
-  const page = await fetchPosSalesPage({ limit: 1, offset: 0 })
-  return page ? page.total : null
+  // #171: callers fire this together on dashboard load; share one request (lazy import avoids a module cycle).
+  const { shareRead } = await import("@/lib/collection-bridge")
+  return shareRead("pos-sales-total", async () => {
+    const page = await fetchPosSalesPage({ limit: 1, offset: 0 })
+    return page ? page.total : null
+  })
 }
 
 /**
