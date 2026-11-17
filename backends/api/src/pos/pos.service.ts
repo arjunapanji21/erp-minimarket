@@ -1469,6 +1469,25 @@ export class PosService {
     const promoDiscount = Math.max(0, Number(sale.promoDiscount ?? 0) || 0);
     const pointsValue = Math.max(0, Number(sale.pointsRedeemValue ?? 0) || 0);
     const manualDiscount = discount - promoDiscount - pointsValue;
+    // #186: promo / points discounts bypass manual-discount approval, so the master must at least
+    // confirm they refer to a real promo and member; otherwise flag the sale for review.
+    if (promoDiscount > 0.5) {
+      const promoId = typeof sale.promoId === "string" ? sale.promoId.trim() : "";
+      const promo = promoId ? await this.db.get("promos", promoId) : null;
+      if (!promo || promo.deletedAt || promo.active === false) {
+        reviewReasons.push("promo-tidak-terverifikasi");
+        exceptions.push(this.exception(device, "promo-unverified", { saleId: id, promoId: promoId || null, amount: promoDiscount }));
+      }
+    }
+    if (pointsValue > 0.5) {
+      const memberId = typeof sale.memberId === "string" ? sale.memberId.trim() : "";
+      const member = memberId ? await this.db.get("members", memberId) : null;
+      const redeemed = Number(sale.pointsRedeemed ?? 0) || 0;
+      if (!member || member.deletedAt || !(redeemed > 0)) {
+        reviewReasons.push("poin-tidak-terverifikasi");
+        exceptions.push(this.exception(device, "points-unverified", { saleId: id, memberId: memberId || null, pointsRedeemed: redeemed, amount: pointsValue }));
+      }
+    }
     if (manualDiscount > 0.5) {
       const marker =
         sale.discountApproval && typeof sale.discountApproval === "object"
