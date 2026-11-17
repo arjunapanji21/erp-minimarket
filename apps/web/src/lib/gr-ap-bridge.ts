@@ -18,7 +18,7 @@ import type { GoodsReceipt, GrInvoiceStatus } from "@/lib/gr-store"
 import { computeGrPurchaseTaxTotals } from "@/lib/gr-purchase-tax"
 import { loadPoStore } from "@/lib/po-store"
 import { businessDate } from "@/lib/business-day"
-import { postGrInventoryApToGl } from "@/lib/ops-gl-bridge"
+import { postGrInventoryApToGl, postGrPaidToGl } from "@/lib/ops-gl-bridge"
 import { findVendorByIdOrName, type Vendor } from "@/lib/vendor-store"
 
 function today(): string {
@@ -235,6 +235,17 @@ export function postGrToAccountsPayable(
         return {
           ok: false,
           error: `Tagihan AP ${bill.number} (lunas) dibuat, tetapi jurnal GL gagal: ${gl.error}`,
+        }
+      }
+    }
+
+    // #194: the part already paid at receipt settles Utang against Kas (default: cash drawer/hand).
+    if (amountPaid > 0) {
+      const paid = postGrPaidToGl({ grNumber: receipt.number, amount: amountPaid, paidFromKind: "cash", date: issueDate })
+      if (!paid.ok) {
+        return {
+          ok: false,
+          error: `Tagihan AP ${bill.number} dibuat, tetapi jurnal pelunasan GL gagal: ${paid.error}`,
         }
       }
     }
