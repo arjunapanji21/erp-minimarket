@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { DatabaseSync, type StatementSync } from "node:sqlite";
 import { copyFileSync, existsSync, mkdirSync, rmSync } from "node:fs";
 import { dirname } from "node:path";
@@ -706,36 +707,59 @@ class SqliteStore implements DataStore {
   }
 
   private txDepth = 0;
+  /** #181: marks the async call chain that owns the open transaction. */
+  private readonly txScope = new AsyncLocalStorage<true>();
+  private txDone: Promise<void> = Promise.resolve();
+  private releaseTx: (() => void) | null = null;
+
+  /**
+   * #181: a request outside the owning call chain must not write while another
+   * request's async transaction is open — it would be committed or rolled back
+   * with it. Wait until the transaction ends (callers loop `while (this.txBlocked()) await this.txDone` inline so nothing yields between the last check and begin()).
+   */
+  private txBlocked(): boolean {
+    return this.txDepth > 0 && !this.txScope.getStore();
+  }
 
   /** Mulai transaksi bila belum ada; true = pemanggil pemilik (wajib memanggil `finish`). */
   private begin(): boolean {
     if (this.txDepth > 0) return false;
     this.db.exec("BEGIN IMMEDIATE");
     this.txDepth = 1;
+    this.txDone = new Promise<void>((resolve) => {
+      this.releaseTx = resolve;
+    });
     return true;
   }
 
   private finish(owner: boolean, ok: boolean): void {
     if (!owner) return;
     this.txDepth = 0;
-    if (ok) {
-      this.db.exec("COMMIT");
-      return;
-    }
     try {
-      this.db.exec("ROLLBACK");
-    } catch {
-      /* sudah di-rollback SQLite */
+      if (ok) {
+        this.db.exec("COMMIT");
+        return;
+      }
+      try {
+        this.db.exec("ROLLBACK");
+      } catch {
+        /* sudah di-rollback SQLite */
+      }
+      // #170: snapshots loaded mid-transaction may hold rolled-back rows.
+      this.rowCache.clear();
+      for (const key of [...this.revisions.keys()]) this.revisions.set(key, (this.revisions.get(key) ?? 0) + 1);
+    } finally {
+      const release = this.releaseTx;
+      this.releaseTx = null;
+      release?.();
     }
-    // #170: snapshots loaded mid-transaction may hold rolled-back rows.
-    this.rowCache.clear();
-    for (const key of [...this.revisions.keys()]) this.revisions.set(key, (this.revisions.get(key) ?? 0) + 1);
   }
 
   async transaction<T>(fn: () => Promise<T>): Promise<T> {
+    while (this.txBlocked()) await this.txDone;
     const owner = this.begin();
     try {
-      const result = await fn();
+      const result = owner ? await this.txScope.run(true, fn) : await fn();
       this.finish(owner, true);
       return result;
     } catch (error) {
@@ -746,6 +770,7 @@ class SqliteStore implements DataStore {
 
   async putWithChange(collection: string, entity: EntityRow, change: ChangeInput): Promise<boolean> {
     // Sinkron penuh di antara begin..finish (tanpa await) — aman dari request lain.
+    while (this.txBlocked()) await this.txDone;
     const owner = this.begin();
     try {
       this.putSync(collection, entity);
@@ -971,6 +996,7 @@ class SqliteStore implements DataStore {
   }
 
   async runInTransaction(steps: Array<{ sql: string; params?: Array<string | number | null> }>): Promise<void> {
+    while (this.txBlocked()) await this.txDone;
     const owner = this.begin();
     try {
       for (const step of steps) {
@@ -987,6 +1013,7 @@ class SqliteStore implements DataStore {
 
   async putMany(rows: Array<{ collection: string; entity: EntityRow; change: ChangeInput }>): Promise<number> {
     let written = 0;
+    while (this.txBlocked()) await this.txDone;
     const owner = this.begin();
     try {
       for (const row of rows) {
@@ -1002,6 +1029,7 @@ class SqliteStore implements DataStore {
   }
 
   async put(collection: string, entity: EntityRow): Promise<void> {
+    while (this.txBlocked()) await this.txDone;
     this.putSync(collection, entity);
   }
 
@@ -1047,6 +1075,7 @@ class SqliteStore implements DataStore {
   }
 
   async appendChange(change: ChangeInput): Promise<boolean> {
+    while (this.txBlocked()) await this.txDone;
     return this.appendSync(change);
   }
 
@@ -1122,6 +1151,7 @@ class SqliteStore implements DataStore {
   async pruneSyncLog(keepMinSeq: number): Promise<{ deleted: number }> {
     const floor = Math.max(0, Math.floor(keepMinSeq));
     if (floor <= 0) return { deleted: 0 };
+    while (this.txBlocked()) await this.txDone;
     const result = this.stmt("DELETE FROM sync_log WHERE seq < ?").run(floor);
     return { deleted: Number(result.changes ?? 0) };
   }
