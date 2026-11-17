@@ -284,6 +284,7 @@ export class EntitiesService {
       body?: Record<string, unknown>;
     }>,
     deviceId: string,
+    opts: { appendOnly?: boolean } = {},
   ): Promise<{
     results: Array<
       | { ok: true; kind: string; id: string; entity: Entity }
@@ -297,6 +298,13 @@ export class EntitiesService {
     for (const op of ops) {
       try {
         if (op.kind === "create") {
+          // #184: append-only logs — re-sending an existing row is an idempotent no-op, never an overwrite.
+          const priorId = typeof op.body?.id === "string" ? op.body.id.trim() : "";
+          const prior = opts.appendOnly && priorId ? await this.db.get(collection, priorId) : null;
+          if (prior) {
+            results.push({ ok: true, kind: "create", id: priorId, entity: prior as Entity });
+            continue;
+          }
           const entity = await this.create(collection, op.body ?? {}, deviceId);
           results.push({ ok: true, kind: "create", id: entity.id, entity });
         } else if (op.kind === "update") {

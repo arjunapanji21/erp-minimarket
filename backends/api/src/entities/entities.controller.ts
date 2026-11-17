@@ -65,8 +65,9 @@ export class EntitiesController {
       assertCollectionDeletable(name, device, user);
       await this.entities.assertSensitiveWrite(name, device, user, "delete");
     }
-    if (kinds.has("create") || kinds.has("update")) {
-      const op = kinds.has("create") ? "insert" : "update";
+    // #184: check every kind that is present — a mixed create+update batch used to be checked as insert only.
+    for (const [kind, op] of [["create", "insert"], ["update", "update"]] as const) {
+      if (!kinds.has(kind)) continue;
       assertCollectionWritable(name, device, user, op);
       await this.entities.assertSensitiveWrite(name, device, user, op);
     }
@@ -89,7 +90,7 @@ export class EntitiesController {
       id?: string;
       body?: Record<string, unknown>;
     }>;
-    return this.entities.applyBatch(name, ops, device.id);
+    return this.entities.applyBatch(name, ops, device.id, { appendOnly: isAppendOnlyForSlave(name) });
   }
 
   @Post(":name")
