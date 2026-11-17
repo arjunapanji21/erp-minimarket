@@ -3,7 +3,7 @@
  * Dipakai one-click "Cek & Perbaiki Sistem" (tanpa skrip di PC klien).
  */
 import { randomUUID } from "node:crypto";
-import { putAndLog, type DataStore, type EntityRow } from "../database";
+import { inTransaction, putAndLog, type DataStore, type EntityRow, type WhereClause } from "../database";
 import { resolveUnit } from "../pos/pos-rules";
 
 const ORIGIN = "system-costing-repair";
@@ -23,6 +23,53 @@ export function hppFromOpeningNote(notes: unknown): number {
   const m = /\bHPP\s*[:=]?\s*(\d+(?:[.,]\d+)?)/i.exec(s) || /\bhpp\s*[:=]\s*(\d+(?:[.,]\d+)?)/i.exec(s);
   if (!m) return 0;
   return num(String(m[1]).replace(",", "."));
+}
+
+/** #185: read every matching row (no 5000/8000 caps), page by page; callers must not write while scanning. */
+async function scanAll(db: DataStore, collection: string, where: WhereClause, visit: (row: EntityRow) => void): Promise<void> {
+  const page = 500;
+  for (let offset = 0; ; offset += page) {
+    const rows = await db.find(collection, where, { limit: page, offset, order: "asc" });
+    for (const row of rows) visit(row);
+    if (rows.length < page) return;
+  }
+}
+
+/** Fill `unitCost` on lines that lack it; returns how many lines were filled. */
+function fillLineCosts(
+  lines: Record<string, unknown>[],
+  costs: Record<string, number>,
+  costBySku: Map<string, number>,
+  inventoryById: Map<string, EntityRow>,
+): number {
+  let filled = 0;
+  for (const line of lines) {
+    if (!line || typeof line !== "object") continue;
+    if (num(line.unitCost) > 0) continue;
+    const invId = String(line.inventoryId ?? line.productId ?? "").trim();
+    const sku = String(line.sku ?? "")
+      .trim()
+      .toUpperCase();
+    let hpp = invId ? num(costs[invId]) : 0;
+    if (!(hpp > 0) && sku) hpp = costBySku.get(sku) || 0;
+    if (hpp > 0) {
+      const inv = invId ? inventoryById.get(invId) : undefined;
+      const factor = inv ? (resolveUnit(inv, line.unit ?? inv.unit)?.factor ?? 1) : 1;
+      line.unitCost = Math.round(hpp * (factor > 0 ? factor : 1) * 100) / 100;
+      filled += 1;
+    }
+  }
+  return filled;
+}
+
+/** Closed shift with a fake "−modal" variance: no cash movement at all but countedCash = 0. */
+function isBogusShift(sh: EntityRow): boolean {
+  const opening = num(sh.openingCash);
+  if (!(opening > 0 && num(sh.serverCashSales) === 0 && num(sh.serverCashIn) === 0 && num(sh.serverCashOut) === 0 && num(sh.serverCashRefunds) === 0)) {
+    return false;
+  }
+  if (sh.countedCash !== 0) return false;
+  return sh.variance != null;
 }
 
 export type CostingPlan = {
@@ -86,7 +133,8 @@ export async function planCostingRepair(db: DataStore): Promise<CostingPlan> {
     if (sku && c > 0) costBySku.set(sku, c);
   }
 
-  const sales = await db.find("pos_sales", { status: "completed" }, { limit: 5000, order: "desc" });
+  const sales: EntityRow[] = [];
+  await scanAll(db, "pos_sales", {}, (row) => sales.push(row));
   for (const sale of sales) {
     const lines = Array.isArray(sale.lines) ? sale.lines : [];
     let hasZero = false;
@@ -106,17 +154,10 @@ export async function planCostingRepair(db: DataStore): Promise<CostingPlan> {
   }
 
   const bogusShifts: string[] = [];
-  const shifts = await db.find("pos_shifts", { status: "closed" }, { limit: 2000, order: "desc" });
+  const shifts: EntityRow[] = [];
+  await scanAll(db, "pos_shifts", { status: "closed" }, (row) => shifts.push(row));
   for (const sh of shifts) {
-    const opening = num(sh.openingCash);
-    const salesCash = num(sh.serverCashSales);
-    const cin = num(sh.serverCashIn);
-    const cout = num(sh.serverCashOut);
-    const ref = num(sh.serverCashRefunds);
-    const counted = sh.countedCash;
-    if (!(opening > 0 && salesCash === 0 && cin === 0 && cout === 0 && ref === 0)) continue;
-    if (counted !== 0 && counted !== 0.0) continue;
-    if (sh.variance == null) continue;
+    if (!isBogusShift(sh)) continue;
     bogusShifts.push(String(sh.id));
   }
 
@@ -140,25 +181,27 @@ export async function applyCostingRepair(db: DataStore): Promise<CostingApplyRes
     hppFilled += 1;
   }
 
-  if (valRow && hppFilled > 0) {
+  if (hppFilled > 0) {
+    // #185: create the valuation document when it does not exist yet, so reported HPP is really stored.
+    const stamp = nowIso();
     const next: EntityRow = {
-      ...valRow,
+      ...(valRow ?? { createdAt: stamp, deletedAt: null, originDeviceId: ORIGIN }),
       id: "valuation_current",
       costs: { ...costs },
-      method: valRow.method || "average",
-      updatedAt: nowIso(),
-      version: num(valRow.version) + 1,
+      method: valRow?.method || "average",
+      updatedAt: stamp,
+      version: num(valRow?.version) + 1,
       repairNote: "system-check: HPP backfill dari opening_balance",
     };
     await putAndLog(db, "valuations", next, {
       changeId: randomUUID(),
       collection: "valuations",
       entityId: "valuation_current",
-      operation: "update",
+      operation: valRow ? "update" : "insert",
       payload: next,
       version: num(next.version),
       originDeviceId: ORIGIN,
-      changedAt: nowIso(),
+      changedAt: stamp,
     });
   }
 
@@ -175,86 +218,78 @@ export async function applyCostingRepair(db: DataStore): Promise<CostingApplyRes
     if (sku && c > 0) costBySku.set(sku, c);
   }
 
+  // #185: scan first (read-only, all pages), then re-read each candidate inside a transaction right
+  // before writing, so a void/refund/return that happened meanwhile is never overwritten.
+  const saleIds: string[] = [];
+  await scanAll(db, "pos_sales", {}, (sale) => {
+    const lines = Array.isArray(sale.lines) ? (sale.lines as Record<string, unknown>[]) : [];
+    if (lines.some((line) => line && typeof line === "object" && !(num(line.unitCost) > 0))) saleIds.push(String(sale.id));
+  });
+
   let saleLinesFilled = 0;
   let salesTouched = 0;
-  const sales = await db.find("pos_sales", {}, { includeDeleted: true, limit: 8000, order: "desc" });
-  for (const sale of sales) {
-    if (sale.deletedAt) continue;
-    const lines = Array.isArray(sale.lines) ? (sale.lines as Record<string, unknown>[]) : [];
-    if (!lines.length) continue;
-    let changed = false;
-    for (const line of lines) {
-      if (!line || typeof line !== "object") continue;
-      if (num(line.unitCost) > 0) continue;
-      const invId = String(line.inventoryId ?? line.productId ?? "").trim();
-      const sku = String(line.sku ?? "")
-        .trim()
-        .toUpperCase();
-      let hpp = invId ? num(costs[invId]) : 0;
-      if (!(hpp > 0) && sku) hpp = costBySku.get(sku) || 0;
-      if (hpp > 0) {
-        const inv = invId ? inventoryById.get(invId) : undefined;
-        const factor = inv ? (resolveUnit(inv, line.unit ?? inv.unit)?.factor ?? 1) : 1;
-        line.unitCost = Math.round(hpp * (factor > 0 ? factor : 1) * 100) / 100;
-        saleLinesFilled += 1;
-        changed = true;
-      }
-    }
-    if (!changed) continue;
-    const next: EntityRow = {
-      ...sale,
-      lines,
-      updatedAt: nowIso(),
-      version: num(sale.version) + 1,
-      repairNote: "system-check: sale line unitCost backfill",
-    };
-    await putAndLog(db, "pos_sales", next, {
-      changeId: randomUUID(),
-      collection: "pos_sales",
-      entityId: String(sale.id),
-      operation: "update",
-      payload: next,
-      version: num(next.version),
-      originDeviceId: ORIGIN,
-      changedAt: nowIso(),
+  for (const id of saleIds) {
+    await inTransaction(db, async () => {
+      const sale = await db.get("pos_sales", id);
+      if (!sale || sale.deletedAt) return;
+      const lines = Array.isArray(sale.lines) ? (sale.lines as Record<string, unknown>[]) : [];
+      const filled = fillLineCosts(lines, costs, costBySku, inventoryById);
+      if (!filled) return;
+      const next: EntityRow = {
+        ...sale,
+        lines,
+        updatedAt: nowIso(),
+        version: num(sale.version) + 1,
+        repairNote: "system-check: sale line unitCost backfill",
+      };
+      await putAndLog(db, "pos_sales", next, {
+        changeId: randomUUID(),
+        collection: "pos_sales",
+        entityId: id,
+        operation: "update",
+        payload: next,
+        version: num(next.version),
+        originDeviceId: ORIGIN,
+        changedAt: nowIso(),
+      });
+      saleLinesFilled += filled;
+      salesTouched += 1;
     });
-    salesTouched += 1;
   }
 
   const shiftsFixed: string[] = [];
-  const shifts = await db.find("pos_shifts", { status: "closed" }, { limit: 2000, order: "desc" });
-  for (const sh of shifts) {
-    const opening = num(sh.openingCash);
-    const salesCash = num(sh.serverCashSales);
-    const cin = num(sh.serverCashIn);
-    const cout = num(sh.serverCashOut);
-    const ref = num(sh.serverCashRefunds);
-    const counted = sh.countedCash;
-    if (!(opening > 0 && salesCash === 0 && cin === 0 && cout === 0 && ref === 0)) continue;
-    if (counted !== 0 && counted !== 0.0) continue;
-    if (sh.variance == null) continue;
-    const next: EntityRow = {
-      ...sh,
-      countedCash: opening,
-      expectedCash: opening,
-      variance: 0,
-      clientExpectedCash: opening,
-      clientVariance: 0,
-      updatedAt: nowIso(),
-      version: num(sh.version) + 1,
-      repairNote: "system-check: zero-sales countedCash 0 → modal",
-    };
-    await putAndLog(db, "pos_shifts", next, {
-      changeId: randomUUID(),
-      collection: "pos_shifts",
-      entityId: String(sh.id),
-      operation: "update",
-      payload: next,
-      version: num(next.version),
-      originDeviceId: ORIGIN,
-      changedAt: nowIso(),
+  const shiftIds: string[] = [];
+  await scanAll(db, "pos_shifts", { status: "closed" }, (sh) => {
+    if (isBogusShift(sh)) shiftIds.push(String(sh.id));
+  });
+  for (const id of shiftIds) {
+    await inTransaction(db, async () => {
+      const sh = await db.get("pos_shifts", id);
+      if (!sh || sh.deletedAt || sh.status !== "closed" || !isBogusShift(sh)) return;
+      const opening = num(sh.openingCash);
+      const next: EntityRow = {
+        ...sh,
+        countedCash: opening,
+        expectedCash: opening,
+        variance: 0,
+        clientExpectedCash: opening,
+        clientVariance: 0,
+        updatedAt: nowIso(),
+        version: num(sh.version) + 1,
+        repairNote: "system-check: zero-sales countedCash 0 → modal",
+      };
+      await putAndLog(db, "pos_shifts", next, {
+        changeId: randomUUID(),
+        collection: "pos_shifts",
+        entityId: id,
+        operation: "update",
+        payload: next,
+        version: num(next.version),
+        originDeviceId: ORIGIN,
+        changedAt: nowIso(),
+      });
+      shiftsFixed.push(id);
     });
-    shiftsFixed.push(String(sh.id));
   }
 
   return { hppFilled, saleLinesFilled, salesTouched, shiftsFixed };
