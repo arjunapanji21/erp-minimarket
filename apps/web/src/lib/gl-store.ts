@@ -1,3 +1,4 @@
+import { foldTrimmedJournals } from "@/lib/gl-rollup"
 import { isSeedBlank } from "@/lib/seed-profile"
 import { syncStorageKeyToNest } from "@/lib/business-collections"
 import {
@@ -456,12 +457,8 @@ export function coerceGlJournalFromRow(
 }
 
 function trimGlJournals(journals: GlJournalEntry[]): GlJournalEntry[] {
-  if (journals.length <= GL_JOURNAL_RETENTION) return journals
-  const drafts = journals.filter((j) => j.status === "draft")
-  const posted = journals.filter((j) => j.status !== "draft")
-  const budget = Math.max(0, GL_JOURNAL_RETENTION - drafts.length)
-  // Newest-first (upsert prepend).
-  return [...drafts, ...posted.slice(0, budget)]
+  // #190: fold (not drop) old posted journals so balances/statements stay complete.
+  return foldTrimmedJournals(journals, GL_JOURNAL_RETENTION)
 }
 
 export function persistGlStore(store: GlStore) {
