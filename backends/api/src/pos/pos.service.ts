@@ -1878,6 +1878,29 @@ export class PosService {
           after,
           observed: current,
         });
+        // #188: make the unapplied movement visible in POS exceptions (once per movement) so the
+        // owner can adjust stock; it cannot be re-applied safely because we do not know whether
+        // the earlier attempt already wrote the stock.
+        const excId = `exc-stock-diverged-${movementId}`;
+        if (!(await this.db.get(EXCEPTIONS, excId))) {
+          await this.save(
+            EXCEPTIONS,
+            this.exception({ id: deviceId } as AuthedDevice, "stock-diverged", {
+              id: excId,
+              movementId,
+              itemId: effect.itemId,
+              movementType: effect.type,
+              delta: effect.delta,
+              expectedBefore: before,
+              expectedAfter: after,
+              observed: current,
+              refNumber: row.refNumber ?? null,
+              message: `Mutasi stok ${String(row.refNumber ?? movementId)} tidak diterapkan: stok berubah sebelum mutasi selesai (diharapkan ${before} atau ${after}, kini ${current}). Cek dan sesuaikan stok ${String(row.name ?? effect.itemId)}.`,
+            }),
+            "insert",
+            deviceId,
+          );
+        }
         return { applied: false, reason: "stock-diverged", quantity: current };
       }
       await this.db.put(STOCK_LEDGER, { ...baseLedger, status: "applied", before, after });
