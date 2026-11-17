@@ -1032,6 +1032,19 @@ export class PosService {
       const [byBarcode] = await this.db.find(INVENTORY, { barcode: candidate }, { limit: 1 });
       if (byBarcode) return byBarcode;
     }
+    // #169: sku/nama tanpa peduli huruf lewat indeks (sebelumnya pindai LIKE ~180 ms/baris di dalam kunci stok).
+    if (this.db.lookupCaseInsensitive) {
+      if (sku) {
+        const hit = await this.db.lookupCaseInsensitive(INVENTORY, "sku", sku);
+        if (hit) return hit;
+      }
+      if (productId) {
+        const hit = await this.db.lookupCaseInsensitive(INVENTORY, "sku", productId);
+        if (hit) return hit;
+      }
+      const lineName = typeof line.name === "string" ? line.name.trim() : "";
+      return lineName && !sku ? await this.db.lookupCaseInsensitive(INVENTORY, "name", lineName) : null;
+    }
     // Fallback terbatas (perf): jangan `db.all` seluruh katalog — cari via LIKE JSON
     // (terindeks kasar) lalu cocokkan sku/nama di hasil kecil.
     const searchHint = (sku || (typeof line.name === "string" ? line.name.trim() : "")).slice(0, 64);

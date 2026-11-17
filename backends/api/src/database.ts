@@ -191,6 +191,8 @@ export interface DataStore {
   /** Hitungan stok (total/menipis/habis) + id yang perlu perhatian — tanpa memuat katalog ke klien. */
   inventoryStockStats(collection: string, attentionLimit: number): Promise<InventoryStockStatsRow>;
   catalogPage(collection: string, opts: CatalogPageOptions): Promise<CatalogPageResult>;
+  /** Satu baris dengan `sku`/`name` sama tanpa memperhatikan huruf besar-kecil (terindeks; #169). */
+  lookupCaseInsensitive?(collection: string, field: "sku" | "name", value: string): Promise<EntityRow | null>;
   /** Kolom ringan seluruh item aktif (laporan valuasi) — tanpa memuat JSON penuh. */
   inventoryValuationRows(collection: string): Promise<EntityRow[]>;
   put(collection: string, entity: EntityRow): Promise<void>;
@@ -675,6 +677,12 @@ class SqliteStore implements DataStore {
       this.db.exec(
         `CREATE INDEX IF NOT EXISTS idx_e_wib_completed_day ON entities(collection, ${wibDaySql("json_extract(data, '$.completedAt')")})`,
       );
+      // #169: pencarian sku/nama tanpa peduli huruf (jalur cadangan penjualan) lewat indeks, bukan pindai LIKE.
+      for (const field of ["sku", "name"] as const) {
+        this.db.exec(
+          `CREATE INDEX IF NOT EXISTS idx_e_lower_${field} ON entities(collection, lower(json_extract(data, '$.${field}')))`,
+        );
+      }
       // Indeks lama berbasis tanggal UTC tidak lagi dipakai (#167).
       this.db.exec("DROP INDEX IF EXISTS idx_e_biz_day");
       this.db.exec("DROP INDEX IF EXISTS idx_e_completed_day");
@@ -820,6 +828,15 @@ class SqliteStore implements DataStore {
       "SELECT json_extract(data, '$.id') AS id, json_extract(data, '$.quantity') AS quantity, json_extract(data, '$.lowStockThreshold') AS lowStockThreshold, json_extract(data, '$.status') AS status FROM entities WHERE collection = ? AND deleted_at IS NULL",
     ).all(collection) as EntityRow[];
     return computeStockStats(rows, attentionLimit);
+  }
+
+  async lookupCaseInsensitive(collection: string, field: "sku" | "name", value: string): Promise<EntityRow | null> {
+    const v = value.trim();
+    if (!v || (field !== "sku" && field !== "name")) return null;
+    const row = this.stmt(
+      `SELECT data FROM entities WHERE collection = ? AND lower(json_extract(data, '$.${field}')) = lower(?) AND deleted_at IS NULL LIMIT 1`,
+    ).get(collection, v) as { data: string } | undefined;
+    return row ? (JSON.parse(row.data) as EntityRow) : null;
   }
 
   async inventoryValuationRows(collection: string): Promise<EntityRow[]> {
