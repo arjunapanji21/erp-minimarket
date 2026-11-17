@@ -12,6 +12,7 @@ import {
   writeLocalCache,
   writeLocalCacheReliable,
   type HydrateCollectionOpts,
+  invalidateSharedReads,
 } from "@/lib/collection-bridge"
 import { isIncompleteHydrateFetch } from "@/lib/store-sync-policy"
 import {
@@ -884,6 +885,8 @@ function hydrateBusinessCollectionDetailed(
   const run = (async () => {
     const fullServerOnly = collection === "inventory" && isBrowserServerOnly() && fullInventoryHydrateAllowed
     const outcome = await hydrateBusinessCollectionInner(collection, opts)
+    // Hitungan master yang dibagikan sebelum data lokal berubah tidak boleh dipakai pemeriksaan sesudahnya.
+    if (outcome === "written") invalidateSharedReads()
     if (fullServerOnly && outcome === "written") inventoryFullyLoaded = true
     return outcome
   })().finally(() => {
