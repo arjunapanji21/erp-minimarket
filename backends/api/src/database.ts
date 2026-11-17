@@ -195,6 +195,8 @@ export interface DataStore {
   lookupCaseInsensitive?(collection: string, field: "sku" | "name", value: string): Promise<EntityRow | null>;
   /** Kolom ringan seluruh item aktif (laporan valuasi) — tanpa memuat JSON penuh. */
   inventoryValuationRows(collection: string): Promise<EntityRow[]>;
+  /** Counter bumped on every write to the collection (undefined = store cannot tell; do not cache). */
+  collectionRevision?(collection: string): number;
   put(collection: string, entity: EntityRow): Promise<void>;
   addDevice(id: string, name: string, tokenHash: string): Promise<void>;
   findDeviceByTokenHash(tokenHash: string): Promise<{ id: string; name: string } | null>;
@@ -725,6 +727,9 @@ class SqliteStore implements DataStore {
     } catch {
       /* sudah di-rollback SQLite */
     }
+    // #170: snapshots loaded mid-transaction may hold rolled-back rows.
+    this.rowCache.clear();
+    for (const key of [...this.revisions.keys()]) this.revisions.set(key, (this.revisions.get(key) ?? 0) + 1);
   }
 
   async transaction<T>(fn: () => Promise<T>): Promise<T> {
@@ -823,10 +828,27 @@ class SqliteStore implements DataStore {
     return Number(row.n);
   }
 
+  private readonly revisions = new Map<string, number>();
+  private readonly rowCache = new Map<string, { rev: number; rows: EntityRow[] }>();
+
+  collectionRevision(collection: string): number {
+    return this.revisions.get(collection) ?? 0;
+  }
+
+  /** Light-row snapshot reused until the collection is written again (#170). */
+  private cachedRows(key: string, collection: string, load: () => EntityRow[]): EntityRow[] {
+    const rev = this.collectionRevision(collection);
+    const hit = this.rowCache.get(key);
+    if (hit && hit.rev === rev) return hit.rows;
+    const rows = load();
+    this.rowCache.set(key, { rev, rows });
+    return rows;
+  }
+
   async inventoryStockStats(collection: string, attentionLimit: number): Promise<InventoryStockStatsRow> {
-    const rows = this.stmt(
+    const rows = this.cachedRows(`stats:${collection}`, collection, () => this.stmt(
       "SELECT json_extract(data, '$.id') AS id, json_extract(data, '$.quantity') AS quantity, json_extract(data, '$.lowStockThreshold') AS lowStockThreshold, json_extract(data, '$.status') AS status FROM entities WHERE collection = ? AND deleted_at IS NULL",
-    ).all(collection) as EntityRow[];
+    ).all(collection) as EntityRow[]);
     return computeStockStats(rows, attentionLimit);
   }
 
@@ -840,9 +862,9 @@ class SqliteStore implements DataStore {
   }
 
   async inventoryValuationRows(collection: string): Promise<EntityRow[]> {
-    return this.stmt(
+    return this.cachedRows(`val:${collection}`, collection, () => this.stmt(
       "SELECT json_extract(data, '$.id') AS id, json_extract(data, '$.sku') AS sku, json_extract(data, '$.name') AS name, json_extract(data, '$.category') AS category, json_extract(data, '$.unit') AS unit, json_extract(data, '$.status') AS status, json_extract(data, '$.quantity') AS quantity, json_extract(data, '$.lowStockThreshold') AS lowStockThreshold FROM entities WHERE collection = ? AND deleted_at IS NULL",
-    ).all(collection) as EntityRow[];
+    ).all(collection) as EntityRow[]);
   }
 
   async catalogPage(collection: string, opts: CatalogPageOptions): Promise<CatalogPageResult> {
@@ -984,6 +1006,7 @@ class SqliteStore implements DataStore {
   }
 
   private putSync(collection: string, entity: EntityRow): void {
+    this.revisions.set(collection, (this.revisions.get(collection) ?? 0) + 1);
     this.stmt(
         `INSERT INTO entities (collection, id, data, version, deleted_at, updated_at)
          VALUES (?, ?, ?, ?, ?, ?)
