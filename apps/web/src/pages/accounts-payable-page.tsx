@@ -116,6 +116,7 @@ import {
   syncVendorsWithAccountsPayable,
 } from "@/lib/party-bridges"
 import { findVendorByIdOrName } from "@/lib/vendor-store"
+import { postApPaymentToGl } from "@/lib/ops-gl-bridge"
 import {
   CURRENCY_OPTIONS,
   CURRENCY_SETTINGS_EVENT,
@@ -738,6 +739,19 @@ export function AccountsPayablePage() {
       return
     }
     commitStore(result)
+    // #194: settle Utang Usaha against Kas in the GL (idempotent per payment id).
+    const payment = result.payments[0]
+    const bill = result.bills.find((item) => item.id === paymentForm.billId)
+    if (payment && bill) {
+      const gl = postApPaymentToGl({
+        paymentId: payment.id,
+        billNumber: bill.number,
+        amount: payment.amount,
+        paidFromKind: "cash",
+        date: payment.date,
+      })
+      if (!gl.ok) toast.error(`Pembayaran dicatat, tetapi jurnal GL gagal: ${gl.error}`)
+    }
     setPaymentOpen(false)
     toast.success("Pembayaran dicatat")
   }

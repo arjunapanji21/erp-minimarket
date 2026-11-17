@@ -300,3 +300,52 @@ export function postExpensePaidToGl(input: {
   markPostedTag(tag)
   return { ok: true }
 }
+
+/** #194: bayar tagihan pemasok → Dr Utang Usaha, Cr Kas/Bank (idempoten per id pembayaran). */
+export function postApPaymentToGl(input: {
+  paymentId: string
+  billNumber: string
+  amount: number
+  paidFromKind: "cash" | "bank"
+  date?: string
+}): { ok: true } | { ok: false; error: string } | { ok: true; skipped: true } {
+  const tag = `[AP-PAY ${input.paymentId}]`
+  const store = loadGlStore()
+  if (alreadyPosted(store, tag)) return { ok: true, skipped: true }
+
+  const posted = postBalanced(store, {
+    memo: `${tag} Pembayaran utang · ${input.billNumber}`,
+    debitKey: "ap",
+    creditKey: input.paidFromKind === "bank" ? "bank" : "cash",
+    amount: input.amount,
+    date: input.date,
+  })
+  if (!posted.ok) return { ok: false, error: posted.error }
+  persistGlStore(posted.store)
+  markPostedTag(tag)
+  return { ok: true }
+}
+
+/** #194: GR yang sudah dibayar saat diterima → Dr Utang Usaha, Cr Kas/Bank (melunasi jurnal [GRN-AP]). */
+export function postGrPaidToGl(input: {
+  grNumber: string
+  amount: number
+  paidFromKind: "cash" | "bank"
+  date?: string
+}): { ok: true } | { ok: false; error: string } | { ok: true; skipped: true } {
+  const tag = `[GRN-PAID ${input.grNumber}]`
+  const store = loadGlStore()
+  if (alreadyPosted(store, tag)) return { ok: true, skipped: true }
+
+  const posted = postBalanced(store, {
+    memo: `${tag} Pembayaran GR ${input.grNumber}`,
+    debitKey: "ap",
+    creditKey: input.paidFromKind === "bank" ? "bank" : "cash",
+    amount: input.amount,
+    date: input.date,
+  })
+  if (!posted.ok) return { ok: false, error: posted.error }
+  persistGlStore(posted.store)
+  markPostedTag(tag)
+  return { ok: true }
+}
