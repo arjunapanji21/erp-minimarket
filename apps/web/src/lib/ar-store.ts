@@ -695,12 +695,22 @@ export function updateArInvoice(
   }
 }
 
+/** #198: deletable only while still a draft with no payment recorded. */
+export function isDeletableArInvoice(store: ArStore, item: ArInvoice): boolean {
+  return item.status === "draft" && item.amountPaid <= 0 && !store.payments.some((payment) => payment.invoiceId === item.id)
+}
+
 export function deleteArInvoice(
   store: ArStore,
   id: string,
 ): ArStore | { error: string } {
   if (!store.invoices.some((item) => item.id === id)) {
     return { error: "Faktur tidak ditemukan" }
+  }
+  // #198: only an untouched draft may be deleted; anything received/paid is part of the books.
+  const target = store.invoices.find((item) => item.id === id)
+  if (target && !isDeletableArInvoice(store, target)) {
+    return { error: "Faktur sudah diterima/dibayar — tidak bisa dihapus" }
   }
   return {
     ...store,
@@ -715,6 +725,13 @@ export function deleteArCustomer(
 ): ArStore | { error: string } {
   if (!store.customers.some((item) => item.id === id)) {
     return { error: "Pelanggan tidak ditemukan" }
+  }
+  // #198: refuse while the party still has received/paid documents (open balances or history).
+  const locked = store.invoices.filter(
+    (item) => item.customerId === id && !isDeletableArInvoice(store, item),
+  ).length
+  if (locked > 0) {
+    return { error: `Pelanggan masih punya ${locked} dokumen aktif — tidak bisa dihapus` }
   }
   const invoiceIds = new Set(
     store.invoices
