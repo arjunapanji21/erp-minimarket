@@ -100,6 +100,18 @@ export function isPosRefundPostedToGl(saleNo: string): boolean {
   return alreadyPosted(loadGlStore(), `[POS-REFUND ${saleNo}]`)
 }
 
+/**
+ * #191: automatic journals take their number from the idempotency tag in the memo
+ * (`[POS-SALE S-12]` → `JE-POS-SALE-S-12`), so two devices can never issue the same number
+ * for different journals. Manual entries keep the sequential `JE-n` numbers.
+ */
+export function autoJournalNumber(memo: string): string | null {
+  const tag = /^\[([^\]]+)\]/.exec(memo.trim())?.[1]
+  if (!tag) return null
+  const slug = tag.toUpperCase().replace(/[^A-Z0-9]+/g, "-").replace(/^-+|-+$/g, "")
+  return slug ? `JE-${slug}`.slice(0, 60) : null
+}
+
 function postBalanced(
   store: GlStore,
   input: {
@@ -120,7 +132,7 @@ function postBalanced(
   next = credit.store
 
   const result = upsertGlJournal(next, {
-    number: nextJournalNumber(next.journals),
+    number: autoJournalNumber(input.memo) ?? nextJournalNumber(next.journals),
     date: (input.date || today()).slice(0, 10),
     memo: input.memo,
     status: "posted",
