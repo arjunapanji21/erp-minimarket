@@ -44,7 +44,7 @@ itu (bukan dari hard disk toko).
 | Endpoint | Keterangan |
 |----------|------------|
 | `GET <url>?action=site` | Proyeksi publik (katalog) |
-| `GET <url>?action=owner-summary` | JSON ringkasan owner |
+| `GET <url>?action=owner-summary&secret=…` | JSON ringkasan owner (wajib secret publish; tanpa secret = `unauthorized`) |
 | `GET <url>?action=owner-auth&secret=…` | Snapshot akun login (butuh `PUBLISH_SECRET`) |
 | `GET <url>?action=dashboard` | Dashboard HTML legacy (opsional; produksi pakai Vercel `/owner`) |
 | `POST <url>?signature=<hmac>` | `publish` / `backup` / `lead` / `command` |

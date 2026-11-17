@@ -27,7 +27,7 @@
  *
  * URL:
  *   GET  ?action=site              → JSON proyeksi publik (katalog)
- *   GET  ?action=owner-summary     → JSON ringkasan owner
+ *   GET  ?action=owner-summary     → JSON ringkasan owner (wajib secret publish / token dashboard)
  *   GET  ?action=owner-auth        → JSON akun login owner (wajib x-publish-secret / ?secret=)
  *   GET  ?action=dashboard[&token=]→ HTML dashboard owner
  *   POST ?signature=<hmac>         → publish | backup | lead | command
@@ -387,12 +387,23 @@ function emptySummary_() {
   };
 }
 
+/** Perbandingan string tanpa short-circuit (#195). */
+function safeEq_(a, b) {
+  a = String(a || "");
+  b = String(b || "");
+  if (a.length !== b.length) return false;
+  var diff = 0;
+  for (var i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
+}
+
 function authorizeDashboard_(e) {
+  // #195: tanpa OWNER_DASHBOARD_TOKEN dashboard HTML legacy DITUTUP (dulu terbuka untuk siapa pun).
   var expected = ownerToken_();
-  if (!expected) return true;
+  if (!expected) return false;
   var got =
     (e && e.parameter && (e.parameter.token || e.parameter.key)) || "";
-  return String(got) === expected;
+  return safeEq_(got, expected);
 }
 
 /** Baca secret publish dari header (via query fallback — Apps Script jarang meneruskan custom header). */
@@ -406,7 +417,7 @@ function requestPublishSecret_(e) {
 function authorizePublishSecret_(e) {
   var expected = secret_();
   if (!expected) return false;
-  return requestPublishSecret_(e) === expected;
+  return safeEq_(requestPublishSecret_(e), expected);
 }
 
 /* ── HTTP ── */
@@ -471,6 +482,10 @@ function doGet_(e) {
     return jsonOut(siteJson);
   }
   if (action === "owner-summary" || action === "owner") {
+    // #195: omzet/void/refund hari ini hanya untuk pemegang secret publish (atau token dashboard).
+    if (!authorizePublishSecret_(e) && !authorizeDashboard_(e)) {
+      return jsonOut({ error: "unauthorized" });
+    }
     if (!siteJson) return jsonOut(emptySummary_());
     return jsonOut(buildOwnerSummary_(siteJson));
   }
@@ -1140,7 +1155,6 @@ function ownerDashboardHtml_(summary, products) {
     ". Pengelolaan operasional tetap di aplikasi desktop toko.</p>" +
     "<div class=\"actions\">" +
     "<button class=\"btn btn-primary\" type=\"button\" onclick=\"location.reload()\">Muat ulang</button>" +
-    "<a class=\"btn\" href=\"?action=owner-summary\" target=\"_blank\" rel=\"noopener\">JSON ringkasan</a>" +
     "</div></div>" +
     "<section>" +
     "<p class=\"section-title\" style=\"margin-bottom:12px\">Penjualan hari ini</p>" +
