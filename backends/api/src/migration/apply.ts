@@ -3,7 +3,7 @@ import { closeSync, createReadStream, openSync, readSync, statSync, writeFileSyn
 import { basename, dirname, join } from "node:path";
 import { businessDate } from "../business-day";
 import type { ChangeInput, DataStore, EntityRow } from "../database";
-import { putAndLog } from "../database";
+import { inTransaction, putAndLog } from "../database";
 import { STOCK_LEDGER, STOCK_MOVEMENTS } from "../inventory/stock-ledger";
 import { readIpos5 } from "./ipos5";
 import { readLunakerasPack } from "./lunakeras-pack";
@@ -671,62 +671,69 @@ async function writeImportStockTraces(
   now: string,
 ): Promise<void> {
   if (!traces.length) return;
-  for (const trace of traces) {
-    const itemId = String(trace.entity.id);
-    const qty = trace.after - trace.before;
-    if (!Number.isFinite(qty) || qty === 0) continue;
-    const opening = trace.kind === "opening";
-    const id = opening ? `opening-${itemId}` : `import-adj-${itemId}-${Math.abs(qty)}-${trace.before}`;
-    if (await db.get(STOCK_MOVEMENTS, id)) continue;
-    const movement: EntityRow = {
-      id,
-      createdAt: now,
-      updatedAt: now,
-      version: 1,
-      deletedAt: null,
-      originDeviceId: ORIGIN,
-      _kind: "movement",
-      date: businessDate(now),
-      type: opening ? "opening_balance" : "import_adjustment",
-      itemId,
-      sku: String(trace.entity.sku ?? ""),
-      name: String(trace.entity.name ?? ""),
-      unit: String(trace.entity.unit ?? "pcs"),
-      quantity: opening ? trace.after : qty,
-      fromLocationId: "",
-      toLocationId: DEFAULT_STORE_LOCATION_ID,
-      locationId: DEFAULT_STORE_LOCATION_ID,
-      refNumber: opening ? "SALDO-AWAL" : `IMPOR-${inputSafe(String(trace.entity.sku ?? itemId))}`,
-      transferId: "",
-      notes: opening
-        ? "Saldo awal dari impor data lama"
-        : `Penyesuaian stok impor (${trace.before} → ${trace.after})`,
-      source: opening ? "opening" : "legacy-import",
-    };
-    await putAndLog(db, STOCK_MOVEMENTS, movement, {
-      changeId: `leg-${randomUUID()}`,
-      collection: STOCK_MOVEMENTS,
-      entityId: id,
-      operation: "insert",
-      payload: movement,
-      version: 1,
-      originDeviceId: ORIGIN,
-      changedAt: now,
-    });
-    await db.put(STOCK_LEDGER, {
-      id,
-      createdAt: now,
-      updatedAt: now,
-      version: 1,
-      deletedAt: null,
-      originDeviceId: ORIGIN,
-      itemId,
-      type: movement.type,
-      delta: opening ? trace.after : qty,
-      refNumber: movement.refNumber,
-      status: opening ? "opening-balance" : "import-adjustment",
-      before: trace.before,
-      after: trace.after,
+  // #187: one transaction per chunk (one fsync instead of one per row).
+  const CHUNK = 500;
+  for (let offset = 0; offset < traces.length; offset += CHUNK) {
+    const chunk = traces.slice(offset, offset + CHUNK);
+    await inTransaction(db, async () => {
+      for (const trace of chunk) {
+        const itemId = String(trace.entity.id);
+        const qty = trace.after - trace.before;
+        if (!Number.isFinite(qty) || qty === 0) continue;
+        const opening = trace.kind === "opening";
+        const id = opening ? `opening-${itemId}` : `import-adj-${itemId}-${Math.abs(qty)}-${trace.before}`;
+        if (await db.get(STOCK_MOVEMENTS, id)) continue;
+        const movement: EntityRow = {
+          id,
+          createdAt: now,
+          updatedAt: now,
+          version: 1,
+          deletedAt: null,
+          originDeviceId: ORIGIN,
+          _kind: "movement",
+          date: businessDate(now),
+          type: opening ? "opening_balance" : "import_adjustment",
+          itemId,
+          sku: String(trace.entity.sku ?? ""),
+          name: String(trace.entity.name ?? ""),
+          unit: String(trace.entity.unit ?? "pcs"),
+          quantity: opening ? trace.after : qty,
+          fromLocationId: "",
+          toLocationId: DEFAULT_STORE_LOCATION_ID,
+          locationId: DEFAULT_STORE_LOCATION_ID,
+          refNumber: opening ? "SALDO-AWAL" : `IMPOR-${inputSafe(String(trace.entity.sku ?? itemId))}`,
+          transferId: "",
+          notes: opening
+            ? "Saldo awal dari impor data lama"
+            : `Penyesuaian stok impor (${trace.before} → ${trace.after})`,
+          source: opening ? "opening" : "legacy-import",
+        };
+        await putAndLog(db, STOCK_MOVEMENTS, movement, {
+          changeId: `leg-${randomUUID()}`,
+          collection: STOCK_MOVEMENTS,
+          entityId: id,
+          operation: "insert",
+          payload: movement,
+          version: 1,
+          originDeviceId: ORIGIN,
+          changedAt: now,
+        });
+        await db.put(STOCK_LEDGER, {
+          id,
+          createdAt: now,
+          updatedAt: now,
+          version: 1,
+          deletedAt: null,
+          originDeviceId: ORIGIN,
+          itemId,
+          type: movement.type,
+          delta: opening ? trace.after : qty,
+          refNumber: movement.refNumber,
+          status: opening ? "opening-balance" : "import-adjustment",
+          before: trace.before,
+          after: trace.after,
+        });
+      }
     });
   }
 }
