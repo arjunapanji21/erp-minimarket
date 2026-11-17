@@ -236,9 +236,36 @@ async function listHydratePage(
 }
 
 /**
+ * Permintaan baca identik yang datang berdekatan (mis. beberapa komponen/gate memeriksa kesehatan sinkron
+ * saat muat halaman) berbagi satu hasil selama 250 ms sejak permintaan dimulai. Dikosongkan setiap kali
+ * hydrate koleksi selesai, supaya pemeriksaan sesudahnya tidak menerima angka basi.
+ */
+const SHARE_WINDOW_MS = 250
+const sharedReads = new Map<string, { startedAt: number; promise: Promise<unknown> }>()
+export function invalidateSharedReads(): void {
+  sharedReads.clear()
+}
+export function shareRead<T>(key: string, run: () => Promise<T>): Promise<T> {
+  const hit = sharedReads.get(key)
+  if (hit && Date.now() - hit.startedAt < SHARE_WINDOW_MS) return hit.promise as Promise<T>
+  const entry = { startedAt: Date.now(), promise: undefined as unknown as Promise<unknown> }
+  // Kegagalan tidak dipakai ulang.
+  entry.promise = run().catch((error) => {
+    if (sharedReads.get(key) === entry) sharedReads.delete(key)
+    throw error
+  })
+  sharedReads.set(key, entry)
+  return entry.promise as Promise<T>
+}
+
+/**
  * Baca X-Total-Count Nest (limit=1) — dipakai menolak unduhan kosong saat Nest penuh.
  */
-export async function peekCollectionTotal(name: string): Promise<number | null> {
+export function peekCollectionTotal(name: string): Promise<number | null> {
+  return shareRead(`total:${name}`, () => peekCollectionTotalNow(name))
+}
+
+async function peekCollectionTotalNow(name: string): Promise<number | null> {
   const api = resolveKitApiBaseUrl()
   if (!api) return null
   try {
@@ -263,7 +290,12 @@ export async function peekCollectionTotal(name: string): Promise<number | null> 
  * Jumlah banyak koleksi dalam satu request (`GET /collections/_counts`).
  * Master lama tanpa rute ini → `null` (pemanggil jatuh ke `peekCollectionTotal` per koleksi).
  */
-export async function peekCollectionTotals(names: readonly string[]): Promise<Record<string, number> | null> {
+export function peekCollectionTotals(names: readonly string[]): Promise<Record<string, number> | null> {
+  if (names.length === 0) return Promise.resolve(null)
+  return shareRead(`totals:${names.join(",")}`, () => peekCollectionTotalsNow(names))
+}
+
+async function peekCollectionTotalsNow(names: readonly string[]): Promise<Record<string, number> | null> {
   const api = resolveKitApiBaseUrl()
   if (!api || names.length === 0) return null
   try {

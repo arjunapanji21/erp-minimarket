@@ -16,7 +16,7 @@ import {
   type HydrateCollectionReport,
 } from "@/lib/business-collections"
 import type { RemoteChange } from "@/lib/collection-sync-plan"
-import { readLocalCache } from "@/lib/collection-bridge"
+import { readLocalCache, shareRead } from "@/lib/collection-bridge"
 import { resolveKitApiBaseUrl } from "@/lib/kit-data-client"
 import { ensureLanDeviceToken, isBrowserServerOnly, isLanSlaveDevice, loadLanDeviceToken } from "@/lib/lan-role-store"
 import { getLanStatus, LAN_RECONNECTED_EVENT } from "@/lib/lan-status"
@@ -168,7 +168,12 @@ if (typeof window !== "undefined") {
   })
 }
 
-async function getJson<T>(url: string, signal?: AbortSignal): Promise<T> {
+function getJson<T>(url: string, signal?: AbortSignal): Promise<T> {
+  // Tanpa signal (cursor/health) boleh berbagi request yang sama dalam jendela pendek.
+  return signal ? getJsonNow<T>(url, signal) : shareRead(`json:${url}`, () => getJsonNow<T>(url))
+}
+
+async function getJsonNow<T>(url: string, signal?: AbortSignal): Promise<T> {
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), 8_000)
   const onAbort = () => controller.abort()
