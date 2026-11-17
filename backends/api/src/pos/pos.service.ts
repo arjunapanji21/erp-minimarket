@@ -2341,6 +2341,8 @@ export class PosService {
     byDay: Array<{ day: string; transactions: number; revenue: number }>;
     byPayment: Array<{ paymentMethod: string; transactions: number; revenue: number }>;
     source: "sql" | "scan";
+    /** true bila pemindaian mencapai batas dan hasil bisa kurang dari sebenarnya. */
+    partial: boolean;
   }> {
     const from = (input.from || "2000-01-01").slice(0, 10);
     const to = (input.to || "2100-12-31").slice(0, 10);
@@ -2443,6 +2445,7 @@ export class PosService {
             byDay,
             byPayment,
             source: "sql",
+            partial: false,
           };
         }
       } catch {
@@ -2452,15 +2455,25 @@ export class PosService {
     // Fallback: scan berhalaman + HPP dari unitCost baris atau valuasi master.
     const costs = await this.runningCosts();
     const page = 500;
-    const cap = 5000;
+    const cap = 20_000;
+    let partial = false;
     const byDayMap = new Map<string, { transactions: number; revenue: number }>();
     const byPayMap = new Map<string, { transactions: number; revenue: number }>();
     let cogs = 0;
     let itemsSold = 0;
     let memberTx = 0;
     let scanned = 0;
-    for (let offset = 0; scanned < cap; offset += page) {
-      const rows = await this.db.find(SALES, {}, { includeDeleted: false, order: "desc", limit: page, offset });
+    for (let offset = 0; ; offset += page) {
+      if (scanned >= cap) {
+        partial = true;
+        break;
+      }
+      // Hanya nota dalam rentang (hari bisnis WIB) — cap berlaku atas nota periode, bukan seluruh riwayat.
+      const rows = await this.db.find(
+        SALES,
+        {},
+        { includeDeleted: false, order: "desc", limit: page, offset, dateField: "completedAt", dateFrom: from, dateTo: to },
+      );
       if (rows.length === 0) break;
       for (const row of rows) {
         scanned += 1;
@@ -2526,6 +2539,7 @@ export class PosService {
       byDay,
       byPayment,
       source: "scan",
+      partial,
     };
   }
 

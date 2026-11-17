@@ -1244,6 +1244,8 @@ export type SalesReportDigest = {
   byDay: Array<{ day: string; transactions: number; revenue: number }>
   byPayment: Array<{ paymentMethod: string; transactions: number; revenue: number }>
   source: "sql" | "scan"
+  /** Server memotong pemindaian (periode sangat besar): angka bisa kurang dari sebenarnya. */
+  partial: boolean
 }
 
 /** Agregat laporan penjualan dari Nest (Phase 4) — tanpa unduh nota penuh. */
@@ -1284,6 +1286,7 @@ export async function fetchSalesReportDigest(input?: {
           }))
         : [],
       source: body.source === "scan" ? "scan" : "sql",
+      partial: body.partial === true,
     }
   } catch {
     return null
