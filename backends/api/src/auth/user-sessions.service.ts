@@ -1,4 +1,4 @@
-import { Inject, Injectable } from "@nestjs/common";
+import { Inject, Injectable, type OnModuleDestroy, type OnModuleInit } from "@nestjs/common";
 import { randomBytes } from "node:crypto";
 import { DATA_STORE, inTransaction, type DataStore, type EntityRow } from "../database";
 import { hashToken } from "../devices/devices.service";
@@ -13,6 +13,8 @@ import { hashToken } from "../devices/devices.service";
  * `auth_accounts` pada setiap request (akun dihapus/diturunkan → langsung berlaku).
  */
 export const USER_SESSIONS = "_user_sessions";
+const SESSION_PRUNE_GRACE_MS = 30 * 24 * 60 * 60_000;
+const SESSION_PRUNE_EVERY_MS = 24 * 60 * 60_000;
 /**
  * Sesi pengguna master/slave: tidak kedaluwarsa otomatis.
  * Cabut hanya lewat `/auth/logout` (tombol Keluar di UI).
@@ -77,8 +79,42 @@ export function isManagerUser(user: AuthedUser | null | undefined): boolean {
 }
 
 @Injectable()
-export class UserSessionsService {
+export class UserSessionsService implements OnModuleInit, OnModuleDestroy {
+  private pruneTimer: ReturnType<typeof setInterval> | null = null;
+
   constructor(@Inject(DATA_STORE) private readonly db: DataStore) {}
+
+  onModuleInit(): void {
+    // #189: housekeeping at start and then daily (never blocks startup, never throws).
+    void this.pruneStale();
+    this.pruneTimer = setInterval(() => void this.pruneStale(), SESSION_PRUNE_EVERY_MS);
+    this.pruneTimer.unref?.();
+  }
+
+  onModuleDestroy(): void {
+    if (this.pruneTimer) clearInterval(this.pruneTimer);
+  }
+
+  /**
+   * #189: physically delete sessions that are logged out or expired for more than the grace
+   * period. Rows are internal (`_user_sessions`, not synced), so no sync_log entry is needed.
+   */
+  async pruneStale(now = Date.now(), graceMs = SESSION_PRUNE_GRACE_MS): Promise<number> {
+    if (!this.db.query || !this.db.runInTransaction) return 0;
+    try {
+      const cutoff = new Date(now - graceMs).toISOString();
+      const where = `collection = ? AND ((deleted_at IS NOT NULL AND deleted_at < ?)
+        OR (COALESCE(json_extract(data, '$.expiresAt'), '') <> '' AND json_extract(data, '$.expiresAt') < ?))`;
+      const params = [USER_SESSIONS, cutoff, cutoff];
+      const counted = await this.db.query(`SELECT COUNT(*) AS n FROM entities WHERE ${where}`, params);
+      const n = Number(counted[0]?.n ?? 0);
+      if (n > 0) await this.db.runInTransaction([{ sql: `DELETE FROM entities WHERE ${where}`, params }]);
+      return n;
+    } catch (error) {
+      console.warn("[sessions] prune gagal:", error instanceof Error ? error.message : error);
+      return 0;
+    }
+  }
 
   /**
    * Terbitkan sesi pengguna terikat perangkat.
