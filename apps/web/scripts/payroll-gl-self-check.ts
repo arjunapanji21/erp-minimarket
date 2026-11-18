@@ -35,7 +35,7 @@ const l1 = { id: "l1", ...pay.computePayrollLine({ ...base, employeeId: "e1", ba
 const l2 = { id: "l2", ...pay.computePayrollLine({ ...base, employeeId: "e2", baseSalary: 4_000_000, unpaidLeaveDays: 0 }) }
 const run = { lines: [l1, l2] } as any
 const { expense, net } = pay.payrollJournalAmounts(run)
-ok(expense === l1.gross - l1.unpaidLeaveDeduction + l2.gross, "expense = gross minus unpaid-leave deduction")
+ok(expense === l1.gross - l1.unpaidLeaveDeduction + l2.gross + l1.employerContributions + l2.employerContributions, "expense = gross minus unpaid-leave deduction plus employer BPJS (#220)")
 ok(net === l1.net + l2.net, "net = sum of net pay")
 ok(expense > net, "withholdings exist")
 
@@ -51,4 +51,9 @@ ok(gl.summarizeLedger(gl.loadGlStore()).isBalanced, "ledger balanced")
 const bank = bridge.postPayrollRunToGl({ runNumber: "PAY-2", expense: 1_000_000, netPaid: 1_000_000, paidFromKind: "bank" })
 ok(bank.ok === true && bal("gla_sys_bank") === -1_000_000, "bank source works, no withholding line")
 ok(!bridge.postPayrollRunToGl({ runNumber: "PAY-3", expense: 0, netPaid: 0, paidFromKind: "cash" }).ok, "zero run is refused")
+// #220: a December PPh 21 refund can make net pay exceed the cost — the excess reduces the accrual.
+const accruedBefore = bal("gla_sys_accrued")
+const refund = bridge.postPayrollRunToGl({ runNumber: "PAY-4", expense: 1_000_000, netPaid: 1_100_000, paidFromKind: "cash" })
+ok(refund.ok === true && bal("gla_sys_accrued") === accruedBefore - 100_000, "refund debits the accrued withholding")
+ok(gl.summarizeLedger(gl.loadGlStore()).isBalanced, "ledger balanced after refund run")
 console.log(`payroll-gl self-check: ${n} checks passed`)
