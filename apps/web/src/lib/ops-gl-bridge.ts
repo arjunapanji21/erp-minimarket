@@ -432,6 +432,43 @@ export function postGrNoBillToGl(input: {
 }
 
 /**
+ * #224: purchase return (nota debet). Cr Persediaan (+ Cr PPN Masukan for the creditable part),
+ * Dr Utang Usaha for the part deducted from the open bill, Dr Kas for the part the supplier
+ * refunds, Dr Pendapatan Lain-lain for returned bonus goods. Idempotent per return number.
+ */
+export function postPurchaseReturnToGl(input: {
+  returnNumber: string
+  grNumber: string
+  amount: number
+  apAmount: number
+  cashAmount: number
+  otherIncomeAmount: number
+  vatAmount?: number
+  date?: string
+}): { ok: true } | { ok: false; error: string } | { ok: true; skipped: true } {
+  const tag = `[GR-RET ${input.returnNumber}]`
+  const store = loadGlStore()
+  if (alreadyPosted(store, tag)) return { ok: true, skipped: true }
+  const amount = money(input.amount)
+  const vat = vatPart(amount, input.vatAmount)
+  const posted = postSplit(store, {
+    memo: `${tag} Retur pembelian GR ${input.grNumber}`,
+    date: input.date,
+    lines: [
+      { key: "ap", debit: input.apAmount },
+      { key: "cash", debit: input.cashAmount },
+      { key: "other_income", debit: input.otherIncomeAmount },
+      { key: "inventory", credit: amount - vat },
+      { key: "vat_in", credit: vat },
+    ],
+  })
+  if (!posted.ok) return { ok: false, error: posted.error }
+  persistGlStore(posted.store)
+  markPostedTag(tag)
+  return { ok: true }
+}
+
+/**
  * Mirror (swap debit/credit) the journal carrying `tag`, tagged `reversalTag`. No-op when the
  * original journal does not exist or the reversal was already posted.
  */

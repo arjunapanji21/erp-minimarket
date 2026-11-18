@@ -14,7 +14,7 @@ import {
   type ApStore,
 } from "@/lib/ap-store"
 import { loadCurrencySettings, roundMoney } from "@/lib/currency-settings"
-import type { GoodsReceipt, GrInvoiceStatus } from "@/lib/gr-store"
+import type { GoodsReceipt, GrInvoiceStatus, GrReturn } from "@/lib/gr-store"
 import { computeGrPurchaseTaxTotals, grCreditableVat } from "@/lib/gr-purchase-tax"
 import { loadTaxSettings } from "@/lib/tax-settings"
 import { loadPoStore } from "@/lib/po-store"
@@ -25,6 +25,8 @@ import {
   postGrNoBillToGl,
   postGrPaidToGl,
   postGrReversalToGl,
+  postPurchaseReturnToGl,
+  postedAmountOnSystemAccount,
   reverseTaggedJournalToGl,
 } from "@/lib/ops-gl-bridge"
 import { findVendorByIdOrName, type Vendor } from "@/lib/vendor-store"
@@ -344,4 +346,66 @@ export function reverseGrAccountsPayable(
     if (!gl.ok) return { ok: false, error: `Tagihan dihapus, tetapi jurnal GL gagal: ${gl.error}` }
   }
   return { ok: true, removed: bills.length }
+}
+
+/**
+ * #224: settle a purchase return. The returned value is first deducted from the GR's open
+ * bill(s) (nota debet); whatever was already paid comes back from the supplier as cash.
+ * GR without a bill: cash → refund to Kas; bonus → reverses Pendapatan Lain-lain;
+ * consignment → nothing to book. The PPN Masukan share mirrors the original GR journal.
+ */
+export function postPurchaseReturnToAp(
+  receipt: GoodsReceipt,
+  ret: GrReturn,
+): { ok: true; apReduced: number; cashRefund: number } | { ok: false; error: string } {
+  const value = money(ret.amount)
+  if (value <= 0) return { ok: true, apReduced: 0, cashRefund: 0 }
+  const invoiceStatus = effectiveInvoiceStatus(receipt)
+  const treatment = receipt.noBillTreatment ?? "cash"
+  if (invoiceStatus === "none" && treatment === "consignment") return { ok: true, apReduced: 0, cashRefund: 0 }
+
+  const originalTag = invoiceStatus === "none" ? `[GRN-NB ${receipt.number}]` : `[GRN-AP ${receipt.number}]`
+  const billAmount = resolveGrInvoiceAmount(receipt)
+  const originalVat = postedAmountOnSystemAccount(originalTag, "vat_in")
+  const vatAmount = billAmount > 0 && originalVat > 0 ? money((originalVat * value) / billAmount) : 0
+
+  let apReduced = 0
+  if (invoiceStatus !== "none") {
+    const store = loadApStore()
+    let remaining = value
+    const touched = new Set<string>()
+    const bills = store.bills.map((bill) => {
+      if (remaining <= 0 || !billsOfReceipt(store, receipt).includes(bill)) return bill
+      const outstanding = Math.max(0, bill.amount - bill.amountPaid)
+      const cut = money(Math.min(outstanding, remaining))
+      if (cut <= 0) return bill
+      remaining = money(remaining - cut)
+      apReduced = money(apReduced + cut)
+      touched.add(bill.id)
+      const amount = money(bill.amount - cut)
+      const status = bill.amountPaid >= amount ? ("paid" as const) : bill.amountPaid > 0 ? ("partial" as const) : bill.status
+      return {
+        ...bill,
+        amount,
+        status,
+        memo: `${bill.memo ?? ""} · retur ${ret.number} −${cut}`.trim(),
+        updatedAt: new Date().toISOString(),
+      }
+    })
+    if (touched.size > 0) persistApStore({ ...store, bills })
+  }
+
+  const rest = money(value - apReduced)
+  const gl = postPurchaseReturnToGl({
+    returnNumber: ret.number,
+    grNumber: receipt.number,
+    amount: value,
+    apAmount: apReduced,
+    cashAmount: invoiceStatus === "none" && treatment === "bonus" ? 0 : rest,
+    otherIncomeAmount: invoiceStatus === "none" && treatment === "bonus" ? rest : 0,
+    vatAmount: treatment === "bonus" && invoiceStatus === "none" ? 0 : vatAmount,
+    date: ret.date,
+  })
+  if (!gl.ok) return { ok: false, error: `Retur tercatat, tetapi jurnal GL gagal: ${gl.error}` }
+  return { ok: true, apReduced, cashRefund: invoiceStatus === "none" && treatment === "bonus" ? 0 : rest }
 }
