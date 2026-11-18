@@ -17,6 +17,23 @@ export type AdjustmentLine = {
 }
 
 /** Baris penyesuaian untuk item yang SUDAH ada dan qty-nya berubah. Item baru/terhapus diabaikan. */
+/**
+ * Value of a stock change at the item's current cost (valuation store) — positive when stock
+ * increases. Used for the Persediaan / Selisih Persediaan journal of counts and adjustments.
+ */
+export function adjustmentValue(
+  lines: Array<{ itemId: string; sku: string; quantity: number }>,
+  costOf: (line: { itemId: string; sku: string }) => number,
+): number {
+  let value = 0
+  for (const line of lines) {
+    const qty = Number(line.quantity) || 0
+    if (qty === 0) continue
+    value += qty * Math.max(0, Number(costOf(line)) || 0)
+  }
+  return Math.round(value * 100) / 100
+}
+
 export function quantityAdjustmentLines(before: QtyItem[], after: QtyItem[]): AdjustmentLine[] {
   const prev = new Map(before.map((item) => [item.id, item]))
   const lines: AdjustmentLine[] = []

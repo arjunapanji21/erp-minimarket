@@ -518,6 +518,35 @@ export function reverseTaggedJournalToGl(input: {
   return { ok: true }
 }
 
+/**
+ * Stock count (opname) or manual stock adjustment → Persediaan vs Selisih Persediaan at cost.
+ * `valueDelta` > 0 = stock found (Dr Persediaan / Cr Selisih Persediaan); < 0 = shrinkage
+ * (Dr Selisih Persediaan / Cr Persediaan). Idempotent per reference.
+ */
+export function postInventoryAdjustmentToGl(input: {
+  ref: string
+  valueDelta: number
+  memo: string
+  date?: string
+}): { ok: true } | { ok: false; error: string } | { ok: true; skipped: true } {
+  const tag = `[STOCK-ADJ ${input.ref}]`
+  const store = loadGlStore()
+  if (alreadyPosted(store, tag)) return { ok: true, skipped: true }
+  if (Math.abs(input.valueDelta) < 0.005) return { ok: true, skipped: true }
+  const gain = input.valueDelta > 0
+  const posted = postBalanced(store, {
+    memo: `${tag} ${input.memo}`,
+    debitKey: gain ? "inventory" : "inventory_variance",
+    creditKey: gain ? "inventory_variance" : "inventory",
+    amount: Math.abs(input.valueDelta),
+    date: input.date,
+  })
+  if (!posted.ok) return { ok: false, error: posted.error }
+  persistGlStore(posted.store)
+  markPostedTag(tag)
+  return { ok: true }
+}
+
 /** Transfer antar rekening Kas/Bank → Dr tujuan, Cr sumber (idempoten per pasangan mutasi). */
 export function postCashTransferToGl(input: {
   transferOutMovementId: string
