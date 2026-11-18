@@ -400,6 +400,66 @@ export function postGrInventoryApToGl(input: {
   return { ok: true }
 }
 
+/**
+ * #223: GR without an AP bill. cash → Dr Persediaan (+ PPN Masukan for PKP) / Cr Kas;
+ * bonus → Dr Persediaan / Cr Pendapatan Lain-lain. Idempotent per GR number.
+ */
+export function postGrNoBillToGl(input: {
+  grNumber: string
+  amount: number
+  treatment: "cash" | "bonus"
+  vatAmount?: number
+  date?: string
+}): { ok: true } | { ok: false; error: string } | { ok: true; skipped: true } {
+  const tag = `[GRN-NB ${input.grNumber}]`
+  const store = loadGlStore()
+  if (alreadyPosted(store, tag)) return { ok: true, skipped: true }
+  const amount = money(input.amount)
+  const vat = input.treatment === "cash" ? vatPart(amount, input.vatAmount) : 0
+  const posted = postSplit(store, {
+    memo: `${tag} Penerimaan barang tanpa tagihan · ${input.treatment === "cash" ? "dibayar tunai" : "barang bonus"}`,
+    date: input.date,
+    lines: [
+      { key: "inventory", debit: amount - vat },
+      { key: "vat_in", debit: vat },
+      { key: input.treatment === "cash" ? "cash" : "other_income", credit: amount },
+    ],
+  })
+  if (!posted.ok) return { ok: false, error: posted.error }
+  persistGlStore(posted.store)
+  markPostedTag(tag)
+  return { ok: true }
+}
+
+/**
+ * Mirror (swap debit/credit) the journal carrying `tag`, tagged `reversalTag`. No-op when the
+ * original journal does not exist or the reversal was already posted.
+ */
+export function reverseTaggedJournalToGl(input: {
+  tag: string
+  reversalTag: string
+  memo: string
+  date?: string
+}): { ok: true } | { ok: false; error: string } | { ok: true; skipped: true } {
+  const store = loadGlStore()
+  if (alreadyPosted(store, input.reversalTag)) return { ok: true, skipped: true }
+  const needle = input.tag.trim().toLowerCase()
+  const original = store.journals.find((j) => (j.memo ?? "").toLowerCase().includes(needle))
+  if (!original) return { ok: true, skipped: true }
+  const memo = `${input.reversalTag} ${input.memo}`
+  const result = upsertGlJournal(store, {
+    number: autoJournalNumber(memo) ?? nextJournalNumber(store.journals),
+    date: (input.date || today()).slice(0, 10),
+    memo,
+    status: "posted",
+    lines: original.lines.map((l) => ({ accountId: l.accountId, debit: Number(l.credit) || 0, credit: Number(l.debit) || 0 })),
+  })
+  if ("error" in result) return { ok: false, error: result.error }
+  persistGlStore(result)
+  markPostedTag(input.reversalTag)
+  return { ok: true }
+}
+
 /** Transfer antar rekening Kas/Bank → Dr tujuan, Cr sumber (idempoten per pasangan mutasi). */
 export function postCashTransferToGl(input: {
   transferOutMovementId: string

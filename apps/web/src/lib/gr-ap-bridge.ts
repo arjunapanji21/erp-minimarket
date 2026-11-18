@@ -19,7 +19,14 @@ import { computeGrPurchaseTaxTotals, grCreditableVat } from "@/lib/gr-purchase-t
 import { loadTaxSettings } from "@/lib/tax-settings"
 import { loadPoStore } from "@/lib/po-store"
 import { businessDate } from "@/lib/business-day"
-import { isGrPostedToGl, postGrInventoryApToGl, postGrPaidToGl, postGrReversalToGl } from "@/lib/ops-gl-bridge"
+import {
+  isGrPostedToGl,
+  postGrInventoryApToGl,
+  postGrNoBillToGl,
+  postGrPaidToGl,
+  postGrReversalToGl,
+  reverseTaggedJournalToGl,
+} from "@/lib/ops-gl-bridge"
 import { findVendorByIdOrName, type Vendor } from "@/lib/vendor-store"
 
 function today(): string {
@@ -158,11 +165,9 @@ export function postGrToAccountsPayable(
   | { ok: false; error: string } {
   const invoiceStatus = effectiveInvoiceStatus(receipt)
   if (invoiceStatus === "none") {
-    return {
-      ok: false,
-      skipped: true,
-      reason: "Status invoice: tanpa tagihan utang — AP tidak dibuat.",
-    }
+    const booked = postGrNoBillJournal(receipt)
+    if (!booked.ok) return { ok: false, error: `Stok masuk, tetapi jurnal GL gagal: ${booked.error}` }
+    return { ok: false, skipped: true, reason: `Tanpa tagihan utang — ${booked.note}` }
   }
 
   const amount = resolveGrInvoiceAmount(receipt)
@@ -266,6 +271,33 @@ export function postGrToAccountsPayable(
   }
 }
 
+/**
+ * #223: a GR without a bill still changes the stock, so the GL must follow:
+ * cash (default) → Dr Persediaan / Cr Kas; bonus → Dr Persediaan / Cr Pendapatan Lain-lain;
+ * consignment → no journal (goods are not owned). Value = invoice amount or the line total.
+ */
+export function postGrNoBillJournal(receipt: GoodsReceipt): { ok: true; note: string } | { ok: false; error: string } {
+  const treatment = receipt.noBillTreatment ?? "cash"
+  if (treatment === "consignment") return { ok: true, note: "barang titipan, tanpa jurnal." }
+  const amount = resolveGrInvoiceAmount(receipt)
+  if (amount <= 0) return { ok: true, note: "nilai barang 0, tanpa jurnal." }
+  const vatAmount = treatment === "cash"
+    ? grCreditableVat(
+        { lines: receipt.lines, mode: receipt.purchaseTaxMode, ratePercent: receipt.purchaseTaxPercent },
+        amount,
+        loadTaxSettings().pkp,
+      )
+    : 0
+  const gl = postGrNoBillToGl({ grNumber: receipt.number, amount, treatment, vatAmount, date: receipt.date || today() })
+  if (!gl.ok) return { ok: false, error: gl.error }
+  return {
+    ok: true,
+    note: treatment === "cash"
+      ? "dijurnal Persediaan / Kas (dibayar tunai)."
+      : "dijurnal Persediaan / Pendapatan Lain-lain (barang bonus).",
+  }
+}
+
 function billsOfReceipt(store: ApStore, receipt: GoodsReceipt): ApBill[] {
   const prefix = `Dari GRN ${receipt.number} `.toLowerCase()
   return store.bills.filter((bill) => (bill.memo ?? "").toLowerCase().startsWith(prefix))
@@ -294,6 +326,14 @@ export function reverseGrAccountsPayable(
 ): { ok: true; removed: number } | { ok: false; error: string } {
   const guard = canReverseGrAccountsPayable(receipt)
   if (!guard.ok) return guard
+  // #223: undo the no-bill journal (cash / bonus) if one was posted.
+  const noBill = reverseTaggedJournalToGl({
+    tag: `[GRN-NB ${receipt.number}]`,
+    reversalTag: `[GRN-NB-REV ${receipt.number}]`,
+    memo: "Pembatalan penerimaan tanpa tagihan",
+    date: today(),
+  })
+  if (!noBill.ok) return { ok: false, error: `Jurnal pembatalan GL gagal: ${noBill.error}` }
   const store = loadApStore()
   const bills = billsOfReceipt(store, receipt)
   if (bills.length === 0) return { ok: true, removed: 0 }
