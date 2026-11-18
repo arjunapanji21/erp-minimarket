@@ -615,6 +615,13 @@ export function updateArCustomer(
   }
 }
 
+/** #198: invoice numbers are unique (case-insensitive) — Indonesian bookkeeping wants one number per document. */
+export function isInvoiceNumberTaken(store: ArStore, number: string, exceptId?: string): boolean {
+  const key = number.trim().toLowerCase()
+  if (!key) return false
+  return store.invoices.some((item) => item.id !== exceptId && item.number.trim().toLowerCase() === key)
+}
+
 export function updateArInvoice(
   store: ArStore,
   id: string,
@@ -634,6 +641,9 @@ export function updateArInvoice(
 ): ArStore | { error: string } {
   const existing = store.invoices.find((item) => item.id === id)
   if (!existing) return { error: "Faktur tidak ditemukan" }
+  if (patch.number !== undefined && isInvoiceNumberTaken(store, patch.number, id)) {
+    return { error: `Nomor faktur ${patch.number.trim()} sudah dipakai` }
+  }
 
   const currency = isCurrencyCode(patch.currency)
     ? patch.currency

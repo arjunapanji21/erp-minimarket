@@ -98,6 +98,7 @@ import {
   nextBillNumber,
   persistApStore,
   recordApPayment,
+  isBillNumberTaken,
   sortBillsNewestFirst,
   summarizeAging,
   summarizePayables,
@@ -182,6 +183,7 @@ type ApPaymentFormState = {
   amount: string
   date: string
   memo: string
+  method: "cash" | "bank"
 }
 
 function emptyApPaymentForm(billId = ""): ApPaymentFormState {
@@ -190,6 +192,7 @@ function emptyApPaymentForm(billId = ""): ApPaymentFormState {
     amount: "",
     date: businessDate(new Date()),
     memo: "",
+    method: "cash",
   }
 }
 
@@ -666,6 +669,10 @@ export function AccountsPayablePage() {
       commitStore(result)
       toast.success("Tagihan diperbarui")
     } else {
+      if (isBillNumberTaken(store, billForm.vendorId, billForm.number)) {
+        toast.error(`Nomor tagihan ${billForm.number.trim()} sudah dipakai pemasok ini`)
+        return
+      }
       const bill = createApBill({
         number: billForm.number,
         vendorId: billForm.vendorId,
@@ -749,7 +756,7 @@ export function AccountsPayablePage() {
         paymentId: payment.id,
         billNumber: bill.number,
         amount: payment.amount,
-        paidFromKind: "cash",
+        paidFromKind: paymentForm.method,
         date: payment.date,
       })
       if (!gl.ok) toast.error(`Pembayaran dicatat, tetapi jurnal GL gagal: ${gl.error}`)
@@ -1689,6 +1696,23 @@ export function AccountsPayablePage() {
                   }
                 />
               </div>
+            </div>
+            <div className="grid gap-2">
+              <Label>Dibayar dari</Label>
+              <Select
+                value={paymentForm.method}
+                onValueChange={(value) =>
+                  setPaymentForm((prev) => ({ ...prev, method: value as "cash" | "bank" }))
+                }
+              >
+                <SelectTrigger className="w-full">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="cash">Kas</SelectItem>
+                  <SelectItem value="bank">Bank</SelectItem>
+                </SelectContent>
+              </Select>
             </div>
             <div className="grid gap-2">
               <Label htmlFor="ap-pay-memo">Memo</Label>

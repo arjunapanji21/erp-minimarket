@@ -98,6 +98,7 @@ import {
   nextInvoiceNumber,
   persistArStore,
   recordArPayment,
+  isInvoiceNumberTaken,
   sortInvoicesNewestFirst,
   summarizeAging,
   summarizeReceivables,
@@ -117,6 +118,7 @@ import {
   syncCustomersWithAccountsReceivable,
 } from "@/lib/party-bridges"
 import { loadCustomerStore } from "@/lib/customer-store"
+import { postArInvoiceToGl, postArReceiptToGl } from "@/lib/ops-gl-bridge"
 import {
   CURRENCY_OPTIONS,
   CURRENCY_SETTINGS_EVENT,
@@ -182,6 +184,7 @@ type PaymentFormState = {
   amount: string
   date: string
   memo: string
+  method: "cash" | "bank"
 }
 
 function emptyPaymentForm(invoiceId = ""): PaymentFormState {
@@ -190,6 +193,7 @@ function emptyPaymentForm(invoiceId = ""): PaymentFormState {
     amount: "",
     date: businessDate(new Date()),
     memo: "",
+    method: "cash",
   }
 }
 
@@ -632,6 +636,18 @@ export function AccountsReceivablePage() {
     if (deleted < ids.length) toast.error(`${ids.length - deleted} pelanggan dilewati (sudah diterima/dibayar atau punya dokumen aktif)`)
   }
 
+  /** #194: an issued (non-draft) invoice recognises Piutang / Penjualan once. */
+  function journalIssuedInvoice(invoice: ArInvoice | undefined) {
+    if (!invoice || invoice.status === "draft" || invoice.amount <= 0) return
+    const gl = postArInvoiceToGl({
+      invoiceId: invoice.id,
+      number: invoice.number,
+      amount: invoice.amount,
+      date: invoice.issueDate,
+    })
+    if (!gl.ok) toast.error(`Faktur disimpan, tetapi jurnal GL gagal: ${gl.error}`)
+  }
+
   function onSaveInvoice(event: FormEvent) {
     event.preventDefault()
     if (!invoiceForm.number.trim()) {
@@ -664,8 +680,13 @@ export function AccountsReceivablePage() {
         return
       }
       commitStore(result)
+      journalIssuedInvoice(result.invoices.find((item) => item.id === editingInvoiceId))
       toast.success("Faktur diperbarui")
     } else {
+      if (isInvoiceNumberTaken(store, invoiceForm.number)) {
+        toast.error(`Nomor faktur ${invoiceForm.number.trim()} sudah dipakai`)
+        return
+      }
       const invoice = createArInvoice({
         number: invoiceForm.number,
         customerId: invoiceForm.customerId,
@@ -680,6 +701,7 @@ export function AccountsReceivablePage() {
         ...store,
         invoices: [invoice, ...store.invoices],
       })
+      journalIssuedInvoice(invoice)
       setSelectedCustomerId(invoice.customerId)
       toast.success("Faktur dibuat")
     }
@@ -720,6 +742,7 @@ export function AccountsReceivablePage() {
       return
     }
     commitStore(result)
+    journalIssuedInvoice(result.invoices.find((item) => item.id === invoice.id))
     toast.success("Faktur ditandai terkirim")
   }
 
@@ -741,6 +764,19 @@ export function AccountsReceivablePage() {
       return
     }
     commitStore(result)
+    // #194: Dr Kas/Bank, Cr Piutang Usaha (idempotent per payment id).
+    const payment = result.payments[0]
+    const invoice = result.invoices.find((item) => item.id === paymentForm.invoiceId)
+    if (payment && invoice) {
+      const gl = postArReceiptToGl({
+        paymentId: payment.id,
+        invoiceNumber: invoice.number,
+        amount: payment.amount,
+        receivedInKind: paymentForm.method,
+        date: payment.date,
+      })
+      if (!gl.ok) toast.error(`Pembayaran dicatat, tetapi jurnal GL gagal: ${gl.error}`)
+    }
     setPaymentOpen(false)
     toast.success("Pembayaran dicatat")
   }
@@ -1685,6 +1721,23 @@ export function AccountsReceivablePage() {
                   }
                 />
               </div>
+            </div>
+            <div className="grid gap-2">
+              <Label>Diterima di</Label>
+              <Select
+                value={paymentForm.method}
+                onValueChange={(value) =>
+                  setPaymentForm((prev) => ({ ...prev, method: value as "cash" | "bank" }))
+                }
+              >
+                <SelectTrigger className="w-full">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="cash">Kas</SelectItem>
+                  <SelectItem value="bank">Bank</SelectItem>
+                </SelectContent>
+              </Select>
             </div>
             <div className="grid gap-2">
               <Label htmlFor="ar-pay-memo">Memo</Label>

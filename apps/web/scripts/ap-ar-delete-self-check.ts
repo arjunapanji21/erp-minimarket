@@ -53,4 +53,12 @@ const arStore = { customers: [customer], invoices: [d2, s2], payments: [] } as u
 ok(!("error" in ar.deleteArInvoice(arStore, d2.id)), "AR: draft invoice can be deleted")
 ok("error" in ar.deleteArInvoice(arStore, s2.id), "AR: sent invoice cannot be deleted")
 ok("error" in ar.deleteArCustomer(arStore, customer.id), "AR: customer with a sent invoice cannot be deleted")
+
+// #198: document numbers are unique (AR globally, AP per vendor).
+ok(ar.isInvoiceNumberTaken(arStore, " inv-2 "), "AR: duplicate number detected (case/space-insensitive)")
+ok(!ar.isInvoiceNumberTaken(arStore, "INV-2", s2.id), "AR: own number is not a duplicate")
+ok("error" in ar.updateArInvoice(arStore, d2.id, { number: "INV-2" }), "AR: update to a used number is refused")
+const apStore2 = { vendors: [vendor], bills: [draft], payments: [] } as unknown as import("../src/lib/ap-store.ts").ApStore
+ok(ap.isBillNumberTaken(apStore2, vendor.id, "bill-1"), "AP: duplicate number for same vendor detected")
+ok(!ap.isBillNumberTaken(apStore2, "other-vendor", "BILL-1"), "AP: another vendor may reuse the number")
 console.log(`ap-ar-delete-self-check: ${n} checks passed`)
