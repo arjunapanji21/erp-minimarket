@@ -24,7 +24,6 @@ import {
   persistPosPaymentAccounts,
 } from "@/lib/pos-payment-accounts"
 import {
-  isPosRefundPostedToGl,
   isPosSalePostedToGl,
   postPosCashInToGl,
   postPosCashOutToGl,
@@ -293,6 +292,8 @@ export function postPosRefundToLedger(input: {
   saleNo: string
   /** #222: the sale's PPN/total so a PKP store reverses PPN Keluaran proportionally. */
   sale?: { tax?: number; total?: number }
+  /** Audit: total refunded for the sale including this one (partial returns). */
+  cumulativeAmount?: number
 }): { ok: true } | { ok: false; error: string } {
   if (isLanSlaveDevice()) return { ok: true }
   const err = persistOk(
@@ -307,11 +308,13 @@ export function postPosRefundToLedger(input: {
   if (err) return { ok: false, error: err }
   rememberPosRefundCashMovement(input.saleNo)
   const kind = paymentMethodKindFromAccount(input.accountId)
+  const cumulative = input.cumulativeAmount
   const gl = postPosRefundToGl({
     saleNo: input.saleNo,
     amount: input.amount,
     paymentKind: kind,
-    vatAmount: posVatPortion(input.amount, input.sale),
+    vatAmount: posVatPortion(cumulative ?? input.amount, input.sale),
+    cumulativeAmount: cumulative,
   })
   if (!gl.ok) return { ok: false, error: `Kas & Bank OK; GL gagal: ${gl.error}` }
   return { ok: true }
@@ -410,6 +413,17 @@ export function hasPosSaleCashMovement(saleNo: string): boolean {
 
 export function hasPosRefundCashMovement(saleNo: string): boolean {
   return hasCashNeedle(posRefundCashNeedle(saleNo))
+}
+
+/** Total refund withdrawals already recorded in Kas & Bank for a sale (all partial returns). */
+export function posRefundCashRecorded(saleNo: string): number {
+  const needle = posRefundCashNeedle(saleNo)
+  let total = 0
+  for (const m of loadCashBankStore().movements) {
+    const memo = (m.memo ?? "").toLowerCase()
+    if (m.type === "withdrawal" && (memo === needle || memo.startsWith(`${needle} `))) total += Number(m.amount) || 0
+  }
+  return Math.round(total * 100) / 100
 }
 
 /** Dipanggil setelah deposit/withdrawal POS sukses. */
@@ -581,34 +595,33 @@ export function reconcilePosSaleToLedger(sale: PosSaleRecord):
       : Math.max(0, Number(sale.returnedAmount) || 0)
 
   if (refundAmount > 0) {
-    const needRefundCash = !hasPosRefundCashMovement(sale.saleNo)
-    const needRefundGl = !isPosRefundPostedToGl(sale.saleNo)
-    if (needRefundCash || needRefundGl) {
-      if (needRefundCash) {
-        const err = persistOk(
-          recordWithdrawal(loadCashBankStore(), {
-            accountId: option.accountId,
-            amount: refundAmount,
-            memo: `POS retur/refund ${sale.saleNo}`,
-            date: today(),
-            allowOverdraft: true,
-          }),
-        )
-        if (err) return { ok: false, error: err }
-        rememberPosRefundCashMovement(sale.saleNo)
-        refundPosted = true
-      }
-      if (needRefundGl) {
-        const gl = postPosRefundToGl({
-          saleNo: sale.saleNo,
-          amount: refundAmount,
-          paymentKind: option.kind,
-          vatAmount: posVatPortion(refundAmount, sale),
-        })
-        if (!gl.ok) return { ok: false, error: gl.error }
-        refundPosted = true
-      }
+    // Audit: refunds are cumulative (several partial returns of one sale) — post only the part
+    // not yet in Kas & Bank / GL instead of skipping once the first return was recorded.
+    const cashDone = hasPosRefundCashMovement(sale.saleNo) ? posRefundCashRecorded(sale.saleNo) : 0
+    const cashDelta = Math.round((refundAmount - cashDone) * 100) / 100
+    if (cashDelta > 0.005) {
+      const err = persistOk(
+        recordWithdrawal(loadCashBankStore(), {
+          accountId: option.accountId,
+          amount: cashDelta,
+          memo: `POS retur/refund ${sale.saleNo}`,
+          date: today(),
+          allowOverdraft: true,
+        }),
+      )
+      if (err) return { ok: false, error: err }
+      rememberPosRefundCashMovement(sale.saleNo)
+      refundPosted = true
     }
+    const gl = postPosRefundToGl({
+      saleNo: sale.saleNo,
+      amount: refundAmount,
+      paymentKind: option.kind,
+      vatAmount: posVatPortion(refundAmount, sale),
+      cumulativeAmount: refundAmount,
+    })
+    if (!gl.ok) return { ok: false, error: gl.error }
+    if (!("skipped" in gl)) refundPosted = true
   }
 
   const cogs = reconcilePosCogs(sale)

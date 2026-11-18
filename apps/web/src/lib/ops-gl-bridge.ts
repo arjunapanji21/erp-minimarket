@@ -244,16 +244,49 @@ export function postPosSaleToGl(input: {
 }
 
 /** Refund/void POS → balik penjualan. */
+/**
+ * Refund value already journaled for a sale: the legacy single `[POS-REFUND n]` journal plus the
+ * cumulative `[POS-REFUND n c<cents>]` steps (sum of their credits).
+ */
+export function postedPosRefundAmount(saleNo: string): number {
+  const exact = `[pos-refund ${saleNo.toLowerCase()}]`
+  const step = `[pos-refund ${saleNo.toLowerCase()} c`
+  let total = 0
+  for (const journal of loadGlStore().journals) {
+    const memo = (journal.memo ?? "").toLowerCase()
+    if (!memo.includes(exact) && !memo.includes(step)) continue
+    for (const line of journal.lines) total += Number(line.credit) || 0
+  }
+  return Math.round(total * 100) / 100
+}
+
 export function postPosRefundToGl(input: {
   saleNo: string
   amount: number
   paymentKind: "cash" | "bank"
   /** #222: PPN Keluaran included in the refunded amount (PKP only). */
   vatAmount?: number
+  /**
+   * Audit: total refunded for the sale so far (incl. this one). When given, only the part not
+   * yet journaled is posted, so a second partial return is no longer skipped by the per-sale tag.
+   * `vatAmount` then refers to this cumulative amount.
+   */
+  cumulativeAmount?: number
 }): { ok: true } | { ok: false; error: string } | { ok: true; skipped: true } {
-  const tag = `[POS-REFUND ${input.saleNo}]`
   let store = loadGlStore()
+  let tag = `[POS-REFUND ${input.saleNo}]`
+  let amount = input.amount
+  let vatAmount = input.vatAmount
+  if (input.cumulativeAmount !== undefined) {
+    const cumulative = money(input.cumulativeAmount)
+    const delta = roundMoney(cumulative - postedPosRefundAmount(input.saleNo), { code: loadCurrencySettings().code, locale: "" })
+    if (delta <= 0.005) return { ok: true, skipped: true }
+    tag = `[POS-REFUND ${input.saleNo} c${Math.round(cumulative * 100)}]`
+    amount = delta
+    vatAmount = cumulative > 0 && input.vatAmount ? (input.vatAmount * delta) / cumulative : 0
+  }
   if (alreadyPosted(store, tag)) return { ok: true, skipped: true }
+  input = { ...input, amount, vatAmount }
 
   const vat = vatPart(input.amount, input.vatAmount)
   const posted = vat > 0

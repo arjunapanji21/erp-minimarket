@@ -2708,12 +2708,17 @@ export function PosPage() {
             sale.paymentAccountId ||
             (sale.paymentMethod === "cash" ? ensurePosDrawerAccount().id : null)
           if (acct && sale.total > 0) {
-            const rev = postPosRefundToLedger({
-              accountId: acct,
-              amount: sale.total,
-              saleNo: sale.saleNo,
-              sale,
-            })
+            // Audit: earlier partial returns already left the drawer; refund only the rest.
+            const rest = Math.max(0, sale.total - (Number(sale.returnedAmount) || 0))
+            const rev = rest > 0
+              ? postPosRefundToLedger({
+                  accountId: acct,
+                  amount: rest,
+                  saleNo: sale.saleNo,
+                  sale,
+                  cumulativeAmount: sale.total,
+                })
+              : ({ ok: true } as const)
             if (!rev.ok) {
               toast.message(`Status diubah; Kas & Bank: ${rev.error}`)
             }
@@ -2823,6 +2828,7 @@ export function PosPage() {
             amount: plan.amount,
             saleNo: sale.saleNo,
             sale,
+            cumulativeAmount: plan.returnedAmount,
           })
           if (!refundLedger.ok) {
             toast.message(
