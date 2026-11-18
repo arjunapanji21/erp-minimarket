@@ -55,4 +55,17 @@ const guard = br.canReverseGrAccountsPayable(b)
 ok(guard.ok === false, "paid GR cannot be reversed")
 const before = apStore.loadApStore().bills.length
 ok(br.reverseGrAccountsPayable(b).ok === false && apStore.loadApStore().bills.length === before, "refusal leaves the bill intact")
+
+// #229: a posted/draft receipt number cannot be reused by another live receipt.
+const grs = await import("../src/lib/gr-store.ts")
+const dupStore = { receipts: [
+  { ...mk("GR-4001"), id: "x1", status: "posted" },
+  { ...mk("GR-4001"), id: "x2", status: "draft", lines: [{ poLineId: "", description: "d", unit: "pcs", orderedQty: 0, receivedQty: 1 }] },
+  { ...mk("GR-4002"), id: "x3", status: "cancelled" },
+] } as any
+ok(grs.isGrNumberTaken(dupStore, " gr-4001 ", "x2"), "duplicate GR number detected against the posted one")
+ok(!grs.isGrNumberTaken({ receipts: [dupStore.receipts[0]] } as any, "GR-4001", "x1"), "own number is not a duplicate")
+ok(!grs.isGrNumberTaken(dupStore, "GR-4002"), "cancelled receipts do not hold a number")
+const dupPost = grs.postGoodsReceipt(dupStore, "x2")
+ok("error" in dupPost && /sudah dipakai/.test(dupPost.error), "posting a duplicate number is refused")
 console.log(`gr-reverse-ap self-check: ${n} checks passed`)

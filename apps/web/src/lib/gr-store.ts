@@ -889,6 +889,21 @@ function syncPoAfterGr(store: GrStore, poId: string): void {
   }
 }
 
+/**
+ * #229: GR numbers are allocated per device (max+1). The number is also the idempotency tag of the
+ * GL/AP postings, so two live receipts sharing a number would silently lose the second journal.
+ */
+export function isGrNumberTaken(store: GrStore, number: string, exceptId?: string): boolean {
+  const key = number.trim().toLowerCase()
+  if (!key) return false
+  return store.receipts.some(
+    (item) =>
+      item.id !== exceptId &&
+      item.status !== "cancelled" &&
+      item.number.trim().toLowerCase() === key,
+  )
+}
+
 export function postGoodsReceipt(
   store: GrStore,
   id: string,
@@ -904,6 +919,11 @@ export function postGoodsReceipt(
   const hasReceive = existing.lines.some((line) => line.receivedQty > 0)
   if (!hasReceive) {
     return { error: "Isi qty diterima pada minimal satu baris" }
+  }
+  if (isGrNumberTaken(store, existing.number, existing.id)) {
+    return {
+      error: `Nomor ${existing.number} sudah dipakai penerimaan lain. Ubah nomor GR sebelum posting agar jurnal tidak bentrok.`,
+    }
   }
 
   // Batas ordered/sisa PO hanya berlaku bila GRN tertaut PO.
