@@ -28,6 +28,8 @@ export type SystemGlKey =
   | "cash_variance"
   | "other_income"
   | "other_expense"
+  | "salary_expense"
+  | "accrued"
 
 export type StandardCoaDef = {
   /** ID stabil supaya mapping sistem tidak goyah setelah rename nama. */
@@ -63,6 +65,7 @@ export const STANDARD_RETAIL_COA: StandardCoaDef[] = [
     code: "2200",
     name: "Beban Masih Harus Dibayar",
     type: "liability",
+    systemKey: "accrued",
   },
   {
     id: "gla_sys_equity",
@@ -100,7 +103,13 @@ export const STANDARD_RETAIL_COA: StandardCoaDef[] = [
     type: "expense",
     systemKey: "cogs",
   },
-  { id: "gla_sys_salary", code: "5200", name: "Beban Gaji", type: "expense" },
+  {
+    id: "gla_sys_salary",
+    code: "5200",
+    name: "Beban Gaji",
+    type: "expense",
+    systemKey: "salary_expense",
+  },
   { id: "gla_sys_rent", code: "5210", name: "Beban Sewa", type: "expense" },
   { id: "gla_sys_utilities", code: "5220", name: "Beban Utilitas", type: "expense" },
   {
@@ -156,6 +165,8 @@ const LEGACY_SYSTEM_ACCOUNT_NAMES: Record<SystemGlKey, string[]> = {
   cogs: ["cost of goods sold", "cogs", "harga pokok penjualan", "hpp"],
   cash_variance: ["cash variance", "beban selisih kas", "selisih kas"],
   other_expense: ["other expense", "beban lain-lain"],
+  salary_expense: ["salaries expense", "beban gaji"],
+  accrued: ["accrued expenses", "beban masih harus dibayar"],
 }
 
 /** Temukan akun sistem: id stabil → kode → nama longgar (ID + alias EN lama). */

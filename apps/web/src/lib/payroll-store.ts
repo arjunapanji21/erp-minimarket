@@ -275,6 +275,20 @@ export function absentDaysInPeriod(
 }
 
 /* ------------------------------------------------------------------ */
+/**
+ * #219: amounts for the payroll journal. Expense = wages actually earned (gross minus unpaid-leave
+ * deduction); net pay is what leaves the cash/bank account; the rest is withheld (tax, BPJS, other).
+ */
+export function payrollJournalAmounts(run: Pick<PayrollRun, "lines">): { expense: number; net: number } {
+  let expense = 0
+  let net = 0
+  for (const line of run.lines) {
+    expense += line.gross - line.unpaidLeaveDeduction
+    net += line.net
+  }
+  return { expense: money(expense), net: money(net) }
+}
+
 /* Salary configs                                                      */
 /* ------------------------------------------------------------------ */
 

@@ -39,7 +39,7 @@ import {
   computePayrollLine, currentPeriod, deletePayrollRun, loadPayrollStore, payPayrollRun,
   payrollRunStatusLabel, periodLabel, periodRange, persistPayrollStore, reopenPayrollRun,
   runTotals, salaryConfigFor, unpaidLeaveDaysInPeriod, updatePayrollLine, upsertSalaryConfig,
-  createPayrollRun, BPJS_KESEHATAN_CAP, OT_DIVISOR, OT_MULTIPLIER, PAYROLL_STORAGE_KEY,
+  createPayrollRun, payrollJournalAmounts, BPJS_KESEHATAN_CAP, OT_DIVISOR, OT_MULTIPLIER, PAYROLL_STORAGE_KEY,
   PAYROLL_UPDATED_EVENT, PAYROLL_RUN_STATUSES, WORKING_DAYS_PER_MONTH,
   type PayrollLine, type PayrollRun, type PayrollRunStatus, type PayrollStore,
 } from "@/lib/payroll-store"
@@ -49,6 +49,7 @@ import {
 } from "@/lib/timesheet-store"
 import { downloadCsv } from "@/lib/valuation-store"
 import { businessDate } from "@/lib/business-day"
+import { postPayrollRunToGl } from "@/lib/ops-gl-bridge"
 
 const runHelper = createResourceColumnHelper<PayrollRun>()
 const lineHelper = createResourceColumnHelper<PayrollLine>()
@@ -329,6 +330,21 @@ export function PayrollPage() {
     commit(result, ok); return true
   }
 
+  /** #219: marking a run paid also books Beban Gaji / Kas / withholdings in the GL. */
+  function payRun(run: PayrollRun) {
+    const done = apply(payPayrollRun(store, run.id), `${run.number} marked as paid`)
+    if (!done) return
+    const { expense, net } = payrollJournalAmounts(run)
+    const gl = postPayrollRunToGl({
+      runNumber: run.number,
+      expense,
+      netPaid: net,
+      paidFromKind: "cash",
+      date: run.payDate,
+    })
+    if (!gl.ok) toast.error(`Marked paid, but the GL journal failed: ${gl.error}`)
+  }
+
   function resetSheet() {
     setEditingLineId(null); setEditingConfigEmployeeId(null); setSheetMode("run"); setMoneyForm(emptyMoneyForm())
   }
@@ -516,7 +532,7 @@ export function PayrollPage() {
             <DropdownMenuContent align="end" className="w-52">
               <DropdownMenuItem onClick={() => viewRun(run)}>View payslips</DropdownMenuItem>
               {run.status === "draft" ? <DropdownMenuItem onClick={() => apply(approvePayrollRun(store, run.id), `${run.number} approved — lines locked`)}><CheckCircle2Icon className="size-3.5" />Approve</DropdownMenuItem> : null}
-              {run.status === "approved" ? <DropdownMenuItem onClick={() => { setSelectedRunId(run.id); apply(payPayrollRun(store, run.id), `${run.number} marked as paid`) }}><WalletIcon className="size-3.5" />Mark as Paid</DropdownMenuItem> : null}
+              {run.status === "approved" ? <DropdownMenuItem onClick={() => { setSelectedRunId(run.id); payRun(run) }}><WalletIcon className="size-3.5" />Mark as Paid</DropdownMenuItem> : null}
               {run.status === "approved" ? <DropdownMenuItem onClick={() => apply(reopenPayrollRun(store, run.id), `${run.number} reopened as draft`)}><RotateCcwIcon className="size-3.5" />Reopen as draft</DropdownMenuItem> : null}
               {run.status === "draft" || run.status === "approved" ? <DropdownMenuItem onClick={() => apply(cancelPayrollRun(store, run.id), `${run.number} cancelled`)}><XCircleIcon className="size-3.5" />Cancel run</DropdownMenuItem> : null}
               <DropdownMenuSeparator />
@@ -732,12 +748,12 @@ export function PayrollPage() {
                       <div className="ms-auto flex flex-wrap gap-2">
                         {selectedRun.status === "draft" ? <Button size="sm" onClick={() => apply(approvePayrollRun(store, selectedRun.id), `${selectedRun.number} approved — lines locked`)}><CheckCircle2Icon />Approve</Button> : null}
                         {selectedRun.status === "approved" ? <Button size="sm" variant="outline" onClick={() => apply(reopenPayrollRun(store, selectedRun.id), `${selectedRun.number} reopened as draft`)}><RotateCcwIcon />Reopen</Button> : null}
-                        {selectedRun.status === "approved" ? <Button size="sm" onClick={() => apply(payPayrollRun(store, selectedRun.id), `${selectedRun.number} marked as paid`)}><WalletIcon />Mark as Paid</Button> : null}
+                        {selectedRun.status === "approved" ? <Button size="sm" onClick={() => payRun(selectedRun)}><WalletIcon />Mark as Paid</Button> : null}
                         {selectedRun.status === "draft" || selectedRun.status === "approved" ? <Button size="sm" variant="outline" className="text-destructive" onClick={() => apply(cancelPayrollRun(store, selectedRun.id), `${selectedRun.number} cancelled`)}><XCircleIcon />Cancel</Button> : null}
                       </div>
                     </div>
                     {selectedRun.status === "paid" ? (
-                      <p className="text-xs text-muted-foreground">This run is paid. Record the actual payment outflow in Cash &amp; Bank separately — marking Paid here does not post there automatically.</p>
+                      <p className="text-xs text-muted-foreground">This run is paid. Record the actual payment outflow in Cash &amp; Bank separately — marking Paid books the salary expense, net pay (from Kas) and withheld tax/BPJS in the General Ledger, but does not post to Cash &amp; Bank automatically.</p>
                     ) : (
                       <p className="text-sm text-muted-foreground">
                         {selectedRun.status === "draft"
