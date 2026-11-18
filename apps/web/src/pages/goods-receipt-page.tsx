@@ -73,7 +73,11 @@ import {
   type GrStatus,
   type GrStore,
 } from "@/lib/gr-store"
-import { postGrToAccountsPayable } from "@/lib/gr-ap-bridge"
+import {
+  canReverseGrAccountsPayable,
+  postGrToAccountsPayable,
+  reverseGrAccountsPayable,
+} from "@/lib/gr-ap-bridge"
 import { formatMoney, loadCurrencySettings } from "@/lib/currency-settings"
 import { loadInventory } from "@/lib/inventory-store"
 import { loadPoStore, PO_STORAGE_KEY } from "@/lib/po-store"
@@ -320,12 +324,24 @@ export function GoodsReceiptPage() {
   }
 
   function onReverse(id: string) {
+    const receipt = store.receipts.find((r) => r.id === id)
+    if (receipt) {
+      const guard = canReverseGrAccountsPayable(receipt)
+      if (!guard.ok) {
+        toast.error(guard.error)
+        return
+      }
+    }
     const result = reversePostedGoodsReceipt(store, id)
     if ("error" in result) {
       toast.error(result.error)
       return
     }
     commitStore(result.store)
+    if (receipt) {
+      const ap = reverseGrAccountsPayable(receipt)
+      if (!ap.ok) toast.error(ap.error)
+    }
     toast.success(tx("Posted receipt reversed", "Penerimaan ter-post dibatalkan"), {
       description: tx(
         `Stock reversed for ${result.stockLines} item(s).`,

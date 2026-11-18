@@ -1,0 +1,58 @@
+// #217: reversing a posted GR also removes its unpaid AP bill and reverses the GL journal.
+// Jalankan: node --import ./scripts/register-alias.mjs scripts/gr-reverse-ap-self-check.ts
+import assert from "node:assert/strict"
+
+const mem = new Map<string, string>()
+class StorageShim {
+  getItem(k: string) { return mem.get(k) ?? null }
+  setItem(k: string, v: string) { mem.set(k, String(v)) }
+  removeItem(k: string) { mem.delete(k) }
+  clear() { mem.clear() }
+  key(i: number) { return [...mem.keys()][i] ?? null }
+  get length() { return mem.size }
+}
+const g = globalThis as Record<string, unknown>
+g.Storage = StorageShim
+g.localStorage = new StorageShim()
+g.sessionStorage = new StorageShim()
+g.window = { dispatchEvent: () => true, addEventListener: () => {}, removeEventListener: () => {}, localStorage: g.localStorage, location: { hostname: "localhost", search: "" } }
+g.Event = class {}
+g.CustomEvent = class {}
+
+let n = 0
+const ok = (cond: boolean, label: string) => {
+  assert.equal(cond, true, label)
+  n += 1
+}
+
+const br = await import("../src/lib/gr-ap-bridge.ts")
+const apStore = await import("../src/lib/ap-store.ts")
+const gl = await import("../src/lib/gl-store.ts")
+const bal = (id: string) => gl.buildAccountRows(gl.loadGlStore()).find((r) => r.id === id)?.balance ?? 0
+
+const mk = (number: string): any => ({
+  id: "gr-" + number, number, vendor: "PT Pemasok", vendorId: "", poId: "", poNumber: "—", date: "2026-11-10",
+  status: "posted", invoiceStatus: "unpaid", invoiceAmount: 300_000, lines: [], createdAt: "", updatedAt: "",
+})
+
+const a = mk("GRN-1")
+const r = br.postGrToAccountsPayable(a)
+ok(r.ok === true, "GR creates a bill: " + JSON.stringify(r))
+ok(bal("gla_sys_inventory") === 300_000 && bal("gla_sys_ap") === 300_000, "GL: Dr Persediaan / Cr Utang")
+ok(apStore.loadApStore().bills.length === 1, "one bill")
+ok(br.canReverseGrAccountsPayable(a).ok, "unpaid GR can be reversed")
+const rev = br.reverseGrAccountsPayable(a)
+ok(rev.ok && rev.removed === 1, "reverse removes the bill")
+ok(apStore.loadApStore().bills.length === 0, "bill gone")
+ok(bal("gla_sys_inventory") === 0 && bal("gla_sys_ap") === 0, "GL reversed to zero")
+const rev2 = br.reverseGrAccountsPayable(a)
+ok(rev2.ok && rev2.removed === 0, "second reverse is a no-op")
+ok(bal("gla_sys_ap") === 0, "no double reversal")
+
+const b = { ...mk("GRN-2"), invoiceStatus: "partial", invoiceAmountPaid: 100_000 }
+ok(br.postGrToAccountsPayable(b).ok === true, "partially paid GR creates bill")
+const guard = br.canReverseGrAccountsPayable(b)
+ok(guard.ok === false, "paid GR cannot be reversed")
+const before = apStore.loadApStore().bills.length
+ok(br.reverseGrAccountsPayable(b).ok === false && apStore.loadApStore().bills.length === before, "refusal leaves the bill intact")
+console.log(`gr-reverse-ap self-check: ${n} checks passed`)

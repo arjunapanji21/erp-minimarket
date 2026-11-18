@@ -96,6 +96,10 @@ export function isPosSalePostedToGl(saleNo: string): boolean {
   return alreadyPosted(loadGlStore(), `[POS-SALE ${saleNo}]`)
 }
 
+export function isGrPostedToGl(grNumber: string): boolean {
+  return alreadyPosted(loadGlStore(), `[GRN-AP ${grNumber}]`)
+}
+
 export function isPosRefundPostedToGl(saleNo: string): boolean {
   return alreadyPosted(loadGlStore(), `[POS-REFUND ${saleNo}]`)
 }
@@ -450,6 +454,28 @@ export function postArReceiptToGl(input: {
     memo: `${tag} Penerimaan piutang · ${input.invoiceNumber}`,
     debitKey: input.receivedInKind === "bank" ? "bank" : "cash",
     creditKey: "ar",
+    amount: input.amount,
+    date: input.date,
+  })
+  if (!posted.ok) return { ok: false, error: posted.error }
+  persistGlStore(posted.store)
+  markPostedTag(tag)
+  return { ok: true }
+}
+
+/** #217: GR dibatalkan → Dr Utang Usaha, Cr Persediaan (balik jurnal penerimaan, idempoten per GR). */
+export function postGrReversalToGl(input: {
+  grNumber: string
+  amount: number
+  date?: string
+}): { ok: true } | { ok: false; error: string } | { ok: true; skipped: true } {
+  const tag = `[GRN-AP-REV ${input.grNumber}]`
+  const store = loadGlStore()
+  if (alreadyPosted(store, tag)) return { ok: true, skipped: true }
+  const posted = postBalanced(store, {
+    memo: `${tag} Pembatalan penerimaan barang`,
+    debitKey: "ap",
+    creditKey: "inventory",
     amount: input.amount,
     date: input.date,
   })

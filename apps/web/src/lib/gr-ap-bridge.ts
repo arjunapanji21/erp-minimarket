@@ -18,7 +18,7 @@ import type { GoodsReceipt, GrInvoiceStatus } from "@/lib/gr-store"
 import { computeGrPurchaseTaxTotals } from "@/lib/gr-purchase-tax"
 import { loadPoStore } from "@/lib/po-store"
 import { businessDate } from "@/lib/business-day"
-import { postGrInventoryApToGl, postGrPaidToGl } from "@/lib/ops-gl-bridge"
+import { isGrPostedToGl, postGrInventoryApToGl, postGrPaidToGl, postGrReversalToGl } from "@/lib/ops-gl-bridge"
 import { findVendorByIdOrName, type Vendor } from "@/lib/vendor-store"
 
 function today(): string {
@@ -257,4 +257,44 @@ export function postGrToAccountsPayable(
       error: error instanceof Error ? error.message : "Gagal membuat tagihan AP",
     }
   }
+}
+
+function billsOfReceipt(store: ApStore, receipt: GoodsReceipt): ApBill[] {
+  const prefix = `Dari GRN ${receipt.number} `.toLowerCase()
+  return store.bills.filter((bill) => (bill.memo ?? "").toLowerCase().startsWith(prefix))
+}
+
+/**
+ * #217: a posted GR whose bill already has payments cannot simply be voided — the supplier
+ * payment must be cancelled or settled through a purchase return first.
+ */
+export function canReverseGrAccountsPayable(
+  receipt: GoodsReceipt,
+): { ok: true } | { ok: false; error: string } {
+  const paid = billsOfReceipt(loadApStore(), receipt).find((bill) => bill.amountPaid > 0)
+  if (paid) {
+    return {
+      ok: false,
+      error: `Tagihan ${paid.number} sudah dibayar sebagian/lunas. Batalkan pembayarannya atau buat retur pembelian dulu.`,
+    }
+  }
+  return { ok: true }
+}
+
+/** #217: remove the unpaid bill(s) of a reversed GR and reverse the Persediaan/Utang journal. */
+export function reverseGrAccountsPayable(
+  receipt: GoodsReceipt,
+): { ok: true; removed: number } | { ok: false; error: string } {
+  const guard = canReverseGrAccountsPayable(receipt)
+  if (!guard.ok) return guard
+  const store = loadApStore()
+  const bills = billsOfReceipt(store, receipt)
+  if (bills.length === 0) return { ok: true, removed: 0 }
+  const amount = bills.reduce((sum, bill) => sum + bill.amount, 0)
+  persistApStore({ ...store, bills: store.bills.filter((bill) => !bills.includes(bill)) })
+  if (isGrPostedToGl(receipt.number) && amount > 0) {
+    const gl = postGrReversalToGl({ grNumber: receipt.number, amount: money(amount), date: today() })
+    if (!gl.ok) return { ok: false, error: `Tagihan dihapus, tetapi jurnal GL gagal: ${gl.error}` }
+  }
+  return { ok: true, removed: bills.length }
 }
