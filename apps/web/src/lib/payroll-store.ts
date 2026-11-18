@@ -74,11 +74,14 @@ export type PayrollSettings = {
   jkkRate: number
   /** Maximum monthly wage used for the JP contribution. */
   jpWageCap: number
+  /** #226: where net pay leaves from when a run is marked paid. */
+  paidFromKind: "cash" | "bank"
 }
 
 export const DEFAULT_PAYROLL_SETTINGS: PayrollSettings = {
   jkkRate: DEFAULT_JKK_RATE,
   jpWageCap: DEFAULT_JP_WAGE_CAP,
+  paidFromKind: "cash",
 }
 
 export function normalizePayrollSettings(raw: Partial<PayrollSettings> | undefined): PayrollSettings {
@@ -87,6 +90,7 @@ export function normalizePayrollSettings(raw: Partial<PayrollSettings> | undefin
   return {
     jkkRate: Number.isFinite(jkk) && jkk >= 0 && jkk <= 0.05 ? jkk : DEFAULT_JKK_RATE,
     jpWageCap: Number.isFinite(cap) && cap > 0 ? Math.round(cap) : DEFAULT_JP_WAGE_CAP,
+    paidFromKind: raw?.paidFromKind === "bank" ? "bank" : "cash",
   }
 }
 

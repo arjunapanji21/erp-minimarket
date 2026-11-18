@@ -117,7 +117,8 @@ import {
   syncVendorsWithAccountsPayable,
 } from "@/lib/party-bridges"
 import { findVendorByIdOrName } from "@/lib/vendor-store"
-import { postApPaymentToGl } from "@/lib/ops-gl-bridge"
+import { postApPaymentToGl, syncApBillToGl } from "@/lib/ops-gl-bridge"
+import { postCashBankMovement } from "@/lib/cash-bank-posting"
 import {
   CURRENCY_OPTIONS,
   CURRENCY_SETTINGS_EVENT,
@@ -667,6 +668,7 @@ export function AccountsPayablePage() {
         return
       }
       commitStore(result)
+      journalBill(result.bills.find((item) => item.id === editingBillId))
       toast.success("Tagihan diperbarui")
     } else {
       if (isBillNumberTaken(store, billForm.vendorId, billForm.number)) {
@@ -688,6 +690,7 @@ export function AccountsPayablePage() {
         bills: [bill, ...store.bills],
       })
       setSelectedVendorId(bill.vendorId)
+      journalBill(bill)
       toast.success("Tagihan dibuat")
     }
 
@@ -719,6 +722,13 @@ export function AccountsPayablePage() {
     if (deleted < ids.length) toast.error(`${ids.length - deleted} tagihan dilewati (sudah diterima/dibayar atau punya dokumen aktif)`)
   }
 
+  /** #226: manual (non-GR) bills book Beban Lain-lain / Utang Usaha at their current amount. */
+  function journalBill(bill: ApBill | undefined) {
+    if (!bill) return
+    const gl = syncApBillToGl(bill)
+    if (!gl.ok) toast.error(`Tagihan disimpan, tetapi jurnal GL gagal: ${gl.error}`)
+  }
+
   function onMarkReceived(bill: ApBill) {
     if (bill.status !== "draft") return
     const result = updateApBill(store, bill.id, { status: "received" })
@@ -727,6 +737,7 @@ export function AccountsPayablePage() {
       return
     }
     commitStore(result)
+    journalBill(result.bills.find((item) => item.id === bill.id))
     toast.success("Tagihan ditandai diterima")
   }
 
@@ -752,6 +763,8 @@ export function AccountsPayablePage() {
     const payment = result.payments[0]
     const bill = result.bills.find((item) => item.id === paymentForm.billId)
     if (payment && bill) {
+      // #226: older manual bills had no Utang journal yet — book it before settling it.
+      journalBill(bill)
       const gl = postApPaymentToGl({
         paymentId: payment.id,
         billNumber: bill.number,
@@ -760,6 +773,15 @@ export function AccountsPayablePage() {
         date: payment.date,
       })
       if (!gl.ok) toast.error(`Pembayaran dicatat, tetapi jurnal GL gagal: ${gl.error}`)
+      const cb = postCashBankMovement({
+        kind: paymentForm.method,
+        direction: "out",
+        amount: payment.amount,
+        ref: `AP-PAY ${payment.id}`,
+        memo: `Bayar tagihan pemasok · ${bill.number}`,
+        date: payment.date,
+      })
+      if (!cb.ok) toast.message(cb.error)
     }
     setPaymentOpen(false)
     toast.success("Pembayaran dicatat")

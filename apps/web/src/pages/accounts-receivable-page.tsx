@@ -118,7 +118,8 @@ import {
   syncCustomersWithAccountsReceivable,
 } from "@/lib/party-bridges"
 import { loadCustomerStore } from "@/lib/customer-store"
-import { postArInvoiceToGl, postArReceiptToGl } from "@/lib/ops-gl-bridge"
+import { postArReceiptToGl, syncArInvoiceToGl } from "@/lib/ops-gl-bridge"
+import { postCashBankMovement } from "@/lib/cash-bank-posting"
 import {
   CURRENCY_OPTIONS,
   CURRENCY_SETTINGS_EVENT,
@@ -636,15 +637,13 @@ export function AccountsReceivablePage() {
     if (deleted < ids.length) toast.error(`${ids.length - deleted} pelanggan dilewati (sudah diterima/dibayar atau punya dokumen aktif)`)
   }
 
-  /** #194: an issued (non-draft) invoice recognises Piutang / Penjualan once. */
+  /**
+   * #194/#226: an issued (non-draft) invoice recognises Piutang / Penjualan; later edits of the
+   * amount post a correction journal for the difference.
+   */
   function journalIssuedInvoice(invoice: ArInvoice | undefined) {
-    if (!invoice || invoice.status === "draft" || invoice.amount <= 0) return
-    const gl = postArInvoiceToGl({
-      invoiceId: invoice.id,
-      number: invoice.number,
-      amount: invoice.amount,
-      date: invoice.issueDate,
-    })
+    if (!invoice) return
+    const gl = syncArInvoiceToGl(invoice)
     if (!gl.ok) toast.error(`Faktur disimpan, tetapi jurnal GL gagal: ${gl.error}`)
   }
 
@@ -776,6 +775,16 @@ export function AccountsReceivablePage() {
         date: payment.date,
       })
       if (!gl.ok) toast.error(`Pembayaran dicatat, tetapi jurnal GL gagal: ${gl.error}`)
+      // #226: the same receipt in Kas & Bank.
+      const cb = postCashBankMovement({
+        kind: paymentForm.method,
+        direction: "in",
+        amount: payment.amount,
+        ref: `AR-RCPT ${payment.id}`,
+        memo: `Penerimaan piutang · ${invoice.number}`,
+        date: payment.date,
+      })
+      if (!cb.ok) toast.message(cb.error)
     }
     setPaymentOpen(false)
     toast.success("Pembayaran dicatat")
