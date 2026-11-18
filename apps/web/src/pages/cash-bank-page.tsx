@@ -98,6 +98,7 @@ import {
   type CashBankStore,
 } from "@/lib/cash-bank-store"
 import { transferBetweenAccounts } from "@/lib/owner-finance-bridge"
+import { postManualCashMovementToGl, type ManualCashCounter } from "@/lib/ops-gl-bridge"
 import {
   CURRENCY_OPTIONS,
   CURRENCY_SETTINGS_EVENT,
@@ -137,21 +138,33 @@ const EMPTY_ACCOUNT_FORM: AccountFormState = {
 
 type MovementDialogMode = "deposit" | "withdrawal" | "transfer" | null
 
+type MovementCounter = ManualCashCounter | "none"
+
 type MovementFormState = {
   accountId: string
   toAccountId: string
   amount: string
   memo: string
   date: string
+  /** GL counter account for deposits / withdrawals ("none" = already journaled elsewhere). */
+  counter: MovementCounter
 }
 
-function emptyMovementForm(accountId = ""): MovementFormState {
+const MOVEMENT_COUNTERS: { value: MovementCounter; label: string }[] = [
+  { value: "equity", label: "Modal pemilik (setoran / prive)" },
+  { value: "other_income", label: "Pendapatan lain-lain" },
+  { value: "other_expense", label: "Beban lain-lain" },
+  { value: "none", label: "Tanpa jurnal (sudah dicatat di modul lain)" },
+]
+
+function emptyMovementForm(accountId = "", mode: MovementDialogMode = "deposit"): MovementFormState {
   return {
     accountId,
     toAccountId: "",
     amount: "",
     memo: "",
     date: businessDate(new Date()),
+    counter: mode === "withdrawal" ? "other_expense" : "equity",
   }
 }
 
@@ -408,7 +421,7 @@ export function CashBankPage() {
       store.accounts.find((account) => account.status === "active")?.id ??
       ""
     setMovementMode(mode)
-    setMovementForm(emptyMovementForm(targetId))
+    setMovementForm(emptyMovementForm(targetId, mode))
   }
 
   function onSaveAccount(event: FormEvent) {
@@ -534,6 +547,21 @@ export function CashBankPage() {
     }
 
     commitStore(result)
+    // Audit: the movement also reaches the GL (Kas/Bank vs the chosen counter account).
+    const movement = result.movements[0]
+    const account = result.accounts.find((a) => a.id === movementForm.accountId)
+    if (movement && account && movementForm.counter !== "none") {
+      const gl = postManualCashMovementToGl({
+        movementId: movement.id,
+        kind: account.type === "bank" ? "bank" : "cash",
+        direction: movementMode === "deposit" ? "in" : "out",
+        counter: movementForm.counter,
+        amount: movement.amount,
+        memo: movement.memo,
+        date: movement.date,
+      })
+      if (!gl.ok) toast.error(`Mutasi dicatat, tetapi jurnal GL gagal: ${gl.error}`)
+    }
     setMovementMode(null)
     toast.success(
       movementMode === "deposit"
@@ -1337,6 +1365,31 @@ export function CashBankPage() {
                 />
               </div>
             </div>
+            {movementMode !== "transfer" ? (
+              <div className="grid gap-2">
+                <Label>Akun lawan (Buku Besar)</Label>
+                <Select
+                  value={movementForm.counter}
+                  onValueChange={(value) =>
+                    setMovementForm((prev) => ({
+                      ...prev,
+                      counter: value as MovementCounter,
+                    }))
+                  }
+                >
+                  <SelectTrigger className="w-full">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {MOVEMENT_COUNTERS.map((c) => (
+                      <SelectItem key={c.value} value={c.value}>
+                        {c.label}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+            ) : null}
             <div className="grid gap-2">
               <Label htmlFor="cbm-memo">Memo</Label>
               <Textarea

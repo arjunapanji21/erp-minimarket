@@ -547,6 +547,41 @@ export function postInventoryAdjustmentToGl(input: {
   return { ok: true }
 }
 
+/** Counter account of a manual Kas & Bank deposit / withdrawal (Kas & Bank page). */
+export type ManualCashCounter = "equity" | "other_income" | "other_expense"
+
+/**
+ * Manual deposit / withdrawal recorded in Kas & Bank → Dr/Cr Kas or Bank against the chosen
+ * counter account (Modal Pemilik for owner top-ups / withdrawals, Pendapatan or Beban Lain-lain).
+ * Previously these movements never reached the GL, so Kas/Bank in the GL drifted from the
+ * Kas & Bank balances. Idempotent per movement id.
+ */
+export function postManualCashMovementToGl(input: {
+  movementId: string
+  kind: "cash" | "bank"
+  direction: "in" | "out"
+  counter: ManualCashCounter
+  amount: number
+  memo: string
+  date?: string
+}): { ok: true } | { ok: false; error: string } | { ok: true; skipped: true } {
+  const tag = `[CB-MAN ${input.movementId}]`
+  const store = loadGlStore()
+  if (alreadyPosted(store, tag)) return { ok: true, skipped: true }
+  const money0: SystemGlKey = input.kind === "bank" ? "bank" : "cash"
+  const posted = postBalanced(store, {
+    memo: `${tag} ${input.memo || (input.direction === "in" ? "Setoran Kas & Bank" : "Penarikan Kas & Bank")}`,
+    debitKey: input.direction === "in" ? money0 : input.counter,
+    creditKey: input.direction === "in" ? input.counter : money0,
+    amount: input.amount,
+    date: input.date,
+  })
+  if (!posted.ok) return { ok: false, error: posted.error }
+  persistGlStore(posted.store)
+  markPostedTag(tag)
+  return { ok: true }
+}
+
 /** Transfer antar rekening Kas/Bank → Dr tujuan, Cr sumber (idempoten per pasangan mutasi). */
 export function postCashTransferToGl(input: {
   transferOutMovementId: string
