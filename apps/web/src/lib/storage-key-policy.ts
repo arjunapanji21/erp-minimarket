@@ -10,6 +10,7 @@ export const LOCAL_DEVICE_KEYS: readonly string[] = [
   "starter.theme-color", // cache terapan; sumbernya `starter.store-theme` (sinkron)
   "starter.runtime.force-browser-server-only", // flag dev
   "starter.sync.settings-bundle-etags", // cache etag bundle pengaturan (bukan data toko)
+  "starter.procurement.doc-seq", // #229: high-water nomor GR/PO/RFQ milik perangkat ini
 ]
 
 export const UNREVIEWED_BASELINE: readonly string[] = [

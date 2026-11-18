@@ -38,6 +38,7 @@ import {
   type GrPurchaseTaxMode,
 } from "@/lib/gr-purchase-tax"
 import { loadTaxSettings } from "@/lib/tax-settings"
+import { nextDocNumber, rememberDocNumbers } from "@/lib/doc-number"
 
 export const GR_STORAGE_KEY = "starter.procurement.gr"
 
@@ -210,15 +211,9 @@ function isSameMonth(dateStr: string, reference = new Date()): boolean {
   )
 }
 
+/** #229: device-tagged, never-reused GR number (see `doc-number.ts`). */
 export function nextGrNumber(receipts: GoodsReceipt[]): string {
-  let max = 4000
-  for (const item of receipts) {
-    const match = /^GR-(\d+)$/i.exec(item.number.trim())
-    if (!match) continue
-    const n = Number(match[1])
-    if (Number.isFinite(n) && n > max) max = n
-  }
-  return `GR-${max + 1}`
+  return nextDocNumber("GR", receipts.map((item) => item.number), 4000)
 }
 
 export function grReceivedSummary(receipt: GoodsReceipt): string {
@@ -521,6 +516,7 @@ function normalizeReturn(raw: Partial<GrReturn>): GrReturn | null {
 
 export function persistGrStore(store: GrStore) {
   localStorage.setItem(GR_STORAGE_KEY, JSON.stringify(store))
+  rememberDocNumbers("GR", store.receipts.map((item) => item.number))
   syncStorageKeyToNest(GR_STORAGE_KEY, store)
 }
 
@@ -972,6 +968,10 @@ export function isGrNumberTaken(store: GrStore, number: string, exceptId?: strin
 export function postGoodsReceipt(
   store: GrStore,
   id: string,
+  opts: {
+    /** #229: true when journals already carry this GR number (e.g. a deleted, reversed GR). */
+    numberHasJournal?: (number: string) => boolean
+  } = {},
 ): PostGoodsReceiptResult {
   const existing = store.receipts.find((item) => item.id === id)
   if (!existing) return { error: "Penerimaan barang tidak ditemukan" }
@@ -985,7 +985,7 @@ export function postGoodsReceipt(
   if (!hasReceive) {
     return { error: "Isi qty diterima pada minimal satu baris" }
   }
-  if (isGrNumberTaken(store, existing.number, existing.id)) {
+  if (isGrNumberTaken(store, existing.number, existing.id) || opts.numberHasJournal?.(existing.number)) {
     return {
       error: `Nomor ${existing.number} sudah dipakai penerimaan lain. Ubah nomor GR sebelum posting agar jurnal tidak bentrok.`,
     }

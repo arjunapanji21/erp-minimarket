@@ -68,6 +68,7 @@ import {
   canReverseGrAccountsPayable,
   estimateGrBillAmount,
   listOpenApBillsForVendorName,
+  grNumberHasJournal,
   postGrToAccountsPayable,
   reverseGrAccountsPayable,
 } from "@/lib/gr-ap-bridge"
@@ -713,7 +714,7 @@ export function GoodsReceiptFormPage() {
     const id = persistDraft()
     if (!id) return
     const latest = loadGrStore()
-    const result = postGoodsReceipt(latest, id)
+    const result = postGoodsReceipt(latest, id, { numberHasJournal: grNumberHasJournal })
     if ("error" in result) {
       toast.error(result.error)
       if (isCreate) navigate(`/procurement/goods-receipt/${id}`, { replace: true })
@@ -754,7 +755,7 @@ export function GoodsReceiptFormPage() {
     const id = persistDraft()
     if (!id) return
     const latest = loadGrStore()
-    const result = postGoodsReceipt(latest, id)
+    const result = postGoodsReceipt(latest, id, { numberHasJournal: grNumberHasJournal })
     if ("error" in result) {
       toast.error(result.error)
       return

@@ -75,6 +75,7 @@ import {
 } from "@/lib/gr-store"
 import {
   canReverseGrAccountsPayable,
+  grNumberHasJournal,
   postGrToAccountsPayable,
   reverseGrAccountsPayable,
 } from "@/lib/gr-ap-bridge"
@@ -278,7 +279,7 @@ export function GoodsReceiptPage() {
   }
 
   function onPost(id: string) {
-    const result = postGoodsReceipt(store, id)
+    const result = postGoodsReceipt(store, id, { numberHasJournal: grNumberHasJournal })
     if ("error" in result) {
       toast.error(result.error)
       return

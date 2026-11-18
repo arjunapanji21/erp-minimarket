@@ -100,6 +100,10 @@ export function isGrPostedToGl(grNumber: string): boolean {
   return alreadyPosted(loadGlStore(), `[GRN-AP ${grNumber}]`)
 }
 
+export function isGrNoBillPostedToGl(grNumber: string): boolean {
+  return alreadyPosted(loadGlStore(), `[GRN-NB ${grNumber}]`)
+}
+
 export function isPosRefundPostedToGl(saleNo: string): boolean {
   return alreadyPosted(loadGlStore(), `[POS-REFUND ${saleNo}]`)
 }

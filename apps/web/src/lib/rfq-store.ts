@@ -9,6 +9,7 @@ import {
 import { loadPrStore, type PurchaseRequisition } from "@/lib/pr-store"
 import { syncStorageKeyToNest } from "@/lib/business-collections"
 import { businessDate } from "@/lib/business-day"
+import { nextDocNumber, rememberDocNumbers } from "@/lib/doc-number"
 
 export const RFQ_STORAGE_KEY = "starter.procurement.rfq"
 
@@ -138,15 +139,9 @@ function addDays(dateStr: string, days: number): string {
   return businessDate(date)
 }
 
+/** #229: device-tagged, never-reused RFQ number (see `doc-number.ts`). */
 export function nextRfqNumber(rfqs: RequestForQuotation[]): string {
-  let max = 2000
-  for (const item of rfqs) {
-    const match = /^RFQ-(\d+)$/i.exec(item.number.trim())
-    if (!match) continue
-    const n = Number(match[1])
-    if (Number.isFinite(n) && n > max) max = n
-  }
-  return `RFQ-${max + 1}`
+  return nextDocNumber("RFQ", rfqs.map((item) => item.number), 2000)
 }
 
 export function listApprovedPurchaseRequisitions(): PurchaseRequisition[] {
@@ -402,6 +397,7 @@ function normalizeRfq(
 
 export function persistRfqStore(store: RfqStore) {
   localStorage.setItem(RFQ_STORAGE_KEY, JSON.stringify(store))
+  rememberDocNumbers("RFQ", store.rfqs.map((item) => item.number))
   syncStorageKeyToNest(RFQ_STORAGE_KEY, store)
 }
 

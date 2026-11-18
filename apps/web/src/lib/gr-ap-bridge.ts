@@ -21,6 +21,7 @@ import { postCashBankMovement } from "@/lib/cash-bank-posting"
 import { loadPoStore } from "@/lib/po-store"
 import { businessDate } from "@/lib/business-day"
 import {
+  isGrNoBillPostedToGl,
   isGrPostedToGl,
   postGrInventoryApToGl,
   postGrNoBillToGl,
@@ -310,6 +311,11 @@ export function postGrNoBillJournal(receipt: GoodsReceipt): { ok: true; note: st
       ? "dijurnal Persediaan / Kas (dibayar tunai)."
       : "dijurnal Persediaan / Pendapatan Lain-lain (barang bonus).",
   }
+}
+
+/** #229: journals (GR → Utang or GR without bill) already exist for this GR number. */
+export function grNumberHasJournal(number: string): boolean {
+  return isGrPostedToGl(number) || isGrNoBillPostedToGl(number)
 }
 
 function billsOfReceipt(store: ApStore, receipt: GoodsReceipt): ApBill[] {
