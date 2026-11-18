@@ -28,6 +28,7 @@ import {
   postPosCashInToGl,
   postPosCashOutToGl,
   postPosCogsReversalToGl,
+  postShiftVarianceToGl,
   postedCogsReturnCents,
   postPosCogsToGl,
   postPosRefundToGl,
@@ -498,6 +499,46 @@ export function reconcilePosCashMovementToLedger(
     return { ok: true, posted: true }
   }
   return { ok: true, posted: false }
+}
+
+/**
+ * Audit: a closed shift's cash count difference (master-computed `variance`) adjusts the cash
+ * drawer in Kas & Bank and books Beban Selisih Kas in the GL — previously the shortage/overage
+ * was only reported, so the drawer balance drifted from the counted cash. Shifts closed with an
+ * incomplete ledger are skipped (their variance is not reliable). Master only, idempotent.
+ */
+export function reconcilePosShiftVarianceToLedger(shift: {
+  id?: unknown
+  status?: unknown
+  variance?: unknown
+  closedAt?: unknown
+  ledgerIncomplete?: unknown
+}): { ok: true; posted: boolean } | { ok: false; error: string } {
+  if (isLanSlaveDevice()) return { ok: true, posted: false }
+  const id = String(shift.id ?? "").trim()
+  if (!id || shift.status !== "closed" || shift.ledgerIncomplete === true) return { ok: true, posted: false }
+  const variance = Number(shift.variance)
+  if (!Number.isFinite(variance) || Math.abs(variance) < 0.005) return { ok: true, posted: false }
+  const date = businessDate(String(shift.closedAt ?? "") || today()) || today()
+  let posted = false
+  const needle = `pos-shift-var:${id}`.toLowerCase()
+  if (!hasCashNeedle(needle)) {
+    const option = resolveAccountForHydratedSale({ paymentMethod: "cash" })
+    if (!option) return { ok: false, error: "Tidak ada akun Kas & Bank aktif" }
+    const memo = `Selisih kas tutup shift ${id} · pos-shift-var:${id}`
+    const err = persistOk(
+      variance > 0
+        ? recordDeposit(loadCashBankStore(), { accountId: option.accountId, amount: variance, memo, date })
+        : recordWithdrawal(loadCashBankStore(), { accountId: option.accountId, amount: -variance, memo, date, allowOverdraft: true }),
+    )
+    if (err) return { ok: false, error: err }
+    markCashNeedle(needle)
+    posted = true
+  }
+  const gl = postShiftVarianceToGl({ shiftId: id, variance, date })
+  if (!gl.ok) return { ok: false, error: gl.error }
+  if (!("skipped" in gl)) posted = true
+  return { ok: true, posted }
 }
 
 /** Rekonsiliasi batch kas laci Nest → Kas & Bank di master. */

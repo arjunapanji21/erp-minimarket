@@ -1070,6 +1070,12 @@ async function reconcileHydratedSalesToFinance(sales: PosSaleRecord[]): Promise<
       }))
       await reconcileMasterPosCashMovementsToFinanceAsync(movements, { chunkSize: 40 })
     }
+    // Audit: closed-shift cash count differences → drawer in Kas & Bank + Beban Selisih Kas.
+    const shifts = await hydrateCollection("pos_shifts")
+    if (shifts && shifts.length > 0) {
+      const { reconcilePosShiftVarianceToLedger } = await import("@/lib/pos-finance-bridge")
+      for (const shift of shifts) reconcilePosShiftVarianceToLedger(shift)
+    }
   } catch {
     // finance bridge optional — jangan gagalkan hydrate penjualan
   }
