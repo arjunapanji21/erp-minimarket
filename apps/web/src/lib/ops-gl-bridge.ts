@@ -149,22 +149,90 @@ function postBalanced(
   return { store: result, ok: true }
 }
 
-/** Penjualan POS → Dr Kas/Bank, Cr Penjualan. */
+type SplitLine = { key: SystemGlKey; debit?: number; credit?: number }
+
+/**
+ * Multi-line journal on system accounts (zero lines dropped). Used where one side is split,
+ * e.g. #222 PPN Masukan / PPN Keluaran. Refuses an unbalanced or empty journal.
+ */
+function postSplit(
+  store: GlStore,
+  input: { memo: string; date?: string; lines: SplitLine[] },
+): { store: GlStore; ok: true } | { store: GlStore; ok: false; error: string } {
+  let next = store
+  const lines: { accountId: string; debit: number; credit: number }[] = []
+  for (const line of input.lines) {
+    const debit = money(line.debit ?? 0)
+    const credit = money(line.credit ?? 0)
+    if (debit <= 0 && credit <= 0) continue
+    const ensured = ensureSystemGlAccount(next, line.key)
+    next = ensured.store
+    lines.push({ accountId: ensured.account.id, debit, credit })
+  }
+  const dr = lines.reduce((s, l) => s + l.debit, 0)
+  const cr = lines.reduce((s, l) => s + l.credit, 0)
+  if (lines.length < 2 || dr <= 0) return { store, ok: false, error: "Nilai jurnal 0" }
+  if (Math.abs(dr - cr) > 0.005) return { store, ok: false, error: "Jurnal tidak seimbang" }
+  const result = upsertGlJournal(next, {
+    number: autoJournalNumber(input.memo) ?? nextJournalNumber(next.journals),
+    date: (input.date || today()).slice(0, 10),
+    memo: input.memo,
+    status: "posted",
+    lines,
+  })
+  if ("error" in result) return { store: next, ok: false, error: result.error }
+  return { store: result, ok: true }
+}
+
+/** Clamp a PPN portion to [0, amount] (rounded). */
+function vatPart(amount: number, vat: number | undefined): number {
+  const v = money(Math.max(0, Number(vat) || 0))
+  return Math.min(v, money(amount))
+}
+
+/**
+ * #222: debit/credit that the journal with `tag` booked on a system account (e.g. the PPN
+ * Masukan of a GR), so a reversal mirrors what was actually posted.
+ */
+export function postedAmountOnSystemAccount(tag: string, key: SystemGlKey): number {
+  const store = loadGlStore()
+  const needle = tag.trim().toLowerCase()
+  const journal = store.journals.find((j) => (j.memo ?? "").toLowerCase().includes(needle))
+  if (!journal) return 0
+  const account = ensureSystemGlAccount(store, key).account
+  return journal.lines
+    .filter((l) => l.accountId === account.id)
+    .reduce((sum, l) => sum + (Number(l.debit) || 0) - (Number(l.credit) || 0), 0)
+}
+
+/** Penjualan POS → Dr Kas/Bank, Cr Penjualan (+ Cr PPN Keluaran bila toko PKP, #222). */
 export function postPosSaleToGl(input: {
   saleNo: string
   amount: number
   paymentKind: "cash" | "bank"
+  /** #222: PPN Keluaran included in `amount` (pass only when the store is PKP). */
+  vatAmount?: number
 }): { ok: true } | { ok: false; error: string } | { ok: true; skipped: true } {
   const tag = `[POS-SALE ${input.saleNo}]`
   let store = loadGlStore()
   if (alreadyPosted(store, tag)) return { ok: true, skipped: true }
 
-  const posted = postBalanced(store, {
-    memo: `${tag} Penjualan POS`,
-    debitKey: input.paymentKind === "bank" ? "bank" : "cash",
-    creditKey: "sales",
-    amount: input.amount,
-  })
+  const vat = vatPart(input.amount, input.vatAmount)
+  const posted = vat > 0
+    ? postSplit(store, {
+        memo: `${tag} Penjualan POS`,
+        lines: [
+          { key: input.paymentKind === "bank" ? "bank" : "cash", debit: money(input.amount) },
+          { key: "sales", credit: money(input.amount) - vat },
+          { key: "vat_out", credit: vat },
+        ],
+      })
+    : postBalanced(store, {
+        memo: `${tag} Penjualan POS`,
+        debitKey: input.paymentKind === "bank" ? "bank" : "cash",
+        creditKey: "sales",
+        amount: input.amount,
+      })
   if (!posted.ok) return { ok: false, error: posted.error }
   persistGlStore(posted.store)
   markPostedTag(tag)
@@ -176,17 +244,29 @@ export function postPosRefundToGl(input: {
   saleNo: string
   amount: number
   paymentKind: "cash" | "bank"
+  /** #222: PPN Keluaran included in the refunded amount (PKP only). */
+  vatAmount?: number
 }): { ok: true } | { ok: false; error: string } | { ok: true; skipped: true } {
   const tag = `[POS-REFUND ${input.saleNo}]`
   let store = loadGlStore()
   if (alreadyPosted(store, tag)) return { ok: true, skipped: true }
 
-  const posted = postBalanced(store, {
-    memo: `${tag} Retur/refund POS`,
-    debitKey: "sales",
-    creditKey: input.paymentKind === "bank" ? "bank" : "cash",
-    amount: input.amount,
-  })
+  const vat = vatPart(input.amount, input.vatAmount)
+  const posted = vat > 0
+    ? postSplit(store, {
+        memo: `${tag} Retur/refund POS`,
+        lines: [
+          { key: "sales", debit: money(input.amount) - vat },
+          { key: "vat_out", debit: vat },
+          { key: input.paymentKind === "bank" ? "bank" : "cash", credit: money(input.amount) },
+        ],
+      })
+    : postBalanced(store, {
+        memo: `${tag} Retur/refund POS`,
+        debitKey: "sales",
+        creditKey: input.paymentKind === "bank" ? "bank" : "cash",
+        amount: input.amount,
+      })
   if (!posted.ok) return { ok: false, error: posted.error }
   persistGlStore(posted.store)
   markPostedTag(tag)
@@ -291,17 +371,29 @@ export function postPosCashOutToGl(input: {
 export function postGrInventoryApToGl(input: {
   grNumber: string
   amount: number
+  /** #222: creditable PPN Masukan inside `amount` (PKP stores only). */
+  vatAmount?: number
 }): { ok: true } | { ok: false; error: string } | { ok: true; skipped: true } {
   const tag = `[GRN-AP ${input.grNumber}]`
   let store = loadGlStore()
   if (alreadyPosted(store, tag)) return { ok: true, skipped: true }
 
-  const posted = postBalanced(store, {
-    memo: `${tag} Penerimaan barang → utang`,
-    debitKey: "inventory",
-    creditKey: "ap",
-    amount: input.amount,
-  })
+  const vat = vatPart(input.amount, input.vatAmount)
+  const posted = vat > 0
+    ? postSplit(store, {
+        memo: `${tag} Penerimaan barang → utang`,
+        lines: [
+          { key: "inventory", debit: money(input.amount) - vat },
+          { key: "vat_in", debit: vat },
+          { key: "ap", credit: money(input.amount) },
+        ],
+      })
+    : postBalanced(store, {
+        memo: `${tag} Penerimaan barang → utang`,
+        debitKey: "inventory",
+        creditKey: "ap",
+        amount: input.amount,
+      })
   if (!posted.ok) return { ok: false, error: posted.error }
   persistGlStore(posted.store)
   markPostedTag(tag)
@@ -472,13 +564,25 @@ export function postGrReversalToGl(input: {
   const tag = `[GRN-AP-REV ${input.grNumber}]`
   const store = loadGlStore()
   if (alreadyPosted(store, tag)) return { ok: true, skipped: true }
-  const posted = postBalanced(store, {
-    memo: `${tag} Pembatalan penerimaan barang`,
-    debitKey: "ap",
-    creditKey: "inventory",
-    amount: input.amount,
-    date: input.date,
-  })
+  // #222: mirror the PPN Masukan the original GR journal booked (if any).
+  const vat = vatPart(input.amount, postedAmountOnSystemAccount(`[GRN-AP ${input.grNumber}]`, "vat_in"))
+  const posted = vat > 0
+    ? postSplit(store, {
+        memo: `${tag} Pembatalan penerimaan barang`,
+        date: input.date,
+        lines: [
+          { key: "ap", debit: money(input.amount) },
+          { key: "inventory", credit: money(input.amount) - vat },
+          { key: "vat_in", credit: vat },
+        ],
+      })
+    : postBalanced(store, {
+        memo: `${tag} Pembatalan penerimaan barang`,
+        debitKey: "ap",
+        creditKey: "inventory",
+        amount: input.amount,
+        date: input.date,
+      })
   if (!posted.ok) return { ok: false, error: posted.error }
   persistGlStore(posted.store)
   markPostedTag(tag)

@@ -33,9 +33,11 @@ import { syncStorageKeyToNest } from "@/lib/business-collections"
 import { businessDate } from "@/lib/business-day"
 import {
   clampPurchaseTaxRate,
+  inventoryUnitCost,
   isGrPurchaseTaxMode,
   type GrPurchaseTaxMode,
 } from "@/lib/gr-purchase-tax"
+import { loadTaxSettings } from "@/lib/tax-settings"
 
 export const GR_STORAGE_KEY = "starter.procurement.gr"
 
@@ -1091,6 +1093,7 @@ function applyPricingFromReceipt(receipt: GoodsReceipt): { costsUpdated: number;
   let inventory = loadInventory()
   let inventoryDirty = false
   const inventoryDirtyIds = new Set<string>()
+  const pkp = loadTaxSettings().pkp
 
   for (const line of receipt.lines) {
     if (line.receivedQty <= 0 || !line.itemId) continue
@@ -1099,7 +1102,9 @@ function applyPricingFromReceipt(receipt: GoodsReceipt): { costsUpdated: number;
     const factor = factorToBase(item, line.unit)
 
     if (line.unitCost != null && line.unitCost >= 0 && factor > 0) {
-      const costPerBase = line.unitCost / factor
+      // #222: inventory cost follows the PPN treatment (non-PKP: PPN is part of cost; PKP: DPP).
+      const costPerBase =
+        inventoryUnitCost(line.unitCost, receipt.purchaseTaxMode, receipt.purchaseTaxPercent, pkp) / factor
       costPatch[item.id] = Math.max(0, costPerBase)
     }
 

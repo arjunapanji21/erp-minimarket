@@ -15,7 +15,8 @@ import {
   type CashBankAccount,
   type CashBankStore,
 } from "@/lib/cash-bank-store"
-import { loadCurrencySettings } from "@/lib/currency-settings"
+import { loadCurrencySettings, roundMoney } from "@/lib/currency-settings"
+import { loadTaxSettings } from "@/lib/tax-settings"
 import { businessDate } from "@/lib/business-day"
 import { isLanSlaveDevice } from "@/lib/lan-role-store"
 import {
@@ -239,12 +240,27 @@ function applyPosCashOutToLedger(input: {
   return { ok: true }
 }
 
+/**
+ * #222: PPN Keluaran contained in `amount` of a POS sale (whole sale or a refunded part).
+ * Only PKP stores split it out; non-PKP stores keep the full amount as Penjualan.
+ */
+export function posVatPortion(amount: number, sale: { tax?: number; total?: number } | undefined): number {
+  if (!sale || !loadTaxSettings().pkp) return 0
+  const tax = Math.max(0, Number(sale.tax) || 0)
+  const total = Math.max(0, Number(sale.total) || 0)
+  if (tax <= 0 || total <= 0 || amount <= 0) return 0
+  if (Math.abs(amount - total) < 0.005) return tax
+  return roundMoney((amount * tax) / total)
+}
+
 /** Setoran hasil penjualan ke akun metode bayar + jurnal GL. */
 export function postPosSaleToLedger(input: {
   accountId: string
   amount: number
   saleNo: string
   paymentLabel: string
+  /** #222: the sale's PPN/total so a PKP store books PPN Keluaran. */
+  sale?: { tax?: number; total?: number }
 }): { ok: true } | { ok: false; error: string } {
   // Slave: nota ke Nest; master reconcile mengisi Kas & Bank + sync ke browser.
   if (isLanSlaveDevice()) return { ok: true }
@@ -263,6 +279,7 @@ export function postPosSaleToLedger(input: {
     saleNo: input.saleNo,
     amount: input.amount,
     paymentKind: kind,
+    vatAmount: posVatPortion(input.amount, input.sale),
   })
   if (!gl.ok) return { ok: false, error: `Kas & Bank OK; GL gagal: ${gl.error}` }
   return { ok: true }
@@ -273,6 +290,8 @@ export function postPosRefundToLedger(input: {
   accountId: string
   amount: number
   saleNo: string
+  /** #222: the sale's PPN/total so a PKP store reverses PPN Keluaran proportionally. */
+  sale?: { tax?: number; total?: number }
 }): { ok: true } | { ok: false; error: string } {
   if (isLanSlaveDevice()) return { ok: true }
   const err = persistOk(
@@ -291,6 +310,7 @@ export function postPosRefundToLedger(input: {
     saleNo: input.saleNo,
     amount: input.amount,
     paymentKind: kind,
+    vatAmount: posVatPortion(input.amount, input.sale),
   })
   if (!gl.ok) return { ok: false, error: `Kas & Bank OK; GL gagal: ${gl.error}` }
   return { ok: true }
@@ -547,6 +567,7 @@ export function reconcilePosSaleToLedger(sale: PosSaleRecord):
         saleNo: sale.saleNo,
         amount,
         paymentKind: option.kind,
+        vatAmount: posVatPortion(amount, sale),
       })
       if (!gl.ok) return { ok: false, error: gl.error }
       salePosted = true
@@ -581,6 +602,7 @@ export function reconcilePosSaleToLedger(sale: PosSaleRecord):
           saleNo: sale.saleNo,
           amount: refundAmount,
           paymentKind: option.kind,
+          vatAmount: posVatPortion(refundAmount, sale),
         })
         if (!gl.ok) return { ok: false, error: gl.error }
         refundPosted = true
