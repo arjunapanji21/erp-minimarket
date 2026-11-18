@@ -61,7 +61,13 @@ import {
   type GoodsReceipt,
   type GrStore,
 } from "@/lib/gr-store"
-import { estimateGrBillAmount, listOpenApBillsForVendorName, postGrToAccountsPayable } from "@/lib/gr-ap-bridge"
+import {
+  canReverseGrAccountsPayable,
+  estimateGrBillAmount,
+  listOpenApBillsForVendorName,
+  postGrToAccountsPayable,
+  reverseGrAccountsPayable,
+} from "@/lib/gr-ap-bridge"
 import {
   emptyGrForm,
   GR_NONE_PO,
@@ -769,12 +775,24 @@ export function GoodsReceiptFormPage() {
 
   function onReverse() {
     if (!editingId) return
+    const receipt = store.receipts.find((r) => r.id === editingId)
+    if (receipt) {
+      const guard = canReverseGrAccountsPayable(receipt)
+      if (!guard.ok) {
+        toast.error(guard.error)
+        return
+      }
+    }
     const result = reversePostedGoodsReceipt(store, editingId)
     if ("error" in result) {
       toast.error(result.error)
       return
     }
     commitStore(result.store)
+    if (receipt) {
+      const ap = reverseGrAccountsPayable(receipt)
+      if (!ap.ok) toast.error(ap.error)
+    }
     void refreshInventory()
     toast.success(tx("Posted receipt reversed", "Penerimaan ter-post dibatalkan"))
     navigate("/procurement/goods-receipt")
