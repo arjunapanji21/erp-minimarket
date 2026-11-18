@@ -16,6 +16,7 @@ import {
   type RequestForQuotation,
 } from "@/lib/rfq-store"
 import { businessDate } from "@/lib/business-day"
+import { nextDocNumber, rememberDocNumbers } from "@/lib/doc-number"
 
 export const PO_STORAGE_KEY = "starter.procurement.po"
 
@@ -142,15 +143,9 @@ function isSameMonth(dateStr: string, reference = new Date()): boolean {
   )
 }
 
+/** #229: device-tagged, never-reused PO number (see `doc-number.ts`). */
 export function nextPoNumber(orders: PurchaseOrder[]): string {
-  let max = 3000
-  for (const item of orders) {
-    const match = /^PO-(\d+)$/i.exec(item.number.trim())
-    if (!match) continue
-    const n = Number(match[1])
-    if (Number.isFinite(n) && n > max) max = n
-  }
-  return `PO-${max + 1}`
+  return nextDocNumber("PO", orders.map((item) => item.number), 3000)
 }
 
 export function listApprovedPrsForPo(): PurchaseRequisition[] {
@@ -403,6 +398,7 @@ function normalizeOrder(
 
 export function persistPoStore(store: PoStore) {
   localStorage.setItem(PO_STORAGE_KEY, JSON.stringify(store))
+  rememberDocNumbers("PO", store.orders.map((item) => item.number))
   syncStorageKeyToNest(PO_STORAGE_KEY, store)
 }
 
