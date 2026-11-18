@@ -39,6 +39,7 @@ import {
   Trash2Icon,
 } from "lucide-react"
 import { toast } from "sonner"
+import { postInventoryAdjustmentToGl } from "@/lib/ops-gl-bridge"
 import { isLanSlaveDevice } from "@/lib/lan-role-store"
 import {
   CreateSheet,
@@ -1289,6 +1290,13 @@ export function InventoryPage() {
       notes: tx("Manual stock adjustment", "Penyesuaian stok manual"),
       lines: [{ itemId: adjustItem.id, sku: adjustItem.sku, name: adjustItem.name, unit: adjustItem.unit, quantity: delta }],
     })
+    // Audit: the stock change also moves Persediaan in the GL (at current cost).
+    const gl = postInventoryAdjustmentToGl({
+      ref: `ADJ ${adjustItem.id} ${Date.now().toString(36)}`,
+      valueDelta: delta * unitCostFor(loadValuationStore(), adjustItem),
+      memo: `Penyesuaian stok ${adjustItem.sku} (${delta > 0 ? "+" : ""}${delta})`,
+    })
+    if (!gl.ok) toast.error(`Stok disesuaikan, tetapi jurnal GL gagal: ${gl.error}`)
     setAdjustOpen(false)
     setAdjustItem(null)
     toast.success(

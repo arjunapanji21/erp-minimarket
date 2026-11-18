@@ -41,6 +41,9 @@ import { Label } from "@starter/ui/label"
 import { Textarea } from "@starter/ui/textarea"
 import { formatMoney } from "@/lib/currency-settings"
 import { useTx } from "@/lib/i18n"
+import { postInventoryAdjustmentToGl } from "@/lib/ops-gl-bridge"
+import { adjustmentValue } from "@/lib/stock-adjustment"
+import { loadValuationStore, unitCostFor } from "@/lib/valuation-store"
 import {
   loadInventory,
   persistInventory,
@@ -57,7 +60,7 @@ import {
   cancelStockTakingSession, claimStockTakingSession, completeStockTakingSession,
   createAndStartStockTakingSession,
   deleteStockTakingSession,
-  isStockTakingClaimHeldByOther,
+  isStockTakingClaimHeldByOther, lineVariance,
   loadStockTakingStore, nextStockTakingNumber, persistStockTakingStore,
   releaseStockTakingClaim, removeStockTakingLine, sessionTotals,
   sortSessionsNewestFirst, startCountingSession, STOCK_TAKING_STATUSES, STOCK_TAKING_STORAGE_KEY,
@@ -485,6 +488,18 @@ export function StockTakingPage() {
       toast.error(tx("Session saved locally but storage may be full", "Sesi tersimpan lokal tetapi penyimpanan mungkin penuh"))
     }
     if (editingId === id) syncFormFromSession(result.session)
+    // Audit: count differences move Persediaan in the GL at current cost (shrinkage → Selisih Persediaan).
+    const valuation = loadValuationStore()
+    const value = adjustmentValue(
+      result.session.lines.map((l) => ({ itemId: l.itemId, sku: l.sku, quantity: lineVariance(l) })),
+      (line) => unitCostFor(valuation, { id: line.itemId, sku: line.sku }),
+    )
+    const gl = postInventoryAdjustmentToGl({
+      ref: `ST ${result.session.id}`,
+      valueDelta: value,
+      memo: `Stok opname ${result.session.number}`,
+    })
+    if (!gl.ok) toast.error(tx(`Stock adjusted, but the GL journal failed: ${gl.error}`, `Stok disesuaikan, tetapi jurnal GL gagal: ${gl.error}`))
     const totals = sessionTotals(result.session)
     toast.success(
       totals.varianceLines > 0

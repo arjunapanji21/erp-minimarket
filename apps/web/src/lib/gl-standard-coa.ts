@@ -32,6 +32,7 @@ export type SystemGlKey =
   | "accrued"
   | "vat_in"
   | "vat_out"
+  | "inventory_variance"
 
 export type StandardCoaDef = {
   /** ID stabil supaya mapping sistem tidak goyah setelah rename nama. */
@@ -136,6 +137,13 @@ export const STANDARD_RETAIL_COA: StandardCoaDef[] = [
     systemKey: "cash_variance",
   },
   {
+    id: "gla_sys_inventory_variance",
+    code: "5240",
+    name: "Selisih Persediaan",
+    type: "expense",
+    systemKey: "inventory_variance",
+  },
+  {
     id: "gla_sys_other_expense",
     code: "5900",
     name: "Beban Lain-lain",
@@ -185,6 +193,7 @@ const LEGACY_SYSTEM_ACCOUNT_NAMES: Record<SystemGlKey, string[]> = {
   accrued: ["accrued expenses", "beban masih harus dibayar"],
   vat_in: ["ppn masukan", "vat input", "input vat"],
   vat_out: ["ppn keluaran", "vat output", "output vat"],
+  inventory_variance: ["selisih persediaan", "inventory variance", "beban selisih persediaan"],
 }
 
 /** Temukan akun sistem: id stabil → kode → nama longgar (ID + alias EN lama). */
