@@ -32,7 +32,8 @@ import {
   createAttendance, createLeave, deleteAttendance, deleteLeave, generateTodayAttendance,
   lateMinutesFor, leaveDays, leaveStatusLabel, leaveTypeLabel,
   loadAttendanceStore, onLeaveNow, persistAttendanceStore, rejectLeave, reopenLeave,
-  setAnnualEntitlement, summarizeLeaveBalances, todayStr, updateAttendance, updateLeave,
+  setAnnualEntitlement, setWorkCalendar, summarizeLeaveBalances, todayStr, updateAttendance, updateLeave,
+  normalizeWorkCalendar,
   workingDaysBetween, ATTENDANCE_SOURCES, ATTENDANCE_STATUSES, ATTENDANCE_STORAGE_KEY,
   ATTENDANCE_UPDATED_EVENT, DEFAULT_ANNUAL_ENTITLEMENT, LEAVE_STATUSES, LEAVE_TYPES, WORK_START,
   type AttendanceLeavesStore, type AttendanceRecord, type AttendanceSource, type AttendanceStatus,
@@ -47,7 +48,11 @@ const attendanceHelper = createResourceColumnHelper<AttendanceRecord>()
 const leaveHelper = createResourceColumnHelper<LeaveRequest>()
 const balanceHelper = createResourceColumnHelper<LeaveBalanceRow>()
 
-type SheetMode = "attendance" | "leave" | "reject" | "entitlement"
+type SheetMode = "attendance" | "leave" | "reject" | "entitlement" | "calendar"
+const WEEKDAYS: { value: number; label: string }[] = [
+  { value: 1, label: "Sen" }, { value: 2, label: "Sel" }, { value: 3, label: "Rab" },
+  { value: 4, label: "Kam" }, { value: 5, label: "Jum" }, { value: 6, label: "Sab" }, { value: 0, label: "Min" },
+]
 type AttendanceForm = {
   employeeId: string; date: string; status: AttendanceStatus
   checkIn: string; checkOut: string; source: AttendanceSource; note: string
@@ -141,6 +146,7 @@ export function AttendanceLeavesPage() {
   const [rejectReason, setRejectReason] = useState("")
   const [entitlementEmployeeId, setEntitlementEmployeeId] = useState<string | null>(null)
   const [entitlementDays, setEntitlementDays] = useState(String(DEFAULT_ANNUAL_ENTITLEMENT))
+  const [calendarForm, setCalendarForm] = useState<{ workDays: number[]; holidays: string }>({ workDays: [1, 2, 3, 4, 5], holidays: "" })
   const [attForm, setAttForm] = useState<AttendanceForm>(() => emptyAttendanceForm([]))
   const [leaveForm, setLeaveForm] = useState<LeaveForm>(() => emptyLeaveForm([]))
 
@@ -309,6 +315,12 @@ export function AttendanceLeavesPage() {
     setSheetMode("reject"); setEditingLeaveId(null); setRejectLeaveId(leave.id); setRejectReason("")
     setSheetOpen(true)
   }
+  function openCalendar() {
+    const cal = normalizeWorkCalendar(store.calendar)
+    setSheetMode("calendar")
+    setCalendarForm({ workDays: cal.workDays, holidays: cal.holidays.join("\n") })
+    setSheetOpen(true)
+  }
   function openEntitlement(row: LeaveBalanceRow) {
     setSheetMode("entitlement"); setEntitlementEmployeeId(row.employeeId)
     setEntitlementDays(String(row.entitlement)); setSheetOpen(true)
@@ -319,6 +331,11 @@ export function AttendanceLeavesPage() {
     if (sheetMode === "reject") {
       if (!rejectLeaveId) return
       if (apply(rejectLeave(store, rejectLeaveId, rejectReason), "Leave request rejected")) onSheetOpenChange(false)
+      return
+    }
+    if (sheetMode === "calendar") {
+      const holidays = calendarForm.holidays.split(/[\s,;]+/).map((d) => d.trim()).filter(Boolean)
+      if (apply(setWorkCalendar(store, { workDays: calendarForm.workDays, holidays }), "Kalender kerja disimpan")) onSheetOpenChange(false)
       return
     }
     if (sheetMode === "entitlement") {
@@ -361,6 +378,9 @@ export function AttendanceLeavesPage() {
     const parts = [`${result.createdAttendance} attendance day${result.createdAttendance === 1 ? "" : "s"} marked On Leave`]
     if (result.skippedAttendance > 0) parts.push(`${result.skippedAttendance} skipped (already recorded)`)
     commit(result.store, `Leave approved — ${parts.join(" · ")}`)
+    if (result.overEntitlementDays > 0) {
+      toast.warning(`Cuti tahunan ${leave.employeeName} melebihi jatah ${result.overEntitlementDays} hari — saldo menjadi minus.`)
+    }
   }
   function onGenerateToday() {
     const result = generateTodayAttendance(store, loadEmployees(), today)
@@ -383,12 +403,13 @@ export function AttendanceLeavesPage() {
     commit(next, `Removed ${removed} request${removed > 1 ? "s" : ""}`)
   }
   function onBulkApproveLeaves(ids: string[]) {
-    let next = store; let moved = 0; let created = 0; let skipped = 0
+    let next = store; let moved = 0; let created = 0; let skipped = 0; let over = 0
     for (const id of ids) {
       const r = approveLeave(next, id)
       if ("error" in r) continue
-      next = r.store; moved += 1; created += r.createdAttendance; skipped += r.skippedAttendance
+      next = r.store; moved += 1; created += r.createdAttendance; skipped += r.skippedAttendance; over += r.overEntitlementDays
     }
+    if (over > 0) toast.warning(`${over} hari cuti tahunan melebihi jatah karyawan — periksa Saldo Cuti.`)
     if (moved === 0) { toast.error("Only pending requests can be approved"); return }
     commit(next, `Approved ${moved} request${moved > 1 ? "s" : ""} — ${created} attendance day${created === 1 ? "" : "s"} marked On Leave${skipped ? ` · ${skipped} skipped` : ""}`)
   }
@@ -589,10 +610,12 @@ export function AttendanceLeavesPage() {
 
   const sheetTitle = sheetMode === "reject" ? "Reject Leave Request"
     : sheetMode === "entitlement" ? "Set Annual Entitlement"
+    : sheetMode === "calendar" ? "Kalender kerja"
     : sheetMode === "leave" ? (editingLeaveId ? (leaveFormReadOnly ? "View Leave Request" : "Edit Leave Request") : "New Leave Request")
     : editingAttendanceId ? "Edit Attendance" : "New Attendance"
   const sheetDescription = sheetMode === "reject" ? "Give a short reason so the employee knows what to fix."
     : sheetMode === "entitlement" ? "Override the default annual entitlement for one employee."
+    : sheetMode === "calendar" ? "Hari kerja toko dan hari libur (libur nasional / cuti bersama). Dipakai untuk menghitung hari cuti dan potongan gaji."
     : sheetMode === "leave" ? (leaveFormReadOnly ? "Decided requests are locked — reopen a rejected or cancelled request to edit it." : "New requests start as Pending. Approving marks working days On Leave in Attendance.")
     : `One record per employee per day. Work starts ${WORK_START} — later check-ins count as late.`
 
@@ -711,7 +734,11 @@ export function AttendanceLeavesPage() {
                 <p className="text-sm text-muted-foreground">
                   Aggregated per employee for {currentYear} — derived from leave requests, nothing stored separately.
                   Used and Pending count Annual working days only; Sick is shown separately and never deducted.
+                  Leave over New Year is split per year; holidays and non-working days are not counted.
                 </p>
+                <div className="flex justify-end">
+                  <Button type="button" variant="outline" size="sm" onClick={openCalendar}>Kalender kerja</Button>
+                </div>
                 <ResourceDataTable
                   data={filteredBalances} columns={balanceColumns} getRowId={(r) => r.id}
                   searchValue={balanceQuery} onSearchChange={setBalanceQuery}
@@ -739,6 +766,7 @@ export function AttendanceLeavesPage() {
         ) : (
           <CreateSheetSubmit form="attendance-leave-form"><PlusIcon />
             {sheetMode === "entitlement" ? "Save entitlement"
+              : sheetMode === "calendar" ? "Simpan kalender"
               : sheetMode === "leave" ? (editingLeaveId ? "Save changes" : "Create request")
               : editingAttendanceId ? "Save changes" : "Create record"}
           </CreateSheetSubmit>
@@ -755,6 +783,29 @@ export function AttendanceLeavesPage() {
             <div className="grid min-w-0 gap-2">
               <Label htmlFor="al-reject-reason">Reason</Label>
               <Textarea id="al-reject-reason" className="max-h-24 min-w-0 resize-y overflow-y-auto" rows={2} value={rejectReason} onChange={(e) => setRejectReason(e.target.value)} placeholder="e.g. Peak week — please pick dates after the launch" />
+            </div>
+          </form>
+        ) : sheetMode === "calendar" ? (
+          <form id="attendance-leave-form" className="grid min-w-0 gap-4" onSubmit={onSave}>
+            <div className="grid min-w-0 gap-2">
+              <Label>Hari kerja</Label>
+              <div className="flex flex-wrap gap-2">
+                {WEEKDAYS.map((d) => {
+                  const on = calendarForm.workDays.includes(d.value)
+                  return (
+                    <Button key={d.value} type="button" size="sm" variant={on ? "default" : "outline"} aria-pressed={on}
+                      onClick={() => setCalendarForm((p) => ({ ...p, workDays: on ? p.workDays.filter((x) => x !== d.value) : [...p.workDays, d.value] }))}>
+                      {d.label}
+                    </Button>
+                  )
+                })}
+              </div>
+            </div>
+            <div className="grid min-w-0 gap-2">
+              <Label htmlFor="al-holidays">Hari libur (satu tanggal per baris, YYYY-MM-DD)</Label>
+              <Textarea id="al-holidays" rows={8} className="min-w-0 font-mono text-sm" value={calendarForm.holidays}
+                onChange={(e) => setCalendarForm((p) => ({ ...p, holidays: e.target.value }))} placeholder={"2026-12-25\n2027-01-01"} />
+              <p className="text-xs text-muted-foreground">Isi libur nasional dan cuti bersama sesuai SKB tahun berjalan. Hari libur tidak dihitung sebagai hari cuti.</p>
             </div>
           </form>
         ) : sheetMode === "entitlement" ? (

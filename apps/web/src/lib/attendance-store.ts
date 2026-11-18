@@ -14,8 +14,8 @@ import { syncStorageKeyToNest } from "@/lib/business-collections"
  * Payroll (future) will consume both.
  *
  * Leave approval side effect: approving a leave auto-creates Attendance
- * "On Leave" rows for each Mon–Fri day in range that has no attendance row
- * yet (existing rows are skipped, never overwritten).
+ * "On Leave" rows for each working day in range (store calendar, #225) that has
+ * no attendance row yet (existing rows are skipped, never overwritten).
  */
 export const ATTENDANCE_STORAGE_KEY = "starter.hr.attendance-leaves"
 export const ATTENDANCE_UPDATED_EVENT = "starter:attendance-updated"
@@ -80,10 +80,42 @@ export type LeaveEntitlement = {
   annualEntitlement: number
 }
 
+/**
+ * #225: store working calendar. `workDays` uses JS weekday numbers (0 = Sunday … 6 = Saturday);
+ * `holidays` are YYYY-MM-DD dates (national holidays / cuti bersama, edited by the owner each
+ * year — not hard-coded because the SKB list changes yearly).
+ */
+export type WorkCalendar = {
+  workDays: number[]
+  holidays: string[]
+}
+
+export const DEFAULT_WORK_CALENDAR: WorkCalendar = { workDays: [1, 2, 3, 4, 5], holidays: [] }
+
 export type AttendanceLeavesStore = {
   attendance: AttendanceRecord[]
   leaves: LeaveRequest[]
   entitlements: LeaveEntitlement[]
+  calendar?: WorkCalendar
+}
+
+export function normalizeWorkCalendar(raw: Partial<WorkCalendar> | undefined): WorkCalendar {
+  const workDays = Array.isArray(raw?.workDays)
+    ? [...new Set(raw.workDays.map(Number).filter((d) => Number.isInteger(d) && d >= 0 && d <= 6))].sort()
+    : DEFAULT_WORK_CALENDAR.workDays
+  const holidays = Array.isArray(raw?.holidays)
+    ? [...new Set(raw.holidays.map((d) => String(d).slice(0, 10)).filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d)))].sort()
+    : []
+  return { workDays: workDays.length > 0 ? workDays : DEFAULT_WORK_CALENDAR.workDays, holidays }
+}
+
+/**
+ * Calendar used by the date helpers below when none is passed explicitly — refreshed whenever
+ * the attendance store is loaded or saved, so payroll / balances follow the owner's settings.
+ */
+let activeCalendar: WorkCalendar = DEFAULT_WORK_CALENDAR
+export function setActiveWorkCalendar(calendar: WorkCalendar | undefined): void {
+  activeCalendar = normalizeWorkCalendar(calendar)
 }
 
 export const ATTENDANCE_STATUSES: { label: string; value: AttendanceStatus }[] = [
@@ -165,15 +197,16 @@ export function lateMinutesFor(
 export function isLateCheckIn(checkIn: string | undefined): boolean {
   return (lateMinutesFor(checkIn) ?? 0) > 0
 }
-export function isWorkingDay(dateStr: string): boolean {
+export function isWorkingDay(dateStr: string, calendar: WorkCalendar = activeCalendar): boolean {
   const day = parseLocalDate(dateStr).getDay() // 0 Sun … 6 Sat
-  return day >= 1 && day <= 5
+  if (!calendar.workDays.includes(day)) return false
+  return !calendar.holidays.includes(dateStr.slice(0, 10))
 }
-/** Inclusive Mon–Fri count between start and end (0 when end < start). */
-export function workingDaysBetween(start: string, end: string): number {
+/** Inclusive working-day count between start and end (0 when end < start). */
+export function workingDaysBetween(start: string, end: string, calendar: WorkCalendar = activeCalendar): number {
   if (!start || !end || end < start) return 0
   let count = 0
-  for (let d = start; d <= end; d = addDays(d, 1)) if (isWorkingDay(d)) count += 1
+  for (let d = start; d <= end; d = addDays(d, 1)) if (isWorkingDay(d, calendar)) count += 1
   return count
 }
 /** Inclusive calendar-day count (0 when end < start). */
@@ -188,6 +221,14 @@ export function workingDatesBetween(start: string, end: string): string[] {
   if (!start || !end || end < start) return out
   for (let d = start; d <= end; d = addDays(d, 1)) if (isWorkingDay(d)) out.push(d)
   return out
+}
+/** #225: working days of a leave that fall inside `year` (a leave can span New Year). */
+export function workingDaysInYear(leave: Pick<LeaveRequest, "startDate" | "endDate">, year: number): number {
+  const from = `${year}-01-01`
+  const to = `${year}-12-31`
+  const start = leave.startDate < from ? from : leave.startDate
+  const end = leave.endDate > to ? to : leave.endDate
+  return workingDaysBetween(start, end)
 }
 export function leaveDays(leave: Pick<LeaveRequest, "startDate" | "endDate">): {
   calendar: number; working: number
@@ -263,10 +304,12 @@ export function leaveBalanceFor(
   employeeId: string,
   year = Number(todayStr().slice(0, 4)),
 ): LeaveBalance {
+  // #225: count only the days that fall in `year` (a leave over New Year is split).
   const inYear = leaves.filter(
-    (l) => l.employeeId === employeeId && Number(l.startDate.slice(0, 4)) === year,
+    (l) => l.employeeId === employeeId
+      && Number(l.startDate.slice(0, 4)) <= year && Number(l.endDate.slice(0, 4)) >= year,
   )
-  const working = (l: LeaveRequest) => workingDaysBetween(l.startDate, l.endDate)
+  const working = (l: LeaveRequest) => workingDaysInYear(l, year)
   const used = inYear
     .filter((l) => l.leaveType === "annual" && l.status === "approved")
     .reduce((sum, l) => sum + working(l), 0)
@@ -461,6 +504,7 @@ function trimAttendanceStore(store: AttendanceLeavesStore): AttendanceLeavesStor
 export function persistAttendanceStore(store: AttendanceLeavesStore): boolean {
   try {
     const trimmed = trimAttendanceStore(store)
+    setActiveWorkCalendar(store.calendar)
     localStorage.setItem(ATTENDANCE_STORAGE_KEY, JSON.stringify(trimmed))
     syncStorageKeyToNest(ATTENDANCE_STORAGE_KEY, trimmed)
   } catch { return false }
@@ -485,11 +529,13 @@ export function loadAttendanceStore(): AttendanceLeavesStore {
     const entitlements = Array.isArray(parsed.entitlements)
       ? parsed.entitlements.map(normalizeEntitlement).filter((r): r is LeaveEntitlement => Boolean(r))
       : []
-    if (attendance.length === 0 && leaves.length === 0) {
+    const calendar = normalizeWorkCalendar(parsed.calendar)
+    setActiveWorkCalendar(calendar)
+    if (attendance.length === 0 && leaves.length === 0 && !parsed.calendar) {
       if (isSeedBlank()) return { attendance: [], leaves: [], entitlements: [] }
       const seed = createSeedAttendanceStore(); persistAttendanceStore(seed); return seed
     }
-    return { attendance, leaves, entitlements }
+    return { attendance, leaves, entitlements, calendar }
   } catch {
     if (isSeedBlank()) return { attendance: [], leaves: [], entitlements: [] }
     const seed = createSeedAttendanceStore(); persistAttendanceStore(seed); return seed
@@ -816,10 +862,26 @@ function transitionLeave(
  */
 export function approveLeave(
   store: AttendanceLeavesStore, id: string,
-): { store: AttendanceLeavesStore; createdAttendance: number; skippedAttendance: number } | { error: string } {
+): {
+  store: AttendanceLeavesStore
+  createdAttendance: number
+  skippedAttendance: number
+  /** #225: annual-leave days beyond the remaining entitlement (warning only, not blocked). */
+  overEntitlementDays: number
+} | { error: string } {
   const leave = store.leaves.find((l) => l.id === id)
   if (!leave) return { error: "Leave request not found" }
   if (leave.status !== "pending") return { error: "Only pending requests can be approved" }
+  let overEntitlementDays = 0
+  if (leave.leaveType === "annual") {
+    const firstYear = Number(leave.startDate.slice(0, 4))
+    const lastYear = Number(leave.endDate.slice(0, 4))
+    for (let year = firstYear; year <= lastYear; year++) {
+      const balance = leaveBalanceFor(store.leaves, store.entitlements, leave.employeeId, year)
+      const need = workingDaysInYear(leave, year)
+      overEntitlementDays += Math.max(0, need - Math.max(0, balance.remaining))
+    }
+  }
   const next = transitionLeave(store, id, ["pending"], "approved", { approverNote: undefined })
   if ("error" in next) return next
   const additions: AttendanceRecord[] = []
@@ -840,7 +902,20 @@ export function approveLeave(
     store: { ...next, attendance: [...additions, ...next.attendance] },
     createdAttendance: additions.length,
     skippedAttendance: skipped,
+    overEntitlementDays,
   }
+}
+
+/** #225: replace the working calendar (work weekdays + holidays). */
+export function setWorkCalendar(
+  store: AttendanceLeavesStore, calendar: Partial<WorkCalendar>,
+): AttendanceLeavesStore | { error: string } {
+  if (Array.isArray(calendar.workDays) && calendar.workDays.length === 0) {
+    return { error: "Pick at least one working day" }
+  }
+  const bad = (calendar.holidays ?? []).find((d) => !/^\d{4}-\d{2}-\d{2}$/.test(String(d).trim()))
+  if (bad) return { error: `Invalid holiday date: ${bad} (use YYYY-MM-DD)` }
+  return { ...store, calendar: normalizeWorkCalendar({ ...normalizeWorkCalendar(store.calendar), ...calendar }) }
 }
 
 /** Pending → Rejected; a short reason is required. */
