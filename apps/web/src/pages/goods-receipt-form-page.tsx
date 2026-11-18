@@ -47,6 +47,7 @@ import {
   createGoodsReceipt,
   createManualGrLine,
   GR_INVOICE_STATUSES,
+  GR_NO_BILL_TREATMENTS,
   GR_STORAGE_KEY,
   linesFromPo,
   listReceivablePos,
@@ -271,6 +272,7 @@ export function GoodsReceiptFormPage() {
         receipt.invoiceAmountPaid != null && receipt.invoiceAmountPaid > 0
           ? String(receipt.invoiceAmountPaid)
           : "",
+      noBillTreatment: receipt.noBillTreatment ?? "cash",
       purchaseTaxMode: receipt.purchaseTaxMode ?? "none",
       purchaseTaxPercent: String(
         receipt.purchaseTaxPercent ?? loadTaxSettings().ratePercent ?? 11,
@@ -648,6 +650,7 @@ export function GoodsReceiptFormPage() {
         invoiceStatus: form.invoiceStatus,
         invoiceAmount,
         invoiceAmountPaid,
+        noBillTreatment: form.noBillTreatment,
         purchaseTaxMode,
         purchaseTaxPercent,
         lines,
@@ -673,6 +676,7 @@ export function GoodsReceiptFormPage() {
       invoiceStatus: form.invoiceStatus,
       invoiceAmount,
       invoiceAmountPaid,
+      noBillTreatment: form.noBillTreatment,
       purchaseTaxMode,
       purchaseTaxPercent,
       lines,
@@ -999,6 +1003,35 @@ export function GoodsReceiptFormPage() {
                     </SelectContent>
                   </Select>
                 </div>
+                {form.invoiceStatus === "none" ? (
+                  <div className="grid gap-1.5">
+                    <Label>{tx("Booked as", "Dicatat sebagai")}</Label>
+                    <Select
+                      value={form.noBillTreatment}
+                      onValueChange={(v) =>
+                        setForm((p) => ({
+                          ...p,
+                          noBillTreatment: v as GrFormState["noBillTreatment"],
+                        }))
+                      }
+                      disabled={formReadOnly}
+                    >
+                      <SelectTrigger>
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {GR_NO_BILL_TREATMENTS.map((t) => (
+                          <SelectItem key={t.value} value={t.value}>
+                            {t.label}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                    <p className="text-muted-foreground text-xs">
+                      {GR_NO_BILL_TREATMENTS.find((t) => t.value === form.noBillTreatment)?.hint}
+                    </p>
+                  </div>
+                ) : null}
                 <div className="grid gap-1.5">
                   <Label>{tx("Purchase VAT type", "Jenis PPN pembelian")}</Label>
                   <Select

@@ -48,6 +48,24 @@ export type GrInvoiceStatus = "none" | "unpaid" | "partial" | "paid"
 
 export type { GrPurchaseTaxMode }
 
+/**
+ * #223: how a receipt without an AP bill (invoiceStatus `none`) is booked.
+ * - cash: paid in cash outside a bill → Dr Persediaan / Cr Kas
+ * - bonus: free goods / supplier bonus → Dr Persediaan / Cr Pendapatan Lain-lain
+ * - consignment: goods on consignment (not owned) → no journal
+ */
+export type GrNoBillTreatment = "cash" | "bonus" | "consignment"
+
+export const GR_NO_BILL_TREATMENTS: { value: GrNoBillTreatment; label: string; hint: string }[] = [
+  { value: "cash", label: "Dibayar tunai", hint: "Persediaan bertambah, Kas berkurang senilai barang." },
+  { value: "bonus", label: "Barang bonus / gratis", hint: "Persediaan bertambah, dicatat sebagai Pendapatan Lain-lain." },
+  { value: "consignment", label: "Barang titipan (konsinyasi)", hint: "Stok bertambah tanpa jurnal — barang bukan milik toko." },
+]
+
+export function isGrNoBillTreatment(value: unknown): value is GrNoBillTreatment {
+  return value === "cash" || value === "bonus" || value === "consignment"
+}
+
 export type GrLine = {
   id: string
   poLineId: string
@@ -88,6 +106,8 @@ export type GoodsReceipt = {
   invoiceAmount?: number
   /** Sudah dibayar (untuk status partial/paid). */
   invoiceAmountPaid?: number
+  /** #223: booking for `invoiceStatus: none` (default cash). */
+  noBillTreatment?: GrNoBillTreatment
   /**
    * PPN pembelian pada dokumen ini (bukan PPN penjualan POS).
    * Default `none`. Include/exclude menghitung DPP + PPN dari harga modal × qty.
@@ -455,6 +475,7 @@ function normalizeReceipt(
       Number.isFinite(invoiceAmountPaid) && invoiceAmountPaid > 0
         ? invoiceAmountPaid
         : undefined,
+    noBillTreatment: isGrNoBillTreatment(raw.noBillTreatment) ? raw.noBillTreatment : undefined,
     purchaseTaxMode,
     purchaseTaxPercent: purchaseTaxMode === "none" ? undefined : purchaseTaxPercent,
     lines,
@@ -586,6 +607,7 @@ export function createGoodsReceipt(input: {
   invoiceStatus?: GrInvoiceStatus
   invoiceAmount?: number
   invoiceAmountPaid?: number
+  noBillTreatment?: GrNoBillTreatment
   purchaseTaxMode?: GrPurchaseTaxMode
   purchaseTaxPercent?: number
   lines: Array<{
@@ -645,6 +667,7 @@ export function createGoodsReceipt(input: {
     invoiceStatus: isGrInvoiceStatus(input.invoiceStatus) ? input.invoiceStatus : "none",
     invoiceAmount: invoiceAmount > 0 ? invoiceAmount : undefined,
     invoiceAmountPaid: invoiceAmountPaid > 0 ? invoiceAmountPaid : undefined,
+    noBillTreatment: isGrNoBillTreatment(input.noBillTreatment) ? input.noBillTreatment : undefined,
     purchaseTaxMode,
     purchaseTaxPercent: purchaseTaxMode === "none" ? undefined : purchaseTaxPercent,
     lines,
@@ -666,6 +689,7 @@ export function updateGoodsReceipt(
     invoiceStatus?: GrInvoiceStatus
     invoiceAmount?: number
     invoiceAmountPaid?: number
+    noBillTreatment?: GrNoBillTreatment
     purchaseTaxMode?: GrPurchaseTaxMode
     purchaseTaxPercent?: number
     lines: Array<{
@@ -743,6 +767,9 @@ export function updateGoodsReceipt(
               : item.invoiceStatus ?? "none",
             invoiceAmount: invoiceAmount > 0 ? invoiceAmount : undefined,
             invoiceAmountPaid: invoiceAmountPaid > 0 ? invoiceAmountPaid : undefined,
+            noBillTreatment: isGrNoBillTreatment(input.noBillTreatment)
+              ? input.noBillTreatment
+              : item.noBillTreatment,
             purchaseTaxMode,
             purchaseTaxPercent:
               purchaseTaxMode === "none" ? undefined : purchaseTaxPercent,

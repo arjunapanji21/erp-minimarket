@@ -1,5 +1,5 @@
 import { businessDate } from "@/lib/business-day"
-import type { GrInvoiceStatus, GrPurchaseTaxMode, GrStatus } from "@/lib/gr-store"
+import type { GrInvoiceStatus, GrNoBillTreatment, GrPurchaseTaxMode, GrStatus } from "@/lib/gr-store"
 import { findVendorByIdOrName } from "@/lib/vendor-store"
 import type { PurchaseOrder } from "@/lib/po-store"
 
@@ -35,6 +35,8 @@ export type GrFormState = {
   invoiceStatus: GrInvoiceStatus
   invoiceAmount: string
   invoiceAmountPaid: string
+  /** #223: booking when there is no AP bill. */
+  noBillTreatment: GrNoBillTreatment
   /** Default none — PPN pembelian hanya di form GR. */
   purchaseTaxMode: GrPurchaseTaxMode
   purchaseTaxPercent: string
@@ -53,6 +55,7 @@ export function emptyGrForm(number = ""): GrFormState {
     invoiceStatus: "none",
     invoiceAmount: "",
     invoiceAmountPaid: "",
+    noBillTreatment: "cash",
     purchaseTaxMode: "none",
     purchaseTaxPercent: "11",
     notes: "",
