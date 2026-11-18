@@ -13,21 +13,33 @@
  *   - Attendance & Leaves (`starter.hr.attendance-leaves`) — approved
  *     Unpaid leave working days (deducted) + Absent days (informational).
  *
- * SIMPLIFIED INDONESIA MATH — demo only, NOT official PPh 21 / TER / BPJS:
+ * Money math (#220 — see `pph21-ter.ts` for the tax sources):
  *   overtimeRate        = (baseSalary / OT_DIVISOR) × OT_MULTIPLIER
- *                         (OT_DIVISOR = 173, flat 1.5× — first-hour style
- *                         simplification applied to every overtime hour)
+ *                         (OT_DIVISOR = 173, flat 1.5× — simplification applied to every OT hour)
  *   dailyRate           = baseSalary / WORKING_DAYS_PER_MONTH (21)
  *   unpaidLeaveDeduct.  = unpaidLeaveDays × dailyRate
- *   PPh 21 (simplified) = monthly-ised UU HPP progressive brackets applied
- *                         to gross (see MONTHLY_TAX_BRACKETS) — no PTKP,
- *                         no TER category, no annualisation / natura.
- *   BPJS employee       = Kesehatan 1% × min(base, Rp 12jt cap)
- *                         + JHT 2% × base. (JP pension ignored.)
+ *   BPJS wage base      = baseSalary (gaji pokok; fixed allowances are not added)
+ *   BPJS employee       = Kesehatan 1% × min(base, Rp12jt) + JHT 2% × base + JP 1% × min(base, JP cap)
+ *   BPJS employer       = Kesehatan 4% × min(base, Rp12jt) + JHT 3.7% + JKK (risk rate) + JKM 0.3%
+ *                         + JP 2% × min(base, JP cap)
+ *   PPh 21              = Jan–Nov: TER bulanan (PP 58/2023) × tax bruto, where tax bruto = gross −
+ *                         unpaid leave + employer JKK + JKM + BPJS Kesehatan (PMK 168/2023 Pasal 5(3));
+ *                         December: annual Pasal 17 on PKP minus PPh 21 withheld Jan–Nov
+ *                         (over-withholding refunded on the December payslip).
+ * Rates: BPJS Ketenagakerjaan article "Berapa Besaran Iuran JHT, JKK, JKM, JP dan JKP?" (17 Dec 2025):
+ * JHT 2% + 3.7%, JKK 0.24–1.74% (PP 6/2025), JKM 0.3%, JP 1% + 2%. JP wage cap Rp10.547.400 from
+ * March 2025 (BPJS Ketenagakerjaan letter B/91/022025); the cap changes every year, so it is a
+ * payroll setting. BPJS Kesehatan PPU 1% + 4%, wage cap Rp12.000.000 (Perpres 64/2020).
  * All money math flows through `computePayrollLine` — the single source.
  */
 import { roundMoney } from "@/lib/currency-settings"
 import { isSeedBlank } from "@/lib/seed-profile"
+import {
+  annualPph21,
+  isPtkpStatus,
+  terMonthlyRate,
+  type PtkpStatus,
+} from "@/lib/pph21-ter"
 
 import { syncStorageKeyToNest } from "@/lib/business-collections"
 import {
@@ -45,15 +57,38 @@ export const OT_MULTIPLIER = 1.5
 export const BPJS_KESEHATAN_RATE = 0.01
 export const BPJS_KESEHATAN_CAP = 12_000_000
 export const BPJS_JHT_RATE = 0.02
+export const BPJS_JP_RATE = 0.01
+export const EMPLOYER_BPJS_KESEHATAN_RATE = 0.04
+export const EMPLOYER_JHT_RATE = 0.037
+export const EMPLOYER_JP_RATE = 0.02
+export const EMPLOYER_JKM_RATE = 0.003
+/** JKK risk groups (PP 6/2025): 0.24 / 0.54 / 0.89 / 1.27 / 1.74 %. Retail is usually the lowest. */
+export const JKK_RATE_OPTIONS = [0.0024, 0.0054, 0.0089, 0.0127, 0.0174] as const
+export const DEFAULT_JKK_RATE = 0.0024
+/** JP wage cap from March 2025 (BPJS Ketenagakerjaan B/91/022025) — update yearly in settings. */
+export const DEFAULT_JP_WAGE_CAP = 10_547_400
+export const DEFAULT_PTKP_STATUS: PtkpStatus = "TK/0"
 
-/** Simplified monthly-ised UU HPP brackets (annual 60jt / 250jt / 500jt / 700jt ÷ 12). */
-export const MONTHLY_TAX_BRACKETS: { upTo: number; rate: number }[] = [
-  { upTo: 5_000_000, rate: 0.05 },
-  { upTo: 20_833_333, rate: 0.15 },
-  { upTo: 41_666_667, rate: 0.25 },
-  { upTo: 58_333_333, rate: 0.3 },
-  { upTo: Number.POSITIVE_INFINITY, rate: 0.35 },
-]
+export type PayrollSettings = {
+  /** JKK contribution rate for the company's risk group (fraction). */
+  jkkRate: number
+  /** Maximum monthly wage used for the JP contribution. */
+  jpWageCap: number
+}
+
+export const DEFAULT_PAYROLL_SETTINGS: PayrollSettings = {
+  jkkRate: DEFAULT_JKK_RATE,
+  jpWageCap: DEFAULT_JP_WAGE_CAP,
+}
+
+export function normalizePayrollSettings(raw: Partial<PayrollSettings> | undefined): PayrollSettings {
+  const jkk = Number(raw?.jkkRate)
+  const cap = Number(raw?.jpWageCap)
+  return {
+    jkkRate: Number.isFinite(jkk) && jkk >= 0 && jkk <= 0.05 ? jkk : DEFAULT_JKK_RATE,
+    jpWageCap: Number.isFinite(cap) && cap > 0 ? Math.round(cap) : DEFAULT_JP_WAGE_CAP,
+  }
+}
 
 export type PayrollRunStatus = "draft" | "approved" | "paid" | "cancelled"
 
@@ -63,6 +98,16 @@ export type SalaryConfig = {
   transportAllowance: number
   mealAllowance: number
   otherAllowance: number
+  /** PTKP status at the start of the tax year (decides the TER category and annual PTKP). */
+  ptkpStatus: PtkpStatus
+}
+
+/** Year-to-date figures before this period (only needed for the December recalculation). */
+export type PayrollTaxYtd = {
+  bruto: number
+  taxWithheld: number
+  pensionContributions: number
+  months: number
 }
 
 export type PayrollLine = {
@@ -84,12 +129,24 @@ export type PayrollLine = {
   tax: number
   bpjsKesehatan: number
   bpjsJht: number
+  bpjsJp: number
   bpjsEmployee: number
   unpaidLeaveDeduction: number
   otherDeduction: number
   gross: number
   totalDeductions: number
   net: number
+  ptkpStatus: PtkpStatus
+  /** PPh 21 base: gross − unpaid leave + employer JKK, JKM and BPJS Kesehatan. */
+  taxBruto: number
+  /** TER rate applied (fraction); null when the December annual recalculation was used. */
+  terRate: number | null
+  /** PPh 21 over-withheld earlier in the year and paid back on this payslip (December only). */
+  taxRefund: number
+  /** Employer-paid BPJS (Kesehatan 4%, JHT 3.7%, JKK, JKM, JP 2%) — a company expense. */
+  employerContributions: number
+  /** Snapshot of the year-to-date figures used for December. */
+  taxYtd?: PayrollTaxYtd
 }
 
 export type PayrollRun = {
@@ -108,6 +165,7 @@ export type PayrollRun = {
 export type PayrollStore = {
   runs: PayrollRun[]
   salaryConfigs: SalaryConfig[]
+  settings?: PayrollSettings
 }
 
 export const PAYROLL_RUN_STATUSES: { label: string; value: PayrollRunStatus }[] = [
@@ -163,21 +221,18 @@ export type PayrollLineInput = {
   absentDays: number
   unpaidLeaveDays: number
   otherDeduction: number
+  ptkpStatus?: PtkpStatus
+  /** "YYYY-MM" — December switches to the annual recalculation. */
+  period?: string
+  settings?: PayrollSettings
+  taxYtd?: PayrollTaxYtd
 }
 
 const money = (v: number) => Math.max(0, roundMoney(Number.isFinite(v) ? v : 0))
 const hours = (v: number) => Math.max(0, Math.round((Number(v) || 0) * 10) / 10)
 
-/** Simplified progressive tax on monthly gross (see header — not official PPh 21). */
-export function simplifiedMonthlyTax(gross: number): number {
-  let tax = 0
-  let lower = 0
-  for (const bracket of MONTHLY_TAX_BRACKETS) {
-    if (gross <= lower) break
-    tax += (Math.min(gross, bracket.upTo) - lower) * bracket.rate
-    lower = bracket.upTo
-  }
-  return money(tax)
+function isDecember(period: string | undefined): boolean {
+  return /^\d{4}-12$/.test(period ?? "")
 }
 
 export function computePayrollLine(input: PayrollLineInput): Omit<PayrollLine, "id"> {
@@ -196,10 +251,42 @@ export function computePayrollLine(input: PayrollLineInput): Omit<PayrollLine, "
   const gross = money(
     baseSalary + transportAllowance + mealAllowance + otherAllowance + overtimePay + bonus,
   )
-  const tax = simplifiedMonthlyTax(gross)
-  const bpjsKesehatan = money(Math.min(baseSalary, BPJS_KESEHATAN_CAP) * BPJS_KESEHATAN_RATE)
+  const settings = input.settings ?? DEFAULT_PAYROLL_SETTINGS
+  const ptkpStatus = input.ptkpStatus ?? DEFAULT_PTKP_STATUS
+  const kesehatanBase = Math.min(baseSalary, BPJS_KESEHATAN_CAP)
+  const jpBase = Math.min(baseSalary, settings.jpWageCap)
+  const bpjsKesehatan = money(kesehatanBase * BPJS_KESEHATAN_RATE)
   const bpjsJht = money(baseSalary * BPJS_JHT_RATE)
-  const bpjsEmployee = money(bpjsKesehatan + bpjsJht)
+  const bpjsJp = money(jpBase * BPJS_JP_RATE)
+  const bpjsEmployee = money(bpjsKesehatan + bpjsJht + bpjsJp)
+  const employerKesehatan = money(kesehatanBase * EMPLOYER_BPJS_KESEHATAN_RATE)
+  const employerJkk = money(baseSalary * settings.jkkRate)
+  const employerJkm = money(baseSalary * EMPLOYER_JKM_RATE)
+  const employerContributions = money(
+    employerKesehatan + employerJkk + employerJkm
+      + money(baseSalary * EMPLOYER_JHT_RATE) + money(jpBase * EMPLOYER_JP_RATE),
+  )
+  const taxBruto = money(gross - unpaidLeaveDeduction + employerJkk + employerJkm + employerKesehatan)
+
+  let tax: number
+  let taxRefund = 0
+  let terRate: number | null = null
+  const taxYtd = isDecember(input.period) ? input.taxYtd ?? { bruto: 0, taxWithheld: 0, pensionContributions: 0, months: 0 } : undefined
+  if (taxYtd) {
+    const annual = annualPph21({
+      annualBruto: taxYtd.bruto + taxBruto,
+      months: taxYtd.months + 1,
+      pensionContributions: taxYtd.pensionContributions + bpjsJht + bpjsJp,
+      status: ptkpStatus,
+    })
+    const diff = annual.tax - taxYtd.taxWithheld
+    tax = money(Math.max(0, diff))
+    taxRefund = money(Math.max(0, -diff))
+  } else {
+    terRate = terMonthlyRate(taxBruto, ptkpStatus)
+    tax = money(taxBruto * terRate)
+  }
+
   const otherDeduction = money(input.otherDeduction)
   const totalDeductions = money(tax + bpjsEmployee + unpaidLeaveDeduction + otherDeduction)
 
@@ -221,12 +308,19 @@ export function computePayrollLine(input: PayrollLineInput): Omit<PayrollLine, "
     tax,
     bpjsKesehatan,
     bpjsJht,
+    bpjsJp,
     bpjsEmployee,
     unpaidLeaveDeduction,
     otherDeduction,
     gross,
     totalDeductions,
-    net: money(gross - totalDeductions),
+    net: money(gross - totalDeductions + taxRefund),
+    ptkpStatus,
+    taxBruto,
+    terRate,
+    taxRefund,
+    employerContributions,
+    ...(taxYtd ? { taxYtd } : {}),
   }
 }
 
@@ -283,10 +377,42 @@ export function payrollJournalAmounts(run: Pick<PayrollRun, "lines">): { expense
   let expense = 0
   let net = 0
   for (const line of run.lines) {
-    expense += line.gross - line.unpaidLeaveDeduction
+    // #220: employer-paid BPJS is part of the employment cost and is owed to BPJS (accrued).
+    expense += line.gross - line.unpaidLeaveDeduction + (line.employerContributions || 0)
     net += line.net
   }
   return { expense: money(expense), net: money(net) }
+}
+
+/**
+ * #220: year-to-date PPh 21 figures for an employee before `period` (same calendar year),
+ * from non-cancelled runs. Used for the December annual recalculation.
+ */
+export function taxYearToDate(
+  runs: PayrollRun[],
+  employeeId: string,
+  period: string,
+  excludeRunId?: string,
+): PayrollTaxYtd {
+  const year = period.slice(0, 4)
+  const ytd: PayrollTaxYtd = { bruto: 0, taxWithheld: 0, pensionContributions: 0, months: 0 }
+  for (const run of runs) {
+    if (run.id === excludeRunId || run.status === "cancelled") continue
+    if (run.period.slice(0, 4) !== year || run.period >= period) continue
+    for (const line of run.lines) {
+      if (line.employeeId !== employeeId) continue
+      ytd.bruto += line.taxBruto || line.gross - line.unpaidLeaveDeduction
+      ytd.taxWithheld += line.tax - (line.taxRefund || 0)
+      ytd.pensionContributions += line.bpjsJht + (line.bpjsJp || 0)
+      ytd.months += 1
+    }
+  }
+  return {
+    bruto: money(ytd.bruto),
+    taxWithheld: roundMoney(ytd.taxWithheld),
+    pensionContributions: money(ytd.pensionContributions),
+    months: ytd.months,
+  }
 }
 
 /* Salary configs                                                      */
@@ -303,6 +429,7 @@ export function salaryConfigFor(
       transportAllowance: 0,
       mealAllowance: 0,
       otherAllowance: 0,
+      ptkpStatus: DEFAULT_PTKP_STATUS,
     }
   )
 }
@@ -317,6 +444,7 @@ export function upsertSalaryConfig(
     transportAllowance: money(input.transportAllowance),
     mealAllowance: money(input.mealAllowance),
     otherAllowance: money(input.otherAllowance),
+    ptkpStatus: isPtkpStatus(input.ptkpStatus) ? input.ptkpStatus : DEFAULT_PTKP_STATUS,
   }
   const exists = store.salaryConfigs.some((c) => c.employeeId === input.employeeId)
   return {
@@ -352,11 +480,19 @@ export type BuildLineSources = {
   absentDaysByEmployee: Map<string, number>
 }
 
+export type BuildLineContext = {
+  period: string
+  settings?: PayrollSettings
+  /** Existing runs — needed for the December year-to-date recalculation. */
+  runs?: PayrollRun[]
+}
+
 /** Snapshot lines for the given (active) employees from configs + sources. */
 export function buildPayrollLines(
   employees: { id: string; name: string; department: string; title: string }[],
   configs: SalaryConfig[],
   sources: BuildLineSources,
+  context?: BuildLineContext,
 ): PayrollLine[] {
   return employees.map((emp) => {
     const config = salaryConfigFor(configs, emp.id)
@@ -376,6 +512,10 @@ export function buildPayrollLines(
         absentDays: sources.absentDaysByEmployee.get(emp.id) ?? 0,
         unpaidLeaveDays: sources.unpaidLeaveDaysByEmployee.get(emp.id) ?? 0,
         otherDeduction: 0,
+        ptkpStatus: config.ptkpStatus,
+        period: context?.period,
+        settings: context?.settings,
+        taxYtd: context ? taxYearToDate(context.runs ?? [], emp.id, context.period) : undefined,
       }),
     }
   })
@@ -430,6 +570,10 @@ export function updatePayrollLine(
     department: line.department,
     title: line.title,
     absentDays: line.absentDays,
+    ptkpStatus: line.ptkpStatus,
+    period: run.period,
+    settings: normalizePayrollSettings(store.settings),
+    taxYtd: taxYearToDate(store.runs, line.employeeId, run.period, run.id),
     ...edits,
   })
   return {
@@ -508,7 +652,7 @@ const SEED_EMPLOYEES: SeedEmployee[] = [
 function seedConfigs(): SalaryConfig[] {
   const cfg = (
     employeeId: string, baseSalary: number, transportAllowance: number, mealAllowance: number, otherAllowance = 0,
-  ): SalaryConfig => ({ employeeId, baseSalary, transportAllowance, mealAllowance, otherAllowance })
+  ): SalaryConfig => ({ employeeId, baseSalary, transportAllowance, mealAllowance, otherAllowance, ptkpStatus: DEFAULT_PTKP_STATUS })
   // Varied by title seniority — demo figures (see simplified-math header).
   return [
     cfg("emp_eddie", 22_000_000, 1_000_000, 750_000, 1_500_000),
@@ -522,6 +666,7 @@ function seedConfigs(): SalaryConfig[] {
 }
 
 function seedLines(
+  period: string,
   configs: SalaryConfig[],
   variants: Record<string, { overtimeHours: number; bonus?: number; unpaidLeaveDays?: number; absentDays?: number }>,
 ): PayrollLine[] {
@@ -538,6 +683,7 @@ function seedLines(
         mealAllowance: config.mealAllowance, otherAllowance: config.otherAllowance,
         overtimeHours: v.overtimeHours, bonus: v.bonus ?? 0,
         absentDays: v.absentDays ?? 0, unpaidLeaveDays: v.unpaidLeaveDays ?? 0, otherDeduction: 0,
+        ptkpStatus: config.ptkpStatus, period,
       }),
     }
   })
@@ -554,7 +700,7 @@ export function createSeedPayrollStore(): PayrollStore  {
   const paidRun: PayrollRun = {
     id: "payrun_seed_01", number: "PAY-1001", period: prev,
     payDate: `${prev}-25`, status: "paid", paidAt: ts, createdAt: ts, updatedAt: ts,
-    lines: seedLines(configs, {
+    lines: seedLines(prev, configs, {
       emp_eddie: { overtimeHours: 10, bonus: 500_000 },
       emp_jamik: { overtimeHours: 8 },
       emp_demo: { overtimeHours: 4, bonus: 250_000 },
@@ -565,7 +711,7 @@ export function createSeedPayrollStore(): PayrollStore  {
   const draftRun: PayrollRun = {
     id: "payrun_seed_02", number: "PAY-1002", period: current,
     payDate: `${current}-25`, status: "draft", createdAt: ts, updatedAt: ts,
-    lines: seedLines(configs, {
+    lines: seedLines(current, configs, {
       emp_eddie: { overtimeHours: 6 },
       emp_jamik: { overtimeHours: 5 },
       emp_demo: { overtimeHours: 2 },
@@ -575,7 +721,7 @@ export function createSeedPayrollStore(): PayrollStore  {
   }
   // Re-number seed line ids per run so they stay unique across runs.
   draftRun.lines = draftRun.lines.map((l, i) => ({ ...l, id: `pline_seed_cur_${String(i + 1).padStart(2, "0")}` }))
-  return { runs: [draftRun, paidRun], salaryConfigs: configs }
+  return { runs: [draftRun, paidRun], salaryConfigs: configs, settings: { ...DEFAULT_PAYROLL_SETTINGS } }
 }
 
 /* ------------------------------------------------------------------ */
@@ -594,12 +740,75 @@ function normalizeConfig(raw: Partial<SalaryConfig>): SalaryConfig | null {
     transportAllowance: money(Number(raw.transportAllowance) || 0),
     mealAllowance: money(Number(raw.mealAllowance) || 0),
     otherAllowance: money(Number(raw.otherAllowance) || 0),
+    ptkpStatus: isPtkpStatus(raw.ptkpStatus) ? raw.ptkpStatus : DEFAULT_PTKP_STATUS,
   }
 }
 
-function normalizeLine(raw: Partial<PayrollLine> & { id: string }): PayrollLine | null {
+function normalizeTaxYtd(raw: unknown): PayrollTaxYtd | undefined {
+  if (!raw || typeof raw !== "object") return undefined
+  const r = raw as Partial<PayrollTaxYtd>
+  return {
+    bruto: Number(r.bruto) || 0,
+    taxWithheld: Number(r.taxWithheld) || 0,
+    pensionContributions: Number(r.pensionContributions) || 0,
+    months: Number(r.months) || 0,
+  }
+}
+
+const num0 = (v: unknown) => (Number.isFinite(Number(v)) ? Number(v) : 0)
+
+/**
+ * #220: approved / paid / cancelled lines are final — keep their stored amounts instead of
+ * recomputing with today's formula (otherwise a rule change would rewrite paid payslips and
+ * no longer match the posted journal). Older lines simply get the new fields defaulted.
+ */
+function keepStoredLine(raw: Partial<PayrollLine> & { id: string }): PayrollLine {
+  const gross = num0(raw.gross)
+  const unpaidLeaveDeduction = num0(raw.unpaidLeaveDeduction)
+  return {
+    id: raw.id,
+    employeeId: String(raw.employeeId),
+    employeeName: String(raw.employeeName || "Unknown employee"),
+    department: String(raw.department || ""),
+    title: String(raw.title || ""),
+    baseSalary: num0(raw.baseSalary),
+    transportAllowance: num0(raw.transportAllowance),
+    mealAllowance: num0(raw.mealAllowance),
+    otherAllowance: num0(raw.otherAllowance),
+    overtimeHours: num0(raw.overtimeHours),
+    overtimeRate: num0(raw.overtimeRate),
+    overtimePay: num0(raw.overtimePay),
+    bonus: num0(raw.bonus),
+    absentDays: num0(raw.absentDays),
+    unpaidLeaveDays: num0(raw.unpaidLeaveDays),
+    tax: num0(raw.tax),
+    bpjsKesehatan: num0(raw.bpjsKesehatan),
+    bpjsJht: num0(raw.bpjsJht),
+    bpjsJp: num0(raw.bpjsJp),
+    bpjsEmployee: num0(raw.bpjsEmployee),
+    unpaidLeaveDeduction,
+    otherDeduction: num0(raw.otherDeduction),
+    gross,
+    totalDeductions: num0(raw.totalDeductions),
+    net: num0(raw.net),
+    ptkpStatus: isPtkpStatus(raw.ptkpStatus) ? raw.ptkpStatus : DEFAULT_PTKP_STATUS,
+    taxBruto: raw.taxBruto === undefined ? gross - unpaidLeaveDeduction : num0(raw.taxBruto),
+    terRate: raw.terRate === null || raw.terRate === undefined ? null : num0(raw.terRate),
+    taxRefund: num0(raw.taxRefund),
+    employerContributions: num0(raw.employerContributions),
+    ...(raw.taxYtd ? { taxYtd: normalizeTaxYtd(raw.taxYtd) } : {}),
+  }
+}
+
+function normalizeLine(
+  raw: Partial<PayrollLine> & { id: string },
+  run: { status: PayrollRunStatus; period: string },
+  settings: PayrollSettings,
+): PayrollLine | null {
   if (!raw.id || !raw.employeeId) return null
-  // Recompute derived money from stored inputs so math stays single-source.
+  const locked = run.status !== "draft" && Number.isFinite(Number(raw.net)) && raw.net !== undefined
+  if (locked) return keepStoredLine(raw)
+  // Draft: recompute derived money from stored inputs so math stays single-source.
   const computed = computePayrollLine({
     employeeId: String(raw.employeeId),
     employeeName: String(raw.employeeName || "Unknown employee"),
@@ -614,24 +823,46 @@ function normalizeLine(raw: Partial<PayrollLine> & { id: string }): PayrollLine 
     absentDays: Number(raw.absentDays) || 0,
     unpaidLeaveDays: Number(raw.unpaidLeaveDays) || 0,
     otherDeduction: Number(raw.otherDeduction) || 0,
+    ptkpStatus: isPtkpStatus(raw.ptkpStatus) ? raw.ptkpStatus : DEFAULT_PTKP_STATUS,
+    period: run.period,
+    settings,
+    taxYtd: normalizeTaxYtd(raw.taxYtd),
   })
   return { ...computed, id: raw.id }
 }
 
-function normalizeRun(raw: Partial<PayrollRun> & { id: string }): PayrollRun | null {
+function normalizeRun(raw: Partial<PayrollRun> & { id: string }, settings: PayrollSettings): PayrollRun | null {
   if (!raw.id || !raw.period) return null
+  const period = String(raw.period).slice(0, 7)
+  const status: PayrollRunStatus = isRunStatus(raw.status) ? raw.status : "draft"
   return {
     id: raw.id,
     number: String(raw.number || "PAY-1001"),
-    period: String(raw.period).slice(0, 7),
-    payDate: String(raw.payDate || `${String(raw.period).slice(0, 7)}-25`).slice(0, 10),
-    status: isRunStatus(raw.status) ? raw.status : "draft",
+    period,
+    payDate: String(raw.payDate || `${period}-25`).slice(0, 10),
+    status,
     lines: Array.isArray(raw.lines)
-      ? raw.lines.map((l) => normalizeLine(l as Partial<PayrollLine> & { id: string })).filter((l): l is PayrollLine => Boolean(l))
+      ? raw.lines
+          .map((l) => normalizeLine(l as Partial<PayrollLine> & { id: string }, { status, period }, settings))
+          .filter((l): l is PayrollLine => Boolean(l))
       : [],
     createdAt: String(raw.createdAt || nowIso()),
     updatedAt: String(raw.updatedAt || nowIso()),
     paidAt: raw.paidAt ? String(raw.paidAt) : undefined,
+  }
+}
+
+/** #220: company-level BPJS settings (JKK risk rate, JP wage cap). Drafts recompute on save. */
+export function updatePayrollSettings(store: PayrollStore, input: Partial<PayrollSettings>): PayrollStore {
+  const settings = normalizePayrollSettings({ ...normalizePayrollSettings(store.settings), ...input })
+  return {
+    ...store,
+    settings,
+    runs: store.runs.map((run) =>
+      run.status !== "draft"
+        ? run
+        : { ...run, lines: run.lines.map((l) => normalizeLine(l, run, settings) ?? l) },
+    ),
   }
 }
 
@@ -662,8 +893,9 @@ export function loadPayrollStore(): PayrollStore {
       const seed = createSeedPayrollStore(); persistPayrollStore(seed); return seed
     }
     const parsed = JSON.parse(raw) as Partial<PayrollStore>
+    const settings = normalizePayrollSettings(parsed.settings)
     const runs = Array.isArray(parsed.runs)
-      ? parsed.runs.map((r) => normalizeRun(r as Partial<PayrollRun> & { id: string })).filter((r): r is PayrollRun => Boolean(r))
+      ? parsed.runs.map((r) => normalizeRun(r as Partial<PayrollRun> & { id: string }, settings)).filter((r): r is PayrollRun => Boolean(r))
       : []
     const salaryConfigs = Array.isArray(parsed.salaryConfigs)
       ? parsed.salaryConfigs.map(normalizeConfig).filter((c): c is SalaryConfig => Boolean(c))
@@ -672,7 +904,7 @@ export function loadPayrollStore(): PayrollStore {
       if (isSeedBlank()) return { runs: [], salaryConfigs: [] }
       const seed = createSeedPayrollStore(); persistPayrollStore(seed); return seed
     }
-    return { runs, salaryConfigs }
+    return { runs, salaryConfigs, settings }
   } catch {
     if (isSeedBlank()) return { runs: [], salaryConfigs: [] }
     const seed = createSeedPayrollStore(); persistPayrollStore(seed); return seed

@@ -486,8 +486,8 @@ export function postGrReversalToGl(input: {
 }
 
 /**
- * #219: a paid payroll run → Dr Beban Gaji (gross earned), Cr Kas/Bank (net pay),
- * Cr Beban Masih Harus Dibayar (PPh 21, BPJS and other withholdings still to be remitted).
+ * #219: a paid payroll run → Dr Beban Gaji (gross earned + employer BPJS, #220), Cr Kas/Bank (net pay),
+ * Cr Beban Masih Harus Dibayar (PPh 21, employee + employer BPJS and other amounts still to be remitted).
  * Idempotent per run number.
  */
 export function postPayrollRunToGl(input: {
@@ -502,7 +502,10 @@ export function postPayrollRunToGl(input: {
   if (alreadyPosted(store, tag)) return { ok: true, skipped: true }
   const expense = money(input.expense)
   const net = money(input.netPaid)
-  const withheld = money(expense - net)
+  // #220: a December PPh 21 refund can make net pay exceed the cost; the excess then reduces
+  // the accrued withholding (debit) instead of being dropped.
+  const withheldSigned = roundMoney(expense - net, { code: loadCurrencySettings().code, locale: "" })
+  const withheld = money(withheldSigned)
   if (expense <= 0) return { ok: false, error: "Nilai jurnal 0" }
 
   const salary = ensureSystemGlAccount(store, "salary_expense")
@@ -514,7 +517,8 @@ export function postPayrollRunToGl(input: {
 
   const lines = [{ accountId: salary.account.id, debit: expense, credit: 0 }]
   if (net > 0) lines.push({ accountId: pay.account.id, debit: 0, credit: net })
-  if (withheld > 0) lines.push({ accountId: accrued.account.id, debit: 0, credit: withheld })
+  if (withheldSigned > 0) lines.push({ accountId: accrued.account.id, debit: 0, credit: withheld })
+  if (withheldSigned < 0) lines.push({ accountId: accrued.account.id, debit: withheld, credit: 0 })
   const result = upsertGlJournal(store, {
     number: autoJournalNumber(`${tag}`) ?? nextJournalNumber(store.journals),
     date: (input.date || today()).slice(0, 10),

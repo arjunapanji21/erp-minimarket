@@ -28,6 +28,7 @@ import {
   parseNominalInput,
 } from "@/components/amount-input"
 import { Label } from "@starter/ui/label"
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@starter/ui/select"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@starter/ui/tabs"
 import {
   ATTENDANCE_STORAGE_KEY, loadAttendanceStore, type AttendanceLeavesStore,
@@ -40,9 +41,11 @@ import {
   payrollRunStatusLabel, periodLabel, periodRange, persistPayrollStore, reopenPayrollRun,
   runTotals, salaryConfigFor, unpaidLeaveDaysInPeriod, updatePayrollLine, upsertSalaryConfig,
   createPayrollRun, payrollJournalAmounts, BPJS_KESEHATAN_CAP, OT_DIVISOR, OT_MULTIPLIER, PAYROLL_STORAGE_KEY,
-  PAYROLL_UPDATED_EVENT, PAYROLL_RUN_STATUSES, WORKING_DAYS_PER_MONTH,
+  PAYROLL_UPDATED_EVENT, PAYROLL_RUN_STATUSES, WORKING_DAYS_PER_MONTH, JKK_RATE_OPTIONS,
+  normalizePayrollSettings, taxYearToDate, updatePayrollSettings,
   type PayrollLine, type PayrollRun, type PayrollRunStatus, type PayrollStore,
 } from "@/lib/payroll-store"
+import { PTKP_STATUSES, isPtkpStatus, type PtkpStatus } from "@/lib/pph21-ter"
 import {
   getApprovedHoursByEmployee, loadTimesheetStore, TIMESHEET_STORAGE_KEY,
   type TimesheetEntry,
@@ -65,11 +68,12 @@ type ConfigRow = {
   transportAllowance: number
   mealAllowance: number
   otherAllowance: number
+  ptkpStatus: PtkpStatus
   hasConfig: boolean
 }
 const configHelper = createResourceColumnHelper<ConfigRow>()
 
-type SheetMode = "run" | "line" | "config"
+type SheetMode = "run" | "line" | "config" | "settings"
 type MoneyForm = {
   baseSalary: string; transportAllowance: string; mealAllowance: string; otherAllowance: string
   overtimeHours: string; bonus: string; unpaidLeaveDays: string; otherDeduction: string
@@ -81,6 +85,9 @@ function fmtDate(dateStr: string): string {
 }
 function initials(name: string): string {
   return name.split(/\s+/).filter(Boolean).map((p) => p[0]).join("").slice(0, 2).toUpperCase() || "?"
+}
+function pct(rate: number): string {
+  return `${(rate * 100).toLocaleString(undefined, { maximumFractionDigits: 2 })}%`
 }
 function num(v: string): number { const n = Number(v); return Number.isFinite(n) ? n : 0 }
 function moneyNum(v: string): number {
@@ -119,9 +126,10 @@ function PayslipPrintDocument({ run, line }: { run: PayrollRun; line: PayrollLin
     ["Bonus", line.bonus],
   ]
   const deductions: [string, number][] = [
-    ["Income tax — PPh 21 (simplified)", line.tax],
-    [`BPJS Kesehatan (employee)`, line.bpjsKesehatan],
-    [`BPJS JHT (employee)`, line.bpjsJht],
+    [line.terRate === null ? "PPh 21 (annual recalculation, December)" : `PPh 21 (TER ${pct(line.terRate)} × ${formatMoney(line.taxBruto)})`, line.tax],
+    [`BPJS Kesehatan (employee 1%)`, line.bpjsKesehatan],
+    [`BPJS JHT (employee 2%)`, line.bpjsJht],
+    [`BPJS JP (employee 1%)`, line.bpjsJp],
     [`Unpaid leave (${line.unpaidLeaveDays} day${line.unpaidLeaveDays === 1 ? "" : "s"})`, line.unpaidLeaveDeduction],
     ["Other deduction", line.otherDeduction],
   ]
@@ -160,6 +168,7 @@ function PayslipPrintDocument({ run, line }: { run: PayrollRun; line: PayrollLin
                 <tr key={label} className="border-b"><td className="py-1.5 pr-2">{label}</td><td className="py-1.5 text-right tabular-nums">−{formatMoney(v)}</td></tr>
               ))}
               <tr className="font-semibold"><td className="py-2 pr-2">Total deductions</td><td className="py-2 text-right tabular-nums">−{formatMoney(line.totalDeductions)}</td></tr>
+              {line.taxRefund > 0 ? <tr><td className="py-1.5 pr-2">PPh 21 over-withheld, refunded</td><td className="py-1.5 text-right tabular-nums">+{formatMoney(line.taxRefund)}</td></tr> : null}
             </tbody>
           </table>
         </div>
@@ -169,8 +178,8 @@ function PayslipPrintDocument({ run, line }: { run: PayrollRun; line: PayrollLin
           <span className="text-xl font-bold tabular-nums">{formatMoney(line.net)}</span>
         </div>
         <p className="text-xs text-muted-foreground">
-          Simplified demo calculation — overtime = (base ÷ {OT_DIVISOR}) × {OT_MULTIPLIER}; unpaid leave = base ÷ {WORKING_DAYS_PER_MONTH} per day;
-          tax &amp; BPJS are simplified estimates, not official PPh 21 / TER. Absent days are informational only.
+          PTKP {line.ptkpStatus}. PPh 21 per PP 58/2023 (TER, Jan–Nov) and Pasal 17 annual recalculation in December; verify with your tax consultant.
+          Overtime = (base ÷ {OT_DIVISOR}) × {OT_MULTIPLIER}; unpaid leave = base ÷ {WORKING_DAYS_PER_MONTH} per day. Absent days are informational only.
         </p>
         <div className="mt-6 flex items-end justify-between gap-6 text-xs text-muted-foreground">
           <div className="w-56 text-center"><div className="mb-10 border-b" /><p>Prepared by HR / Payroll</p></div>
@@ -204,6 +213,9 @@ export function PayrollPage() {
   const [editingConfigEmployeeId, setEditingConfigEmployeeId] = useState<string | null>(null)
   const [runForm, setRunForm] = useState(() => ({ period: currentPeriod(), payDate: `${currentPeriod()}-25` }))
   const [moneyForm, setMoneyForm] = useState<MoneyForm>(emptyMoneyForm)
+  const [ptkpForm, setPtkpForm] = useState<PtkpStatus>("TK/0")
+  const [settingsForm, setSettingsForm] = useState({ jkkRate: String(JKK_RATE_OPTIONS[0]), jpWageCap: "" })
+  const payrollSettings = useMemo(() => normalizePayrollSettings(store.settings), [store.settings])
   const [printing, setPrinting] = useState<{ run: PayrollRun; line: PayrollLine } | null>(null)
 
   function reloadSources() {
@@ -295,7 +307,7 @@ export function PayrollPage() {
         return {
           id: e.id, employeeId: e.id, employeeName: e.name, department: e.department, title: e.title,
           status: e.status, baseSalary: c.baseSalary, transportAllowance: c.transportAllowance,
-          mealAllowance: c.mealAllowance, otherAllowance: c.otherAllowance,
+          mealAllowance: c.mealAllowance, otherAllowance: c.otherAllowance, ptkpStatus: c.ptkpStatus,
           hasConfig: store.salaryConfigs.some((x) => x.employeeId === e.id),
         }
       })
@@ -334,7 +346,7 @@ export function PayrollPage() {
   function payRun(run: PayrollRun) {
     const done = apply(payPayrollRun(store, run.id), `${run.number} marked as paid`)
     if (!done) return
-    const { expense, net } = payrollJournalAmounts(run)
+    const { expense, net } = payrollJournalAmounts(run) // includes employer BPJS (#220)
     const gl = postPayrollRunToGl({
       runNumber: run.number,
       expense,
@@ -380,12 +392,14 @@ export function PayrollPage() {
     return computePayrollLine({
       employeeId: editingLine.employeeId, employeeName: editingLine.employeeName,
       department: editingLine.department, title: editingLine.title, absentDays: editingLine.absentDays,
+      ptkpStatus: editingLine.ptkpStatus, period: selectedRun?.period, settings: payrollSettings,
+      taxYtd: selectedRun ? taxYearToDate(store.runs, editingLine.employeeId, selectedRun.period, selectedRun.id) : undefined,
       baseSalary: moneyNum(moneyForm.baseSalary), transportAllowance: moneyNum(moneyForm.transportAllowance),
       mealAllowance: moneyNum(moneyForm.mealAllowance), otherAllowance: moneyNum(moneyForm.otherAllowance),
       overtimeHours: num(moneyForm.overtimeHours), bonus: moneyNum(moneyForm.bonus),
       unpaidLeaveDays: num(moneyForm.unpaidLeaveDays), otherDeduction: moneyNum(moneyForm.otherDeduction),
     })
-  }, [sheetMode, editingLine, moneyForm])
+  }, [sheetMode, editingLine, moneyForm, selectedRun, payrollSettings, store.runs])
 
   function openEditLine(line: PayrollLine) {
     setSheetMode("line"); setEditingLineId(line.id)
@@ -404,6 +418,12 @@ export function PayrollPage() {
       baseSalary: formatNominalDisplay(row.baseSalary), transportAllowance: formatNominalDisplay(row.transportAllowance),
       mealAllowance: formatNominalDisplay(row.mealAllowance), otherAllowance: formatNominalDisplay(row.otherAllowance),
     })
+    setPtkpForm(row.ptkpStatus)
+    setSheetOpen(true)
+  }
+  function openSettings() {
+    setSheetMode("settings")
+    setSettingsForm({ jkkRate: String(payrollSettings.jkkRate), jpWageCap: formatNominalDisplay(payrollSettings.jpWageCap) })
     setSheetOpen(true)
   }
 
@@ -418,7 +438,7 @@ export function PayrollPage() {
         overtimeHoursByEmployee: new Map(approved.map((r) => [r.employeeId, r.overtimeHours])),
         unpaidLeaveDaysByEmployee: new Map(activeEmployees.map((emp) => [emp.id, unpaidLeaveDaysInPeriod(attendanceStore.leaves, emp.id, period)])),
         absentDaysByEmployee: new Map(activeEmployees.map((emp) => [emp.id, absentDaysInPeriod(attendanceStore.attendance, emp.id, period)])),
-      })
+      }, { period, settings: payrollSettings, runs: store.runs })
       const result = createPayrollRun(store, { period, payDate: runForm.payDate, lines })
       if ("error" in result) { toast.error(result.error); return }
       commit(result, `Payroll run generated for ${periodLabel(period)} — ${lines.length} payslip${lines.length === 1 ? "" : "s"}`)
@@ -438,11 +458,19 @@ export function PayrollPage() {
       if (ok) onSheetOpenChange(false)
       return
     }
+    if (sheetMode === "settings") {
+      const cap = moneyNum(settingsForm.jpWageCap)
+      if (cap <= 0) { toast.error("Enter the JP wage cap from the current BPJS Ketenagakerjaan notice"); return }
+      commit(updatePayrollSettings(store, { jkkRate: Number(settingsForm.jkkRate), jpWageCap: cap }), "BPJS settings saved — draft runs recalculated")
+      onSheetOpenChange(false)
+      return
+    }
     if (!editingConfigEmployeeId) return
     commit(upsertSalaryConfig(store, {
       employeeId: editingConfigEmployeeId,
       baseSalary: moneyNum(moneyForm.baseSalary), transportAllowance: moneyNum(moneyForm.transportAllowance),
       mealAllowance: moneyNum(moneyForm.mealAllowance), otherAllowance: moneyNum(moneyForm.otherAllowance),
+      ptkpStatus: ptkpForm,
     }), "Salary config saved — applies to the next generated run")
     onSheetOpenChange(false)
   }
@@ -459,16 +487,16 @@ export function PayrollPage() {
     if (activeTab === "detail") {
       if (!selectedRun) { toast.error("Select a payroll run first"); return }
       downloadCsv(`payroll-${selectedRun.number}-${stamp}.csv`,
-        ["Run", "Periode", "Karyawan", "Departemen", "Jabatan", "Gaji Pokok", "Tunjangan Transport", "Tunjangan Makan", "Tunjangan Lain", "Jam Lembur", "Tarif Lembur", "Upah Lembur", "Bonus", "Bruto", "PPh 21 (sederhana)", "BPJS Kesehatan", "BPJS JHT", "Hari Cuti Tanpa Gaji", "Potongan Cuti Tanpa Gaji", "Potongan Lain", "Total Potongan", "Gaji Bersih", "Hari Absen (info)"],
-        filteredLines.map((l) => [selectedRun.number, selectedRun.period, l.employeeName, l.department, l.title, l.baseSalary, l.transportAllowance, l.mealAllowance, l.otherAllowance, l.overtimeHours, l.overtimeRate, l.overtimePay, l.bonus, l.gross, l.tax, l.bpjsKesehatan, l.bpjsJht, l.unpaidLeaveDays, l.unpaidLeaveDeduction, l.otherDeduction, l.totalDeductions, l.net, l.absentDays]),
+        ["Run", "Periode", "Karyawan", "Departemen", "Jabatan", "PTKP", "Gaji Pokok", "Tunjangan Transport", "Tunjangan Makan", "Tunjangan Lain", "Jam Lembur", "Tarif Lembur", "Upah Lembur", "Bonus", "Bruto", "Bruto PPh 21", "Tarif TER", "PPh 21", "Restitusi PPh 21", "BPJS Kesehatan", "BPJS JHT", "BPJS JP", "Iuran BPJS Perusahaan", "Hari Cuti Tanpa Gaji", "Potongan Cuti Tanpa Gaji", "Potongan Lain", "Total Potongan", "Gaji Bersih", "Hari Absen (info)"],
+        filteredLines.map((l) => [selectedRun.number, selectedRun.period, l.employeeName, l.department, l.title, l.ptkpStatus, l.baseSalary, l.transportAllowance, l.mealAllowance, l.otherAllowance, l.overtimeHours, l.overtimeRate, l.overtimePay, l.bonus, l.gross, l.taxBruto, l.terRate === null ? "Pasal 17 (Desember)" : pct(l.terRate), l.tax, l.taxRefund, l.bpjsKesehatan, l.bpjsJht, l.bpjsJp, l.employerContributions, l.unpaidLeaveDays, l.unpaidLeaveDeduction, l.otherDeduction, l.totalDeductions, l.net, l.absentDays]),
         { title: `Penggajian — Slip Gaji ${selectedRun.number} (${periodLabel(selectedRun.period)})` })
       toast.success(`Exported ${filteredLines.length} payslip line${filteredLines.length === 1 ? "" : "s"}`)
       return
     }
     if (activeTab === "config") {
       downloadCsv(`salary-config-${stamp}.csv`,
-        ["Karyawan", "Departemen", "Jabatan", "Status", "Gaji Pokok", "Tunjangan Transport", "Tunjangan Makan", "Tunjangan Lain"],
-        filteredConfigs.map((r) => [r.employeeName, r.department, r.title, r.status, r.baseSalary, r.transportAllowance, r.mealAllowance, r.otherAllowance]),
+        ["Karyawan", "Departemen", "Jabatan", "Status", "PTKP", "Gaji Pokok", "Tunjangan Transport", "Tunjangan Makan", "Tunjangan Lain"],
+        filteredConfigs.map((r) => [r.employeeName, r.department, r.title, r.status, r.ptkpStatus, r.baseSalary, r.transportAllowance, r.mealAllowance, r.otherAllowance]),
         { title: "Penggajian — Konfigurasi Gaji" })
       toast.success(`Exported ${filteredConfigs.length} salary config row${filteredConfigs.length === 1 ? "" : "s"}`)
       return
@@ -579,7 +607,10 @@ export function PayrollPage() {
       cell: ({ row }) => (
         <div className="grid">
           <span className="tabular-nums text-muted-foreground">−{formatMoney(row.original.totalDeductions)}</span>
-          <span className="text-xs tabular-nums text-muted-foreground">tax {formatMoney(row.original.tax)} · BPJS {formatMoney(row.original.bpjsEmployee)}</span>
+          <span className="text-xs tabular-nums text-muted-foreground">
+            PPh 21 {formatMoney(row.original.tax)}{row.original.terRate === null ? " (Dec)" : ` (TER ${pct(row.original.terRate)})`} · BPJS {formatMoney(row.original.bpjsEmployee)}
+            {row.original.taxRefund > 0 ? ` · refund +${formatMoney(row.original.taxRefund)}` : ""}
+          </span>
         </div>
       ),
     }),
@@ -636,6 +667,10 @@ export function PayrollPage() {
         </span>
       ),
     }),
+    configHelper.accessor("ptkpStatus", {
+      header: ({ column }) => <ResourceColumnHeader column={column} title="PTKP" />,
+      cell: ({ row }) => <span className="tabular-nums">{row.original.ptkpStatus}</span>,
+    }),
     configHelper.accessor("status", {
       header: ({ column }) => <ResourceColumnHeader column={column} title="Employment" />,
       cell: ({ row }) => <span className="text-muted-foreground capitalize">{row.original.status.replace("_", " ")}</span>,
@@ -648,12 +683,15 @@ export function PayrollPage() {
 
   const sheetTitle = sheetMode === "run" ? "Generate Payroll Run"
     : sheetMode === "line" ? "Edit Payslip Line"
+    : sheetMode === "settings" ? "BPJS Settings"
     : "Edit Salary Config"
   const sheetDescription = sheetMode === "run"
     ? "Snapshots base salary + allowances from Salary Config, approved overtime from Timesheets, and approved unpaid leave from Attendance & Leaves for the period month."
     : sheetMode === "line"
       ? "Draft runs only. Every change is recalculated instantly with the same formula used at generation."
-      : "Used as the starting point for the next generated run. Existing run lines are snapshots and do not change."
+      : sheetMode === "settings"
+        ? "Company-wide BPJS Ketenagakerjaan parameters. Draft runs are recalculated; approved and paid runs keep their amounts."
+        : "Used as the starting point for the next generated run. Existing run lines are snapshots and do not change."
 
   const moneyField = (id: string, label: string, key: keyof MoneyForm, hint?: string) => (
     <div className="grid min-w-0 gap-2">
@@ -774,8 +812,12 @@ export function PayrollPage() {
 
             <TabsContent value="config" className="min-w-0 outline-none">
               <div className="flex flex-col gap-3">
+                <div className="flex flex-wrap items-center gap-3 rounded-lg border p-3 text-sm">
+                  <span className="text-muted-foreground">BPJS: JKK {pct(payrollSettings.jkkRate)} · JKM 0.3% · JP cap {formatMoney(payrollSettings.jpWageCap)}/month</span>
+                  <Button type="button" variant="outline" size="sm" className="ms-auto" onClick={openSettings}>BPJS settings</Button>
+                </div>
                 <p className="text-sm text-muted-foreground">
-                  Employees have no salary field in the Employee Directory, so base salary and default allowances live here.
+                  Employees have no salary field in the Employee Directory, so base salary, default allowances and PTKP status live here.
                   Only <span className="font-medium text-foreground">Active</span> employees are included when a run is generated; config changes apply to the next run only.
                 </p>
                 <ResourceDataTable
@@ -789,8 +831,9 @@ export function PayrollPage() {
           </Tabs>
 
           <p className="text-xs text-muted-foreground">
-            Simplified demo math (not official PPh 21 / TER / BPJS): overtime = (base ÷ {OT_DIVISOR}) × {OT_MULTIPLIER} per approved hour;
-            unpaid leave deduction = base ÷ {WORKING_DAYS_PER_MONTH} working days × approved unpaid days; BPJS Kesehatan 1% of base (capped at {formatMoney(BPJS_KESEHATAN_CAP)}) + JHT 2% of base;
+            PPh 21: TER bulanan PP 58/2023 (Jan–Nov) on gross + employer JKK/JKM/BPJS Kesehatan, December = annual Pasal 17 recalculation (PMK 168/2023) — confirm with your tax consultant.
+            Employee BPJS: Kesehatan 1% of base (capped at {formatMoney(BPJS_KESEHATAN_CAP)}) + JHT 2% + JP 1% (capped at {formatMoney(payrollSettings.jpWageCap)}).
+            Overtime = (base ÷ {OT_DIVISOR}) × {OT_MULTIPLIER} per approved hour; unpaid leave deduction = base ÷ {WORKING_DAYS_PER_MONTH} working days × approved unpaid days;
             absent days are shown for information only. Stored in localStorage ({PAYROLL_STORAGE_KEY}).
           </p>
         </div>
@@ -803,7 +846,7 @@ export function PayrollPage() {
         title={sheetTitle} description={sheetDescription}
         footer={
           <CreateSheetSubmit form="payroll-form"><PlusIcon />
-            {sheetMode === "run" ? "Generate lines" : sheetMode === "line" ? "Save & recalculate" : "Save salary config"}
+            {sheetMode === "run" ? "Generate lines" : sheetMode === "line" ? "Save & recalculate" : sheetMode === "settings" ? "Save settings" : "Save salary config"}
           </CreateSheetSubmit>
         }
       >
@@ -849,11 +892,30 @@ export function PayrollPage() {
               <div className="grid gap-1 rounded-lg border bg-muted/30 p-3 text-sm tabular-nums">
                 <div className="flex justify-between"><span className="text-muted-foreground">Overtime pay</span><span>{formatMoney(linePreview.overtimePay)}</span></div>
                 <div className="flex justify-between"><span className="text-muted-foreground">Gross</span><span>{formatMoney(linePreview.gross)}</span></div>
-                <div className="flex justify-between"><span className="text-muted-foreground">Tax (simplified) + BPJS</span><span>−{formatMoney(linePreview.tax + linePreview.bpjsEmployee)}</span></div>
+                <div className="flex justify-between"><span className="text-muted-foreground">PPh 21 {linePreview.terRate === null ? "(December recalculation)" : `(TER ${pct(linePreview.terRate)})`} + BPJS</span><span>−{formatMoney(linePreview.tax + linePreview.bpjsEmployee)}</span></div>
+                {linePreview.taxRefund > 0 ? <div className="flex justify-between"><span className="text-muted-foreground">PPh 21 refund</span><span>+{formatMoney(linePreview.taxRefund)}</span></div> : null}
                 <div className="flex justify-between"><span className="text-muted-foreground">Unpaid leave + other deductions</span><span>−{formatMoney(linePreview.unpaidLeaveDeduction + linePreview.otherDeduction)}</span></div>
                 <div className="flex justify-between border-t pt-1.5 font-semibold"><span>Net pay</span><span>{formatMoney(linePreview.net)}</span></div>
               </div>
             ) : null}
+          </form>
+        ) : sheetMode === "settings" ? (
+          <form id="payroll-form" className="grid min-w-0 gap-4" onSubmit={onSave}>
+            <div className="grid min-w-0 gap-2">
+              <Label htmlFor="pay-set-jkk">JKK rate (work-accident risk group)</Label>
+              <Select value={settingsForm.jkkRate} onValueChange={(v) => setSettingsForm((p) => ({ ...p, jkkRate: v }))}>
+                <SelectTrigger id="pay-set-jkk" className="min-w-0"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  {JKK_RATE_OPTIONS.map((r) => <SelectItem key={r} value={String(r)}>{pct(r)}</SelectItem>)}
+                </SelectContent>
+              </Select>
+              <p className="text-xs text-muted-foreground">PP 6/2025: 0.24% (very low risk) to 1.74% (very high). Use the rate on your BPJS Ketenagakerjaan registration.</p>
+            </div>
+            <div className="grid min-w-0 gap-2">
+              <Label htmlFor="pay-set-jp">JP wage cap per month</Label>
+              <AmountInput id="pay-set-jp" className="min-w-0" value={settingsForm.jpWageCap} onValueChange={(v) => setSettingsForm((p) => ({ ...p, jpWageCap: v }))} />
+              <p className="text-xs text-muted-foreground">Adjusted every March by BPJS Ketenagakerjaan (Rp10.547.400 from March 2025). Update it when the new notice is published.</p>
+            </div>
           </form>
         ) : (
           <form id="payroll-form" className="grid min-w-0 gap-4" onSubmit={onSave}>
@@ -868,6 +930,16 @@ export function PayrollPage() {
               {moneyField("pay-cfg-transport", "Transport allowance", "transportAllowance")}
               {moneyField("pay-cfg-meal", "Meal allowance", "mealAllowance")}
               {moneyField("pay-cfg-other", "Other allowance", "otherAllowance")}
+              <div className="grid min-w-0 gap-2">
+                <Label htmlFor="pay-cfg-ptkp">PTKP status</Label>
+                <Select value={ptkpForm} onValueChange={(v) => { if (isPtkpStatus(v)) setPtkpForm(v) }}>
+                  <SelectTrigger id="pay-cfg-ptkp" className="min-w-0"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    {PTKP_STATUSES.map((st) => <SelectItem key={st} value={st}>{st}</SelectItem>)}
+                  </SelectContent>
+                </Select>
+                <p className="text-xs text-muted-foreground">TK = single, K = married; /n = dependents (max 3). Status at 1 January.</p>
+              </div>
             </div>
             <p className="text-xs text-muted-foreground">These defaults are copied into each new run as a snapshot — later edits never change existing payslips.</p>
           </form>
