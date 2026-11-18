@@ -484,3 +484,46 @@ export function postGrReversalToGl(input: {
   markPostedTag(tag)
   return { ok: true }
 }
+
+/**
+ * #219: a paid payroll run → Dr Beban Gaji (gross earned), Cr Kas/Bank (net pay),
+ * Cr Beban Masih Harus Dibayar (PPh 21, BPJS and other withholdings still to be remitted).
+ * Idempotent per run number.
+ */
+export function postPayrollRunToGl(input: {
+  runNumber: string
+  expense: number
+  netPaid: number
+  paidFromKind: "cash" | "bank"
+  date?: string
+}): { ok: true } | { ok: false; error: string } | { ok: true; skipped: true } {
+  const tag = `[PAYROLL ${input.runNumber}]`
+  let store = loadGlStore()
+  if (alreadyPosted(store, tag)) return { ok: true, skipped: true }
+  const expense = money(input.expense)
+  const net = money(input.netPaid)
+  const withheld = money(expense - net)
+  if (expense <= 0) return { ok: false, error: "Nilai jurnal 0" }
+
+  const salary = ensureSystemGlAccount(store, "salary_expense")
+  store = salary.store
+  const pay = ensureSystemGlAccount(store, input.paidFromKind === "bank" ? "bank" : "cash")
+  store = pay.store
+  const accrued = ensureSystemGlAccount(store, "accrued")
+  store = accrued.store
+
+  const lines = [{ accountId: salary.account.id, debit: expense, credit: 0 }]
+  if (net > 0) lines.push({ accountId: pay.account.id, debit: 0, credit: net })
+  if (withheld > 0) lines.push({ accountId: accrued.account.id, debit: 0, credit: withheld })
+  const result = upsertGlJournal(store, {
+    number: autoJournalNumber(`${tag}`) ?? nextJournalNumber(store.journals),
+    date: (input.date || today()).slice(0, 10),
+    memo: `${tag} Gaji ${input.runNumber}`,
+    status: "posted",
+    lines,
+  })
+  if ("error" in result) return { ok: false, error: result.error }
+  persistGlStore(result)
+  markPostedTag(tag)
+  return { ok: true }
+}
