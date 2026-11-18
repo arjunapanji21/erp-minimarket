@@ -350,6 +350,33 @@ export function postedCogsReturnCents(saleNo: string): number {
 }
 
 /**
+ * Audit: a sales order delivered from stock → Dr Harga Pokok Penjualan / Cr Persediaan at cost
+ * (POS sales already do this, #193). Revenue stays with the AR invoice. Idempotent per order.
+ */
+export function postSalesOrderCogsToGl(input: {
+  orderId: string
+  orderNumber: string
+  amount: number
+  date?: string
+}): { ok: true } | { ok: false; error: string } | { ok: true; skipped: true } {
+  const tag = `[SO-COGS ${input.orderId}]`
+  const store = loadGlStore()
+  if (alreadyPosted(store, tag)) return { ok: true, skipped: true }
+  if (!(input.amount > 0)) return { ok: true, skipped: true }
+  const posted = postBalanced(store, {
+    memo: `${tag} HPP pesanan penjualan ${input.orderNumber}`,
+    debitKey: "cogs",
+    creditKey: "inventory",
+    amount: input.amount,
+    date: input.date,
+  })
+  if (!posted.ok) return { ok: false, error: posted.error }
+  persistGlStore(posted.store)
+  markPostedTag(tag)
+  return { ok: true }
+}
+
+/**
  * #193: balikkan HPP untuk retur/void. `cumulativeCents` ikut ke tag sehingga retur parsial
  * berikutnya (kumulatif lebih besar) tetap diposting tepat sekali.
  */

@@ -28,6 +28,8 @@ import {
   type SalesQuotation,
 } from "@/lib/quotation-store"
 import { businessDate } from "@/lib/business-day"
+import { postSalesOrderCogsToGl } from "@/lib/ops-gl-bridge"
+import { loadValuationStore, unitCostFor } from "@/lib/valuation-store"
 
 export const SALES_ORDER_STORAGE_KEY = "starter.sales.orders"
 
@@ -302,6 +304,10 @@ function deductStockForDeliveredOrder(order: SalesOrder): void {
     }
     if (changed) persistInventory([...byKey.values()], { dirtyIds: [...changedIds] })
     if (ledgerLines.length > 0) {
+      // Audit: the goods leaving stock are cost of sales (Persediaan → HPP), like POS sales.
+      const valuation = loadValuationStore()
+      const cost = ledgerLines.reduce((sum, l) => sum + l.quantity * unitCostFor(valuation, { id: l.itemId, sku: l.sku }), 0)
+      postSalesOrderCogsToGl({ orderId: order.id, orderNumber: order.number, amount: Math.round(cost * 100) / 100, date: today() })
       const movementStore = loadMovementStore()
       persistMovementStore({
         ...movementStore,
