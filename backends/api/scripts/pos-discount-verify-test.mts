@@ -55,6 +55,10 @@ check("3rd use exceeds the quota and is flagged", reasons(third).includes("promo
 await pos.updateSaleStatus(device, third.id, "voided");
 await pos.updateSaleStatus(device, "sale-" + (n - 1), "voided");
 check("voided sales release quota", !reasons(await sell({ promoId: "promo-ltd", promoDiscount: 500 }, 500)).includes("promo-kuota-terlampaui"));
+// #227: the master reports promo usage from completed sales (voided ones excluded).
+const usage = await pos.promoUsage();
+check("usage counts completed sales of the limited promo", usage.usage["promo-ltd"] === 2, usage);
+check("promos without a limit are not listed", !("promo-ok" in usage.usage), usage);
 const plain = await sell({}, 0);
 check("plain sale has no review reasons", reasons(plain).length === 0, reasons(plain));
 const exc = await db.find("pos_exceptions", {});

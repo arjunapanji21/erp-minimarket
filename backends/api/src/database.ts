@@ -643,6 +643,7 @@ class SqliteStore implements DataStore {
   }
 
   async snapshotTo(file: string): Promise<void> {
+    await this.settled();
     mkdirSync(dirname(file), { recursive: true });
     this.db.exec(`VACUUM INTO '${file.replace(/'/g, "''")}'`);
   }
@@ -719,6 +720,15 @@ class SqliteStore implements DataStore {
    */
   private txBlocked(): boolean {
     return this.txDepth > 0 && !this.txScope.getStore();
+  }
+
+  /**
+   * #227: reads and raw writes from other call chains wait for an open transaction to end, so
+   * they never observe (or get committed/rolled back with) another request's uncommitted rows.
+   * The owning chain is never blocked (AsyncLocalStorage scope).
+   */
+  private async settled(): Promise<void> {
+    while (this.txBlocked()) await this.txDone;
   }
 
   /** Mulai transaksi bila belum ada; true = pemanggil pemilik (wajib memanggil `finish`). */
@@ -828,6 +838,7 @@ class SqliteStore implements DataStore {
   }
 
   async find(collection: string, where: WhereClause = {}, opts: FindOptions = {}): Promise<EntityRow[]> {
+    await this.settled();
     const { sql, params } = this.whereSql(collection, where, opts);
     const dir = opts.order === "desc" ? "DESC" : "ASC";
     const limit = clampLimit(opts.limit);
@@ -848,6 +859,7 @@ class SqliteStore implements DataStore {
     where: WhereClause = {},
     opts: Pick<FindOptions, "includeDeleted" | "search" | "dateField" | "dateFrom" | "dateTo"> = {},
   ): Promise<number> {
+    await this.settled();
     const { sql, params } = this.whereSql(collection, where, opts);
     const row = this.stmt(`SELECT COUNT(*) AS n FROM entities WHERE ${sql}`).get(...params) as { n: number };
     return Number(row.n);
@@ -871,6 +883,7 @@ class SqliteStore implements DataStore {
   }
 
   async inventoryStockStats(collection: string, attentionLimit: number): Promise<InventoryStockStatsRow> {
+    await this.settled();
     const rows = this.cachedRows(`stats:${collection}`, collection, () => this.stmt(
       "SELECT json_extract(data, '$.id') AS id, json_extract(data, '$.quantity') AS quantity, json_extract(data, '$.lowStockThreshold') AS lowStockThreshold, json_extract(data, '$.status') AS status FROM entities WHERE collection = ? AND deleted_at IS NULL",
     ).all(collection) as EntityRow[]);
@@ -878,6 +891,7 @@ class SqliteStore implements DataStore {
   }
 
   async lookupCaseInsensitive(collection: string, field: "sku" | "name", value: string): Promise<EntityRow | null> {
+    await this.settled();
     const v = value.trim();
     if (!v || (field !== "sku" && field !== "name")) return null;
     const row = this.stmt(
@@ -887,12 +901,14 @@ class SqliteStore implements DataStore {
   }
 
   async inventoryValuationRows(collection: string): Promise<EntityRow[]> {
+    await this.settled();
     return this.cachedRows(`val:${collection}`, collection, () => this.stmt(
       "SELECT json_extract(data, '$.id') AS id, json_extract(data, '$.sku') AS sku, json_extract(data, '$.name') AS name, json_extract(data, '$.category') AS category, json_extract(data, '$.unit') AS unit, json_extract(data, '$.status') AS status, json_extract(data, '$.quantity') AS quantity, json_extract(data, '$.lowStockThreshold') AS lowStockThreshold FROM entities WHERE collection = ? AND deleted_at IS NULL",
     ).all(collection) as EntityRow[]);
   }
 
   async catalogPage(collection: string, opts: CatalogPageOptions): Promise<CatalogPageResult> {
+    await this.settled();
     const tokens = catalogTokens(opts.q);
     const textExpr =
       "lower(COALESCE(json_extract(data, '$.name'), '') || ' ' || COALESCE(json_extract(data, '$.sku'), '') || ' ' || COALESCE(json_extract(data, '$.barcode'), '') || ' ' || COALESCE(json_extract(data, '$.brand'), ''))";
@@ -911,6 +927,7 @@ class SqliteStore implements DataStore {
   }
 
   async searchCatalog(collection: string, term: string, limit: number): Promise<EntityRow[]> {
+    await this.settled();
     const q = term.trim();
     const max = clampCatalogLimit(limit);
     if (!q) {
@@ -968,29 +985,34 @@ class SqliteStore implements DataStore {
   }
 
   async maxEntityBytes(collection: string): Promise<number> {
+    await this.settled();
     const row = this.stmt("SELECT COALESCE(MAX(length(data)), 0) AS n FROM entities WHERE collection = ? AND deleted_at IS NULL")
       .get(collection) as { n: number };
     return Number(row?.n ?? 0);
   }
 
   async all(collection: string): Promise<EntityRow[]> {
+    await this.settled();
     const rows = this.stmt("SELECT data FROM entities WHERE collection = ? ORDER BY updated_at ASC")
       .all(collection) as { data: string }[];
     return rows.map((row) => JSON.parse(row.data) as EntityRow);
   }
 
   async get(collection: string, id: string): Promise<EntityRow | null> {
+    await this.settled();
     const row = this.stmt("SELECT data FROM entities WHERE collection = ? AND id = ?")
       .get(collection, id) as { data: string } | undefined;
     return row ? (JSON.parse(row.data) as EntityRow) : null;
   }
 
   async exec(sql: string, params: Array<string | number | null> = []): Promise<{ changes: number }> {
+    await this.settled();
     const result = params.length ? this.stmt(sql).run(...params) : this.stmt(sql).run();
     return { changes: Number(result.changes ?? 0) };
   }
 
   async query(sql: string, params: Array<string | number | null> = []): Promise<EntityRow[]> {
+    await this.settled();
     const rows = params.length ? this.stmt(sql).all(...params) : this.stmt(sql).all();
     return rows as EntityRow[];
   }
@@ -1053,22 +1075,26 @@ class SqliteStore implements DataStore {
   }
 
   async addDevice(id: string, name: string, tokenHash: string): Promise<void> {
+    await this.settled();
     this.stmt("INSERT INTO devices (id, name, token_hash, created_at) VALUES (?, ?, ?, ?)")
       .run(id, name, tokenHash, new Date().toISOString());
   }
 
   async findDeviceByTokenHash(tokenHash: string): Promise<{ id: string; name: string } | null> {
+    await this.settled();
     const row = this.stmt("SELECT id, name FROM devices WHERE token_hash = ? AND revoked_at IS NULL")
       .get(tokenHash) as { id: string; name: string } | undefined;
     return row ?? null;
   }
 
   async listDevices() {
+    await this.settled();
     return this.stmt("SELECT id, name, created_at, revoked_at FROM devices ORDER BY created_at ASC")
       .all() as { id: string; name: string; created_at: string; revoked_at: string | null }[];
   }
 
   async revokeDevice(id: string): Promise<boolean> {
+    await this.settled();
     const result = this.stmt("UPDATE devices SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL")
       .run(new Date().toISOString(), id);
     return result.changes > 0;
@@ -1099,6 +1125,7 @@ class SqliteStore implements DataStore {
   }
 
   async changeExists(changeId: string): Promise<boolean> {
+    await this.settled();
     return Boolean(this.stmt("SELECT change_id FROM sync_log WHERE change_id = ?").get(changeId));
   }
 
@@ -1109,6 +1136,7 @@ class SqliteStore implements DataStore {
     collections?: string[],
     excludeCollections?: string[],
   ) {
+    await this.settled();
     // Halaman terbatas (B31): limit+1 untuk mendeteksi hasMore. Tanpa origin
     // filter, perangkat sendiri juga menerima (dipakai master). Dibatasi ke seq
     // terakhir saat ini agar cursor bisa maju melewati baris yang tersaring
@@ -1139,11 +1167,13 @@ class SqliteStore implements DataStore {
   }
 
   async latestCursor(): Promise<number> {
+    await this.settled();
     const row = this.stmt("SELECT COALESCE(MAX(seq), 0) AS seq FROM sync_log").get() as { seq: number };
     return Number(row.seq);
   }
 
   async oldestSyncSeq(): Promise<number> {
+    await this.settled();
     const row = this.stmt("SELECT COALESCE(MIN(seq), 0) AS seq FROM sync_log").get() as { seq: number };
     return Number(row.seq);
   }

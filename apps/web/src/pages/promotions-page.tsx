@@ -179,6 +179,19 @@ export function PromotionsPage() {
   })
   const currencySettings = React.useMemo(() => loadCurrencySettings(), [])
 
+  // #227: show quota usage counted on the master (all cashier PCs), not just this device.
+  React.useEffect(() => {
+    let cancelled = false
+    void import("@/lib/promo-usage-sync").then(({ refreshPromoUsageFromMaster }) =>
+      refreshPromoUsageFromMaster().then((changed) => {
+        if (!cancelled && changed > 0) setPromos(loadPromos())
+      }),
+    )
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
   const itemLabelIds = React.useMemo(() => {
     const ids = new Set<string>()
     for (const promo of promos) {
