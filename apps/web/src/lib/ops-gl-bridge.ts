@@ -189,6 +189,52 @@ export function postPosRefundToGl(input: {
   return { ok: true }
 }
 
+/** #193: HPP penjualan POS → Dr Harga Pokok Penjualan, Cr Persediaan (idempoten per nota). */
+export function postPosCogsToGl(input: {
+  saleNo: string
+  amount: number
+  date?: string
+}): { ok: true } | { ok: false; error: string } | { ok: true; skipped: true } {
+  const tag = `[POS-COGS ${input.saleNo}]`
+  const store = loadGlStore()
+  if (alreadyPosted(store, tag)) return { ok: true, skipped: true }
+  const posted = postBalanced(store, {
+    memo: `${tag} HPP penjualan POS`,
+    debitKey: "cogs",
+    creditKey: "inventory",
+    amount: input.amount,
+    date: input.date,
+  })
+  if (!posted.ok) return { ok: false, error: posted.error }
+  persistGlStore(posted.store)
+  markPostedTag(tag)
+  return { ok: true }
+}
+
+/**
+ * #193: balikkan HPP untuk retur/void. `cumulativeCents` ikut ke tag sehingga retur parsial
+ * berikutnya (kumulatif lebih besar) tetap diposting tepat sekali.
+ */
+export function postPosCogsReversalToGl(input: {
+  saleNo: string
+  amount: number
+  cumulativeCents: number
+}): { ok: true } | { ok: false; error: string } | { ok: true; skipped: true } {
+  const tag = `[POS-COGS-REV ${input.saleNo} c${input.cumulativeCents}]`
+  const store = loadGlStore()
+  if (alreadyPosted(store, tag)) return { ok: true, skipped: true }
+  const posted = postBalanced(store, {
+    memo: `${tag} Balik HPP retur POS`,
+    debitKey: "inventory",
+    creditKey: "cogs",
+    amount: input.amount,
+  })
+  if (!posted.ok) return { ok: false, error: posted.error }
+  persistGlStore(posted.store)
+  markPostedTag(tag)
+  return { ok: true }
+}
+
 /** Kas masuk laci (setoran) → Dr Kas, Cr Modal. */
 export function postPosCashInToGl(input: {
   movementId: string

@@ -36,6 +36,7 @@ export const UNREVIEWED_BASELINE: readonly string[] = [
   "starter.finance",
   "starter.finance.cash-posted-needles",
   "starter.finance.gl-posted-tags",
+  "starter.finance.pos-cogs-returned",
   "starter.fixed-assets",
   "starter.gl",
   "starter.gr",
