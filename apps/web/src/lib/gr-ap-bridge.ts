@@ -17,6 +17,7 @@ import { loadCurrencySettings, roundMoney } from "@/lib/currency-settings"
 import type { GoodsReceipt, GrInvoiceStatus, GrReturn } from "@/lib/gr-store"
 import { computeGrPurchaseTaxTotals, grCreditableVat } from "@/lib/gr-purchase-tax"
 import { loadTaxSettings } from "@/lib/tax-settings"
+import { postCashBankMovement } from "@/lib/cash-bank-posting"
 import { loadPoStore } from "@/lib/po-store"
 import { businessDate } from "@/lib/business-day"
 import {
@@ -262,6 +263,11 @@ export function postGrToAccountsPayable(
           error: `Tagihan AP ${bill.number} dibuat, tetapi jurnal pelunasan GL gagal: ${paid.error}`,
         }
       }
+      // #226: mirror the payment in Kas & Bank.
+      postCashBankMovement({
+        kind: "cash", direction: "out", amount: amountPaid,
+        ref: `GRN-PAID ${receipt.number}`, memo: `Bayar penerimaan barang ${receipt.number}`, date: issueDate,
+      })
     }
 
     return { ok: true, billNumber: bill.number, amount, status: billStatus }
@@ -292,6 +298,12 @@ export function postGrNoBillJournal(receipt: GoodsReceipt): { ok: true; note: st
     : 0
   const gl = postGrNoBillToGl({ grNumber: receipt.number, amount, treatment, vatAmount, date: receipt.date || today() })
   if (!gl.ok) return { ok: false, error: gl.error }
+  if (treatment === "cash") {
+    postCashBankMovement({
+      kind: "cash", direction: "out", amount,
+      ref: `GRN-NB ${receipt.number}`, memo: `Penerimaan barang tunai ${receipt.number}`, date: receipt.date || today(),
+    })
+  }
   return {
     ok: true,
     note: treatment === "cash"
@@ -336,6 +348,12 @@ export function reverseGrAccountsPayable(
     date: today(),
   })
   if (!noBill.ok) return { ok: false, error: `Jurnal pembatalan GL gagal: ${noBill.error}` }
+  if (!("skipped" in noBill) && (receipt.noBillTreatment ?? "cash") === "cash") {
+    postCashBankMovement({
+      kind: "cash", direction: "in", amount: resolveGrInvoiceAmount(receipt),
+      ref: `GRN-NB-REV ${receipt.number}`, memo: `Pembatalan penerimaan tunai ${receipt.number}`, date: today(),
+    })
+  }
   const store = loadApStore()
   const bills = billsOfReceipt(store, receipt)
   if (bills.length === 0) return { ok: true, removed: 0 }
@@ -407,5 +425,13 @@ export function postPurchaseReturnToAp(
     date: ret.date,
   })
   if (!gl.ok) return { ok: false, error: `Retur tercatat, tetapi jurnal GL gagal: ${gl.error}` }
-  return { ok: true, apReduced, cashRefund: invoiceStatus === "none" && treatment === "bonus" ? 0 : rest }
+  const cashRefund = invoiceStatus === "none" && treatment === "bonus" ? 0 : rest
+  if (cashRefund > 0) {
+    // #226: the supplier's refund also lands in Kas & Bank.
+    postCashBankMovement({
+      kind: "cash", direction: "in", amount: cashRefund,
+      ref: `GR-RET ${ret.number}`, memo: `Uang kembali retur pembelian ${ret.number}`, date: ret.date,
+    })
+  }
+  return { ok: true, apReduced, cashRefund }
 }

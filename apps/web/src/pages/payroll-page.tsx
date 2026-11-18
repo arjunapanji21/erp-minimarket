@@ -53,6 +53,7 @@ import {
 import { downloadCsv } from "@/lib/valuation-store"
 import { businessDate } from "@/lib/business-day"
 import { postPayrollRunToGl } from "@/lib/ops-gl-bridge"
+import { postCashBankMovement } from "@/lib/cash-bank-posting"
 
 const runHelper = createResourceColumnHelper<PayrollRun>()
 const lineHelper = createResourceColumnHelper<PayrollLine>()
@@ -214,7 +215,7 @@ export function PayrollPage() {
   const [runForm, setRunForm] = useState(() => ({ period: currentPeriod(), payDate: `${currentPeriod()}-25` }))
   const [moneyForm, setMoneyForm] = useState<MoneyForm>(emptyMoneyForm)
   const [ptkpForm, setPtkpForm] = useState<PtkpStatus>("TK/0")
-  const [settingsForm, setSettingsForm] = useState({ jkkRate: String(JKK_RATE_OPTIONS[0]), jpWageCap: "" })
+  const [settingsForm, setSettingsForm] = useState<{ jkkRate: string; jpWageCap: string; paidFromKind: "cash" | "bank" }>({ jkkRate: String(JKK_RATE_OPTIONS[0]), jpWageCap: "", paidFromKind: "cash" })
   const payrollSettings = useMemo(() => normalizePayrollSettings(store.settings), [store.settings])
   const [printing, setPrinting] = useState<{ run: PayrollRun; line: PayrollLine } | null>(null)
 
@@ -351,10 +352,16 @@ export function PayrollPage() {
       runNumber: run.number,
       expense,
       netPaid: net,
-      paidFromKind: "cash",
+      paidFromKind: payrollSettings.paidFromKind,
       date: run.payDate,
     })
     if (!gl.ok) toast.error(`Marked paid, but the GL journal failed: ${gl.error}`)
+    // #226: the net pay also leaves the Kas & Bank account.
+    const cb = postCashBankMovement({
+      kind: payrollSettings.paidFromKind, direction: "out", amount: net,
+      ref: `PAYROLL ${run.number}`, memo: `Gaji ${run.number} · ${periodLabel(run.period)}`, date: run.payDate,
+    })
+    if (!cb.ok) toast.message(cb.error)
   }
 
   function resetSheet() {
@@ -423,7 +430,7 @@ export function PayrollPage() {
   }
   function openSettings() {
     setSheetMode("settings")
-    setSettingsForm({ jkkRate: String(payrollSettings.jkkRate), jpWageCap: formatNominalDisplay(payrollSettings.jpWageCap) })
+    setSettingsForm({ jkkRate: String(payrollSettings.jkkRate), jpWageCap: formatNominalDisplay(payrollSettings.jpWageCap), paidFromKind: payrollSettings.paidFromKind })
     setSheetOpen(true)
   }
 
@@ -461,7 +468,7 @@ export function PayrollPage() {
     if (sheetMode === "settings") {
       const cap = moneyNum(settingsForm.jpWageCap)
       if (cap <= 0) { toast.error("Enter the JP wage cap from the current BPJS Ketenagakerjaan notice"); return }
-      commit(updatePayrollSettings(store, { jkkRate: Number(settingsForm.jkkRate), jpWageCap: cap }), "BPJS settings saved — draft runs recalculated")
+      commit(updatePayrollSettings(store, { jkkRate: Number(settingsForm.jkkRate), jpWageCap: cap, paidFromKind: settingsForm.paidFromKind }), "Payroll settings saved — draft runs recalculated")
       onSheetOpenChange(false)
       return
     }
@@ -683,7 +690,7 @@ export function PayrollPage() {
 
   const sheetTitle = sheetMode === "run" ? "Generate Payroll Run"
     : sheetMode === "line" ? "Edit Payslip Line"
-    : sheetMode === "settings" ? "BPJS Settings"
+    : sheetMode === "settings" ? "Payroll Settings"
     : "Edit Salary Config"
   const sheetDescription = sheetMode === "run"
     ? "Snapshots base salary + allowances from Salary Config, approved overtime from Timesheets, and approved unpaid leave from Attendance & Leaves for the period month."
@@ -791,7 +798,7 @@ export function PayrollPage() {
                       </div>
                     </div>
                     {selectedRun.status === "paid" ? (
-                      <p className="text-xs text-muted-foreground">This run is paid. Record the actual payment outflow in Cash &amp; Bank separately — marking Paid books the salary expense, net pay (from Kas) and withheld tax/BPJS in the General Ledger, but does not post to Cash &amp; Bank automatically.</p>
+                      <p className="text-xs text-muted-foreground">This run is paid. Marking Paid booked the salary expense, employer BPJS, net pay and withholdings in the General Ledger and the net pay as an outflow in Cash &amp; Bank (source set in Payroll settings).</p>
                     ) : (
                       <p className="text-sm text-muted-foreground">
                         {selectedRun.status === "draft"
@@ -814,7 +821,7 @@ export function PayrollPage() {
               <div className="flex flex-col gap-3">
                 <div className="flex flex-wrap items-center gap-3 rounded-lg border p-3 text-sm">
                   <span className="text-muted-foreground">BPJS: JKK {pct(payrollSettings.jkkRate)} · JKM 0.3% · JP cap {formatMoney(payrollSettings.jpWageCap)}/month</span>
-                  <Button type="button" variant="outline" size="sm" className="ms-auto" onClick={openSettings}>BPJS settings</Button>
+                  <Button type="button" variant="outline" size="sm" className="ms-auto" onClick={openSettings}>Payroll settings</Button>
                 </div>
                 <p className="text-sm text-muted-foreground">
                   Employees have no salary field in the Employee Directory, so base salary, default allowances and PTKP status live here.
@@ -915,6 +922,17 @@ export function PayrollPage() {
               <Label htmlFor="pay-set-jp">JP wage cap per month</Label>
               <AmountInput id="pay-set-jp" className="min-w-0" value={settingsForm.jpWageCap} onValueChange={(v) => setSettingsForm((p) => ({ ...p, jpWageCap: v }))} />
               <p className="text-xs text-muted-foreground">Adjusted every March by BPJS Ketenagakerjaan (Rp10.547.400 from March 2025). Update it when the new notice is published.</p>
+            </div>
+            <div className="grid min-w-0 gap-2">
+              <Label htmlFor="pay-set-source">Pay salaries from</Label>
+              <Select value={settingsForm.paidFromKind} onValueChange={(v) => setSettingsForm((p) => ({ ...p, paidFromKind: v === "bank" ? "bank" : "cash" }))}>
+                <SelectTrigger id="pay-set-source" className="min-w-0"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="cash">Kas (tunai)</SelectItem>
+                  <SelectItem value="bank">Bank (transfer)</SelectItem>
+                </SelectContent>
+              </Select>
+              <p className="text-xs text-muted-foreground">Used when a run is marked Paid: GL Kas/Bank and the Kas &amp; Bank module are credited with the net pay.</p>
             </div>
           </form>
         ) : (

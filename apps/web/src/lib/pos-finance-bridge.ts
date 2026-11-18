@@ -29,6 +29,7 @@ import {
   postPosCashInToGl,
   postPosCashOutToGl,
   postPosCogsReversalToGl,
+  postedCogsReturnCents,
   postPosCogsToGl,
   postPosRefundToGl,
   postPosSaleToGl,
@@ -634,7 +635,9 @@ function reconcilePosCogs(
   }
   const returnedCents = Math.min(soldCents, saleCostCents(sale, "returned"))
   if (returnedCents > 0) {
-    const delta = returnedCents - lastPostedCogsReturn(sale.saleNo)
+    // #226: the GL tags are authoritative; the local map is only a cache (it may be cleared).
+    const already = Math.max(lastPostedCogsReturn(sale.saleNo), postedCogsReturnCents(sale.saleNo))
+    const delta = returnedCents - already
     if (delta > 0) {
       const r = postPosCogsReversalToGl({
         saleNo: sale.saleNo,

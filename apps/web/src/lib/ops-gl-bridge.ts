@@ -296,6 +296,23 @@ export function postPosCogsToGl(input: {
 }
 
 /**
+ * #226: highest cumulative returned cost (cents) already reversed for a sale, read from the GL
+ * tags `[POS-COGS-REV <saleNo> c<cents>]` — the source of truth when the local cache is lost.
+ */
+export function postedCogsReturnCents(saleNo: string): number {
+  const needle = `[pos-cogs-rev ${saleNo.toLowerCase()} c`
+  let max = 0
+  for (const journal of loadGlStore().journals) {
+    const memo = (journal.memo ?? "").toLowerCase()
+    const at = memo.indexOf(needle)
+    if (at < 0) continue
+    const cents = Number(/^(\d+)\]/.exec(memo.slice(at + needle.length))?.[1] ?? 0)
+    if (cents > max) max = cents
+  }
+  return max
+}
+
+/**
  * #193: balikkan HPP untuk retur/void. `cumulativeCents` ikut ke tag sehingga retur parsial
  * berikutnya (kumulatif lebih besar) tetap diposting tepat sekali.
  */
@@ -599,6 +616,111 @@ export function postGrPaidToGl(input: {
   persistGlStore(posted.store)
   markPostedTag(tag)
   return { ok: true }
+}
+
+/**
+ * #226: keep a document's journal equal to its current amount. The first call posts `baseTag`;
+ * when the amount is edited later, an adjustment `[<adjPrefix> n<k> a<cents>]` books only the
+ * difference (reversed direction when the amount shrinks, amount 0 = full reversal).
+ * `trackSide` is the normal side of `trackKey` (Piutang: debit, Utang: credit).
+ */
+export function syncDocumentAmountToGl(input: {
+  baseTag: string
+  adjPrefix: string
+  trackKey: SystemGlKey
+  trackSide: "debit" | "credit"
+  counterKey: SystemGlKey
+  amount: number
+  memo: string
+  date?: string
+}): { ok: true; delta: number } | { ok: false; error: string } {
+  let store = loadGlStore()
+  const base = input.baseTag.trim().toLowerCase()
+  const adj = `[${input.adjPrefix.trim().toLowerCase()} `
+  const track = ensureSystemGlAccount(store, input.trackKey)
+  let posted = 0
+  let adjustments = 0
+  let baseFound = false
+  for (const journal of store.journals) {
+    const memo = (journal.memo ?? "").toLowerCase()
+    const isBase = memo.includes(base)
+    const isAdj = memo.includes(adj)
+    if (!isBase && !isAdj) continue
+    if (isBase) baseFound = true
+    if (isAdj) adjustments += 1
+    for (const line of journal.lines) {
+      if (line.accountId === track.account.id) posted += (Number(line.debit) || 0) - (Number(line.credit) || 0)
+    }
+  }
+  const target = (input.trackSide === "debit" ? 1 : -1) * money(Math.max(0, input.amount))
+  const delta = roundMoney(target - posted, { code: loadCurrencySettings().code, locale: "" })
+  if (Math.abs(delta) < 0.005) return { ok: true, delta: 0 }
+  const cents = Math.round(Math.max(0, input.amount) * 100)
+  const tag = baseFound ? `[${input.adjPrefix.trim()} n${adjustments + 1} a${cents}]` : input.baseTag.trim()
+  if (alreadyPosted(store, tag)) return { ok: true, delta: 0 }
+  const size = money(delta)
+  const posted2 = postSplit(store, {
+    memo: `${tag} ${baseFound ? "Koreksi nominal · " : ""}${input.memo}`,
+    date: input.date,
+    lines: delta > 0
+      ? [{ key: input.trackKey, debit: size }, { key: input.counterKey, credit: size }]
+      : [{ key: input.counterKey, debit: size }, { key: input.trackKey, credit: size }],
+  })
+  if (!posted2.ok) return { ok: false, error: posted2.error }
+  store = posted2.store
+  persistGlStore(store)
+  markPostedTag(tag)
+  return { ok: true, delta }
+}
+
+/** #226: AR invoice → Piutang / Penjualan at its current amount (draft = not recognised). */
+export function syncArInvoiceToGl(invoice: {
+  id: string
+  number: string
+  amount: number
+  status: string
+  issueDate?: string
+}): { ok: true; delta: number } | { ok: false; error: string } {
+  return syncDocumentAmountToGl({
+    baseTag: `[AR-INV ${invoice.id}]`,
+    adjPrefix: `AR-INV-ADJ ${invoice.id}`,
+    trackKey: "ar",
+    trackSide: "debit",
+    counterKey: "sales",
+    amount: invoice.status === "draft" ? 0 : invoice.amount,
+    memo: `Faktur penjualan · ${invoice.number}`,
+    date: invoice.issueDate,
+  })
+}
+
+/** GR-generated bills are journaled by the GR (`[GRN-AP n]`) and adjusted by purchase returns. */
+export function isGrLinkedApBill(bill: { memo?: string }): boolean {
+  return /^dari grn /i.test((bill.memo ?? "").trim())
+}
+
+/**
+ * #226: a manual AP bill (not from a GR) → Dr Beban Lain-lain / Cr Utang Usaha at its current
+ * amount. Before this, manual bills had no journal and their payments drove Utang negative.
+ */
+export function syncApBillToGl(bill: {
+  id: string
+  number: string
+  amount: number
+  status: string
+  issueDate?: string
+  memo?: string
+}): { ok: true; delta: number } | { ok: false; error: string } {
+  if (isGrLinkedApBill(bill)) return { ok: true, delta: 0 }
+  return syncDocumentAmountToGl({
+    baseTag: `[AP-BILL ${bill.id}]`,
+    adjPrefix: `AP-BILL-ADJ ${bill.id}`,
+    trackKey: "ap",
+    trackSide: "credit",
+    counterKey: "other_expense",
+    amount: bill.status === "draft" ? 0 : bill.amount,
+    memo: `Tagihan pemasok · ${bill.number}`,
+    date: bill.issueDate,
+  })
 }
 
 /**

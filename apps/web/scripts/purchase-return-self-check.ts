@@ -91,6 +91,9 @@ const r2 = doReturn(b.receipt, 4) as any
 ok(r2.money.ok && r2.money.apReduced === 0 && r2.money.cashRefund === 40_000, "paid bill: cash refund")
 ok(bal("gla_sys_cash") === before.cash - 100_000 + 40_000, "Kas: −100.000 paid, +40.000 refunded")
 ok(bal("gla_sys_inventory") === before.inv + 60_000, "Persediaan net +60.000")
+const cbStore = (await import("../src/lib/cash-bank-store.ts")).loadCashBankStore()
+ok(cbStore.movements.some((m) => m.memo.includes(`[GR-RET ${r2.ret.number}]`) && m.type === "deposit" && m.amount === 40_000), "#226: refund mirrored in Kas & Bank")
+ok(cbStore.movements.some((m) => m.memo.includes("[GRN-PAID GR-R2]") && m.amount === 100_000), "#226: paid GR mirrored in Kas & Bank")
 
 // --- PKP: PPN Masukan share is reversed ---
 localStorage.setItem(tax.TAX_SETTINGS_KEY, JSON.stringify({ ...tax.DEFAULT_TAX_SETTINGS, pkp: true }))
