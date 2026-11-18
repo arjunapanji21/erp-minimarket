@@ -615,6 +615,23 @@ export function updateApVendor(
   }
 }
 
+/** #198: a vendor's bill number is unique per vendor (different vendors may reuse a number). */
+export function isBillNumberTaken(
+  store: ApStore,
+  vendorId: string,
+  number: string,
+  exceptId?: string,
+): boolean {
+  const key = number.trim().toLowerCase()
+  if (!key) return false
+  return store.bills.some(
+    (item) =>
+      item.id !== exceptId &&
+      item.vendorId === vendorId &&
+      item.number.trim().toLowerCase() === key,
+  )
+}
+
 export function updateApBill(
   store: ApStore,
   id: string,
@@ -634,6 +651,12 @@ export function updateApBill(
 ): ApStore | { error: string } {
   const existing = store.bills.find((item) => item.id === id)
   if (!existing) return { error: "Tagihan tidak ditemukan" }
+  if (patch.number !== undefined || patch.vendorId !== undefined) {
+    const number = patch.number ?? existing.number
+    if (isBillNumberTaken(store, patch.vendorId ?? existing.vendorId, number, id)) {
+      return { error: `Nomor tagihan ${number.trim()} sudah dipakai pemasok ini` }
+    }
+  }
 
   const currency = isCurrencyCode(patch.currency)
     ? patch.currency

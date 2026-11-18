@@ -407,3 +407,54 @@ export function postGrPaidToGl(input: {
   markPostedTag(tag)
   return { ok: true }
 }
+
+/**
+ * #194: faktur AR diterbitkan → Dr Piutang Usaha, Cr Penjualan (pengakuan akrual saat
+ * faktur terbit, SAK EMKM/ETAP). Faktur AR bersifat manual (POS tidak punya penjualan
+ * kredit), jadi tidak menghitung omzet ganda. Idempoten per id faktur.
+ */
+export function postArInvoiceToGl(input: {
+  invoiceId: string
+  number: string
+  amount: number
+  date?: string
+}): { ok: true } | { ok: false; error: string } | { ok: true; skipped: true } {
+  const tag = `[AR-INV ${input.invoiceId}]`
+  const store = loadGlStore()
+  if (alreadyPosted(store, tag)) return { ok: true, skipped: true }
+  const posted = postBalanced(store, {
+    memo: `${tag} Faktur penjualan · ${input.number}`,
+    debitKey: "ar",
+    creditKey: "sales",
+    amount: input.amount,
+    date: input.date,
+  })
+  if (!posted.ok) return { ok: false, error: posted.error }
+  persistGlStore(posted.store)
+  markPostedTag(tag)
+  return { ok: true }
+}
+
+/** #194: penerimaan piutang → Dr Kas/Bank, Cr Piutang Usaha (idempoten per id pembayaran). */
+export function postArReceiptToGl(input: {
+  paymentId: string
+  invoiceNumber: string
+  amount: number
+  receivedInKind: "cash" | "bank"
+  date?: string
+}): { ok: true } | { ok: false; error: string } | { ok: true; skipped: true } {
+  const tag = `[AR-RCPT ${input.paymentId}]`
+  const store = loadGlStore()
+  if (alreadyPosted(store, tag)) return { ok: true, skipped: true }
+  const posted = postBalanced(store, {
+    memo: `${tag} Penerimaan piutang · ${input.invoiceNumber}`,
+    debitKey: input.receivedInKind === "bank" ? "bank" : "cash",
+    creditKey: "ar",
+    amount: input.amount,
+    date: input.date,
+  })
+  if (!posted.ok) return { ok: false, error: posted.error }
+  persistGlStore(posted.store)
+  markPostedTag(tag)
+  return { ok: true }
+}
