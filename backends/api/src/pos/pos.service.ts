@@ -237,6 +237,22 @@ export class PosService {
     return result;
   }
 
+  /**
+   * #227: promo usage counted from completed sales on the master (the authoritative quota,
+   * see #197) for promos that have a usage limit. Clients merge it into their local counter.
+   */
+  async promoUsage(): Promise<{ usage: Record<string, number> }> {
+    const usage: Record<string, number> = {};
+    const promos = await this.db.find("promos", {});
+    for (const promo of promos) {
+      const limit = Math.floor(Number(promo.usageLimit ?? 0) || 0);
+      if (limit <= 0 || promo.deletedAt) continue;
+      const id = String(promo.id);
+      usage[id] = await this.db.count(SALES, { promoId: id, status: "completed" }, { includeDeleted: false });
+    }
+    return { usage };
+  }
+
   async stockStats() {
     const stats = await this.db.inventoryStockStats("inventory", 24);
     const attention: Array<Record<string, unknown>> = [];

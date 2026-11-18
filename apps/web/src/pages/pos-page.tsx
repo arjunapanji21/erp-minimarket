@@ -1631,6 +1631,8 @@ export function PosPage() {
     window.addEventListener(PROMO_UPDATED_EVENT, refresh)
     window.addEventListener(MEMBER_UPDATED_EVENT, refresh)
     window.addEventListener("storage", onStorage)
+    // #227: promo quota usage from the master's sales (best-effort; offline keeps the local count).
+    void import("@/lib/promo-usage-sync").then(({ refreshPromoUsageFromMaster }) => refreshPromoUsageFromMaster())
     return () => {
       window.removeEventListener(PROMO_UPDATED_EVENT, refresh)
       window.removeEventListener(MEMBER_UPDATED_EVENT, refresh)

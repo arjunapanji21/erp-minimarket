@@ -290,6 +290,13 @@ export class PosController {
     });
   }
 
+  /** #227: pemakaian promo berkuota dihitung dari nota di master (kuota yang berlaku). */
+  @Get("promos/usage")
+  promoUsage(@Req() request: AuthedRequest) {
+    assertCollectionReadable("promos", requestDevice(request), requestUser(request));
+    return this.pos.promoUsage();
+  }
+
   /** Ringkasan stok (total/menipis/habis + id perhatian) untuk dasbor klien server-only. */
   @Get("catalog/stats")
   stockStats(@Req() request: AuthedRequest) {

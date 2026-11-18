@@ -73,6 +73,39 @@ await Promise.all(
 );
 check("50 concurrent transactions all committed", (await Promise.all(Array.from({ length: 50 }, (_, i) => db.get("w", `w${i}`)))).every(Boolean));
 
+// 5. #227: a concurrent reader never sees another request's uncommitted (later rolled back) row.
+let seenUncommitted: unknown = "unset";
+const F = db.transaction(async () => {
+  await db.put("v", { id: "ghost", version: 1 });
+  await tick();
+  await tick();
+  throw new Error("F fails");
+}).then(() => "ok", () => "rolled-back");
+const reader = (async () => {
+  await tick();
+  seenUncommitted = await db.get("v", "ghost");
+  return (await db.find("v")).length;
+})();
+check("F rolled back", (await F) === "rolled-back");
+const listed = await reader;
+check("reader did not see the uncommitted row", seenUncommitted === null, seenUncommitted);
+check("reader list excludes the rolled-back row", listed === 0, listed);
+
+// 6. #227: low-level device writes wait for the open transaction instead of joining it.
+const G = db.transaction(async () => {
+  await db.put("u", { id: "g", version: 1 });
+  await tick();
+  await tick();
+  throw new Error("G fails");
+}).then(() => "ok", () => "rolled-back");
+const device = (async () => {
+  await tick();
+  await db.addDevice("dev-227", "Kasir 2", "hash-227");
+})();
+check("G rolled back", (await G) === "rolled-back");
+await device;
+check("device registered despite the concurrent rollback", (await db.listDevices()).some((d: { id: string }) => d.id === "dev-227"));
+
 if (failures.length) {
   console.log(`tx-isolation: ${failures.length} failed`);
   process.exit(1);
