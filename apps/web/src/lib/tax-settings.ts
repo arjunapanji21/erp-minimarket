@@ -9,6 +9,12 @@ export type TaxSettings = {
   ratePercent: number
   /** Display label in cart summary, e.g. "PPN" or "Tax". */
   label: string
+  /**
+   * #222: the store is a Pengusaha Kena Pajak. PKP: PPN on purchases is creditable (PPN Masukan,
+   * an asset) and PPN collected on sales is owed (PPN Keluaran). Non-PKP: purchase PPN is part of
+   * the inventory cost and no PPN account is used.
+   */
+  pkp: boolean
 }
 
 /** Default toko ID: PPN 11%. */
@@ -16,6 +22,7 @@ export const DEFAULT_TAX_SETTINGS: TaxSettings = {
   enabled: true,
   ratePercent: 11,
   label: "PPN",
+  pkp: false,
 }
 
 function clampRate(value: number): number {
@@ -42,6 +49,7 @@ export function loadTaxSettings(): TaxSettings {
         typeof parsed.label === "string" && parsed.label.trim()
           ? parsed.label.trim()
           : DEFAULT_TAX_SETTINGS.label,
+      pkp: parsed.pkp === true,
     }
   } catch {
     return { ...DEFAULT_TAX_SETTINGS }
@@ -53,6 +61,7 @@ export function saveTaxSettings(settings: TaxSettings) {
     enabled: settings.enabled,
     ratePercent: clampRate(settings.ratePercent),
     label: settings.label.trim() || DEFAULT_TAX_SETTINGS.label,
+    pkp: settings.pkp === true,
   }
   localStorage.setItem(TAX_SETTINGS_KEY, JSON.stringify(next))
   void import("@/lib/business-collections").then(({ syncStorageKeyToNest }) => {

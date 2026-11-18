@@ -48,6 +48,44 @@ export function clampPurchaseTaxRate(value: number): number {
 }
 
 /**
+ * #222: cost per unit that belongs in inventory.
+ * - Non-PKP: PPN cannot be credited, so it is part of the acquisition cost
+ *   (exclude → unit cost + PPN; include → unit cost as entered).
+ * - PKP: PPN is credited as PPN Masukan, so inventory holds the DPP
+ *   (include → unit cost ÷ (1 + rate); exclude → unit cost as entered).
+ */
+export function inventoryUnitCost(
+  unitCost: number,
+  mode: GrPurchaseTaxMode | string | null | undefined,
+  ratePercent: number | null | undefined,
+  pkp: boolean,
+): number {
+  const cost = Math.max(0, Number(unitCost) || 0)
+  if (!isGrPurchaseTaxMode(mode) || mode === "none") return cost
+  const rate = clampPurchaseTaxRate(Number(ratePercent) || 0) / 100
+  if (rate <= 0) return cost
+  const cents = (v: number) => Math.round(v * 100) / 100
+  if (mode === "include") return pkp ? cents(cost / (1 + rate)) : cost
+  return pkp ? cost : cents(cost * (1 + rate))
+}
+
+/**
+ * #222: PPN Masukan inside a GR bill of `billAmount` (PKP only). When the bill amount was typed
+ * explicitly and differs from the line total, the PPN share of the lines is applied to it.
+ */
+export function grCreditableVat(
+  input: { lines: Array<{ receivedQty?: number; unitCost?: number }>; mode?: GrPurchaseTaxMode | string | null; ratePercent?: number | null },
+  billAmount: number,
+  pkp: boolean,
+): number {
+  if (!pkp || billAmount <= 0) return 0
+  const totals = computeGrPurchaseTaxTotals(input)
+  if (totals.taxAmount <= 0 || totals.total <= 0) return 0
+  if (Math.abs(totals.total - billAmount) < 0.005) return totals.taxAmount
+  return roundMoney((billAmount * totals.taxAmount) / totals.total)
+}
+
+/**
  * Hitung ringkasan PPN pembelian dari baris penerimaan.
  * - none: tax=0, total=lineGross
  * - exclude: lineGross = DPP; tax = DPP × rate; total = DPP + tax

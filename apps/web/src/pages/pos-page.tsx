@@ -2710,6 +2710,7 @@ export function PosPage() {
               accountId: acct,
               amount: sale.total,
               saleNo: sale.saleNo,
+              sale,
             })
             if (!rev.ok) {
               toast.message(`Status diubah; Kas & Bank: ${rev.error}`)
@@ -2819,6 +2820,7 @@ export function PosPage() {
             accountId: refundAccountId,
             amount: plan.amount,
             saleNo: sale.saleNo,
+            sale,
           })
           if (!refundLedger.ok) {
             toast.message(
@@ -3781,6 +3783,7 @@ export function PosPage() {
       amount: total,
       saleNo: sale.saleNo,
       paymentLabel: paymentOption.label,
+      sale,
     })
     if (!ledger.ok) {
       toast.message(

@@ -15,7 +15,8 @@ import {
 } from "@/lib/ap-store"
 import { loadCurrencySettings, roundMoney } from "@/lib/currency-settings"
 import type { GoodsReceipt, GrInvoiceStatus } from "@/lib/gr-store"
-import { computeGrPurchaseTaxTotals } from "@/lib/gr-purchase-tax"
+import { computeGrPurchaseTaxTotals, grCreditableVat } from "@/lib/gr-purchase-tax"
+import { loadTaxSettings } from "@/lib/tax-settings"
 import { loadPoStore } from "@/lib/po-store"
 import { businessDate } from "@/lib/business-day"
 import { isGrPostedToGl, postGrInventoryApToGl, postGrPaidToGl, postGrReversalToGl } from "@/lib/ops-gl-bridge"
@@ -215,11 +216,17 @@ export function postGrToAccountsPayable(
       bills: [bill, ...store.bills],
     })
 
+    // #222: PKP stores book the creditable PPN as PPN Masukan instead of inventory.
+    const vatAmount = grCreditableVat(
+      { lines: receipt.lines, mode: receipt.purchaseTaxMode, ratePercent: receipt.purchaseTaxPercent },
+      amount,
+      loadTaxSettings().pkp,
+    )
     // Jurnal persediaan/utang hanya untuk yang masih terbuka (unpaid/partial).
     if (billStatus === "received" || billStatus === "partial") {
       const glAmount = money(amount - (billStatus === "partial" ? amountPaid : 0))
       // Untuk partial: jurnal nilai penuh persediaan vs utang (pembayaran terpisah di AP).
-      const gl = postGrInventoryApToGl({ grNumber: receipt.number, amount })
+      const gl = postGrInventoryApToGl({ grNumber: receipt.number, amount, vatAmount })
       if (!gl.ok) {
         return {
           ok: false,
@@ -230,7 +237,7 @@ export function postGrToAccountsPayable(
     } else if (billStatus === "paid") {
       // Barang masuk tetap perlu Dr Persediaan; offset bisa dianggap sudah dibayar tunai → Cr Kas.
       // Tetap pakai AP/GL inventory path nilai penuh agar stok valuasi konsisten; pembayaran tercatat di AP.
-      const gl = postGrInventoryApToGl({ grNumber: receipt.number, amount })
+      const gl = postGrInventoryApToGl({ grNumber: receipt.number, amount, vatAmount })
       if (!gl.ok) {
         return {
           ok: false,

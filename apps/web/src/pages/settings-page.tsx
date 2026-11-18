@@ -1714,6 +1714,25 @@ export function SettingsPage() {
                       />
                     </div>
 
+                    <div className="flex max-w-xl items-center justify-between gap-4 rounded-lg border p-3">
+                      <div className="space-y-0.5">
+                        <Label htmlFor="tax-pkp">Toko berstatus PKP</Label>
+                        <p className="text-muted-foreground text-xs">
+                          Aktifkan hanya bila toko terdaftar sebagai Pengusaha Kena Pajak. PKP: PPN pembelian dicatat
+                          sebagai PPN Masukan dan PPN penjualan sebagai PPN Keluaran. Non-PKP: PPN pembelian masuk ke
+                          harga pokok persediaan. Berlaku untuk transaksi berikutnya.
+                        </p>
+                      </div>
+                      <Switch
+                        id="tax-pkp"
+                        checked={taxSettings.pkp}
+                        disabled={storeConfigReadOnly}
+                        onCheckedChange={(checked) =>
+                          updateTaxSetting("pkp", checked)
+                        }
+                      />
+                    </div>
+
                     <div className="grid max-w-xl gap-2">
                       <Label htmlFor="tax-rate">Tarif pajak (%)</Label>
                       <Input
