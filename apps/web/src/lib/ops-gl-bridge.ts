@@ -615,6 +615,34 @@ export function postManualCashMovementToGl(input: {
   return { ok: true }
 }
 
+/**
+ * Audit: cash count difference at shift close (counted − expected, computed by the master).
+ * Shortage → Dr Beban Selisih Kas / Cr Kas; overage → Dr Kas / Cr Beban Selisih Kas.
+ * Idempotent per shift.
+ */
+export function postShiftVarianceToGl(input: {
+  shiftId: string
+  variance: number
+  date?: string
+}): { ok: true } | { ok: false; error: string } | { ok: true; skipped: true } {
+  const tag = `[POS-SHIFT-VAR ${input.shiftId}]`
+  const store = loadGlStore()
+  if (alreadyPosted(store, tag)) return { ok: true, skipped: true }
+  if (Math.abs(input.variance) < 0.005) return { ok: true, skipped: true }
+  const short = input.variance < 0
+  const posted = postBalanced(store, {
+    memo: `${tag} Selisih kas tutup shift (${short ? "kurang" : "lebih"})`,
+    debitKey: short ? "cash_variance" : "cash",
+    creditKey: short ? "cash" : "cash_variance",
+    amount: Math.abs(input.variance),
+    date: input.date,
+  })
+  if (!posted.ok) return { ok: false, error: posted.error }
+  persistGlStore(posted.store)
+  markPostedTag(tag)
+  return { ok: true }
+}
+
 /** Transfer antar rekening Kas/Bank → Dr tujuan, Cr sumber (idempoten per pasangan mutasi). */
 export function postCashTransferToGl(input: {
   transferOutMovementId: string
