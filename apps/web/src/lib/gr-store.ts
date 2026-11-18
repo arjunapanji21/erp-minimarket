@@ -90,6 +90,19 @@ export type GrLine = {
   sellPrice?: number
 }
 
+/** #224: one purchase return (retur pembelian / nota debet) against a posted GR. */
+export type GrReturn = {
+  id: string
+  /** e.g. RB-GR-4001-1 — also the GL idempotency tag. */
+  number: string
+  date: string
+  reason: string
+  lines: Array<{ lineId: string; qty: number }>
+  /** Value of the returned goods at the GR's bill price (incl. PPN when applicable). */
+  amount: number
+  createdAt: string
+}
+
 export type GoodsReceipt = {
   id: string
   number: string
@@ -117,6 +130,8 @@ export type GoodsReceipt = {
   purchaseTaxPercent?: number
   lines: GrLine[]
   notes?: string
+  /** #224: purchase returns posted against this receipt. */
+  returns?: GrReturn[]
   updatedAt: string
 }
 
@@ -480,7 +495,27 @@ function normalizeReceipt(
     purchaseTaxPercent: purchaseTaxMode === "none" ? undefined : purchaseTaxPercent,
     lines,
     notes: raw.notes ? String(raw.notes).trim() : undefined,
+    ...(Array.isArray(raw.returns) && raw.returns.length > 0
+      ? { returns: raw.returns.map(normalizeReturn).filter((r): r is GrReturn => Boolean(r)) }
+      : {}),
     updatedAt: String(raw.updatedAt || nowIso()),
+  }
+}
+
+function normalizeReturn(raw: Partial<GrReturn>): GrReturn | null {
+  if (!raw || !raw.id || !raw.number) return null
+  return {
+    id: String(raw.id),
+    number: String(raw.number),
+    date: String(raw.date || today()).slice(0, 10),
+    reason: String(raw.reason || ""),
+    lines: Array.isArray(raw.lines)
+      ? raw.lines
+          .map((l) => ({ lineId: String(l?.lineId || ""), qty: Math.max(0, Number(l?.qty) || 0) }))
+          .filter((l) => l.lineId && l.qty > 0)
+      : [],
+    amount: Math.max(0, Number(raw.amount) || 0),
+    createdAt: String(raw.createdAt || nowIso()),
   }
 }
 
@@ -807,6 +842,7 @@ export type PostGoodsReceiptResult =
 function applyStockFromReceipt(
   receipt: GoodsReceipt,
   direction: 1 | -1,
+  outNotes?: string,
 ): { error?: string; stockLines: number; baseUnits: number } {
   const inventory = loadInventory()
   // Indeks id sekali + perubahan dikumpulkan lalu diterapkan sekali (katalog 25k SKU:
@@ -867,7 +903,7 @@ function applyStockFromReceipt(
             date: today(),
             refNumber: receipt.number,
             refId: receipt.id,
-            notes: `Reverse goods receipt ${receipt.number}`,
+            notes: outNotes ?? `Reverse goods receipt ${receipt.number}`,
             lines: movementLines,
           })
     persistMovementStore({
@@ -1059,6 +1095,9 @@ export function reversePostedGoodsReceipt(
   if (existing.status !== "posted") {
     return { error: "Hanya penerimaan terposting yang bisa dibalik" }
   }
+  if ((existing.returns ?? []).length > 0) {
+    return { error: "Penerimaan ini sudah punya retur pembelian — batalkan lewat retur, bukan pembalikan." }
+  }
 
   const stock = applyStockFromReceipt(existing, -1)
   if (stock.error) return { error: stock.error }
@@ -1077,6 +1116,110 @@ export function reversePostedGoodsReceipt(
     store: nextGr,
     stockLines: stock.stockLines,
     baseUnitsAdded: -stock.baseUnits,
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* #224 Purchase return (retur pembelian)                              */
+/* ------------------------------------------------------------------ */
+
+/** Qty already returned per GR line id. */
+export function returnedQtyByLine(receipt: GoodsReceipt): Map<string, number> {
+  const map = new Map<string, number>()
+  for (const ret of receipt.returns ?? []) {
+    for (const line of ret.lines) map.set(line.lineId, (map.get(line.lineId) ?? 0) + line.qty)
+  }
+  return map
+}
+
+/** Qty still returnable per line (received − returned). */
+export function returnableQty(receipt: GoodsReceipt, lineId: string): number {
+  const line = receipt.lines.find((l) => l.id === lineId)
+  if (!line) return 0
+  return Math.max(0, line.receivedQty - (returnedQtyByLine(receipt).get(lineId) ?? 0))
+}
+
+/**
+ * Value of returned qty at the bill price: Σ qty × unit cost, scaled by bill ÷ line total so
+ * PPN (include/exclude) and an explicitly typed invoice amount are respected.
+ */
+export function grReturnValue(
+  receipt: GoodsReceipt,
+  lines: Array<{ lineId: string; qty: number }>,
+  billAmount: number,
+): number {
+  const lineGross = receipt.lines.reduce(
+    (sum, l) => sum + Math.max(0, l.receivedQty) * Math.max(0, Number(l.unitCost) || 0),
+    0,
+  )
+  let returned = 0
+  for (const r of lines) {
+    const line = receipt.lines.find((l) => l.id === r.lineId)
+    if (!line) continue
+    returned += r.qty * Math.max(0, Number(line.unitCost) || 0)
+  }
+  if (lineGross <= 0 || returned <= 0) return 0
+  const scale = billAmount > 0 ? billAmount / lineGross : 1
+  return Math.round(returned * scale * 100) / 100
+}
+
+export function nextReturnNumber(receipt: GoodsReceipt): string {
+  return `RB-${receipt.number}-${(receipt.returns?.length ?? 0) + 1}`
+}
+
+export type PurchaseReturnResult =
+  | { store: GrStore; receipt: GoodsReceipt; ret: GrReturn; stockLines: number }
+  | { error: string }
+
+/**
+ * #224: take returned goods out of stock and record the return on the GR. Money (AP / Kas /
+ * GL) is settled separately by `postPurchaseReturnToAp` in gr-ap-bridge.
+ */
+export function createPurchaseReturn(
+  store: GrStore,
+  id: string,
+  input: { date?: string; reason: string; lines: Array<{ lineId: string; qty: number }>; billAmount: number },
+): PurchaseReturnResult {
+  const existing = store.receipts.find((item) => item.id === id)
+  if (!existing) return { error: "Penerimaan barang tidak ditemukan" }
+  if (existing.status !== "posted") return { error: "Retur hanya untuk penerimaan yang sudah diposting" }
+  const reason = input.reason.trim()
+  if (!reason) return { error: "Isi alasan retur" }
+  const lines = input.lines
+    .map((l) => ({ lineId: l.lineId, qty: Math.max(0, Number(l.qty) || 0) }))
+    .filter((l) => l.qty > 0)
+  if (lines.length === 0) return { error: "Isi qty retur pada minimal satu baris" }
+  for (const l of lines) {
+    const line = existing.lines.find((x) => x.id === l.lineId)
+    if (!line) return { error: "Baris retur tidak ditemukan pada penerimaan" }
+    const max = returnableQty(existing, l.lineId)
+    if (l.qty > max + 1e-9) return { error: `Qty retur "${line.description}" melebihi sisa yang bisa diretur (${max})` }
+  }
+
+  const number = nextReturnNumber(existing)
+  const stockReceipt: GoodsReceipt = {
+    ...existing,
+    number,
+    lines: lines.map((l) => ({ ...existing.lines.find((x) => x.id === l.lineId)!, receivedQty: l.qty })),
+  }
+  const stock = applyStockFromReceipt(stockReceipt, -1, `Retur pembelian ${number} (GR ${existing.number})`)
+  if (stock.error) return { error: stock.error }
+
+  const ret: GrReturn = {
+    id: `grr_${Math.random().toString(36).slice(2, 10)}`,
+    number,
+    date: (input.date || today()).slice(0, 10),
+    reason,
+    lines,
+    amount: grReturnValue(existing, lines, input.billAmount),
+    createdAt: nowIso(),
+  }
+  const receipt: GoodsReceipt = { ...existing, returns: [...(existing.returns ?? []), ret], updatedAt: nowIso() }
+  return {
+    store: { receipts: store.receipts.map((item) => (item.id === id ? receipt : item)) },
+    receipt,
+    ret,
+    stockLines: stock.stockLines,
   }
 }
 

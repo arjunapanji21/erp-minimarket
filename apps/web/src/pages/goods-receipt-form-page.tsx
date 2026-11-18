@@ -7,10 +7,12 @@ import {
   ClipboardCheckIcon,
   PackageCheckIcon,
   SaveIcon,
+  Undo2Icon,
   XCircleIcon,
 } from "lucide-react"
 import { toast } from "sonner"
 import { GrLinesKeyboardTable } from "@/components/goods-receipt/gr-lines-keyboard-table"
+import { PurchaseReturnDialog } from "@/components/goods-receipt/purchase-return-dialog"
 import { ShellMainContent } from "@/components/shell-main-content"
 import { VendorCombobox } from "@/components/vendor-combobox"
 import { Badge } from "@starter/ui/badge"
@@ -150,6 +152,7 @@ export function GoodsReceiptFormPage() {
   const [form, setForm] = useState<GrFormState>(() => emptyGrForm())
   const [hydrated, setHydrated] = useState(false)
   const [labelDialogOpen, setLabelDialogOpen] = useState(false)
+  const [returnDialogOpen, setReturnDialogOpen] = useState(false)
   const [labelLines, setLabelLines] = useState<ItemBarcodeLabelLine[]>([])
   const [navigateAfterLabels, setNavigateAfterLabels] = useState(false)
 
@@ -892,8 +895,30 @@ export function GoodsReceiptFormPage() {
                   {tx("Print labels", "Cetak label")}
                 </Button>
               ) : null}
+              {editingReceipt && editingReceipt.status === "posted" ? (
+                <Button type="button" variant="outline" onClick={() => setReturnDialogOpen(true)}>
+                  <Undo2Icon />
+                  Retur pembelian
+                </Button>
+              ) : null}
             </div>
           </div>
+
+          {editingReceipt?.returns?.length ? (
+            <div className="rounded-lg border p-3 text-sm" data-testid="gr-returns">
+              <p className="mb-2 font-medium">Retur pembelian</p>
+              <ul className="grid gap-1">
+                {editingReceipt.returns.map((ret) => (
+                  <li key={ret.id} className="flex flex-wrap justify-between gap-2">
+                    <span>
+                      {ret.number} · {ret.date} · {ret.reason}
+                    </span>
+                    <span className="tabular-nums">{formatMoney(ret.amount, loadCurrencySettings())}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
 
           {/* Nota card — tanpa border luar (paritas dokumen penawaran) */}
           <Card className="overflow-hidden border-0 shadow-none ring-0">
@@ -1238,6 +1263,18 @@ export function GoodsReceiptFormPage() {
           </Card>
         </form>
       </ShellMainContent>
+
+      {editingReceipt && editingReceipt.status === "posted" ? (
+        <PurchaseReturnDialog
+          receipt={editingReceipt}
+          open={returnDialogOpen}
+          onOpenChange={setReturnDialogOpen}
+          onCommitted={(next) => {
+            commitStore(next)
+            void refreshInventory()
+          }}
+        />
+      ) : null}
 
       <ItemBarcodeLabelDialog
         open={labelDialogOpen}
