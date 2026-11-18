@@ -27,10 +27,13 @@ import {
   isPosSalePostedToGl,
   postPosCashInToGl,
   postPosCashOutToGl,
+  postPosCogsReversalToGl,
+  postPosCogsToGl,
   postPosRefundToGl,
   postPosSaleToGl,
 } from "@/lib/ops-gl-bridge"
 import type { PosSaleRecord } from "@/lib/pos-sales-store"
+import { saleCostCents } from "@/lib/pos-cogs"
 
 export const POS_DRAWER_ACCOUNT_ID = "cba_pos_drawer"
 export const POS_DRAWER_ACCOUNT_REF = "POS-CASH"
@@ -585,7 +588,66 @@ export function reconcilePosSaleToLedger(sale: PosSaleRecord):
     }
   }
 
+  const cogs = reconcilePosCogs(sale)
+  if (!cogs.ok) return { ok: false, error: cogs.error }
+  if (cogs.posted) salePosted = true
+
   return { ok: true, salePosted, refundPosted }
+}
+
+/**
+ * #193: Dr HPP / Cr Persediaan for the sale, and the reversal for returned goods
+ * (full void/refund or cumulative partial returns). Idempotent via GL tags.
+ */
+function reconcilePosCogs(
+  sale: PosSaleRecord,
+): { ok: true; posted: boolean } | { ok: false; error: string } {
+  let posted = false
+  const date = businessDate(sale.completedAt || today()) || today()
+  const soldCents = saleCostCents(sale, "sold")
+  if (soldCents > 0) {
+    const r = postPosCogsToGl({ saleNo: sale.saleNo, amount: soldCents / 100, date })
+    if (!r.ok) return { ok: false, error: r.error }
+    if (!("skipped" in r)) posted = true
+  }
+  const returnedCents = Math.min(soldCents, saleCostCents(sale, "returned"))
+  if (returnedCents > 0) {
+    const delta = returnedCents - lastPostedCogsReturn(sale.saleNo)
+    if (delta > 0) {
+      const r = postPosCogsReversalToGl({
+        saleNo: sale.saleNo,
+        amount: delta / 100,
+        cumulativeCents: returnedCents,
+      })
+      if (!r.ok) return { ok: false, error: r.error }
+      rememberPostedCogsReturn(sale.saleNo, returnedCents)
+      if (!("skipped" in r)) posted = true
+    }
+  }
+  return { ok: true, posted }
+}
+
+const COGS_RETURN_KEY = "starter.finance.pos-cogs-returned"
+
+function lastPostedCogsReturn(saleNo: string): number {
+  try {
+    const raw = localStorage.getItem(COGS_RETURN_KEY)
+    const map = raw ? (JSON.parse(raw) as Record<string, number>) : {}
+    return Number(map[saleNo]) || 0
+  } catch {
+    return 0
+  }
+}
+
+function rememberPostedCogsReturn(saleNo: string, cents: number) {
+  try {
+    const raw = localStorage.getItem(COGS_RETURN_KEY)
+    const map = raw ? (JSON.parse(raw) as Record<string, number>) : {}
+    map[saleNo] = cents
+    localStorage.setItem(COGS_RETURN_KEY, JSON.stringify(map))
+  } catch {
+    /* quota: the cumulative tag still prevents re-posting the same step */
+  }
 }
 
 /** Rekonsiliasi batch penjualan setelah hydrate di master. */
