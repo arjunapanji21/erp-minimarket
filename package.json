@@ -9,6 +9,7 @@
     "dev:web": "pnpm --filter @starter/web --filter @starter/landing --parallel dev",
     "dev:dashboard": "pnpm --filter @starter/web dev",
     "dev:landing": "pnpm --filter @starter/landing dev",
+    "dev:tauri": "pnpm dev:desktop",
     "dev:mobile": "pnpm --filter @starter/mobile start",
     "dev:desktop": "bash scripts/prepare-desktop-dev.sh && env KIT_API_ENTRY=\"${KIT_API_ENTRY:-$PWD/backends/api/dist/main.js}\" pnpm --filter @starter/web tauri:dev",
     "build": "pnpm -r --filter=./apps/* build",
