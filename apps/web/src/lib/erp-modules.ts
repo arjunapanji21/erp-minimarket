@@ -59,7 +59,7 @@ export type ErpNavItem = {
   description?: string
   /**
    * Default fitur aktif saat modul induk hidup.
-   * Minimarket: false untuk CRM B2B / PR / RFQ yang tidak dipakai ritel.
+   * Minimarket: false untuk CRM B2B yang tidak dipakai ritel.
    */
   defaultEnabled?: boolean
   /** Fitur tidak bisa dimatikan (mis. Settings home). */
@@ -217,28 +217,10 @@ export const ERP_MODULES: ErpModule[] = [
   {
     id: "procurement",
     label: "Procurement & Purchasing",
-    description: "POs, goods receipts, and vendors (PR/RFQ optional).",
+    description: "POs, goods receipts, and vendors.",
     // Minimarket wajib bisa PO/terima barang dari pemasok (E05).
     defaultEnabled: true,
     items: [
-      {
-        id: "pr",
-        title: "Purchase Requisitions",
-        url: "/procurement/purchase-requisitions",
-        icon: ClipboardListIcon,
-        page: "real",
-        description: "Internal purchase requests",
-        defaultEnabled: false,
-      },
-      {
-        id: "rfq",
-        title: "Request for Quotation",
-        url: "/procurement/rfq",
-        icon: FileStackIcon,
-        page: "real",
-        description: "Invite vendors and collect quotes",
-        defaultEnabled: false,
-      },
       {
         id: "po",
         title: "Purchase Orders",

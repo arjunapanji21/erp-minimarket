@@ -165,7 +165,7 @@ flowchart TB
 |------|-------|
 | 3.1 ✅ | Progressive CRM: flush SQLite tiap 5 page (bukan tiap page) |
 | 3.2 ✅ | `rememberServerBaseAsync` + merge bila hydrateLimit; yield hash chunk |
-| 3.3 ✅ | Sempitkan LIVE (tanpa SO/QT/DO/PR/RFQ/valuations/stock_taking); catch-up tanpa valuations |
+| 3.3 ✅ | Sempitkan LIVE (tanpa SO/QT/DO/valuations/stock_taking); catch-up tanpa valuations |
 | 3.4 ✅ | Boot SQLite: load_boot + load_prefix rows berchunk; stagger catch-up idle |
 | 3.5 ✅ | Ack outbox cache in-memory; reconcile finance window 800 nota terbaru |
 

@@ -34,7 +34,7 @@ import {
 
 /**
  * Koleksi yang di-stream inkremental (slave = read-replica Nest).
- * Phase 3: dipersempit — dokumen sales/PR/RFQ/stock-taking + keuangan
+ * Phase 3: dipersempit — dokumen sales/stock-taking + keuangan
  * di-hydrate lewat ModuleDataGate saat modul dibuka (bukan live full).
  */
 export const LIVE_COLLECTIONS = [
@@ -67,7 +67,7 @@ export const LIVE_COLLECTIONS = [
   // Browser/server-only + dasbor: warisi saldo kas dari master (#69/#71).
   // valuations tetap on-demand (berat per-SKU); HPP dasbor dari digest Nest.
   "cash_bank",
-  // on-demand: valuations/gl/ap/ar, leads/quotations/SO/DO, PR/RFQ, stock_taking — ModuleDataGate.
+  // on-demand: valuations/gl/ap/ar, leads/quotations/SO/DO, stock_taking — ModuleDataGate.
 ] as const
 
 /** Naikkan bila set LIVE_COLLECTIONS berubah — invalidasi cursor lama. */

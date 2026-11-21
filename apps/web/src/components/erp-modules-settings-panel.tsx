@@ -35,7 +35,7 @@ const LABELS_ID: Partial<Record<ErpModuleId, { label: string; description: strin
   },
   procurement: {
     label: "Pembelian",
-    description: "PO, penerimaan barang (GR), dan pemasok. PR/RFQ opsional.",
+    description: "PO, penerimaan barang (GR), dan pemasok.",
   },
   inventory: {
     label: "Persediaan & Gudang",
@@ -48,8 +48,6 @@ const LABELS_ID: Partial<Record<ErpModuleId, { label: string; description: strin
 }
 
 const ITEM_LABELS_ID: Record<string, string> = {
-  "procurement:pr": "Permintaan pembelian",
-  "procurement:rfq": "Permintaan penawaran",
   "procurement:po": "Pesanan pembelian",
   "procurement:goods-receipt": "Penerimaan barang",
   "procurement:vendors": "Manajemen vendor",

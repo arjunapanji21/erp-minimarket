@@ -1,5 +1,5 @@
 /**
- * #229: procurement document numbers (GR / PO / RFQ) that cannot collide across devices or be
+ * #229: procurement document numbers (GR / PO) that cannot collide across devices or be
  * reused after a document is deleted.
  * - Master PC keeps the familiar `GR-4001`; any other device tags its numbers with its register
  *   code (`GR-K2-4001`), the same idea as `allocateSaleNo` for receipts.
@@ -10,7 +10,7 @@
 import { isLanSlaveDevice } from "@/lib/lan-role-store"
 import { getRegisterCode } from "@/lib/pos-sales-store"
 
-export type DocPrefix = "GR" | "PO" | "RFQ"
+export type DocPrefix = "GR" | "PO"
 
 export const DOC_SEQ_KEY = "starter.procurement.doc-seq"
 

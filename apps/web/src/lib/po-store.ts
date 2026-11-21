@@ -6,15 +6,7 @@ import {
   loadCurrencySettings,
   roundMoney,
 } from "@/lib/currency-settings"
-import {
-  loadPrStore,
-  type PurchaseRequisition,
-} from "@/lib/pr-store"
 import { syncStorageKeyToNest } from "@/lib/business-collections"
-import {
-  loadRfqStore,
-  type RequestForQuotation,
-} from "@/lib/rfq-store"
 import { businessDate } from "@/lib/business-day"
 import { nextDocNumber, rememberDocNumbers } from "@/lib/doc-number"
 
@@ -46,10 +38,6 @@ export type PurchaseOrder = {
   date: string
   status: PoStatus
   currency: CurrencyCode
-  prId?: string
-  prNumber?: string
-  rfqId?: string
-  rfqNumber?: string
   lines: PoLine[]
   notes?: string
   updatedAt: string
@@ -148,28 +136,6 @@ export function nextPoNumber(orders: PurchaseOrder[]): string {
   return nextDocNumber("PO", orders.map((item) => item.number), 3000)
 }
 
-export function listApprovedPrsForPo(): PurchaseRequisition[] {
-  try {
-    const store = loadPrStore()
-    return store.requisitions
-      .filter((item) => item.status === "approved" || item.status === "ordered")
-      .sort((a, b) => b.number.localeCompare(a.number))
-  } catch {
-    return []
-  }
-}
-
-export function listAwardedRfqsForPo(): RequestForQuotation[] {
-  try {
-    const store = loadRfqStore()
-    return store.rfqs
-      .filter((item) => item.status === "awarded")
-      .sort((a, b) => b.number.localeCompare(a.number))
-  } catch {
-    return []
-  }
-}
-
 /** POs that can still receive goods (sent or partially received). */
 export function listReceivablePosForGr(): PurchaseOrder[] {
   try {
@@ -194,10 +160,6 @@ export function createSeedPoStore(): PoStore  {
       date: "2026-10-10",
       status: "sent",
       currency,
-      prId: "pr_seed_04",
-      prNumber: "PR-1004",
-      rfqId: "rfq_seed_04",
-      rfqNumber: "RFQ-2004",
       notes: "Seeded retail restock — receive via Goods Receipt (links Item Master).",
       lines: [
         {
@@ -228,8 +190,6 @@ export function createSeedPoStore(): PoStore  {
       date: "2026-10-16",
       status: "partial",
       currency,
-      prId: "pr_seed_02",
-      prNumber: "PR-1002",
       notes: "Two laptops received; docks still outstanding.",
       lines: [
         {
@@ -386,10 +346,6 @@ function normalizeOrder(
     date: String(raw.date || today()).slice(0, 10),
     status: isPoStatus(raw.status) ? raw.status : "draft",
     currency,
-    prId: raw.prId ? String(raw.prId).trim() : undefined,
-    prNumber: raw.prNumber ? String(raw.prNumber).trim() : undefined,
-    rfqId: raw.rfqId ? String(raw.rfqId).trim() : undefined,
-    rfqNumber: raw.rfqNumber ? String(raw.rfqNumber).trim() : undefined,
     lines,
     notes: raw.notes ? String(raw.notes).trim() : undefined,
     updatedAt: String(raw.updatedAt || nowIso()),
@@ -473,10 +429,6 @@ export function createPurchaseOrder(input: {
   date: string
   status?: PoStatus
   currency: CurrencyCode
-  prId?: string
-  prNumber?: string
-  rfqId?: string
-  rfqNumber?: string
   lines: Array<{
     description: string
     quantity: number
@@ -512,10 +464,6 @@ export function createPurchaseOrder(input: {
     date: (input.date || today()).slice(0, 10),
     status: input.status ?? "draft",
     currency,
-    prId: input.prId?.trim() || undefined,
-    prNumber: input.prNumber?.trim() || undefined,
-    rfqId: input.rfqId?.trim() || undefined,
-    rfqNumber: input.rfqNumber?.trim() || undefined,
     lines,
     notes: input.notes?.trim() || undefined,
     updatedAt: nowIso(),
@@ -530,10 +478,6 @@ export function updatePurchaseOrder(
     vendor: string
     date: string
     currency: CurrencyCode
-    prId?: string
-    prNumber?: string
-    rfqId?: string
-    rfqNumber?: string
     lines: Array<{
       id?: string
       description: string
@@ -586,10 +530,6 @@ export function updatePurchaseOrder(
             vendor,
             date: (input.date || today()).slice(0, 10),
             currency,
-            prId: input.prId?.trim() || undefined,
-            prNumber: input.prNumber?.trim() || undefined,
-            rfqId: input.rfqId?.trim() || undefined,
-            rfqNumber: input.rfqNumber?.trim() || undefined,
             lines,
             notes: input.notes?.trim() || undefined,
             updatedAt: nowIso(),

@@ -54,8 +54,6 @@ const BUSINESS_KEY_PREFIXES = [
   "starter.quotation",
   "starter.delivery",
   "starter.po",
-  "starter.pr",
-  "starter.rfq",
   "starter.gr",
   "starter.team",
   "starter.outlets",

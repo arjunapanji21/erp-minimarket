@@ -10,7 +10,7 @@ export const LOCAL_DEVICE_KEYS: readonly string[] = [
   "starter.theme-color", // cache terapan; sumbernya `starter.store-theme` (sinkron)
   "starter.runtime.force-browser-server-only", // flag dev
   "starter.sync.settings-bundle-etags", // cache etag bundle pengaturan (bukan data toko)
-  "starter.procurement.doc-seq", // #229: high-water nomor GR/PO/RFQ milik perangkat ini
+  "starter.procurement.doc-seq", // #229: high-water nomor GR/PO milik perangkat ini
 ]
 
 export const UNREVIEWED_BASELINE: readonly string[] = [
@@ -91,19 +91,15 @@ export const UNREVIEWED_BASELINE: readonly string[] = [
   "starter.pos.shift-conflict",
   "starter.pos.shift-history",
   "starter.pos.shift-v2",
-  "starter.pr",
   "starter.print.settings",
   "starter.procurement",
   "starter.procurement.gr",
   "starter.procurement.po",
-  "starter.procurement.pr",
-  "starter.procurement.rfq",
   "starter.procurement.vendors",
   "starter.projects.timesheets",
   "starter.promo",
   "starter.quality",
   "starter.quotation",
-  "starter.rfq",
   "starter.sales",
   "starter.sales.customers",
   "starter.sales.delivery-orders",
