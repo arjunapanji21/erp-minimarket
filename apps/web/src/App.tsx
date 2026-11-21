@@ -35,6 +35,7 @@ const VendorManagementPage = lazy(() => import('@/pages/vendor-management-page')
 const StockMovementsPage = lazy(() => import('@/pages/stock-movements-page').then((m) => ({ default: m.StockMovementsPage })))
 const StockViewsPage = lazy(() => import('@/pages/stock-views-page').then((m) => ({ default: m.StockViewsPage })))
 const StockTakingPage = lazy(() => import('@/pages/stock-taking-page').then((m) => ({ default: m.StockTakingPage })))
+const StockTakingFormPage = lazy(() => import('@/pages/stock-taking-form-page').then((m) => ({ default: m.StockTakingFormPage })))
 const PriceLabelsPage = lazy(() => import('@/pages/price-labels-page').then((m) => ({ default: m.PriceLabelsPage })))
 const ValuationsReportsPage = lazy(() => import('@/pages/valuations-reports-page').then((m) => ({ default: m.ValuationsReportsPage })))
 const PosPage = lazy(() => import('@/pages/pos-page').then((m) => ({ default: m.PosPage })))
@@ -164,6 +165,14 @@ export default function App() {
           <Route
             path="/inventory/stock-movements"
             element={<StockMovementsPage />}
+          />
+          <Route
+            path="/inventory/stock-taking/new"
+            element={<StockTakingFormPage />}
+          />
+          <Route
+            path="/inventory/stock-taking/:id"
+            element={<StockTakingFormPage />}
           />
           <Route
             path="/inventory/stock-taking"

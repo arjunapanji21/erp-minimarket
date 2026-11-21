@@ -5,6 +5,7 @@ import { Loader2Icon, PackageIcon } from "lucide-react"
 import { toast } from "sonner"
 import { BarcodeScannerDialog } from "@/components/barcode-scanner-dialog"
 import { StockOpnameItemRow } from "@/components/stock-opname/item-row"
+import { stockOpnameRowGridClass } from "@/components/stock-opname/labels"
 import { StockOpnameProductSearch } from "@/components/stock-opname/product-search"
 import { StockOpnameQuantityDialog } from "@/components/stock-opname/quantity-input-dialog"
 import { StockOpnameSessionSummary } from "@/components/stock-opname/session-summary"
@@ -22,6 +23,7 @@ import {
 import { useDeferredInventoryCatalogIndex } from "@/lib/store-snapshots"
 import { Switch } from "@starter/ui/switch"
 import { Label } from "@starter/ui/label"
+import { cn } from "@/lib/utils"
 
 type StockOpnameCountingPanelProps = {
   session: StockTakingSession
@@ -144,7 +146,7 @@ export function StockOpnameCountingPanel({
       ) : null}
 
       {!readOnly ? (
-        <div className="sticky top-0 z-10 -mx-1 bg-background/95 px-1 py-1 backdrop-blur supports-[backdrop-filter]:bg-background/80">
+        <div className="sticky top-0 z-10 -mx-4 border-b bg-background/95 px-4 py-2 backdrop-blur sm:mx-0 sm:border-b-0 sm:px-0 supports-[backdrop-filter]:bg-background/80">
           <StockOpnameProductSearch
             catalogIndex={catalogIndex}
             catalogReady={catalogReady}
@@ -163,7 +165,7 @@ export function StockOpnameCountingPanel({
           Item dihitung ({session.lines.filter((l) => l.countedQty !== null).length})
         </p>
         {canViewStock && session.lines.length > 0 ? (
-          <label className="flex items-center gap-2 text-xs text-muted-foreground">
+          <label className="flex min-h-11 items-center gap-2 text-xs text-muted-foreground md:min-h-0">
             <Switch checked={onlyVariances} onCheckedChange={setOnlyVariances} />
             <Label className="text-xs font-normal">Hanya selisih</Label>
           </label>
@@ -184,7 +186,21 @@ export function StockOpnameCountingPanel({
           Tidak ada baris selisih.
         </p>
       ) : (
-        <div className="grid gap-3">
+        <div className="@container/lines">
+        <div className="grid gap-2 @2xl/lines:gap-0 @2xl/lines:overflow-hidden @2xl/lines:rounded-lg @2xl/lines:border">
+          <div
+            className={cn(
+              "hidden gap-3 border-b bg-muted/50 px-3 py-2 text-xs font-medium text-muted-foreground @2xl/lines:grid",
+              stockOpnameRowGridClass(canViewStock),
+            )}
+            aria-hidden
+          >
+            <span>Produk</span>
+            {canViewStock ? <span className="text-right">Sistem</span> : null}
+            <span className="text-right">Fisik</span>
+            {canViewStock ? <span className="text-right">Selisih</span> : null}
+            <span />
+          </div>
           {shownLines.map((line) => (
             <StockOpnameItemRow
               key={line.id}
@@ -201,11 +217,12 @@ export function StockOpnameCountingPanel({
               }}
             />
           ))}
+        </div>
           {visibleLines.length > shownLines.length ? (
             <Button
               type="button"
               variant="outline"
-              size="sm"
+              className="mt-3 h-11 w-full md:h-9"
               onClick={() => setLineLimit((n) => n + STOCK_TAKING_UI_LINE_STEP)}
             >
               Muat lagi ({visibleLines.length - shownLines.length} tersisa)
