@@ -1,4 +1,4 @@
-// #229: GR/PO/RFQ numbers — device-tagged on non-master PCs, never reused after deletion, journal guard.
+// #229: GR/PO numbers — device-tagged on non-master PCs, never reused after deletion, journal guard.
 // Jalankan: node --import ./scripts/register-alias.mjs scripts/doc-number-self-check.ts
 import assert from "node:assert/strict"
 
@@ -28,12 +28,10 @@ const ok = (cond: boolean, label: string) => {
 const dn = await import("../src/lib/doc-number.ts")
 const grs = await import("../src/lib/gr-store.ts")
 const po = await import("../src/lib/po-store.ts")
-const rfq = await import("../src/lib/rfq-store.ts")
 
 // Master: familiar numbers above the floor.
 ok(grs.nextGrNumber([]) === "GR-4001", "first GR on master")
 ok(po.nextPoNumber([{ number: "PO-3007" } as any]) === "PO-3008", "PO continues the list")
-ok(rfq.nextRfqNumber([]) === "RFQ-2001", "first RFQ")
 
 // Non-master device: register-coded numbers that cannot collide with another device.
 ok(dn.nextDocNumber("GR", ["GR-4010", "GR-K2-4003"], 4000, "K2") === "GR-K2-4004", "K2 continues its own sequence")

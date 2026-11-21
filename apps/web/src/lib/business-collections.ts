@@ -38,7 +38,7 @@ import {
 // #18: cermin allow-list server (collection-policy.ts) — back-office ditolak server untuk kasir tanpa sesi manager.
 const MANAGER_READ_COLLECTIONS = new Set([
   "auth_accounts", "audit_logs", "users", "payroll", "employees", "team", "projects", "vendors", "goods_receipts",
-  "purchase_orders", "purchase_requisitions", "rfqs", "stock_taking", "stock_movements", "material_issuance", "bom",
+  "purchase_orders", "stock_taking", "stock_movements", "material_issuance", "bom",
   "work_orders", "quality_checks", "cash_bank", "finance", "ap", "ar", "gl", "budgeting", "fixed_assets", "valuations",
   "performance", "files",
 ])
@@ -278,8 +278,6 @@ export const ACTIVE_COLLECTION_BINDINGS: CollectionBinding[] = [
   arrayBinding("promos", "starter.pos.promos"),
   arrayBinding("members", "starter.pos.members"),
   wrapBinding("purchase_orders", "starter.procurement.po", "orders"),
-  wrapBinding("purchase_requisitions", "starter.procurement.pr", "requisitions"),
-  wrapBinding("rfqs", "starter.procurement.rfq", "rfqs"),
   {
     ...wrapBinding("goods_receipts", "starter.procurement.gr", "receipts"),
     hydrateLimit: GOODS_RECEIPTS_HYDRATE_LIMIT,
@@ -1243,8 +1241,6 @@ const COLLECTION_MODULE: Record<string, string> = {
   delivery_orders: "sales",
   vendors: "procurement",
   purchase_orders: "procurement",
-  purchase_requisitions: "procurement",
-  rfqs: "procurement",
   goods_receipts: "procurement",
   stock_movements: "inventory",
   stock_taking: "inventory",

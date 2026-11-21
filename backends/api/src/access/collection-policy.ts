@@ -142,8 +142,6 @@ const SLAVE_MANAGER_READ_ONLY = new Set([
   "vendors",
   "goods_receipts",
   "purchase_orders",
-  "purchase_requisitions",
-  "rfqs",
   "stock_taking",
   "stock_movements",
   "material_issuance",

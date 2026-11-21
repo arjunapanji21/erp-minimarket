@@ -29,9 +29,8 @@ const InventoryPage = lazy(() => import('@/pages/inventory-page').then((m) => ({
 const GoodsReceiptPage = lazy(() => import('@/pages/goods-receipt-page').then((m) => ({ default: m.GoodsReceiptPage })))
 const GoodsReceiptFormPage = lazy(() => import('@/pages/goods-receipt-form-page').then((m) => ({ default: m.GoodsReceiptFormPage })))
 const PurchaseReportsPage = lazy(() => import('@/pages/purchase-reports-page').then((m) => ({ default: m.PurchaseReportsPage })))
+const PurchaseOrderFormPage = lazy(() => import('@/pages/purchase-order-form-page').then((m) => ({ default: m.PurchaseOrderFormPage })))
 const PurchaseOrdersPage = lazy(() => import('@/pages/purchase-orders-page').then((m) => ({ default: m.PurchaseOrdersPage })))
-const PurchaseRequisitionsPage = lazy(() => import('@/pages/purchase-requisitions-page').then((m) => ({ default: m.PurchaseRequisitionsPage })))
-const RequestForQuotationPage = lazy(() => import('@/pages/request-for-quotation-page').then((m) => ({ default: m.RequestForQuotationPage })))
 const VendorManagementPage = lazy(() => import('@/pages/vendor-management-page').then((m) => ({ default: m.VendorManagementPage })))
 const StockMovementsPage = lazy(() => import('@/pages/stock-movements-page').then((m) => ({ default: m.StockMovementsPage })))
 const StockViewsPage = lazy(() => import('@/pages/stock-views-page').then((m) => ({ default: m.StockViewsPage })))
@@ -175,12 +174,12 @@ export default function App() {
             element={<ValuationsReportsPage />}
           />
           <Route
-            path="/procurement/purchase-requisitions"
-            element={<PurchaseRequisitionsPage />}
+            path="/procurement/purchase-orders/new"
+            element={<PurchaseOrderFormPage />}
           />
           <Route
-            path="/procurement/rfq"
-            element={<RequestForQuotationPage />}
+            path="/procurement/purchase-orders/:id"
+            element={<PurchaseOrderFormPage />}
           />
           <Route
             path="/procurement/purchase-orders"

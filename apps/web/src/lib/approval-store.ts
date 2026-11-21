@@ -12,7 +12,6 @@ export const APPROVALS_STORAGE_KEY = "starter.settings.approvals"
 export const APPROVALS_UPDATED_EVENT = "approvals-updated"
 
 export const APPROVAL_DOC_TYPES = [
-  "purchase-requisition",
   "purchase-order",
   "expense",
   "leave",
@@ -24,14 +23,12 @@ export type ApprovalDocType = (typeof APPROVAL_DOC_TYPES)[number]
 
 /** Tipe dokumen relevan kit minimarket (tanpa HR/projects). */
 export const RETAIL_APPROVAL_DOC_TYPES: readonly ApprovalDocType[] = [
-  "purchase-requisition",
   "purchase-order",
   "expense",
   "sales-quotation",
 ] as const
 
 export const APPROVAL_DOC_TYPE_LABELS: Record<ApprovalDocType, string> = {
-  "purchase-requisition": "Purchase Requisition",
   "purchase-order": "Purchase Order",
   expense: "Expense",
   leave: "Leave Request",
@@ -128,7 +125,6 @@ export function createSeedApprovalStore(): ApprovalStore  {
   if (isSeedBlank()) return { workflows: [], requests: [] }
   const workflows: ApprovalWorkflow[] = [
     { id: "awf_seed_po", name: "Purchase Approval", documentType: "purchase-order", condition: { type: "min-amount", threshold: 1000 }, status: "active", updatedAt: "2026-10-10T09:00:00.000Z", steps: [step("stp_po_1", "Manager Review", "role", "manager", "Manager"), step("stp_po_2", "Admin Approval", "role", "admin", "Admin")] },
-    { id: "awf_seed_pr", name: "Requisition Approval", documentType: "purchase-requisition", condition: { type: "always" }, status: "active", updatedAt: "2026-10-10T09:00:00.000Z", steps: [step("stp_pr_1", "Manager Review", "role", "manager", "Manager")] },
     { id: "awf_seed_exp", name: "Expense Approval", documentType: "expense", condition: { type: "always" }, status: "active", updatedAt: "2026-10-11T09:00:00.000Z", steps: [step("stp_exp_1", "Manager Review", "role", "manager", "Manager")] },
     { id: "awf_seed_leave", name: "Leave Approval", documentType: "leave", condition: { type: "always" }, status: "active", updatedAt: "2026-10-11T09:00:00.000Z", steps: [step("stp_leave_1", "Manager Review", "user", "3", "Demo User")] },
     { id: "awf_seed_payroll", name: "Payroll Approval", documentType: "payroll", condition: { type: "min-amount", threshold: 5000 }, status: "inactive", updatedAt: "2026-10-09T09:00:00.000Z", steps: [step("stp_pay_1", "Admin Review", "role", "admin", "Admin"), step("stp_pay_2", "Superadmin Sign-off", "role", "superadmin", "Superadmin")] },

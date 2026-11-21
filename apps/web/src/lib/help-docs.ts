@@ -384,28 +384,6 @@ export const HELP_DOC_SECTIONS: HelpDocSection[] = [
     tips: ["Jangan posting dua kali untuk penerimaan yang sama — stok akan dobel."],
   },
   {
-    id: "proc-pr",
-    moduleId: "procurement",
-    itemId: "pr",
-    title: "Permintaan pembelian (PR)",
-    summary: "Usulan belanja internal sebelum dibuat menjadi PO (opsional).",
-    steps: [
-      "Buka Purchase Requisitions. Buat permintaan dari gudang/toko.",
-      "Ajukan untuk disetujui. Setelah disetujui, lanjut buat PO.",
-    ],
-  },
-  {
-    id: "proc-rfq",
-    moduleId: "procurement",
-    itemId: "rfq",
-    title: "Permintaan penawaran (RFQ)",
-    summary: "Undang pemasok memberi harga sebelum memilih pemenang dan membuat PO.",
-    steps: [
-      "Buka RFQ. Buat undangan, pilih pemasok, isi item yang diminta.",
-      "Catat penawaran masuk, pilih pemenang, lalu buat PO.",
-    ],
-  },
-  {
     id: "proc-reports",
     moduleId: "procurement",
     itemId: "purchase-reports",

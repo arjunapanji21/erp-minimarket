@@ -21,8 +21,6 @@ console.log("money-input OK")
 
 // Module item defaults (static expectations mirrored from erp-modules catalog)
 const disabledByDefault = [
-  "procurement:pr",
-  "procurement:rfq",
   "sales:leads",
   "sales:quotations",
   "sales:sales-orders",

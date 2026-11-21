@@ -121,7 +121,7 @@ export function createSeedVendorStore(): VendorStore  {
       status: "active",
       rating: 4.8,
       tags: ["printing", "events"],
-      notes: "Awarded RFQ-2004 for trade-show materials.",
+      notes: "Supplier for trade-show materials.",
       updatedAt: "2026-10-10T10:00:00.000Z",
     },
     {
@@ -218,7 +218,7 @@ export function createSeedVendorStore(): VendorStore  {
       status: "on-hold",
       rating: 3.6,
       tags: ["ppe"],
-      notes: "On hold pending price and quality review after RFQ-2002.",
+      notes: "On hold pending price and quality review.",
       updatedAt: "2026-10-19T08:20:00.000Z",
     },
     {
@@ -236,7 +236,7 @@ export function createSeedVendorStore(): VendorStore  {
       status: "active",
       rating: 4.5,
       tags: ["signage", "printing"],
-      notes: "Quoted on RFQ-2004 for trade-show materials.",
+      notes: "Quoted for trade-show materials.",
       updatedAt: "2026-10-09T14:30:00.000Z",
     },
     {
@@ -254,7 +254,7 @@ export function createSeedVendorStore(): VendorStore  {
       status: "active",
       rating: 4.1,
       tags: ["packaging"],
-      notes: "Invited on RFQ-2003 for pallet wrap film.",
+      notes: "Quoted for pallet wrap film.",
       updatedAt: "2026-10-19T15:10:00.000Z",
     },
     {
@@ -272,7 +272,7 @@ export function createSeedVendorStore(): VendorStore  {
       status: "active",
       rating: 4.3,
       tags: ["hardware", "it"],
-      notes: "Invited on RFQ-2001 for laptops and docks.",
+      notes: "Quoted for laptops and docks.",
       updatedAt: "2026-10-17T09:30:00.000Z",
     },
     {
@@ -290,7 +290,7 @@ export function createSeedVendorStore(): VendorStore  {
       status: "active",
       rating: 4.0,
       tags: ["it", "accessories"],
-      notes: "Invited on RFQ-2001 for laptops and docks.",
+      notes: "Quoted for laptops and docks.",
       updatedAt: "2026-10-17T09:30:00.000Z",
     },
     {
@@ -408,7 +408,7 @@ export function summarizeVendors(vendors: Vendor[]): VendorSummary {
   }
 }
 
-/** Active vendor names for optional PO/RFQ dropdowns (read-only helper). */
+/** Active vendor names for PO dropdowns (read-only helper). */
 export function listActiveVendorNames(): string[] {
   try {
     return sortVendorsByName(loadVendorStore().vendors)

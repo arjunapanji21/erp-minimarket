@@ -1050,7 +1050,7 @@ export function VendorManagementPage() {
         open={sheetOpen}
         onOpenChange={onSheetOpenChange}
         title={editingId ? "Ubah pemasok" : "Pemasok baru"}
-        description="Data induk untuk pembelian, undangan RFQ, dan termin pembayaran."
+        description="Data induk untuk pembelian dan termin pembayaran."
         footer={
           <CreateSheetSubmit form="vendor-form">
             <PlusIcon />

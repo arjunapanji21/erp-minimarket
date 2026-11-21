@@ -71,7 +71,6 @@ type Tx = (en: string, id: string) => string
 
 function docTypeLabelTx(t: string, tx: Tx): string {
   const map: Record<ApprovalDocType, [string, string]> = {
-    "purchase-requisition": ["Purchase Requisition", "Permintaan Pembelian"],
     "purchase-order": ["Purchase Order", "Pesanan Pembelian"],
     expense: ["Expense", "Biaya"],
     leave: ["Leave Request", "Permohonan Cuti"],
@@ -626,8 +625,8 @@ function ApprovalPanel({ mode }: { mode: "config" | "inbox" }) {
 
       <p className="text-muted-foreground text-xs">
         {tx(
-          "Workflows route new approval requests (PO, PR, expense, sales quotation). Pending items appear in Approval inbox.",
-          "Alur mengarahkan permintaan persetujuan baru (PO, PR, biaya, penawaran). Item menunggu muncul di kotak masuk Persetujuan.",
+          "Workflows route new approval requests (PO, expense, sales quotation). Pending items appear in Approval inbox.",
+          "Alur mengarahkan permintaan persetujuan baru (PO, biaya, penawaran). Item menunggu muncul di kotak masuk Persetujuan.",
         )}
       </p>
 

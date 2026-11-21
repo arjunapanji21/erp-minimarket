@@ -52,8 +52,6 @@ const BIG_EXACT = new Set([
   "starter.procurement.vendors",
   "starter.procurement.gr",
   "starter.procurement.po",
-  "starter.procurement.pr",
-  "starter.procurement.rfq",
   "starter.finance.gl",
   "starter.finance.cash-banks",
   "starter.finance.ap",
