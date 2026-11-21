@@ -82,7 +82,7 @@ export function StockOpnameSessionSummary({
     <div
       className={cn(
         "grid gap-3",
-        showVariance ? "grid-cols-2" : "grid-cols-1",
+        showVariance ? "grid-cols-2 @3xl/main:grid-cols-4" : "grid-cols-1",
         className,
       )}
     >
@@ -106,7 +106,7 @@ export function StockOpnameSessionSummary({
       ))}
 
       {showVariance ? (
-        <Card className="col-span-2 bg-gradient-to-r from-muted to-muted/80">
+        <Card className="col-span-full bg-gradient-to-r from-muted to-muted/80">
           <CardContent className="py-4">
             <div className="flex items-center justify-between">
               <div>
