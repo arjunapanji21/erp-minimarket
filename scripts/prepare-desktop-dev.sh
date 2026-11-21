@@ -15,6 +15,9 @@ fi
 
 # Export untuk proses anak (tauri) bila belum di-set user.
 export KIT_API_ENTRY="${KIT_API_ENTRY:-$ENTRY}"
+# Dev: sidecar Nest hanya jalan bila peran master (lan-role.txt). PC dev belum punya
+# peran → tanpa ini API tidak start. Override bila perlu: KIT_MODE=slave.
+export KIT_MODE="${KIT_MODE:-master}"
 WEB_DIST="$ROOT/apps/web/dist"
 if [[ -f "$WEB_DIST/index.html" ]]; then
   export KIT_WEB_DIST="${KIT_WEB_DIST:-$WEB_DIST}"
