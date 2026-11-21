@@ -13,12 +13,21 @@ function resolveUrl(to: string): string {
   return `${window.location.origin}${path}`
 }
 
+/** Path+query tujuan internal, dibandingkan dengan lokasi aktif. */
+function internalLocation(to: string): string {
+  const url = new URL(to, window.location.origin)
+  return `${url.pathname}${url.search}`
+}
+
 export function appNavigate(
   navigate: NavigateFunction,
   to: string,
   options?: NavigateOptions,
 ): void {
   const from = `${window.location.pathname}${window.location.search}`
+  // Sudah di halaman tujuan (mis. double klik item menu aktif): tidak ada yang
+  // perlu dilakukan. Tanpa ini, failsafe di bawah ikut memaksa hard refresh.
+  if (!/^https?:\/\//i.test(to) && internalLocation(to) === from) return
   navigate(to, options)
   window.setTimeout(() => {
     const now = `${window.location.pathname}${window.location.search}`
