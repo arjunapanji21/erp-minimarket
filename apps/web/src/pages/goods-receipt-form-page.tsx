@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useMemo, useState, type FormEvent } from "react"
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react"
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom"
 import {
   ArrowLeftIcon,
@@ -174,10 +174,14 @@ export function GoodsReceiptFormPage() {
   }
 
   // Fokus penuh seperti erp-master create GRN: sembunyikan sidebar saat entri.
+  // Hanya saat mount/unmount: `setOpen` berubah identitas tiap sidebar dibuka/ditutup,
+  // jika dijadikan dependency efek ini menutup ulang sidebar sehingga tak bisa dibuka.
+  const setSidebarOpenRef = useRef(setSidebarOpen)
+  setSidebarOpenRef.current = setSidebarOpen
   useEffect(() => {
-    setSidebarOpen(false)
-    return () => setSidebarOpen(true)
-  }, [setSidebarOpen])
+    setSidebarOpenRef.current(false)
+    return () => setSidebarOpenRef.current(true)
+  }, [])
 
   // Alt+S → simpan draft (pola erp-master).
   useEffect(() => {
