@@ -61,10 +61,11 @@ export function StockOpnameQuantityDialog({
   const variance = Number.isFinite(parsed) ? parsed - systemQuantity : 0
   const unit = unitLabel || item?.unit || "pcs"
   const unitCost = 0
+  const invalid = quantity !== "" && (!Number.isFinite(parsed) || parsed < 0)
 
   function handleSubmit() {
     const qty = Number(quantity)
-    if (!Number.isFinite(qty) || qty < 0) return
+    if (quantity === "" || !Number.isFinite(qty) || qty < 0) return
     onSubmit(qty, notes.trim() || undefined)
   }
 
@@ -143,13 +144,22 @@ export function StockOpnameQuantityDialog({
             ) : (
               <Input
                 type="number"
+                inputMode="numeric"
+                enterKeyHint="done"
                 value={quantity}
                 onChange={(e) => setQuantity(e.target.value)}
                 placeholder="Masukkan jumlah"
                 min={0}
+                aria-invalid={invalid || undefined}
+                className="h-12 text-base md:h-9"
                 autoFocus
               />
             )}
+            {invalid ? (
+              <p role="alert" className="text-sm text-destructive">
+                Jumlah fisik harus angka 0 atau lebih
+              </p>
+            ) : null}
 
             <Button
               type="button"
@@ -179,13 +189,14 @@ export function StockOpnameQuantityDialog({
         ) : null}
 
         <DialogFooter className="gap-2 sm:gap-0">
-          <Button type="button" variant="outline" onClick={() => handleClose(false)}>
+          <Button type="button" variant="outline" className="h-12 sm:h-9" onClick={() => handleClose(false)}>
             Batal
           </Button>
           <Button
             type="button"
+            className="h-12 sm:h-9"
             onClick={handleSubmit}
-            disabled={quantity === "" || Number(quantity) < 0 || isLoading}
+            disabled={quantity === "" || invalid || isLoading}
           >
             {isLoading ? (
               <>

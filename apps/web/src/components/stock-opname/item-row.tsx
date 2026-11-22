@@ -46,15 +46,24 @@ export function StockOpnameItemRow({
   const variance = counted ? lineVariance(line) : 0
   const varianceValue = counted ? lineVarianceValue(line) : 0
 
+  const [editError, setEditError] = useState<string | null>(null)
+
   function handleSave() {
-    const qty = Number(editQuantity)
-    if (!Number.isFinite(qty) || qty < 0) return
+    // Number("") is 0 — an empty field must not silently record a zero count.
+    const raw = editQuantity.trim()
+    const qty = Number(raw)
+    if (raw === "" || !Number.isFinite(qty) || qty < 0) {
+      setEditError("Jumlah fisik harus angka 0 atau lebih")
+      return
+    }
+    setEditError(null)
     onUpdate?.(qty)
     setIsEditing(false)
   }
 
   function handleCancel() {
     setEditQuantity(line.countedQty === null ? "" : String(line.countedQty))
+    setEditError(null)
     setIsEditing(false)
   }
 
@@ -102,13 +111,22 @@ export function StockOpnameItemRow({
               inputMode="numeric"
               enterKeyHint="done"
               value={editQuantity}
-              onChange={(e) => setEditQuantity(e.target.value)}
+              onChange={(e) => {
+                setEditQuantity(e.target.value)
+                if (editError) setEditError(null)
+              }}
               onKeyDown={handleKeyDown}
               min={0}
               step={1}
+              aria-invalid={editError ? true : undefined}
               className="mt-1 h-12 text-base tabular-nums @2xl/lines:mt-0 @2xl/lines:h-9 @2xl/lines:text-right"
               autoFocus
             />
+            {editError ? (
+              <p role="alert" className="mt-1 text-xs text-destructive">
+                {editError}
+              </p>
+            ) : null}
           </div>
         </div>
       ) : (
