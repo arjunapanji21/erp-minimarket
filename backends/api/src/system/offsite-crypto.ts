@@ -7,7 +7,7 @@
  * kehilangan passphrase = backup tidak bisa dibuka.
  */
 import { createCipheriv, createDecipheriv, randomBytes, scryptSync } from "node:crypto";
-import { appendFile, open, stat } from "node:fs/promises";
+import { appendFile, open, rm, stat } from "node:fs/promises";
 import { createReadStream, createWriteStream } from "node:fs";
 import { createGunzip, createGzip } from "node:zlib";
 import { pipeline } from "node:stream/promises";
@@ -35,6 +35,11 @@ export async function encryptBackupFile(srcFile: string, dstFile: string, passph
   await appendFile(dstFile, cipher.getAuthTag());
 }
 
+/**
+ * Streaming decrypt: plaintext is written before the GCM tag is checked at the end of the stream,
+ * so on any failure the partial/unauthenticated output is removed — callers only ever see a file
+ * that passed tag verification.
+ */
 export async function decryptBackupFile(srcFile: string, dstFile: string, passphrase: string): Promise<void> {
   const { size } = await stat(srcFile);
   if (size < HEADER_LEN + TAG_LEN) throw new Error("berkas backup terlalu kecil");
@@ -49,12 +54,17 @@ export async function decryptBackupFile(srcFile: string, dstFile: string, passph
     const iv = header.subarray(MAGIC.length + SALT_LEN, HEADER_LEN);
     const decipher = createDecipheriv("aes-256-gcm", deriveKey(passphrase, salt), iv);
     decipher.setAuthTag(tag);
-    await pipeline(
-      createReadStream(srcFile, { start: HEADER_LEN, end: size - TAG_LEN - 1 }),
-      decipher,
-      createGunzip(),
-      createWriteStream(dstFile),
-    );
+    try {
+      await pipeline(
+        createReadStream(srcFile, { start: HEADER_LEN, end: size - TAG_LEN - 1 }),
+        decipher,
+        createGunzip(),
+        createWriteStream(dstFile),
+      );
+    } catch (error) {
+      await rm(dstFile, { force: true });
+      throw error;
+    }
   } finally {
     await fh.close();
   }

@@ -10,12 +10,12 @@
  *   OFFSITE_S3_ENDPOINT, OFFSITE_S3_REGION, OFFSITE_S3_BUCKET
  *   OFFSITE_S3_ACCESS_KEY_ID, OFFSITE_S3_SECRET_ACCESS_KEY, OFFSITE_S3_FORCE_PATH_STYLE=1
  *   OFFSITE_BACKUP_PASSPHRASE   (kunci enkripsi — simpan di tempat terpisah)
- *   OFFSITE_BACKUP_PREFIX       (default erp-minimarket)
+ *   OFFSITE_BACKUP_PREFIX       (default erp-minimarket; garis miring di awal/akhir diabaikan)
  *   OFFSITE_OUTLET_SLUG         (default toko)
- *   OFFSITE_RETENTION_DAYS      (default 30)
+ *   OFFSITE_RETENTION_DAYS      (default 30; 7 backup terbaru selalu disimpan)
  */
 import { Inject, Injectable, type OnModuleDestroy, type OnModuleInit } from "@nestjs/common";
-import { DeleteObjectsCommand, HeadBucketCommand, HeadObjectCommand, ListObjectsV2Command, S3Client } from "@aws-sdk/client-s3";
+import { DeleteObjectsCommand, HeadBucketCommand, HeadObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import { Upload } from "@aws-sdk/lib-storage";
 import { createReadStream, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -26,8 +26,8 @@ import {
   OFFSITE_RETENTION_DAYS_DEFAULT,
   expiredOffsiteKeys,
   isOffsiteUploadDue,
+  normalizeOffsitePrefix,
   offsiteObjectKey,
-  OFFSITE_KEY_RE,
   slugForKey,
 } from "./offsite-policy";
 import { fetchRemoteBackup, listRemoteBackups, type RemoteBackup } from "./offsite-restore";
@@ -82,7 +82,7 @@ export function loadOffsiteConfig(
       secretAccessKey: String(env.OFFSITE_S3_SECRET_ACCESS_KEY).trim(),
       forcePathStyle: truthy(env.OFFSITE_S3_FORCE_PATH_STYLE),
       passphrase: String(env.OFFSITE_BACKUP_PASSPHRASE),
-      prefix: String(env.OFFSITE_BACKUP_PREFIX || "erp-minimarket").trim(),
+      prefix: normalizeOffsitePrefix(env.OFFSITE_BACKUP_PREFIX),
       outletSlug: slugForKey(String(env.OFFSITE_OUTLET_SLUG || "toko")),
       retentionDays: Number.isFinite(retention) && retention > 0 ? Math.floor(retention) : OFFSITE_RETENTION_DAYS_DEFAULT,
     },
@@ -222,19 +222,15 @@ export class OffsiteBackupService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  /** Hapus objek backup kita yang lebih tua dari masa retensi. Mengembalikan jumlah yang dihapus. */
+  /**
+   * Hapus objek backup kita yang lebih tua dari masa retensi (7 terbaru selalu disimpan).
+   * Memakai daftar yang sama dengan menu restore agar prefix/outlet selalu konsisten.
+   * Mengembalikan jumlah yang dihapus.
+   */
   async applyRetention(now = new Date()): Promise<number> {
     const cfg = this.config!;
     const s3 = this.s3!;
-    const prefix = `${cfg.prefix}/${cfg.outletSlug}/`;
-    const keys: string[] = [];
-    let token: string | undefined;
-    do {
-      const page = await s3.send(new ListObjectsV2Command({ Bucket: cfg.bucket, Prefix: prefix, ContinuationToken: token }));
-      for (const o of page.Contents ?? []) if (o.Key && OFFSITE_KEY_RE.test(o.Key.split("/").pop() ?? "")) keys.push(o.Key);
-      token = page.IsTruncated ? page.NextContinuationToken : undefined;
-    } while (token);
-
+    const keys = (await listRemoteBackups(s3, cfg)).map((b) => b.key);
     const expired = expiredOffsiteKeys(keys, now, cfg.retentionDays);
     for (let i = 0; i < expired.length; i += 1000) {
       await s3.send(

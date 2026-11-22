@@ -104,10 +104,14 @@ export function ownerAuthConfigured(): boolean {
   return gasRelayConfigured() && getSessionSecret().length > 0
 }
 
+/**
+ * Fail closed: /owner always needs a login, on any host (Vercel, Dokploy/VPS, `next start`).
+ * The only opt-out is local `next dev` (NODE_ENV=development) without GAS env, so the
+ * owner UI can still be previewed while developing. When GAS env is set, login is always required.
+ */
 export function ownerAuthRequired(): boolean {
   if (ownerAuthConfigured()) return true
-  const vercelProd = (process.env.VERCEL_ENV ?? "").trim() === "production"
-  return vercelProd
+  return process.env.NODE_ENV !== "development"
 }
 
 /** URL snapshot auth — diturunkan dari PUBLIC_GAS_URL (+ legacy). */

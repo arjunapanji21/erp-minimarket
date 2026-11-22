@@ -4,7 +4,8 @@
  * env EXPO_PUBLIC_LICENSE_PUBLIC_KEY_B64URL / EXPO_PUBLIC_LICENSE_REQUIRED.
  * Default pass-through agar app dev tidak terkunci (lihat docs/licensing.md).
  */
-export const LICENSE_PRODUCT_ID = 'offline-app-starter'
+// Shared with desktop so one product id is used for every LIC1 key (#238).
+export { LICENSE_PRODUCT_ID } from '@starter/license-core'
 
 export const LICENSE_PUBLIC_KEY_B64URL = (
   process.env.EXPO_PUBLIC_LICENSE_PUBLIC_KEY_B64URL ?? ''

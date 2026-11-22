@@ -6,6 +6,7 @@
  * tanpa private key vendor.
  */
 export * from './types.ts'
+export * from './product.ts'
 export * from './base64url.ts'
 export * from './hwid.ts'
 export * from './verify.ts'
