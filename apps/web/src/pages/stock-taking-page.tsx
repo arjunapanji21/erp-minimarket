@@ -323,7 +323,7 @@ export function StockTakingPage() {
                 )}
               </p>
             </div>
-            <Button size="sm" onClick={openCreate}><PlusIcon />{tx("New Session", "Sesi Baru")}</Button>
+            <Button size="sm" className="h-11 sm:h-7" onClick={openCreate}><PlusIcon />{tx("New Session", "Sesi Baru")}</Button>
           </div>
 
           <div className="grid grid-cols-1 gap-4 @xl/main:grid-cols-2 @4xl/main:grid-cols-4">

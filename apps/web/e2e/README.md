@@ -21,6 +21,7 @@ E2E_SKU=25000 pnpm --filter @starter/web test:e2e e2e/perf-throttle.spec.ts   # 
 - `pos-flow.spec.ts` — logika: stok turun tepat, nota sekali, klik ganda, oversell, dua kasir bersamaan.
 - `perf-throttle.spec.ts` — long task (>50 ms), request saat login/idle, ketikan, banner. CPU diperlambat 4× (`E2E_CPU_THROTTLE`, 1 = mati).
 - `routing.spec.ts` — refresh/bookmark halaman SPA yang disajikan master.
+- `stock-taking.spec.ts` — stok opname desktop + HP: hitung, simpan, lanjut, posting (stok master berubah tepat), validasi qty, sidebar, klik ganda tanpa reload.
 
 Ambang perf dapat disetel: `E2E_BUDGET_LOGIN_REQUESTS`, `E2E_BUDGET_MAX_LONGTASK_MS`, `E2E_BUDGET_TBT_MS`, `E2E_BUDGET_IDLE_REQ_PER_MIN`, `E2E_BUDGET_TYPING_LONGTASK_MS`.
 
