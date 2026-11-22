@@ -10,22 +10,24 @@ import { pipeline } from "node:stream/promises";
 import type { Readable } from "node:stream";
 import { verifyBackupFile } from "./backups";
 import { decryptBackupFile } from "./offsite-crypto";
-import { OFFSITE_KEY_RE, parseOffsiteKeyTime } from "./offsite-policy";
+import { OFFSITE_KEY_RE, offsiteOutletPrefix, parseOffsiteKeyTime } from "./offsite-policy";
 
 export type RemoteBackup = { key: string; name: string; bytes: number; at: string };
 
 type Target = { bucket: string; prefix: string; outletSlug: string; passphrase: string };
 
 export async function listRemoteBackups(s3: Pick<S3Client, "send">, t: Target): Promise<RemoteBackup[]> {
-  const prefix = `${t.prefix}/${t.outletSlug}/`;
+  const prefix = offsiteOutletPrefix(t.prefix, t.outletSlug);
   const out: RemoteBackup[] = [];
   let token: string | undefined;
   do {
     const page = await s3.send(new ListObjectsV2Command({ Bucket: t.bucket, Prefix: prefix, ContinuationToken: token }));
     for (const o of page.Contents ?? []) {
-      const name = (o.Key ?? "").split("/").pop() ?? "";
-      const at = o.Key ? parseOffsiteKeyTime(o.Key) : null;
-      if (o.Key && at && OFFSITE_KEY_RE.test(name)) out.push({ key: o.Key, name, bytes: Number(o.Size ?? 0), at: at.toISOString() });
+      // Only objects directly under `<prefix>/<outlet>/` (not nested folders) count as our backups.
+      if (!isRestorableKey(o.Key, t)) continue;
+      const name = o.Key.slice(prefix.length);
+      const at = parseOffsiteKeyTime(o.Key);
+      if (at) out.push({ key: o.Key, name, bytes: Number(o.Size ?? 0), at: at.toISOString() });
     }
     token = page.IsTruncated ? page.NextContinuationToken : undefined;
   } while (token);
@@ -35,7 +37,7 @@ export async function listRemoteBackups(s3: Pick<S3Client, "send">, t: Target): 
 /** Kunci harus persis di bawah `<prefix>/<outlet>/` dan berpola backup kita (tanpa path traversal). */
 export function isRestorableKey(key: unknown, t: Pick<Target, "prefix" | "outletSlug">): key is string {
   if (typeof key !== "string" || key.includes("..")) return false;
-  const base = `${t.prefix}/${t.outletSlug}/`;
+  const base = offsiteOutletPrefix(t.prefix, t.outletSlug);
   return key.startsWith(base) && OFFSITE_KEY_RE.test(key.slice(base.length));
 }
 

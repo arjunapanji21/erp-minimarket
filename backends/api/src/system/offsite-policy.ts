@@ -4,12 +4,16 @@
  * - Jadwal: slot 06:00 dan 18:00 WIB (UTC+7, tanpa DST). Bila PC master mati/offline
  *   saat slot jatuh tempo, upload dilakukan begitu PC bisa menjangkau S3 (catch-up).
  *   Satu slot = satu upload; bila beberapa slot terlewat, cukup satu upload terbaru.
- * - Retensi: objek backup yang lebih tua dari N hari dihapus (default 30).
+ * - Retensi: objek backup yang lebih tua dari N hari dihapus (default 30), tetapi
+ *   OFFSITE_KEEP_MIN_DEFAULT objek terbaru selalu disimpan apa pun umurnya — melindungi dari
+ *   jam PC master yang maju jauh (salah setel/CMOS) yang membuat semua backup tampak kedaluwarsa.
  * - Hanya objek yang cocok pola nama backup kita yang boleh dihapus.
  */
 
 export const OFFSITE_SLOT_HOURS_WIB = [6, 18] as const;
 export const OFFSITE_RETENTION_DAYS_DEFAULT = 30;
+export const OFFSITE_KEEP_MIN_DEFAULT = 7;
+export const OFFSITE_PREFIX_DEFAULT = "erp-minimarket";
 
 const WIB_OFFSET_MS = 7 * 3_600_000;
 const DAY_MS = 86_400_000;
@@ -54,10 +58,22 @@ export function slugForKey(raw: string): string {
   return s || "toko";
 }
 
+/** Normalise the bucket prefix once: trim spaces and leading/trailing slashes; empty → default. */
+export function normalizeOffsitePrefix(raw: string | null | undefined): string {
+  const clean = String(raw ?? "")
+    .trim()
+    .replace(/^\/+|\/+$/g, "");
+  return clean || OFFSITE_PREFIX_DEFAULT;
+}
+
+/** Folder of one outlet in the bucket: `<prefix>/<outlet>/` (single source for upload, list, retention, restore). */
+export function offsiteOutletPrefix(prefix: string, outletSlug: string): string {
+  return `${normalizeOffsitePrefix(prefix)}/${outletSlug}/`;
+}
+
 /** Kunci objek: `<prefix>/<outlet>/backup_YYYYMMDD-HHmm.db.gz.enc`. */
 export function offsiteObjectKey(prefix: string, outletSlug: string, now: Date): string {
-  const cleanPrefix = prefix.replace(/^\/+|\/+$/g, "");
-  return `${cleanPrefix}/${outletSlug}/backup_${wibStamp(now)}.db.gz.enc`;
+  return `${offsiteOutletPrefix(prefix, outletSlug)}backup_${wibStamp(now)}.db.gz.enc`;
 }
 
 /** Waktu snapshot dari nama objek (WIB → instan UTC). Null bila nama tidak cocok pola kita. */
@@ -69,13 +85,25 @@ export function parseOffsiteKeyTime(key: string): Date | null {
   return new Date(Date.UTC(y, mo - 1, d, h, mi) - WIB_OFFSET_MS);
 }
 
-/** Kunci yang sudah melewati masa retensi. Hanya pola backup kita yang ikut. */
-export function expiredOffsiteKeys(keys: string[], now: Date, retentionDays = OFFSITE_RETENTION_DAYS_DEFAULT): string[] {
+/**
+ * Kunci yang sudah melewati masa retensi. Hanya pola backup kita yang ikut, dan `keepMin`
+ * backup terbaru (minimal 1) tidak pernah dihapus walau umurnya melewati retensi.
+ */
+export function expiredOffsiteKeys(
+  keys: string[],
+  now: Date,
+  retentionDays = OFFSITE_RETENTION_DAYS_DEFAULT,
+  keepMin = OFFSITE_KEEP_MIN_DEFAULT,
+): string[] {
   const cutoff = now.getTime() - retentionDays * DAY_MS;
-  return keys
-    .filter((k) => {
-      const t = parseOffsiteKeyTime(k);
-      return t !== null && t.getTime() < cutoff;
-    })
+  const keep = Math.max(1, Math.floor(Number.isFinite(keepMin) ? keepMin : OFFSITE_KEEP_MIN_DEFAULT));
+  const dated = [...new Set(keys)]
+    .map((key) => ({ key, t: parseOffsiteKeyTime(key) }))
+    .filter((x): x is { key: string; t: Date } => x.t !== null)
+    .sort((a, b) => b.t.getTime() - a.t.getTime() || b.key.localeCompare(a.key));
+  return dated
+    .slice(keep)
+    .filter((x) => x.t.getTime() < cutoff)
+    .map((x) => x.key)
     .sort();
 }

@@ -41,8 +41,32 @@ const now = wib("2026-11-15T06:00:00+07:00");
 const old = "erp-minimarket/toko-a/backup_20261014-1800.db.gz.enc"; // > 30 hari
 const fresh = "erp-minimarket/toko-a/backup_20261110-0600.db.gz.enc";
 const foreign = "erp-minimarket/toko-a/manual-export.zip"; // bukan pola kita → tidak boleh dihapus
-assert.deepEqual(policy.expiredOffsiteKeys([old, fresh, foreign], now, 30), [old]);
-assert.deepEqual(policy.expiredOffsiteKeys([fresh], now, 30), []);
+assert.deepEqual(policy.expiredOffsiteKeys([old, fresh, foreign], now, 30, 1), [old]);
+assert.deepEqual(policy.expiredOffsiteKeys([fresh], now, 30, 1), []);
+
+// #238: prefix dinormalisasi — "erp/", "/erp", " erp ", "erp" menghasilkan kunci yang sama.
+for (const raw of ["erp", "erp/", "/erp", "//erp//", " erp "]) {
+  assert.equal(policy.normalizeOffsitePrefix(raw), "erp", raw);
+  assert.equal(policy.offsiteObjectKey(raw, "toko-a", now), "erp/toko-a/backup_20261115-0600.db.gz.enc", raw);
+  assert.equal(policy.offsiteOutletPrefix(raw, "toko-a"), "erp/toko-a/", raw);
+}
+for (const raw of ["", "/", "  ", undefined]) assert.equal(policy.normalizeOffsitePrefix(raw), "erp-minimarket", String(raw));
+
+// #238: retensi selalu menyimpan 7 backup terbaru, walau semuanya "kedaluwarsa".
+const series = (n: number, startDay: number) =>
+  Array.from({ length: n }, (_, i) => `erp/toko-a/backup_202609${String(startDay + i).padStart(2, "0")}-0600.db.gz.enc`);
+const ten = series(10, 1); // 1–10 Sep 2026, semua > 30 hari dari `now`
+assert.deepEqual(policy.expiredOffsiteKeys(ten, now, 30), ten.slice(0, 3), "hanya 3 tertua yang dihapus");
+assert.deepEqual(policy.expiredOffsiteKeys(ten.slice(0, 7), now, 30), [], "≤7 backup: tidak ada yang dihapus");
+// Jam master maju 5 tahun: semua tampak kedaluwarsa, tetapi 7 terbaru (termasuk upload barusan) tetap ada.
+const skewed = wib("2031-11-15T06:00:00+07:00");
+const justUploaded = policy.offsiteObjectKey("erp", "toko-a", skewed);
+const afterSkew = policy.expiredOffsiteKeys([...ten, justUploaded], skewed, 30);
+assert.equal(afterSkew.length, 4);
+assert.ok(!afterSkew.includes(justUploaded), "backup terbaru tidak boleh dihapus");
+// keepMin tidak valid/0 → tetap minimal 1 (backup terbaru tidak pernah dihapus).
+assert.deepEqual(policy.expiredOffsiteKeys([old], now, 30, 0), []);
+assert.deepEqual(policy.expiredOffsiteKeys([old, fresh], now, 30, Number.NaN), []);
 
 // ── 3. Enkripsi roundtrip ───────────────────────────────────
 const dbFile = join(dir, "snap.db");
@@ -69,6 +93,9 @@ const bytes = readFileSync(enc);
 bytes[Math.floor(bytes.length / 2)] ^= 0xff;
 writeFileSync(tampered, bytes);
 await assert.rejects(crypto.decryptBackupFile(tampered, join(dir, "bad2.db"), "rahasia-kuat-1"));
+// Plaintext yang belum lolos verifikasi tag tidak boleh tertinggal.
+assert.equal(existsSync(join(dir, "bad.db")), false, "output passphrase salah harus dihapus");
+assert.equal(existsSync(join(dir, "bad2.db")), false, "output berkas rusak harus dihapus");
 
 // ── 4. Konfigurasi ──────────────────────────────────────────
 assert.deepEqual(svc.loadOffsiteConfig({}), { enabled: false });
@@ -124,6 +151,55 @@ const broken = new OffsiteBackupService(fakeStore);
 broken.onModuleInit();
 assert.ok(["offline", "failed", "skipped"].includes(await broken.tick(new Date())));
 broken.onModuleDestroy();
+
+// ── 6. Retensi + daftar restore lewat S3 palsu, untuk berbagai bentuk prefix (#238) ──
+const fakeS3 = (objects: string[]) => {
+  const store = new Set(objects);
+  const seenPrefixes: string[] = [];
+  return {
+    store,
+    seenPrefixes,
+    async send(cmd: any) {
+      const name = cmd.constructor.name;
+      if (name === "ListObjectsV2Command") {
+        seenPrefixes.push(cmd.input.Prefix);
+        const all = [...store].filter((k) => k.startsWith(cmd.input.Prefix));
+        // Dua halaman agar paginasi ikut teruji.
+        const page = cmd.input.ContinuationToken ? all.slice(5) : all.slice(0, 5);
+        return { Contents: page.map((Key) => ({ Key, Size: 3 })), IsTruncated: !cmd.input.ContinuationToken && all.length > 5, NextContinuationToken: "p2" };
+      }
+      if (name === "DeleteObjectsCommand") {
+        for (const o of cmd.input.Delete.Objects) store.delete(o.Key);
+        return {};
+      }
+      throw new Error(`tak terduga: ${name}`);
+    },
+  };
+};
+process.env.OFFSITE_S3_ENDPOINT = "http://127.0.0.1:1";
+process.env.OFFSITE_OUTLET_SLUG = "toko-a";
+const nested = "erp/toko-a/arsip/backup_20260901-0600.db.gz.enc"; // folder lain → bukan milik kita
+const foreignFile = "erp/toko-a/manual-export.zip";
+for (const rawPrefix of ["erp/", "/erp", "erp"]) {
+  process.env.OFFSITE_BACKUP_PREFIX = rawPrefix;
+  const cfg = svc.loadOffsiteConfig(process.env);
+  assert.equal(cfg.config.prefix, "erp", rawPrefix);
+  const s = new OffsiteBackupService(fakeStore);
+  const bucket = fakeS3([...ten, nested, foreignFile]);
+  (s as any).s3 = bucket;
+
+  const listed = await s.listRemote();
+  assert.equal(listed.length, 10, `daftar restore berisi 10 backup (${rawPrefix})`);
+  assert.equal(listed[0].key, ten[9], "terbaru dulu");
+  assert.ok(bucket.seenPrefixes.every((p) => p === "erp/toko-a/"), `prefix list: ${bucket.seenPrefixes}`);
+
+  const removed = await s.applyRetention(now);
+  assert.equal(removed, 3, `retensi menghapus 3 backup lama (${rawPrefix})`);
+  assert.deepEqual([...bucket.store].sort(), [...ten.slice(3), nested, foreignFile].sort());
+  s.onModuleDestroy();
+}
+delete process.env.OFFSITE_BACKUP_PREFIX;
+delete process.env.OFFSITE_OUTLET_SLUG;
 
 service.onModuleDestroy();
 rmSync(dir, { recursive: true, force: true });
