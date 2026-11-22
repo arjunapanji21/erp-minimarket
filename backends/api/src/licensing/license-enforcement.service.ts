@@ -6,6 +6,7 @@ const ENFORCEMENT = "_license_enforcement";
 const LICENSE_STATUS = "license_status";
 const TRIAL_DAYS = 30;
 const ACCESS_CACHE_MS = 30_000;
+// Must equal LICENSE_PRODUCT_ID in @starter/license-core (desktop + mobile clients).
 const PRODUCT_ID = "offline-app-starter";
 const PLACEHOLDERS = new Set(["", "BELUM_DIKONFIGURASI", "PLACEHOLDER", "TODO"]);
 

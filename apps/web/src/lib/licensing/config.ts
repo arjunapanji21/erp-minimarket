@@ -6,7 +6,8 @@
  * Selama salah satu belum terpenuhi, LicenseGate pass-through (tidak mengunci
  * developer) + console.warn — lihat docs/licensing.md.
  */
-export const LICENSE_PRODUCT_ID = 'offline-app-starter'
+// Shared with mobile so one product id is used for every LIC1 key (#238).
+export { LICENSE_PRODUCT_ID } from '@starter/license-core'
 
 const PLACEHOLDERS = new Set(['', 'BELUM_DIKONFIGURASI', 'PLACEHOLDER', 'TODO'])
 
