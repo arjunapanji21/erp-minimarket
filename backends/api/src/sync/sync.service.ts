@@ -68,7 +68,12 @@ export class SyncService {
     }
 
     // #128: seluruh batch dalam satu transaksi (satu fsync); kegagalan per-change tetap ditangkap → rejected.
-    await inTransaction(this.db, async () => {
+    // #253 A1: take the POS stock queue BEFORE opening the transaction (same order as submitSale),
+    // otherwise applyStockMovement waits for the queue while a queued sale waits for this transaction.
+    // Batches without stock effects skip the queue so they do not wait behind sales.
+    const touchesStock = changes.some((c) => c.entity === STOCK_MOVEMENTS || c.entity === "inventory");
+    const runBatch = (fn: () => Promise<void>) => (touchesStock ? this.pos.withStockLock(fn) : fn());
+    await runBatch(() => inTransaction(this.db, async () => {
       for (const change of changes) {
         // Idempoten: perubahan yang sama tidak diterapkan dua kali.
         if (await this.db.changeExists(change.changeId)) {
@@ -192,7 +197,7 @@ export class SyncService {
         }
         accepted.push(change.changeId);
       }
-    });
+    }));
 
     const nextCursor = await this.db.latestCursor();
     return { acceptedChangeIds: accepted, rejected, cursor: String(nextCursor), epoch: masterEpoch };
