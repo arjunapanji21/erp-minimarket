@@ -29,6 +29,7 @@ import {
   posOutboxLatestRejection,
   posOutboxPendingCount,
 } from "@/lib/pos-master-sync"
+import { isDeadLetterBacklogHigh } from "@/lib/pos-outbox-failure"
 import {
   checkStoreSyncHealth,
   type StoreSyncHealth,
@@ -478,6 +479,14 @@ export function LanRoleSettingsPanel() {
             ? tx("Syncing…", "Menyinkronkan…")
             : tx("Sync now", "Sync sekarang")}
         </Button>
+        {isDeadLetterBacklogHigh(outboxDead) ? (
+          <p className="text-sm text-destructive" data-testid="lan-outbox-dead-backlog">
+            {tx(
+              `${outboxDead} failed POS item(s) are waiting on this PC. None are discarded, but they have not reached the master yet: resolve the cause and press Sync now before shutting this PC down.`,
+              `${outboxDead} item POS gagal menunggu di PC ini. Tidak ada yang dibuang, tetapi belum sampai ke master: atasi penyebabnya lalu tekan Sync sekarang sebelum PC ini dimatikan.`,
+            )}
+          </p>
+        ) : null}
         {outboxRejection ? (
           <p className="text-sm text-destructive" data-testid="lan-outbox-rejection">
             {tx(

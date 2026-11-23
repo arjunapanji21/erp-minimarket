@@ -247,6 +247,12 @@ export class DevicesService implements OnModuleInit {
     return { code, expiresAt: new Date(expiresAt).toISOString() };
   }
 
+  /** Valid, unexpired one-time code? Does not consume it (#253 A11: consume only after the quota check). */
+  private hasPairingCode(code: string): boolean {
+    this.prunePairingCodes();
+    return this.pairingCodes.has(code);
+  }
+
   private consumePairingCode(code: string): boolean {
     this.prunePairingCodes();
     if (!this.pairingCodes.has(code)) return false;
@@ -336,6 +342,7 @@ export class DevicesService implements OnModuleInit {
       );
     }
     let role: DeviceRole;
+    let oneTimeCode: string | null = null;
     if (expected && supplied && safeEqual(supplied, expected)) {
       if (!loopback) {
         this.recordPairFailure(remoteAddress);
@@ -344,8 +351,9 @@ export class DevicesService implements OnModuleInit {
         );
       }
       role = "master";
-    } else if (supplied && this.consumePairingCode(supplied)) {
+    } else if (supplied && this.hasPairingCode(supplied)) {
       role = "slave";
+      oneTimeCode = supplied;
     } else if (!this.tokenRequired && !expected) {
       // Mode dev longgar (tanpa token): pairing terbuka.
       role = loopback ? "master" : "slave";
@@ -361,6 +369,13 @@ export class DevicesService implements OnModuleInit {
         `Batas perangkat tercapai (maks ${this.maxDevices()}). Cabut perangkat lama di master.`,
         HttpStatus.FORBIDDEN,
       );
+    }
+    // #253 A11: the one-time code is consumed only once the device will actually be paired, so a
+    // quota 403 leaves it usable after the operator revokes an old device. Re-check on consume:
+    // a concurrent pairing may have used the same code while the device list was loading.
+    if (oneTimeCode !== null && !this.consumePairingCode(oneTimeCode)) {
+      this.recordPairFailure(remoteAddress);
+      throw new UnauthorizedException("Kode pairing salah atau sudah kedaluwarsa");
     }
     const deviceId = randomUUID();
     const token = randomBytes(32).toString("hex");

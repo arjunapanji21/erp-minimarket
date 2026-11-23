@@ -53,6 +53,10 @@ jobs:
         run: node scripts/assert-go-live.mjs
       - name: Tests (packages, web self-checks, API enforcement)
         run: pnpm test
+      # #253 A13: tunnel-auth plugin + compose check gate every release too, not only
+      # pushes that touch infra/tunnel (tunnel-infra.yml).
+      - name: Tests (tunnel-auth + compose)
+        run: pnpm test:tunnel
       - name: Lint
         run: pnpm lint
       - name: Build web (tsc + vite)

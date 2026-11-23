@@ -72,3 +72,18 @@ export function classifyOutboxFailure(error: unknown): OutboxFailureKind {
 export function isAutoRetryableDeadLetter(entry: { error?: unknown }): boolean {
   return classifyOutboxFailure(new Error(String(entry.error ?? ""))) !== "permanent"
 }
+
+/**
+ * #253 A10: dead letters are never truncated (a dropped void/return/cash movement would never reach
+ * the master). From this many entries the owner gets a visible warning to resolve the backlog.
+ */
+export const DEAD_LETTER_WARN_AT = 500
+
+/** Append a dead letter (newest first) without dropping older entries. */
+export function appendDeadLetter<T>(items: readonly T[], entry: T): T[] {
+  return [entry, ...items]
+}
+
+export function isDeadLetterBacklogHigh(count: number): boolean {
+  return count >= DEAD_LETTER_WARN_AT
+}

@@ -407,6 +407,15 @@ async function main() {
     check("owner di master mencabut slave", okRevoke.status === 200 && okRevoke.body.revoked === true, okRevoke);
     const againRevoke = await call("DELETE", `/devices/${extra[0]}`, master, undefined, BASE, masterOwnerLogin.body?.sessionToken);
     check("cabut ulang idempoten (200)", againRevoke.status === 200, againRevoke);
+    // #253 A11: the code rejected by the quota was not burned; it pairs once a slot is free.
+    const retryOver = await call("POST", "/devices/pair", null, { code: overCode.body.code, name: "Kasir Lebih" });
+    check("kode yang ditolak kuota tetap berlaku setelah slot dicabut (A11)", retryOver.status === 201 && retryOver.body.role === "slave", retryOver);
+    const retryOverAgain = await call("POST", "/devices/pair", null, { code: overCode.body.code, name: "Kasir Lebih 2" });
+    check("kode sekali pakai habis setelah pairing sukses", retryOverAgain.status === 401, retryOverAgain);
+    // Free the slot again so the replacement-pairing check below still has room.
+    if (retryOver.body?.deviceId) {
+      await call("DELETE", `/devices/${retryOver.body.deviceId}`, master, undefined, BASE, masterOwnerLogin.body?.sessionToken);
+    }
     const staleOld = await call(
       "DELETE",
       `/devices/${m.body.deviceId}`,
