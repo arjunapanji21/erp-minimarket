@@ -228,6 +228,8 @@ import {
 const POS_GRID_STEP = 60
 import { mergeById } from "@/lib/master-history"
 import { LoadMoreFromMaster } from "@/components/load-more-from-master"
+import { averageCostForUnit, belowAverageCostWarning } from "@/lib/price-cost-guard"
+import { loadValuationStore, unitCostFor } from "@/lib/valuation-store"
 import { isLanSlaveDevice } from "@/lib/lan-role-store"
 import {
   type PosApprovalMarker,
@@ -2553,6 +2555,12 @@ export function PosPage() {
     toast.success(`Member ${result.code} terdaftar dan dipilih`)
   }
 
+  /** Average-cost helper for one selling unit of a cart line (0 when unknown). */
+  function lineAverageCost(line: { product: Product; quantity: number; baseQuantity: number }): number {
+    const factor = line.quantity > 0 ? line.baseQuantity / line.quantity : 1
+    return averageCostForUnit(unitCostFor(loadValuationStore(), line.product), factor)
+  }
+
   function applyPriceOverride() {
     if (!overrideLine) return
     const line = cartDetails.find(
@@ -2565,6 +2573,9 @@ export function PosPage() {
       return
     }
     const difference = Math.abs(nextPrice - line.catalogPrice) * line.quantity
+    // #253: below the average-cost helper → warning only; the sale is never blocked.
+    const belowAvg = belowAverageCostWarning(nextPrice, lineAverageCost(line), (n) => formatMoney(n, currencySettings))
+    if (belowAvg) toast.warning(belowAvg)
     guardAction({
       kind: "manualDiscount",
       targetId: cartLineKey(overrideLine.productId, overrideLine.unit),
@@ -5334,6 +5345,24 @@ export function PosPage() {
               }
               placeholder="0"
             />
+            {(() => {
+              if (!overrideLine) return null
+              const line = cartDetails.find(
+                (l) => l.productId === overrideLine.productId && l.unit === overrideLine.unit,
+              )
+              const warning = line
+                ? belowAverageCostWarning(
+                    parseNominalInput(overrideLine.value, currencySettings) || 0,
+                    lineAverageCost(line),
+                    (n) => formatMoney(n, currencySettings),
+                  )
+                : null
+              return warning ? (
+                <p className="text-xs text-amber-700 dark:text-amber-300" data-testid="pos-below-average-cost">
+                  {warning}
+                </p>
+              ) : null
+            })()}
           </div>
           <DialogFooter>
             <Button type="button" variant="outline" onClick={() => setOverrideLine(null)}>Batal</Button>

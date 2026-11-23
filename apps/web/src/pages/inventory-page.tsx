@@ -116,6 +116,7 @@ import { UnitCombobox } from "@/components/unit-combobox"
 import { recordAudit } from "@/lib/audit-store"
 import { recordStockAdjustmentEntries, recordStockAdjustments } from "@/lib/movement-store"
 import { flushFifoJournals, queueFifoJournal } from "@/lib/fifo-cost-client"
+import { belowAverageCostWarning } from "@/lib/price-cost-guard"
 import { quantityAdjustmentLines } from "@/lib/stock-adjustment"
 import { pushNotification } from "@/lib/notifications-inbox"
 import { normalizeUnitCode, unitLabel } from "@/lib/unit-master-store"
@@ -826,6 +827,9 @@ export function InventoryPage() {
       return
     }
     const sellPrice = Math.max(0, parseNominalInput(form.sellPrice) || 0)
+    // #253: warn only (never block) when the price is under the average-cost helper.
+    const belowAvg = belowAverageCostWarning(sellPrice, hppRaw ?? 0, formatMoney)
+    if (belowAvg) toast.warning(belowAvg)
 
     if (editingId) {
       const nextItems = items.map((item) =>
@@ -1971,7 +1975,7 @@ export function InventoryPage() {
             </div>
             <div className="grid gap-2">
               <Label htmlFor="inv-hpp">
-                {tx("HPP / unit cost", "HPP / harga pokok")}
+                {tx("Average cost (helper)", "HPP rata-rata (acuan)")}
               </Label>
               <AmountInput
                 id="inv-hpp"
@@ -1981,10 +1985,19 @@ export function InventoryPage() {
               />
             </div>
           </div>
+          {belowAverageCostWarning(
+            parseNominalInput(form.sellPrice) || 0,
+            parseNominalInput(form.hpp) || 0,
+            formatMoney,
+          ) ? (
+            <p className="-mt-2 text-xs text-amber-700 dark:text-amber-300" data-testid="inv-below-average-cost">
+              {belowAverageCostWarning(parseNominalInput(form.sellPrice) || 0, parseNominalInput(form.hpp) || 0, formatMoney)}
+            </p>
+          ) : null}
           <p className="text-muted-foreground -mt-2 text-xs">
             {tx(
-              "Sell price = POS. HPP is set here (or CSV import) and used by valuation reports — those reports are read-only. Set sell 0 to hide from POS unless an alternate unit has a price.",
-              "Harga jual = POS. HPP diatur di sini (atau impor CSV) dan dipakai laporan valuasi — laporan itu hanya baca. Harga jual 0 menyembunyikan dari POS kecuali satuan alternatif punya harga.",
+              "Sell price = POS. Average cost is a pricing helper only (set here, by CSV import, or updated by goods receipts); COGS and inventory value use FIFO actual cost from purchases. Set sell 0 to hide from POS unless an alternate unit has a price.",
+              "Harga jual = POS. HPP rata-rata hanya acuan harga jual (diatur di sini, impor CSV, atau diperbarui penerimaan barang); HPP yang dibukukan dan nilai persediaan memakai HPP aktual FIFO dari pembelian. Harga jual 0 menyembunyikan dari POS kecuali satuan alternatif punya harga.",
             )}
           </p>
           <div className="grid gap-2 rounded-lg border p-3">
@@ -2253,7 +2266,9 @@ export function InventoryPage() {
                   <dd>{detailItem.brand || "—"}</dd>
                 </div>
                 <div>
-                  <dt className="text-muted-foreground text-xs">HPP</dt>
+                  <dt className="text-muted-foreground text-xs">
+                    {tx("Average cost (helper)", "HPP rata-rata (acuan)")}
+                  </dt>
                   <dd className="tabular-nums">
                     {unitCostFor(loadValuationStore(), detailItem) || "—"}
                   </dd>
