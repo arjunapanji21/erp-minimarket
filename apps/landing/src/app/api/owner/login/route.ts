@@ -7,6 +7,18 @@ import {
   ownerAuthConfigured,
   sessionCookieOptions,
 } from "@/lib/owner-auth"
+import { clientIpFrom, ownerLoginLimiter } from "@/lib/login-rate-limit"
+
+function tooManyAttempts(retryAfterMs: number) {
+  const retryAfterSec = Math.max(1, Math.ceil(retryAfterMs / 1000))
+  return NextResponse.json(
+    {
+      ok: false,
+      error: `Terlalu banyak percobaan login. Coba lagi dalam ${Math.ceil(retryAfterSec / 60)} menit.`,
+    },
+    { status: 429, headers: { "Retry-After": String(retryAfterSec) } },
+  )
+}
 
 export async function POST(request: Request) {
   if (!ownerAuthConfigured()) {
@@ -36,8 +48,16 @@ export async function POST(request: Request) {
     )
   }
 
+  // #253 A9: cap online password guessing per account/IP before checking credentials.
+  const ip = clientIpFrom(request.headers)
+  const wait = ownerLoginLimiter.retryAfterMs(login, ip)
+  if (wait > 0) return tooManyAttempts(wait)
+
   const result = await authenticateOwnerLogin(login, password)
   if (!result.ok) {
+    ownerLoginLimiter.recordFailure(login, ip)
+    const lockedFor = ownerLoginLimiter.retryAfterMs(login, ip)
+    if (lockedFor > 0) return tooManyAttempts(lockedFor)
     return NextResponse.json(
       {
         ok: false,
@@ -48,6 +68,7 @@ export async function POST(request: Request) {
     )
   }
 
+  ownerLoginLimiter.recordSuccess(login, ip)
   const token = await createOwnerSessionToken(result.sub, result.role)
   const res = NextResponse.json({
     ok: true,
