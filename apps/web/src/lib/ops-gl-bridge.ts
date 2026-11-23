@@ -216,6 +216,8 @@ export function postPosSaleToGl(input: {
   paymentKind: "cash" | "bank"
   /** #222: PPN Keluaran included in `amount` (pass only when the store is PKP). */
   vatAmount?: number
+  /** #253: business date of the sale (same day as its Kas & Bank entry); defaults to today. */
+  date?: string
 }): { ok: true } | { ok: false; error: string } | { ok: true; skipped: true } {
   const tag = `[POS-SALE ${input.saleNo}]`
   let store = loadGlStore()
@@ -225,6 +227,7 @@ export function postPosSaleToGl(input: {
   const posted = vat > 0
     ? postSplit(store, {
         memo: `${tag} Penjualan POS`,
+        date: input.date,
         lines: [
           { key: input.paymentKind === "bank" ? "bank" : "cash", debit: money(input.amount) },
           { key: "sales", credit: money(input.amount) - vat },
@@ -236,6 +239,7 @@ export function postPosSaleToGl(input: {
         debitKey: input.paymentKind === "bank" ? "bank" : "cash",
         creditKey: "sales",
         amount: input.amount,
+        date: input.date,
       })
   if (!posted.ok) return { ok: false, error: posted.error }
   persistGlStore(posted.store)
