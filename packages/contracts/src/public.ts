@@ -128,16 +128,28 @@ export interface PublicSiteData {
   products: PublicProduct[]
   /** Promo aktif / terjadwal dari ERP (proyeksi whitelist). */
   promos?: PublicPromo[]
-  /** Nav modul ERP aktif untuk dashboard owner website (read-only). */
+  /**
+   * @deprecated #253: owner-only. Publish it in {@link PublicOwnerDetailSnapshot}; public
+   * `?action=site` / `GET /public/site` never return it.
+   */
   ownerNav?: PublicOwnerNavGroup[]
   /**
    * Cuplikan read-only per modul untuk dashboard owner.
    * Katalog publik tetap tanpa kuantitas persis; detail modul ada di sini
    * (di belakang login owner), termasuk baris nota dan HPP laporan.
    */
+  /** @deprecated #253: owner-only. Publish it as {@link PublicOwnerDetailSnapshot}. */
   ownerDashboard?: PublicOwnerDashboard
-  /** Opsional: metrik owner yang dibaca dashboard `/owner`. */
+  /** Metrik owner untuk `owner-summary` ber-secret; disimpan di relay, tidak pernah ikut respons publik. */
   ownerMetrics?: OwnerSalesMetrics
+}
+
+/**
+ * #253: owner dashboard + nav, published as the separate `ownerDetail` envelope field and only
+ * readable through the secret-gated `owner-detail` endpoint (never part of the public site).
+ */
+export type PublicOwnerDetailSnapshot = PublicOwnerDashboard & {
+  ownerNav?: PublicOwnerNavGroup[]
 }
 
 /**
