@@ -23,12 +23,11 @@ import {
   savePrintSettings,
 } from "@/lib/print-service"
 import {
-  LABEL_SIZE_PRESETS,
   loadLabelPrintSettings,
   saveLabelPrintSettings,
-  type ItemBarcodeLabelPreset,
   type ItemBarcodeLabelSettings,
 } from "@/lib/item-barcode-label"
+import { LabelLayoutForm } from "@/components/item-barcode-labels/label-layout-form"
 
 const NO_PRINTER = "__none__"
 
@@ -48,18 +47,9 @@ export function PrintSettingsPanel() {
   const inTauri =
     typeof window !== "undefined" && "__TAURI_INTERNALS__" in window
 
-  function updateLabel(patch: Partial<ItemBarcodeLabelSettings>) {
-    setLabelSettings((prev) => {
-      let next: ItemBarcodeLabelSettings = { ...prev, ...patch }
-      if (patch.preset && patch.preset !== "custom") {
-        const meta = LABEL_SIZE_PRESETS.find((p) => p.value === patch.preset)
-        if (meta) {
-          next = { ...next, widthMm: meta.widthMm, heightMm: meta.heightMm }
-        }
-      }
-      saveLabelPrintSettings(next)
-      return next
-    })
+  function updateLabel(next: ItemBarcodeLabelSettings) {
+    setLabelSettings(next)
+    saveLabelPrintSettings(next)
   }
 
   async function refreshPrinters() {
@@ -244,96 +234,11 @@ export function PrintSettingsPanel() {
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
-          <div className="grid gap-4 sm:grid-cols-2">
-            <div className="space-y-1.5 sm:col-span-2">
-              <Label>Ukuran stiker</Label>
-              <Select
-                value={labelSettings.preset}
-                onValueChange={(value) =>
-                  updateLabel({ preset: value as ItemBarcodeLabelPreset })
-                }
-              >
-                <SelectTrigger>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {LABEL_SIZE_PRESETS.map((preset) => (
-                    <SelectItem key={preset.value} value={preset.value}>
-                      {preset.labelId}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-            {labelSettings.preset === "custom" ? (
-              <>
-                <div className="space-y-1.5">
-                  <Label>Lebar (mm)</Label>
-                  <Input
-                    type="number"
-                    min={10}
-                    max={108}
-                    step={0.1}
-                    value={labelSettings.widthMm}
-                    onChange={(e) =>
-                      updateLabel({
-                        preset: "custom",
-                        widthMm: Number(e.target.value) || 33,
-                      })
-                    }
-                  />
-                </div>
-                <div className="space-y-1.5">
-                  <Label>Tinggi (mm)</Label>
-                  <Input
-                    type="number"
-                    min={10}
-                    max={108}
-                    step={0.1}
-                    value={labelSettings.heightMm}
-                    onChange={(e) =>
-                      updateLabel({
-                        preset: "custom",
-                        heightMm: Number(e.target.value) || 15,
-                      })
-                    }
-                  />
-                </div>
-              </>
-            ) : null}
-            <div className="space-y-1.5">
-              <Label>Kolom</Label>
-              <Select
-                value={String(labelSettings.columns)}
-                onValueChange={(value) =>
-                  updateLabel({ columns: value === "2" ? 2 : 1 })
-                }
-              >
-                <SelectTrigger>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="1">1-up</SelectItem>
-                  <SelectItem value="2">2-up</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
-            <div className="flex items-center justify-between gap-3 rounded-lg border p-3">
-              <div className="space-y-0.5">
-                <Label htmlFor="label-store-name">Nama toko di stiker</Label>
-                <p className="text-muted-foreground text-xs">
-                  Biasanya dimatikan pada 33×15 mm (ruang sempit).
-                </p>
-              </div>
-              <Switch
-                id="label-store-name"
-                checked={labelSettings.showStoreName}
-                onCheckedChange={(checked) =>
-                  updateLabel({ showStoreName: checked })
-                }
-              />
-            </div>
-          </div>
+          <LabelLayoutForm settings={labelSettings} onChange={updateLabel} idPrefix="label" />
+          <p className="text-muted-foreground text-xs">
+            Desain field, template, dan geser posisi cetak diatur dari dialog “Cetak label
+            barcode” (Master Item / Penerimaan Barang).
+          </p>
         </CardContent>
       </Card>
     </div>

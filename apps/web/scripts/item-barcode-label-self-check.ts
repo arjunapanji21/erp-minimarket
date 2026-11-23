@@ -43,7 +43,7 @@ ok("copies 0 dilewati", () => {
 ok("modul label + dialog + print root ada", () => {
   const lib = read("src/lib/item-barcode-label.ts")
   assert.match(lib, /LABEL_PRINT_SETTINGS_KEY/)
-  assert.match(lib, /33x15/)
+  assert.match(read("src/lib/label-layout.ts"), /33x15/)
   assert.match(lib, /buildLabelLinesFromGr/)
   assert.match(lib, /itemBarcodeLabelExtraCss/)
   assert.ok(read("src/components/item-barcode-labels/item-barcode-label-dialog.tsx").includes("ItemBarcodeLabelDialog"))
@@ -52,6 +52,14 @@ ok("modul label + dialog + print root ada", () => {
       "data-item-barcode-label-root",
     ),
   )
+})
+
+ok("dialog: form tata letak + desainer + pratinjau geser", () => {
+  const dialog = read("src/components/item-barcode-labels/item-barcode-label-dialog.tsx")
+  assert.match(dialog, /LabelLayoutForm/)
+  assert.match(dialog, /LabelDesigner/)
+  assert.match(dialog, /LabelPrintPreview/)
+  assert.match(read("src/components/item-barcode-labels/item-barcode-label-print-root.tsx"), /labelPages/)
 })
 
 ok("GRN form/list + Master Item memanggil dialog", () => {

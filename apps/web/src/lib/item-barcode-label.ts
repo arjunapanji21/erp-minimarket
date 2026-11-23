@@ -8,24 +8,26 @@ import {
   type GrLine,
 } from "@/lib/gr-store"
 import { formatPriceId } from "@/lib/price-label-print"
+import {
+  DEFAULT_LABEL_LAYOUT,
+  LABEL_SIZE_PRESETS,
+  labelPrintCss,
+  normalizeLabelLayout,
+  totalLabelCount,
+  type LabelLayout,
+  type LabelSizePreset,
+} from "@/lib/label-layout"
+import { STANDARD_TEMPLATE_ID } from "@/lib/label-template"
 
 export const LABEL_PRINT_SETTINGS_KEY = "starter.label-print.settings"
 
-export type ItemBarcodeLabelPreset =
-  | "33x15"
-  | "33x19"
-  | "40x30"
-  | "70x30"
-  | "custom"
+export type ItemBarcodeLabelPreset = LabelSizePreset
 
-export type ItemBarcodeLabelSettings = {
-  preset: ItemBarcodeLabelPreset
-  widthMm: number
-  heightMm: number
-  /** 1 = satu stiker per halaman; 2 = dua kolom (lebar × 2). */
-  columns: 1 | 2
+/** Per-device label print settings: layout (size, columns, paper, offset) + options. */
+export type ItemBarcodeLabelSettings = LabelLayout & {
   showStoreName: boolean
-  showBarcodeText: boolean
+  /** Active designer template id (`standard` = built-in layout). */
+  templateId: string
 }
 
 export type ItemBarcodeLabelLine = {
@@ -40,66 +42,42 @@ export type ItemBarcodeLabelLine = {
   copies: number
 }
 
-export const LABEL_SIZE_PRESETS: {
-  value: ItemBarcodeLabelPreset
-  labelId: string
-  widthMm: number
-  heightMm: number
-}[] = [
-  { value: "33x15", labelId: "33×15 mm (default)", widthMm: 33, heightMm: 15 },
-  { value: "33x19", labelId: "33×19 mm", widthMm: 33, heightMm: 19 },
-  { value: "40x30", labelId: "40×30 mm", widthMm: 40, heightMm: 30 },
-  { value: "70x30", labelId: "70×30 mm", widthMm: 70, heightMm: 30 },
-  { value: "custom", labelId: "Kustom", widthMm: 33, heightMm: 15 },
-]
+export { LABEL_SIZE_PRESETS }
 
 export const DEFAULT_LABEL_PRINT_SETTINGS: ItemBarcodeLabelSettings = {
-  preset: "33x15",
-  widthMm: 33,
-  heightMm: 15,
-  columns: 1,
+  ...DEFAULT_LABEL_LAYOUT,
   showStoreName: false,
-  showBarcodeText: true,
+  templateId: STANDARD_TEMPLATE_ID,
 }
 
-function clampMm(value: unknown, fallback: number): number {
-  const n = Number(value)
-  if (!Number.isFinite(n) || n < 10 || n > 108) return fallback
-  return Math.round(n * 10) / 10
+export function normalizeLabelPrintSettings(raw: unknown): ItemBarcodeLabelSettings {
+  const src = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>
+  return {
+    ...normalizeLabelLayout(src),
+    showStoreName: Boolean(src.showStoreName),
+    templateId:
+      typeof src.templateId === "string" && src.templateId.trim()
+        ? src.templateId.trim()
+        : STANDARD_TEMPLATE_ID,
+  }
 }
 
 export function loadLabelPrintSettings(): ItemBarcodeLabelSettings {
   try {
     const raw = localStorage.getItem(LABEL_PRINT_SETTINGS_KEY)
     if (!raw) return { ...DEFAULT_LABEL_PRINT_SETTINGS }
-    const parsed = JSON.parse(raw) as Partial<ItemBarcodeLabelSettings>
-    const preset = LABEL_SIZE_PRESETS.some((p) => p.value === parsed.preset)
-      ? (parsed.preset as ItemBarcodeLabelPreset)
-      : "33x15"
-    const presetMeta = LABEL_SIZE_PRESETS.find((p) => p.value === preset)!
-    const widthMm =
-      preset === "custom"
-        ? clampMm(parsed.widthMm, presetMeta.widthMm)
-        : presetMeta.widthMm
-    const heightMm =
-      preset === "custom"
-        ? clampMm(parsed.heightMm, presetMeta.heightMm)
-        : presetMeta.heightMm
-    return {
-      preset,
-      widthMm,
-      heightMm,
-      columns: parsed.columns === 2 ? 2 : 1,
-      showStoreName: Boolean(parsed.showStoreName),
-      showBarcodeText: parsed.showBarcodeText !== false,
-    }
+    return normalizeLabelPrintSettings(JSON.parse(raw))
   } catch {
     return { ...DEFAULT_LABEL_PRINT_SETTINGS }
   }
 }
 
 export function saveLabelPrintSettings(settings: ItemBarcodeLabelSettings): void {
-  localStorage.setItem(LABEL_PRINT_SETTINGS_KEY, JSON.stringify(settings))
+  try {
+    localStorage.setItem(LABEL_PRINT_SETTINGS_KEY, JSON.stringify(settings))
+  } catch {
+    // storage blocked: settings stay in memory for this session
+  }
 }
 
 /** Barcode untuk satuan baris: konversi → barcode dasar → SKU. */
@@ -192,37 +170,14 @@ export function expandLabels(lines: ItemBarcodeLabelLine[]): ItemBarcodeLabelLin
 }
 
 export function totalLabelCopies(lines: ItemBarcodeLabelLine[]): number {
-  return lines.reduce((sum, line) => sum + Math.max(0, Math.floor(line.copies)), 0)
+  return totalLabelCount(lines.map((line) => line.copies))
 }
 
 export function formatLabelPrice(amount: number): string {
   return `Rp ${formatPriceId(amount)}`
 }
 
-/** CSS `@page` + body reset untuk roll stiker (override padding browser-print). */
+/** CSS `@page` + body reset untuk roll/lembar stiker (override padding browser-print). */
 export function itemBarcodeLabelExtraCss(settings: ItemBarcodeLabelSettings): string {
-  const pageW =
-    settings.columns === 2 ? settings.widthMm * 2 : settings.widthMm
-  const pageH = settings.heightMm
-  return `
-    @page { size: ${pageW}mm ${pageH}mm; margin: 0; }
-    html, body {
-      margin: 0 !important;
-      padding: 0 !important;
-      background: #fff !important;
-      width: ${pageW}mm;
-    }
-    [data-print-root] {
-      width: ${pageW}mm !important;
-      margin: 0 !important;
-      padding: 0 !important;
-    }
-    [data-print-root] table,
-    [data-print-root] th,
-    [data-print-root] td {
-      border: none !important;
-      padding: 0 !important;
-      background: transparent !important;
-    }
-  `
+  return labelPrintCss(settings)
 }
