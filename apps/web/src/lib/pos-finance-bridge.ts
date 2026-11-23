@@ -52,6 +52,17 @@ function today(): string {
   return businessDate(new Date())
 }
 
+/** Business date of an event timestamp; falls back to today when missing/invalid (#253 A8). */
+function eventDate(at: string | null | undefined): string {
+  return (at ? businessDate(at) : "") || today()
+}
+
+/** Refund/return event time: status change for void/refund, else the master's last update. */
+export function posRefundEventAt(sale: Pick<PosSaleRecord, "status" | "statusUpdatedAt" | "updatedAt">): string | undefined {
+  if (sale.status === "voided" || sale.status === "refunded") return sale.statusUpdatedAt || sale.updatedAt || undefined
+  return sale.updatedAt || undefined
+}
+
 function persistOk(next: CashBankStore | { error: string }): string | null {
   if ("error" in next) return next.error
   persistCashBankStore(next)
@@ -191,6 +202,8 @@ function applyPosCashInToLedger(input: {
   reason: string
   movementId: string
   shiftId: string
+  /** Event time of the drawer movement; Kas & Bank + GL use its business date. */
+  at?: string
 }): { ok: true } | { ok: false; error: string } {
   if (hasPosCashInLedger(input.movementId)) return { ok: true }
   const account = ensurePosDrawerAccount()
@@ -199,7 +212,7 @@ function applyPosCashInToLedger(input: {
       accountId: account.id,
       amount: input.amount,
       memo: `POS kas masuk · ${input.reason} · ${input.shiftId} · ${input.movementId}`,
-      date: today(),
+      date: eventDate(input.at),
     }),
   )
   if (err) return { ok: false, error: err }
@@ -208,6 +221,7 @@ function applyPosCashInToLedger(input: {
     movementId: input.movementId,
     amount: input.amount,
     reason: input.reason,
+    date: eventDate(input.at),
   })
   if (!gl.ok) return { ok: false, error: `Kas & Bank OK; GL gagal: ${gl.error}` }
   return { ok: true }
@@ -218,6 +232,8 @@ function applyPosCashOutToLedger(input: {
   reason: string
   movementId: string
   shiftId: string
+  /** Event time of the drawer movement; Kas & Bank + GL use its business date. */
+  at?: string
 }): { ok: true } | { ok: false; error: string } {
   if (hasPosCashOutLedger(input.movementId)) return { ok: true }
   const account = ensurePosDrawerAccount()
@@ -226,7 +242,7 @@ function applyPosCashOutToLedger(input: {
       accountId: account.id,
       amount: input.amount,
       memo: `POS kas keluar · ${input.reason} · ${input.shiftId} · ${input.movementId}`,
-      date: today(),
+      date: eventDate(input.at),
       allowOverdraft: true,
     }),
   )
@@ -236,6 +252,7 @@ function applyPosCashOutToLedger(input: {
     movementId: input.movementId,
     amount: input.amount,
     reason: input.reason,
+    date: eventDate(input.at),
   })
   if (!gl.ok) return { ok: false, error: `Kas & Bank OK; GL gagal: ${gl.error}` }
   return { ok: true }
@@ -483,6 +500,7 @@ export function reconcilePosCashMovementToLedger(
       reason,
       movementId: id,
       shiftId,
+      at: movement.at,
     })
     if (!result.ok) return result
     return { ok: true, posted: true }
@@ -494,6 +512,7 @@ export function reconcilePosCashMovementToLedger(
       reason,
       movementId: id,
       shiftId,
+      at: movement.at,
     })
     if (!result.ok) return result
     return { ok: true, posted: true }
@@ -646,7 +665,7 @@ export function reconcilePosSaleToLedger(sale: PosSaleRecord):
           accountId: option.accountId,
           amount: cashDelta,
           memo: `POS retur/refund ${sale.saleNo}`,
-          date: today(),
+          date: eventDate(posRefundEventAt(sale)),
           allowOverdraft: true,
         }),
       )
@@ -660,6 +679,7 @@ export function reconcilePosSaleToLedger(sale: PosSaleRecord):
       paymentKind: option.kind,
       vatAmount: posVatPortion(refundAmount, sale),
       cumulativeAmount: refundAmount,
+      date: eventDate(posRefundEventAt(sale)),
     })
     if (!gl.ok) return { ok: false, error: gl.error }
     if (!("skipped" in gl)) refundPosted = true

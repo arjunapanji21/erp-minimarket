@@ -272,6 +272,8 @@ export function postPosRefundToGl(input: {
    * `vatAmount` then refers to this cumulative amount.
    */
   cumulativeAmount?: number
+  /** Business date of the refund/return (default today). */
+  date?: string
 }): { ok: true } | { ok: false; error: string } | { ok: true; skipped: true } {
   let store = loadGlStore()
   let tag = `[POS-REFUND ${input.saleNo}]`
@@ -292,6 +294,7 @@ export function postPosRefundToGl(input: {
   const posted = vat > 0
     ? postSplit(store, {
         memo: `${tag} Retur/refund POS`,
+        date: input.date,
         lines: [
           { key: "sales", debit: money(input.amount) - vat },
           { key: "vat_out", debit: vat },
@@ -300,6 +303,7 @@ export function postPosRefundToGl(input: {
       })
     : postBalanced(store, {
         memo: `${tag} Retur/refund POS`,
+        date: input.date,
         debitKey: "sales",
         creditKey: input.paymentKind === "bank" ? "bank" : "cash",
         amount: input.amount,
@@ -405,6 +409,8 @@ export function postPosCashInToGl(input: {
   movementId: string
   amount: number
   reason: string
+  /** Business date of the drawer movement (default today). */
+  date?: string
 }): { ok: true } | { ok: false; error: string } | { ok: true; skipped: true } {
   const tag = `[POS-CASH-IN ${input.movementId}]`
   let store = loadGlStore()
@@ -412,6 +418,7 @@ export function postPosCashInToGl(input: {
 
   const posted = postBalanced(store, {
     memo: `${tag} Kas masuk · ${input.reason}`,
+    date: input.date,
     debitKey: "cash",
     creditKey: "equity",
     amount: input.amount,
@@ -427,6 +434,8 @@ export function postPosCashOutToGl(input: {
   movementId: string
   amount: number
   reason: string
+  /** Business date of the drawer movement (default today). */
+  date?: string
 }): { ok: true } | { ok: false; error: string } | { ok: true; skipped: true } {
   const tag = `[POS-CASH-OUT ${input.movementId}]`
   let store = loadGlStore()
@@ -438,6 +447,7 @@ export function postPosCashOutToGl(input: {
 
   const posted = postBalanced(store, {
     memo: `${tag} Kas keluar · ${input.reason}`,
+    date: input.date,
     debitKey: expenseKey,
     creditKey: "cash",
     amount: input.amount,

@@ -67,6 +67,10 @@ export type PosSaleRecord = {
   change: number
   paymentReference: string | null
   status: "completed" | "voided" | "refunded"
+  /** Master: when status last changed (void/refund) — refund ledger date (#253 A8). */
+  statusUpdatedAt?: string | null
+  /** Master row update time — fallback event time for partial returns. */
+  updatedAt?: string
   /** Promo yang diterapkan (id definisi di promo-store), bila ada. */
   promoId?: string | null
   promoCode?: string | null

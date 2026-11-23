@@ -12,8 +12,10 @@ import {
 import { marginFromCostAndSell } from "@/lib/gr-pricing"
 import {
   loadValuationStore,
+  movingAverageCost,
   persistValuationCostPatch,
   unitCostFor,
+  unwindMovingAverageCost,
 } from "@/lib/valuation-store"
 import {
   loadMovementStore,
@@ -1040,8 +1042,8 @@ export function postGoodsReceipt(
   const stock = applyStockFromReceipt(stamped, 1)
   if (stock.error) return { error: stock.error }
 
-  // COGS + harga jual master/POS (setelah stok berhasil).
-  applyPricingFromReceipt(stamped)
+  // COGS + harga jual master/POS (setelah stok berhasil). `inventory` = stok sebelum GR.
+  applyPricingFromReceipt(stamped, inventory)
 
   const nextGr: GrStore = {
     receipts: store.receipts.map((item) =>
@@ -1101,6 +1103,7 @@ export function reversePostedGoodsReceipt(
 
   const stock = applyStockFromReceipt(existing, -1)
   if (stock.error) return { error: stock.error }
+  unwindReceiptCost(existing)
 
   const nextGr: GrStore = {
     receipts: store.receipts.map((item) =>
@@ -1257,26 +1260,69 @@ export function createManualGrLine(partial?: {
  * Saat posting: tulis COGS (valuation) + update harga jual Item Master/POS.
  * Harga pada baris = per satuan baris; dikonversi ke satuan dasar bila perlu.
  */
-function applyPricingFromReceipt(receipt: GoodsReceipt): { costsUpdated: number; pricesUpdated: number } {
+/** Received base quantity and inventory value per item for lines that carry a unit cost. */
+function receiptCostIn(
+  receipt: GoodsReceipt,
+  inventory: InventoryItem[],
+): Map<string, { qty: number; value: number }> {
+  const pkp = loadTaxSettings().pkp
+  const byId = new Map(inventory.map((row) => [row.id, row]))
+  const out = new Map<string, { qty: number; value: number }>()
+  for (const line of receipt.lines) {
+    if (line.receivedQty <= 0 || !line.itemId) continue
+    const item = byId.get(line.itemId)
+    if (!item || line.unitCost == null || line.unitCost < 0) continue
+    const factor = factorToBase(item, line.unit)
+    if (!(factor > 0)) continue
+    // #222: inventory cost follows the PPN treatment (non-PKP: PPN is part of cost; PKP: DPP).
+    const costPerBase =
+      inventoryUnitCost(line.unitCost, receipt.purchaseTaxMode, receipt.purchaseTaxPercent, pkp) / factor
+    const qty = toBaseQuantity(item, line.receivedQty, line.unit)
+    if (!(qty > 0)) continue
+    const prev = out.get(item.id) ?? { qty: 0, value: 0 }
+    out.set(item.id, { qty: prev.qty + qty, value: prev.value + qty * Math.max(0, costPerBase) })
+  }
+  return out
+}
+
+/** GR reversal: take the receipt's value back out of the moving-average HPP (#253 A6). */
+function unwindReceiptCost(receipt: GoodsReceipt): void {
+  const inventory = loadInventory()
+  const valuation = loadValuationStore()
+  const patch: Record<string, number> = {}
+  for (const [itemId, layer] of receiptCostIn(receipt, inventory)) {
+    const item = inventory.find((row) => row.id === itemId)
+    if (!item) continue
+    const current = unitCostFor(valuation, item)
+    patch[itemId] = unwindMovingAverageCost(item.quantity, current, layer.qty, layer.value)
+  }
+  if (Object.keys(patch).length > 0) persistValuationCostPatch(patch)
+}
+
+function applyPricingFromReceipt(
+  receipt: GoodsReceipt,
+  inventoryBefore: InventoryItem[],
+): { costsUpdated: number; pricesUpdated: number } {
   let pricesUpdated = 0
   const costPatch: Record<string, number> = {}
   let inventory = loadInventory()
   let inventoryDirty = false
   const inventoryDirtyIds = new Set<string>()
-  const pkp = loadTaxSettings().pkp
+
+  // #253 A6: method "Rata-rata Tertimbang" → moving average over the stock before this GR.
+  const valuation = loadValuationStore()
+  const beforeById = new Map(inventoryBefore.map((row) => [row.id, row]))
+  for (const [itemId, layer] of receiptCostIn(receipt, inventory)) {
+    const before = beforeById.get(itemId)
+    const current = before ? unitCostFor(valuation, before) : 0
+    costPatch[itemId] = movingAverageCost(before?.quantity ?? 0, current, layer.qty, layer.value)
+  }
 
   for (const line of receipt.lines) {
     if (line.receivedQty <= 0 || !line.itemId) continue
     const item = inventory.find((row) => row.id === line.itemId)
     if (!item) continue
     const factor = factorToBase(item, line.unit)
-
-    if (line.unitCost != null && line.unitCost >= 0 && factor > 0) {
-      // #222: inventory cost follows the PPN treatment (non-PKP: PPN is part of cost; PKP: DPP).
-      const costPerBase =
-        inventoryUnitCost(line.unitCost, receipt.purchaseTaxMode, receipt.purchaseTaxPercent, pkp) / factor
-      costPatch[item.id] = Math.max(0, costPerBase)
-    }
 
     if (line.sellPrice != null && line.sellPrice >= 0) {
       const needle = line.unit.trim().toLowerCase()

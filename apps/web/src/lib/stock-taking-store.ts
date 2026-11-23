@@ -330,7 +330,8 @@ function normalizeLine(raw: Partial<StockTakingLine> & { id?: string }): StockTa
     name,
     unit: String(raw.unit || "pcs").trim() || "pcs",
     imageUrl: String(raw.imageUrl || ""),
-    systemQty: Math.max(0, Number(raw.systemQty) || 0),
+    // Book stock may be negative (sold before receiving); keep it so variance = counted − book (#253 A7).
+    systemQty: Number(raw.systemQty) || 0,
     countedQty:
       countedRaw === null || countedRaw === undefined || countedRaw === ("" as unknown)
         ? null
@@ -592,8 +593,8 @@ function validateInput(
     const key = line.itemId || line.sku.toUpperCase()
     if (seen.has(key)) return `Item "${line.name || line.sku}" is already in this session`
     seen.add(key)
-    if (!Number.isFinite(line.systemQty) || line.systemQty < 0)
-      return `System qty for "${line.name}" cannot be negative`
+    if (!Number.isFinite(line.systemQty))
+      return `System qty for "${line.name}" is not a number`
     if (line.countedQty !== null && (!Number.isFinite(line.countedQty) || line.countedQty < 0))
       return `Counted qty for "${line.name}" cannot be negative`
     if (!Number.isFinite(line.unitCost) || line.unitCost < 0)
@@ -610,7 +611,7 @@ function toLines(input: StockTakingInput): StockTakingLine[] {
     name: l.name.trim(),
     unit: l.unit.trim() || "pcs",
     imageUrl: l.imageUrl ?? "",
-    systemQty: Math.max(0, l.systemQty),
+    systemQty: Number.isFinite(l.systemQty) ? l.systemQty : 0,
     countedQty: l.countedQty === null ? null : Math.max(0, l.countedQty),
     unitCost: Math.max(0, l.unitCost),
   }))

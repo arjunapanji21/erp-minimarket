@@ -965,6 +965,8 @@ export function coercePosSale(raw: Record<string, unknown>): PosSaleRecord | nul
     paymentReference: (raw.paymentReference as string | null) ?? null,
     paymentAccountId: (raw.paymentAccountId as string | null | undefined) ?? null,
     status: (raw.status as PosSaleRecord["status"]) || "completed",
+    ...(typeof raw.statusUpdatedAt === "string" ? { statusUpdatedAt: raw.statusUpdatedAt } : {}),
+    ...(typeof raw.updatedAt === "string" ? { updatedAt: raw.updatedAt } : {}),
     promoId: (raw.promoId as string | null | undefined) ?? null,
     promoCode: (raw.promoCode as string | null | undefined) ?? null,
     promoName: (raw.promoName as string | null | undefined) ?? null,
