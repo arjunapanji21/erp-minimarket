@@ -26,6 +26,7 @@ import {
 import {
   POS_OUTBOX_EVENT,
   posOutboxDeadCount,
+  posOutboxLatestRejection,
   posOutboxPendingCount,
 } from "@/lib/pos-master-sync"
 import {
@@ -56,6 +57,7 @@ export function LanRoleSettingsPanel() {
   const [masterAddresses, setMasterAddresses] = useState<string[]>([])
   const [outboxPending, setOutboxPending] = useState(() => posOutboxPendingCount())
   const [outboxDead, setOutboxDead] = useState(() => posOutboxDeadCount())
+  const [outboxRejection, setOutboxRejection] = useState(() => posOutboxLatestRejection())
   const [storeHealth, setStoreHealth] = useState<StoreSyncHealth | null>(null)
   const [desktopPrefs, setDesktopPrefs] = useState<DesktopPrefs>({
     autorun: true,
@@ -72,6 +74,7 @@ export function LanRoleSettingsPanel() {
       setPaired(Boolean(loadLanDeviceToken()))
       setOutboxPending(posOutboxPendingCount())
       setOutboxDead(posOutboxDeadCount())
+      setOutboxRejection(posOutboxLatestRejection())
     }
     window.addEventListener(LAN_ROLE_EVENT, refresh)
     window.addEventListener(POS_OUTBOX_EVENT, refresh)
@@ -247,6 +250,7 @@ export function LanRoleSettingsPanel() {
       const result = await runUnifiedStoreSync({ quiet: false })
       setOutboxPending(posOutboxPendingCount())
       setOutboxDead(posOutboxDeadCount())
+      setOutboxRejection(posOutboxLatestRejection())
       setStoreHealth(await checkStoreSyncHealth())
       if (result.ok) {
         toast.success(tx("Sync done", "Sync selesai"), {
@@ -279,6 +283,7 @@ export function LanRoleSettingsPanel() {
       const result = await runUnifiedStoreSync({ quiet: false })
       setOutboxPending(posOutboxPendingCount())
       setOutboxDead(posOutboxDeadCount())
+      setOutboxRejection(posOutboxLatestRejection())
       setStoreHealth(await checkStoreSyncHealth())
       if (result.ok) {
         toast.success(tx("Sync done", "Sync selesai"), {
@@ -473,6 +478,14 @@ export function LanRoleSettingsPanel() {
             ? tx("Syncing…", "Menyinkronkan…")
             : tx("Sync now", "Sync sekarang")}
         </Button>
+        {outboxRejection ? (
+          <p className="text-sm text-destructive" data-testid="lan-outbox-rejection">
+            {tx(
+              `${outboxRejection.count} item rejected by the master are not retried automatically. Latest: ${outboxRejection.error}. Fix the cause, then press Sync now to resend.`,
+              `${outboxRejection.count} item ditolak master dan tidak dikirim ulang otomatis. Terakhir: ${outboxRejection.error}. Perbaiki penyebabnya, lalu tekan Sync sekarang untuk kirim ulang.`,
+            )}
+          </p>
+        ) : null}
       </div>
 
       {role === "master" ? (
