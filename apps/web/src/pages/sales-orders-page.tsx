@@ -26,7 +26,14 @@ import {
   parseNominalInput,
 } from "@/components/amount-input"
 import { Label } from "@starter/ui/label"
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@starter/ui/select"
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@starter/ui/select"
+import { SearchableSelect } from "@/components/searchable-select"
 import { Textarea } from "@starter/ui/textarea"
 import { CURRENCY_OPTIONS, CURRENCY_SETTINGS_EVENT, CURRENCY_SETTINGS_KEY, loadCurrencySettings, type CurrencyCode, type CurrencySettings } from "@/lib/currency-settings"
 import { useTx } from "@/lib/i18n"
@@ -406,15 +413,19 @@ export function SalesOrdersPage() {
         <form id="so-form" className="grid min-w-0 gap-4" onSubmit={onSave}>
           <div className="grid grid-cols-2 gap-3 [&>*]:min-w-0">
             <div className="grid min-w-0 gap-2"><Label htmlFor="so-number">Nomor</Label><Input id="so-number" className="min-w-0" value={form.number} onChange={(e) => setForm((p) => ({ ...p, number: e.target.value }))} placeholder="SO-1008" disabled={!isDraftEdit} /></div>
-            <div className="grid min-w-0 gap-2"><Label>Mata uang</Label><Select value={form.currency} onValueChange={(v) => setForm((p) => ({ ...p, currency: v as CurrencyCode }))} disabled={!isDraftEdit}><SelectTrigger className="w-full min-w-0"><SelectValue /></SelectTrigger><SelectContent className="max-w-[min(24rem,calc(100vw-2rem))]">{CURRENCY_OPTIONS.map((o) => <SelectItem key={o.code} value={o.code}>{o.code}</SelectItem>)}</SelectContent></Select></div>
+            <div className="grid min-w-0 gap-2"><Label>Mata uang</Label><SearchableSelect value={form.currency} onValueChange={(v) => setForm((p) => ({ ...p, currency: v as CurrencyCode }))} disabled={!isDraftEdit} className="w-full min-w-0" options={CURRENCY_OPTIONS.map((o) => ({ value: o.code, label: o.code }))} /></div>
           </div>
 
           <div className="grid min-w-0 gap-2">
             <Label>Penawaran asal (hanya yang diterima)</Label>
-            <Select value={form.quotationId} onValueChange={onQuotationChange} disabled={!isDraftEdit}>
-              <SelectTrigger className="w-full min-w-0" title={selectedQuotation ? `${selectedQuotation.number} · ${selectedQuotation.company || selectedQuotation.customerName}` : undefined}><SelectValue placeholder="Tidak ada" /></SelectTrigger>
-              <SelectContent className="max-w-[min(24rem,calc(100vw-2rem))]"><SelectItem value={NONE_QT}>Tidak ada</SelectItem>{convertibleQuotations.map((q) => <SelectItem key={q.id} value={q.id} title={`${q.number} · ${q.company || q.customerName}`}>{truncateLabel(`${q.number} · ${q.company || q.customerName}`)}</SelectItem>)}</SelectContent>
-            </Select>
+            <SearchableSelect
+              value={form.quotationId}
+              onValueChange={onQuotationChange}
+              disabled={!isDraftEdit}
+              className="w-full min-w-0"
+              placeholder="Tidak ada"
+              options={[{ value: NONE_QT, label: "Tidak ada" }, ...convertibleQuotations.map((q) => ({ value: q.id, label: truncateLabel(`${q.number} · ${q.company || q.customerName}`) }))]}
+            />
             {selectedQuotation ? <p className="truncate text-xs text-muted-foreground" title={`${selectedQuotation.number} · ${selectedQuotation.company || selectedQuotation.customerName}`}>{selectedQuotation.number} · {truncateLabel(selectedQuotation.company || selectedQuotation.customerName)} — prefills lines &amp; totals</p> : null}
           </div>
 

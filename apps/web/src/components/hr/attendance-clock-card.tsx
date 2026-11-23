@@ -18,13 +18,7 @@ import { Badge } from "@starter/ui/badge"
 import { Button } from "@starter/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@starter/ui/card"
 import { Label } from "@starter/ui/label"
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@starter/ui/select"
+import { SearchableSelect } from "@/components/searchable-select"
 import { SelfieDialog } from "@/components/hr/selfie-dialog"
 import {
   ATTENDANCE_GEOFENCE_EVENT,
@@ -260,18 +254,14 @@ export function AttendanceClockCard({
       <CardContent className="grid gap-4">
         <div className="grid gap-2">
           <Label htmlFor="clock-employee">{tx("Employee", "Karyawan")}</Label>
-          <Select value={employeeId} onValueChange={setEmployeeId}>
-            <SelectTrigger id="clock-employee" className="w-full max-w-md">
-              <SelectValue placeholder={tx("Select employee", "Pilih karyawan")} />
-            </SelectTrigger>
-            <SelectContent>
-              {employees.map((e) => (
-                <SelectItem key={e.id} value={e.id}>
-                  {e.name} · {e.department}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+          <SearchableSelect
+            value={employeeId}
+            onValueChange={setEmployeeId}
+            id="clock-employee"
+            className="w-full max-w-md"
+            placeholder={tx("Select employee", "Pilih karyawan")}
+            options={employees.map((e) => ({ value: e.id, label: `${e.name} · ${e.department}` }))}
+          />
         </div>
 
         <div className="flex flex-wrap items-center gap-2">

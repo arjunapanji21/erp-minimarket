@@ -13,7 +13,7 @@ import {
 } from "@starter/ui/dialog"
 import { Input } from "@starter/ui/input"
 import { Label } from "@starter/ui/label"
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@starter/ui/select"
+import { SearchableSelect } from "@/components/searchable-select"
 import { isLanSlaveDevice } from "@/lib/lan-role-store"
 import { hasManagerLanSession } from "@/lib/lan-user-session"
 import {
@@ -78,18 +78,15 @@ export function StockLocationSelect(props: {
 
   return (
     <div className="flex items-center gap-2" data-testid={props.testId}>
-      <Select value={props.value} onValueChange={props.onChange} disabled={props.disabled}>
-        <SelectTrigger id={props.id} className="w-full">
-          <SelectValue placeholder={props.placeholder} />
-        </SelectTrigger>
-        <SelectContent>
-          {locations.map((l) => (
-            <SelectItem key={l.id} value={l.id}>
-              {l.name}
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
+      <SearchableSelect
+        value={props.value}
+        onValueChange={props.onChange}
+        disabled={props.disabled}
+        id={props.id}
+        className="w-full"
+        placeholder={props.placeholder}
+        options={locations.map((l) => ({ value: l.id, label: l.name }))}
+      />
       {allowAdd && !props.disabled ? (
         <Button type="button" size="sm" variant="outline" onClick={() => setOpen(true)} title="Tambah lokasi">
           + Lokasi

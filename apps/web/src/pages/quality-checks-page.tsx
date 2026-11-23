@@ -23,7 +23,14 @@ import {
 } from "@starter/ui/dropdown-menu"
 import { Input } from "@starter/ui/input"
 import { Label } from "@starter/ui/label"
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@starter/ui/select"
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@starter/ui/select"
+import { SearchableSelect } from "@/components/searchable-select"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@starter/ui/tabs"
 import { Textarea } from "@starter/ui/textarea"
 import {
@@ -601,14 +608,14 @@ export function QualityChecksPage() {
           {form.sourceType === "work_order" ? (
             <div className="grid min-w-0 gap-2">
               <Label>Work Order</Label>
-              <Select value={form.workOrderId || undefined} onValueChange={onWorkOrderChange} disabled={formReadOnly}>
-                <SelectTrigger className="w-full min-w-0" title={selectedWo ? `${selectedWo.number} · ${selectedWo.productName}` : undefined}><SelectValue placeholder="Select a completed / in-progress work order…" /></SelectTrigger>
-                <SelectContent className="max-w-[min(24rem,calc(100vw-2rem))]">
-                  {eligibleWorkOrders.map((wo) => (
-                    <SelectItem key={wo.id} value={wo.id} title={`${wo.number} · ${wo.productName}`}>{truncateLabel(`${wo.number} · ${wo.productName} · ${wo.status === "completed" ? "Completed" : "In Progress"}`)}</SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+              <SearchableSelect
+                value={form.workOrderId || undefined}
+                onValueChange={onWorkOrderChange}
+                disabled={formReadOnly}
+                className="w-full min-w-0"
+                placeholder="Select a completed / in-progress work order…"
+                options={eligibleWorkOrders.map((wo) => ({ value: wo.id, label: truncateLabel(`${wo.number} · ${wo.productName} · ${wo.status === "completed" ? "Completed" : "In Progress"}`) }))}
+              />
               {eligibleWorkOrders.length === 0 ? <p className="text-xs text-muted-foreground">No completed or in-progress work orders yet — use a standalone inspection instead.</p> : null}
               {selectedWo ? (
                 <p className="text-xs tabular-nums text-muted-foreground">
@@ -654,10 +661,14 @@ export function QualityChecksPage() {
           <div className="grid grid-cols-2 gap-3 [&>*]:min-w-0">
             <div className="grid min-w-0 gap-2">
               <Label>Inspector</Label>
-              <Select value={form.inspector || undefined} onValueChange={(v) => setForm((p) => ({ ...p, inspector: v }))} disabled={formReadOnly}>
-                <SelectTrigger className="w-full min-w-0"><SelectValue placeholder="Inspector" /></SelectTrigger>
-                <SelectContent>{QC_INSPECTORS.map((name) => <SelectItem key={name} value={name}>{name}</SelectItem>)}</SelectContent>
-              </Select>
+              <SearchableSelect
+                value={form.inspector || undefined}
+                onValueChange={(v) => setForm((p) => ({ ...p, inspector: v }))}
+                disabled={formReadOnly}
+                className="w-full min-w-0"
+                placeholder="Inspector"
+                options={QC_INSPECTORS.map((name) => ({ value: name, label: name }))}
+              />
             </div>
             {failedNum > 0 ? (
               <div className="grid min-w-0 gap-2">

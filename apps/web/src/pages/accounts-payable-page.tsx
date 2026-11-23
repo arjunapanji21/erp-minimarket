@@ -72,6 +72,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@starter/ui/select"
+import { SearchableSelect } from "@/components/searchable-select"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@starter/ui/tabs"
 import { Textarea } from "@starter/ui/textarea"
 import { VendorCombobox } from "@/components/vendor-combobox"
@@ -1560,7 +1561,7 @@ export function AccountsPayablePage() {
             </div>
             <div className="grid gap-2">
               <Label>Mata uang</Label>
-              <Select
+              <SearchableSelect
                 value={billForm.currency}
                 onValueChange={(value) =>
                   setBillForm((prev) => ({
@@ -1568,18 +1569,10 @@ export function AccountsPayablePage() {
                     currency: value as CurrencyCode,
                   }))
                 }
-              >
-                <SelectTrigger className="w-full">
-                  <SelectValue placeholder="Mata uang" />
-                </SelectTrigger>
-                <SelectContent>
-                  {CURRENCY_OPTIONS.map((option) => (
-                    <SelectItem key={option.code} value={option.code}>
-                      {option.code}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+                className="w-full"
+                placeholder="Mata uang"
+                options={CURRENCY_OPTIONS.map((option) => ({ value: option.code, label: option.code }))}
+              />
             </div>
           </div>
           <div className="grid grid-cols-2 gap-3">
@@ -1643,7 +1636,7 @@ export function AccountsPayablePage() {
           <form className="grid gap-4" onSubmit={onConfirmPayment}>
             <div className="grid gap-2">
               <Label>Tagihan</Label>
-              <Select
+              <SearchableSelect
                 value={paymentForm.billId}
                 onValueChange={(value) => {
                   const bill = store.bills.find(
@@ -1657,26 +1650,15 @@ export function AccountsPayablePage() {
                       : prev.amount,
                   }))
                 }}
-              >
-                <SelectTrigger className="w-full">
-                  <SelectValue placeholder="Pilih tagihan" />
-                </SelectTrigger>
-                <SelectContent>
-                  {payableBills.map((bill) => {
-                    const vendor = vendorById.get(bill.vendorId)
-                    return (
-                      <SelectItem key={bill.id} value={bill.id}>
-                        {bill.number} · {vendor?.name ?? "Tidak diketahui"} (
-                        {formatApMoney(
-                          billOutstanding(bill),
-                          bill.currency,
-                        )}
-                        )
-                      </SelectItem>
-                    )
-                  })}
-                </SelectContent>
-              </Select>
+                placeholder="Pilih tagihan"
+                options={payableBills.map((bill) => {
+                  const vendor = vendorById.get(bill.vendorId)
+                  return {
+                    value: bill.id,
+                    label: `${bill.number} · ${vendor?.name ?? "Tidak diketahui"} (${formatApMoney(billOutstanding(bill), bill.currency)})`,
+                  }
+                })}
+              />
             </div>
             {paymentBill ? (
               <p className="text-sm text-muted-foreground">

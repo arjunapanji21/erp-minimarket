@@ -28,7 +28,7 @@ import {
 } from "@/components/amount-input"
 import { Label } from "@starter/ui/label"
 import { Progress } from "@starter/ui/progress"
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@starter/ui/select"
+import { SearchableSelect } from "@/components/searchable-select"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@starter/ui/tabs"
 import { Textarea } from "@starter/ui/textarea"
 import { loadCashBankStore, type CashBankAccount } from "@/lib/cash-bank-store"
@@ -610,10 +610,15 @@ export function BudgetingExpensePage() {
           ) : null}
           <div className="grid min-w-0 gap-2">
             <Label>Category</Label>
-            <Select value={budgetForm.category} onValueChange={(v) => setBudgetForm((p) => ({ ...p, category: v }))} disabled={budgetReadOnly}>
-              <SelectTrigger className="w-full min-w-0"><SelectValue placeholder="Select category" /></SelectTrigger>
-              <SelectContent>{EXPENSE_CATEGORIES.map((c) => <SelectItem key={c} value={c}>{c}</SelectItem>)}</SelectContent>
-            </Select>
+            <SearchableSelect
+              value={budgetForm.category}
+              onValueChange={(v) => setBudgetForm((p) => ({ ...p, category: v }))}
+              disabled={budgetReadOnly}
+              className="w-full min-w-0"
+              placeholder="Select category"
+              searchPlaceholder="Cari kategori…"
+              options={EXPENSE_CATEGORIES.map((c) => ({ value: c, label: c }))}
+            />
           </div>
           <div className="grid grid-cols-2 gap-3 [&>*]:min-w-0">
             <div className="grid min-w-0 gap-2">
@@ -681,17 +686,27 @@ export function BudgetingExpensePage() {
           <div className="grid grid-cols-2 gap-3 [&>*]:min-w-0">
             <div className="grid min-w-0 gap-2">
               <Label>Category</Label>
-              <Select value={expenseForm.category} onValueChange={(v) => setExpenseForm((p) => ({ ...p, category: v }))} disabled={expenseReadOnly}>
-                <SelectTrigger className="w-full min-w-0"><SelectValue placeholder="Select category" /></SelectTrigger>
-                <SelectContent>{EXPENSE_CATEGORIES.map((c) => <SelectItem key={c} value={c}>{c}</SelectItem>)}</SelectContent>
-              </Select>
+              <SearchableSelect
+                value={expenseForm.category}
+                onValueChange={(v) => setExpenseForm((p) => ({ ...p, category: v }))}
+                disabled={expenseReadOnly}
+                className="w-full min-w-0"
+                placeholder="Select category"
+                searchPlaceholder="Cari kategori…"
+                options={EXPENSE_CATEGORIES.map((c) => ({ value: c, label: c }))}
+              />
             </div>
             <div className="grid min-w-0 gap-2">
               <Label>Paid From</Label>
-              <Select value={expenseForm.paidFrom || undefined} onValueChange={(v) => setExpenseForm((p) => ({ ...p, paidFrom: v }))} disabled={expenseReadOnly}>
-                <SelectTrigger className="w-full min-w-0"><SelectValue placeholder="Select account" /></SelectTrigger>
-                <SelectContent>{paidFromOptions.map((name) => <SelectItem key={name} value={name}>{name}</SelectItem>)}</SelectContent>
-              </Select>
+              <SearchableSelect
+                value={expenseForm.paidFrom || undefined}
+                onValueChange={(v) => setExpenseForm((p) => ({ ...p, paidFrom: v }))}
+                disabled={expenseReadOnly}
+                className="w-full min-w-0"
+                placeholder="Select account"
+                searchPlaceholder="Cari akun…"
+                options={paidFromOptions.map((name) => ({ value: name, label: name }))}
+              />
             </div>
           </div>
           <div className="grid grid-cols-2 gap-3 [&>*]:min-w-0">

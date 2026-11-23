@@ -21,7 +21,14 @@ import {
 } from "@starter/ui/dropdown-menu"
 import { Input } from "@starter/ui/input"
 import { Label } from "@starter/ui/label"
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@starter/ui/select"
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@starter/ui/select"
+import { SearchableSelect } from "@/components/searchable-select"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@starter/ui/tabs"
 import { Textarea } from "@starter/ui/textarea"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@starter/ui/tooltip"
@@ -527,14 +534,14 @@ export function TimesheetsPage() {
 
             <div className="grid min-w-0 gap-2">
               <Label>Employee</Label>
-              <Select value={form.employeeId || undefined} onValueChange={(v) => setForm((p) => ({ ...p, employeeId: v }))} disabled={formReadOnly}>
-                <SelectTrigger className="w-full min-w-0" title={employeeById.get(form.employeeId)?.name}><SelectValue placeholder="Select an employee…" /></SelectTrigger>
-                <SelectContent className="max-w-[min(24rem,calc(100vw-2rem))]">
-                  {selectableEmployees.map((emp) => (
-                    <SelectItem key={emp.id} value={emp.id} title={`${emp.name} · ${emp.department}`}>{truncateLabel(`${emp.name} · ${emp.department}`)}</SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+              <SearchableSelect
+                value={form.employeeId || undefined}
+                onValueChange={(v) => setForm((p) => ({ ...p, employeeId: v }))}
+                disabled={formReadOnly}
+                className="w-full min-w-0"
+                placeholder="Select an employee…"
+                options={selectableEmployees.map((emp) => ({ value: emp.id, label: truncateLabel(`${emp.name} · ${emp.department}`) }))}
+              />
               {employees.length === 0 ? <p className="text-xs text-muted-foreground">No employees yet — add people in the Employee Directory first.</p> : null}
             </div>
 

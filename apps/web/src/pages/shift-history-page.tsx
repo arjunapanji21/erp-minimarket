@@ -22,6 +22,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@starter/ui/select"
+import { SearchableSelect } from "@/components/searchable-select"
 import {
   Sheet,
   SheetContent,
@@ -305,15 +306,11 @@ export function ShiftHistoryPage() {
               </div>
               <div className="grid gap-1.5">
                 <Label>{tx("Cashier", "Kasir")}</Label>
-                <Select value={cashier} onValueChange={setCashier}>
-                  <SelectTrigger><SelectValue /></SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="all">{tx("All cashiers", "Semua kasir")}</SelectItem>
-                    {cashiers.map((c) => (
-                      <SelectItem key={c.value} value={c.value}>{c.label}</SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
+                <SearchableSelect
+                  value={cashier}
+                  onValueChange={setCashier}
+                  options={[{ value: "all", label: tx("All cashiers", "Semua kasir") }, ...cashiers.map((c) => ({ value: c.value, label: c.label }))]}
+                />
               </div>
               <div className="grid gap-1.5">
                 <Label>{tx("Status", "Status")}</Label>

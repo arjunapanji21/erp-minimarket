@@ -14,13 +14,7 @@ import {
 } from "@starter/ui/dialog"
 import { Input } from "@starter/ui/input"
 import { Label } from "@starter/ui/label"
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@starter/ui/select"
+import { SearchableSelect } from "@/components/searchable-select"
 import { Textarea } from "@starter/ui/textarea"
 import { AmountInput, parseNominalInput } from "@/components/amount-input"
 import { businessDate } from "@/lib/business-day"
@@ -197,33 +191,21 @@ function TransferDialog({
         <form className="grid gap-3" onSubmit={onSubmit}>
           <div className="grid gap-2">
             <Label>{tx("From", "Dari")}</Label>
-            <Select value={fromId} onValueChange={setFromId}>
-              <SelectTrigger>
-                <SelectValue placeholder={tx("Account", "Akun")} />
-              </SelectTrigger>
-              <SelectContent>
-                {accounts.map((a) => (
-                  <SelectItem key={a.id} value={a.id}>
-                    {a.name} ({a.type})
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
+            <SearchableSelect
+              value={fromId}
+              onValueChange={setFromId}
+              placeholder={tx("Account", "Akun")}
+              options={accounts.map((a) => ({ value: a.id, label: `${a.name} (${a.type})` }))}
+            />
           </div>
           <div className="grid gap-2">
             <Label>{tx("To", "Ke")}</Label>
-            <Select value={toId} onValueChange={setToId}>
-              <SelectTrigger>
-                <SelectValue placeholder={tx("Account", "Akun")} />
-              </SelectTrigger>
-              <SelectContent>
-                {accounts.map((a) => (
-                  <SelectItem key={a.id} value={a.id}>
-                    {a.name} ({a.type})
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
+            <SearchableSelect
+              value={toId}
+              onValueChange={setToId}
+              placeholder={tx("Account", "Akun")}
+              options={accounts.map((a) => ({ value: a.id, label: `${a.name} (${a.type})` }))}
+            />
           </div>
           <div className="grid gap-2">
             <Label>{tx("Amount", "Nominal")}</Label>
@@ -351,36 +333,20 @@ function ExpenseDialog({
           </div>
           <div className="grid gap-2">
             <Label>{tx("Category", "Kategori")}</Label>
-            <Select
+            <SearchableSelect
               value={category}
               onValueChange={(v) => setCategory(v as ExpenseCategory)}
-            >
-              <SelectTrigger>
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {EXPENSE_CATEGORIES.map((c) => (
-                  <SelectItem key={c} value={c}>
-                    {c}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
+              options={EXPENSE_CATEGORIES.map((c) => ({ value: c, label: c }))}
+            />
           </div>
           <div className="grid gap-2">
             <Label>{tx("Pay from", "Bayar dari")}</Label>
-            <Select value={accountId} onValueChange={setAccountId}>
-              <SelectTrigger>
-                <SelectValue placeholder={tx("Account", "Akun")} />
-              </SelectTrigger>
-              <SelectContent>
-                {accounts.map((a) => (
-                  <SelectItem key={a.id} value={a.id}>
-                    {a.name} ({a.type})
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
+            <SearchableSelect
+              value={accountId}
+              onValueChange={setAccountId}
+              placeholder={tx("Account", "Akun")}
+              options={accounts.map((a) => ({ value: a.id, label: `${a.name} (${a.type})` }))}
+            />
           </div>
           <div className="grid gap-2">
             <Label>{tx("Amount", "Nominal")}</Label>

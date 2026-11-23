@@ -82,6 +82,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@starter/ui/select"
+import { SearchableSelect } from "@/components/searchable-select"
 import {
   Sheet,
   SheetContent,
@@ -4279,20 +4280,14 @@ export function PosPage() {
               <CardContent className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_12rem_auto] sm:items-end">
                 <div className="grid min-w-0 gap-2">
                   <Label htmlFor="pos-open-cashier">Kasir</Label>
-                  <Select
+                  <SearchableSelect
                     value={openCashier || actor.username || undefined}
                     onValueChange={setOpenCashier}
                     disabled
-                  >
-                    <SelectTrigger id="pos-open-cashier" className="w-full">
-                      <SelectValue
-                        placeholder={
-                          actor.name || sessionUser.name || "Kasir"
-                        }
-                      />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {(operators.some((op) => op.username === actor.username)
+                    id="pos-open-cashier"
+                    className="w-full"
+                    placeholder={actor.name || sessionUser.name || "Kasir"}
+                    options={(operators.some((op) => op.username === actor.username)
                         ? operators.filter((op) => op.username === actor.username)
                         : [
                             {
@@ -4305,13 +4300,8 @@ export function PosPage() {
                               role: actor.role ?? "—",
                             },
                           ]
-                      ).map((op) => (
-                          <SelectItem key={op.username} value={op.username}>
-                            {op.name} ({op.role})
-                          </SelectItem>
-                        ))}
-                    </SelectContent>
-                  </Select>
+                      ).map((op) => ({ value: op.username, label: `${op.name} (${op.role})` }))}
+                  />
                 </div>
                 <div className="grid gap-2">
                   <Label htmlFor="pos-opening-cash">
@@ -4346,24 +4336,14 @@ export function PosPage() {
           ) : null}
 
           <div className="flex shrink-0 flex-wrap items-center gap-2">
-            <Select
+            <SearchableSelect
               value={category}
               onValueChange={(value) => setCategory(value as ProductCategory)}
-            >
-              <SelectTrigger
-                className="w-[8.5rem] shrink-0"
-                aria-label="Saring per kategori"
-              >
-                <SelectValue placeholder="Kategori" />
-              </SelectTrigger>
-              <SelectContent>
-                {categoryOptions.map((item) => (
-                  <SelectItem key={item.value} value={item.value}>
-                    {item.label}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
+              className="w-[8.5rem] shrink-0"
+              aria-label="Saring per kategori"
+              placeholder="Kategori"
+              options={categoryOptions.map((item) => ({ value: item.value, label: item.label }))}
+            />
             <PosCatalogSearch
               inputRef={searchInputRef}
               placeholder={tx(
@@ -4968,16 +4948,13 @@ export function PosPage() {
               <>
                 <div className="grid gap-2">
                   <Label htmlFor="pos-approver">Disetujui oleh</Label>
-                  <Select value={approverUsername} onValueChange={setApproverUsername}>
-                    <SelectTrigger id="pos-approver"><SelectValue /></SelectTrigger>
-                    <SelectContent>
-                      {operators
-                        .filter((o) => (pendingAction.requirement === "owner" ? isOwnerRole(o.role) : isPrivilegedRole(o.role)))
-                        .map((op) => (
-                          <SelectItem key={op.username} value={op.username}>{op.name} ({op.role})</SelectItem>
-                        ))}
-                    </SelectContent>
-                  </Select>
+                  <SearchableSelect
+                    value={approverUsername}
+                    onValueChange={setApproverUsername}
+                    id="pos-approver"
+                    options={operators
+                        .filter((o) => (pendingAction.requirement === "owner" ? isOwnerRole(o.role) : isPrivilegedRole(o.role))).map((op) => ({ value: op.username, label: `${op.name} (${op.role})` }))}
+                  />
                 </div>
                 <div className="grid gap-2">
                   <Label htmlFor="pos-approver-pin">PIN penyetuju</Label>
@@ -5055,14 +5032,12 @@ export function PosPage() {
                 </div>
                 <div className="grid gap-2">
                   <Label htmlFor="pos-close-approver">Disetujui oleh</Label>
-                  <Select value={closeApprover} onValueChange={setCloseApprover}>
-                    <SelectTrigger id="pos-close-approver"><SelectValue /></SelectTrigger>
-                    <SelectContent>
-                      {operators.filter((o) => isPrivilegedRole(o.role)).map((op) => (
-                        <SelectItem key={op.username} value={op.username}>{op.name} ({op.role})</SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
+                  <SearchableSelect
+                    value={closeApprover}
+                    onValueChange={setCloseApprover}
+                    id="pos-close-approver"
+                    options={operators.filter((o) => isPrivilegedRole(o.role)).map((op) => ({ value: op.username, label: `${op.name} (${op.role})` }))}
+                  />
                 </div>
                 <div className="grid gap-2">
                   <Label htmlFor="pos-close-pin">PIN penyetuju</Label>
@@ -5082,14 +5057,13 @@ export function PosPage() {
                 </div>
                 <div className="grid gap-2">
                   <Label htmlFor="pos-outbox-owner">Pemilik</Label>
-                  <Select value={outboxApprover} onValueChange={setOutboxApprover}>
-                    <SelectTrigger id="pos-outbox-owner"><SelectValue placeholder="Pilih pemilik" /></SelectTrigger>
-                    <SelectContent>
-                      {operators.filter((o) => isOwnerRole(o.role)).map((op) => (
-                        <SelectItem key={op.username} value={op.username}>{op.name} ({op.role})</SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
+                  <SearchableSelect
+                    value={outboxApprover}
+                    onValueChange={setOutboxApprover}
+                    id="pos-outbox-owner"
+                    placeholder="Pilih pemilik"
+                    options={operators.filter((o) => isOwnerRole(o.role)).map((op) => ({ value: op.username, label: `${op.name} (${op.role})` }))}
+                  />
                 </div>
                 <div className="grid gap-2">
                   <Label htmlFor="pos-outbox-pin">PIN pemilik</Label>

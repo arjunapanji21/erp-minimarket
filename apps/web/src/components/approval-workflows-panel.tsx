@@ -16,7 +16,14 @@ import {
   parseNominalInput,
 } from "@/components/amount-input"
 import { Label } from "@starter/ui/label"
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@starter/ui/select"
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@starter/ui/select"
+import { SearchableSelect } from "@/components/searchable-select"
 import { Separator } from "@starter/ui/separator"
 import { Switch } from "@starter/ui/switch"
 import {
@@ -696,7 +703,7 @@ function ApprovalPanel({ mode }: { mode: "config" | "inbox" }) {
                 <Input value={s.name} onChange={(e) => setSteps((p) => p.map((x, j) => j === i ? { ...x, name: e.target.value } : x))} placeholder="Tinjauan Manajer" required />
                 <div className="grid grid-cols-2 gap-2">
                   <Select value={s.approverType} onValueChange={(v) => setSteps((p) => p.map((x, j) => j === i ? { ...x, approverType: v as ApproverType, approverId: "" } : x))}><SelectTrigger className="w-full"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="role">Peran</SelectItem><SelectItem value="user">Pengguna tertentu</SelectItem></SelectContent></Select>
-                  <Select value={s.approverId || undefined} onValueChange={(v) => setSteps((p) => p.map((x, j) => j === i ? { ...x, approverId: v } : x))}><SelectTrigger className="w-full"><SelectValue placeholder={s.approverType === "role" ? "Pilih peran" : "Pilih pengguna"} /></SelectTrigger><SelectContent>{approverOptions(s.approverType).map((o) => <SelectItem key={o.id} value={o.id}>{o.name}</SelectItem>)}</SelectContent></Select>
+                  <SearchableSelect value={s.approverId || undefined} onValueChange={(v) => setSteps((p) => p.map((x, j) => j === i ? { ...x, approverId: v } : x))} className="w-full" placeholder={s.approverType === "role" ? "Pilih peran" : "Pilih pengguna"} options={approverOptions(s.approverType).map((o) => ({ value: o.id, label: o.name }))} />
                 </div>
               </div>
             ))}
@@ -710,7 +717,7 @@ function ApprovalPanel({ mode }: { mode: "config" | "inbox" }) {
           <div className="grid gap-2"><Label htmlFor="sim-title">Judul</Label><Input id="sim-title" value={simTitle} onChange={(e) => setSimTitle(e.target.value)} placeholder="PO-2026-042 · Office laptops" required /></div>
           <div className="grid gap-2"><Label>Jenis dokumen</Label><Select value={simDoc} onValueChange={setSimDoc}><SelectTrigger className="w-full"><SelectValue /></SelectTrigger><SelectContent>{docOptions.map((o) => <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>)}</SelectContent></Select></div>
           <div className="grid gap-2"><Label htmlFor="sim-amount">Nominal (opsional)</Label><AmountInput id="sim-amount" value={simAmount} onValueChange={setSimAmount} placeholder="4.800" /></div>
-          <div className="grid gap-2"><Label>Pemohon</Label><Select value={simRequester || undefined} onValueChange={setSimRequester}><SelectTrigger className="w-full"><SelectValue placeholder="Pilih pemohon" /></SelectTrigger><SelectContent>{people.map((p) => <SelectItem key={p} value={p}>{p}</SelectItem>)}</SelectContent></Select></div>
+          <div className="grid gap-2"><Label>Pemohon</Label><SearchableSelect value={simRequester || undefined} onValueChange={setSimRequester} className="w-full" placeholder="Pilih pemohon" options={people.map((p) => ({ value: p, label: p }))} /></div>
           {(() => { const wf = activeWorkflowFor(store, simDoc as ApprovalRequest["documentType"], simAmount.trim() === "" ? undefined : parseNominalInput(simAmount)); return wf ? <p className="rounded-lg border p-3 text-sm">Akan diteruskan lewat <strong>{wf.name}</strong>: {wf.steps.map((s) => approverLabel(s)).join(" → ")}</p> : <p className="text-muted-foreground rounded-lg border p-3 text-sm">Tidak ada alur aktif yang cocok dengan jenis/nominal ini — permintaan akan dibuat sebagai “Tanpa alur”.</p> })()}
         </form>
       </CreateSheet>

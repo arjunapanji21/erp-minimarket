@@ -42,6 +42,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@starter/ui/select"
+import { SearchableSelect } from "@/components/searchable-select"
 import {
   createEmployee,
   EMPLOYEE_DEPARTMENTS,
@@ -477,23 +478,15 @@ export function EmployeesPage() {
           </div>
           <div className="grid gap-2">
             <Label>Department</Label>
-            <Select
+            <SearchableSelect
               value={form.department}
               onValueChange={(value) =>
                 setForm((prev) => ({ ...prev, department: value }))
               }
-            >
-              <SelectTrigger className="w-full">
-                <SelectValue placeholder="Department" />
-              </SelectTrigger>
-              <SelectContent>
-                {EMPLOYEE_DEPARTMENTS.map((department) => (
-                  <SelectItem key={department} value={department}>
-                    {department}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
+              className="w-full"
+              placeholder="Department"
+              options={EMPLOYEE_DEPARTMENTS.map((department) => ({ value: department, label: department }))}
+            />
           </div>
           <div className="grid gap-2">
             <Label>Employment status</Label>
@@ -532,24 +525,15 @@ export function EmployeesPage() {
           </div>
           <div className="grid gap-2">
             <Label>Linked user account</Label>
-            <Select
+            <SearchableSelect
               value={form.userId}
               onValueChange={(value) =>
                 setForm((prev) => ({ ...prev, userId: value }))
               }
-            >
-              <SelectTrigger className="w-full">
-                <SelectValue placeholder="No account" />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value={NO_ACCOUNT_VALUE}>No account</SelectItem>
-                {linkableUsers.map((user) => (
-                  <SelectItem key={user.id} value={user.id}>
-                    {user.name}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
+              className="w-full"
+              placeholder="No account"
+              options={[{ value: NO_ACCOUNT_VALUE, label: "No account" }, ...linkableUsers.map((user) => ({ value: user.id, label: user.name }))]}
+            />
             <p className="text-xs text-muted-foreground">
               Leave as “No account” when the person should not have a login.
             </p>

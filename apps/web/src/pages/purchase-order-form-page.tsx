@@ -26,13 +26,7 @@ import { Button } from "@starter/ui/button"
 import { Card, CardContent } from "@starter/ui/card"
 import { Input } from "@starter/ui/input"
 import { Label } from "@starter/ui/label"
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@starter/ui/select"
+import { SearchableSelect } from "@/components/searchable-select"
 import { useSidebar } from "@starter/ui/sidebar"
 import { Textarea } from "@starter/ui/textarea"
 import {
@@ -497,7 +491,7 @@ export function PurchaseOrderFormPage() {
             </div>
             <div className="grid gap-2">
               <Label>Mata uang</Label>
-              <Select
+              <SearchableSelect
                 value={form.currency}
                 onValueChange={(value) =>
                   setForm((prev) => ({
@@ -506,18 +500,10 @@ export function PurchaseOrderFormPage() {
                   }))
                 }
                 disabled={formReadOnly}
-              >
-                <SelectTrigger className="w-full">
-                  <SelectValue placeholder="Mata uang" />
-                </SelectTrigger>
-                <SelectContent>
-                  {CURRENCY_OPTIONS.map((option) => (
-                    <SelectItem key={option.code} value={option.code}>
-                      {option.code}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+                className="w-full"
+                placeholder="Mata uang"
+                options={CURRENCY_OPTIONS.map((option) => ({ value: option.code, label: option.code }))}
+              />
             </div>
           </div>
 

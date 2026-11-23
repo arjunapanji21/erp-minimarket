@@ -139,6 +139,7 @@ import { businessDate } from "@/lib/business-day"
 import { useLatestHandlers } from "@/lib/use-latest-handlers"
 import { validateInventoryCodesUnique } from "@/lib/inventory-quick-add"
 import { blankAs } from "@/lib/form-defaults"
+import { SearchableSelect } from "@/components/searchable-select"
 import {
   fetchCatalogPageRemote,
   fetchRemoteStockStats,
@@ -1861,7 +1862,7 @@ export function InventoryPage() {
           <div className="grid gap-2 sm:grid-cols-2">
             <div className="grid gap-2">
               <Label>{tx("Group", "Grup")}</Label>
-              <Select
+              <SearchableSelect
                 value={form.groupId || defaultFormGroupId()}
                 onValueChange={(value) =>
                   setForm((prev) => {
@@ -1879,22 +1880,17 @@ export function InventoryPage() {
                     }
                   })
                 }
-              >
-                <SelectTrigger className="w-full">
-                  <SelectValue placeholder={tx("Group", "Grup")} />
-                </SelectTrigger>
-                <SelectContent>
-                  {listActiveGroups().map((group) => (
-                    <SelectItem key={group.id} value={group.id}>
-                      {group.name}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+                placeholder={tx("Group", "Grup")}
+                searchPlaceholder={tx("Search group…", "Cari grup…")}
+                options={listActiveGroups().map((group) => ({
+                  value: group.id,
+                  label: group.name,
+                }))}
+              />
             </div>
             <div className="grid gap-2">
               <Label>{tx("Category", "Kategori")}</Label>
-              <Select
+              <SearchableSelect
                 value={form.category}
                 onValueChange={(value) =>
                   setForm((prev) => ({
@@ -1904,24 +1900,16 @@ export function InventoryPage() {
                       value === "__custom__" ? prev.categoryCustom : "",
                   }))
                 }
-              >
-                <SelectTrigger className="w-full">
-                  <SelectValue placeholder={tx("Category", "Kategori")} />
-                </SelectTrigger>
-                <SelectContent>
-                  {(
+                placeholder={tx("Category", "Kategori")}
+                searchPlaceholder={tx("Search category…", "Cari kategori…")}
+                options={[
+                  ...(
                     categorySelectOptions().find((g) => g.groupId === form.groupId)
                       ?.categories ?? []
-                  ).map((category) => (
-                    <SelectItem key={category.value} value={category.value}>
-                      {category.label}
-                    </SelectItem>
-                  ))}
-                  <SelectItem value="__custom__">
-                    {tx("Custom…", "Kustom…")}
-                  </SelectItem>
-                </SelectContent>
-              </Select>
+                  ).map((category) => ({ value: category.value, label: category.label })),
+                  { value: "__custom__", label: tx("Custom…", "Kustom…") },
+                ]}
+              />
               {form.category === "__custom__" ? (
                 <Input
                   id="inv-category-custom"

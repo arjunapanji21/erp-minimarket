@@ -34,7 +34,14 @@ import {
 } from "@starter/ui/dropdown-menu"
 import { Input } from "@starter/ui/input"
 import { Label } from "@starter/ui/label"
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@starter/ui/select"
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@starter/ui/select"
+import { SearchableSelect } from "@/components/searchable-select"
 import { Textarea } from "@starter/ui/textarea"
 import { loadInventoryAsync } from "@/lib/inventory-store"
 import { useDeferredInventorySnapshot } from "@/lib/store-snapshots"
@@ -614,19 +621,14 @@ export function MaterialIssuancePage() {
           {form.type === "work-order" ? (
             <div className="grid min-w-0 gap-2">
               <Label className="flex items-center gap-1.5"><FactoryIcon className="size-3.5 text-muted-foreground" />Work Order</Label>
-              <Select value={form.workOrderId} onValueChange={onWoChange} disabled={formReadOnly || Boolean(editingId)}>
-                <SelectTrigger className="w-full min-w-0" title={selectedWo ? `${selectedWo.number} · ${selectedWo.productName}` : undefined}>
-                  <SelectValue placeholder="Select In Progress WO" />
-                </SelectTrigger>
-                <SelectContent className="max-w-[min(24rem,calc(100vw-2rem))]">
-                  <SelectItem value={NONE_WO}>Select In Progress WO</SelectItem>
-                  {woSelectOptions.map((wo) => (
-                    <SelectItem key={wo.id} value={wo.id} title={`${wo.number} · ${wo.productName}`}>
-                      {truncateLabel(`${wo.number} · ${wo.productName}`)}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+              <SearchableSelect
+                value={form.workOrderId}
+                onValueChange={onWoChange}
+                disabled={formReadOnly || Boolean(editingId)}
+                className="w-full min-w-0"
+                placeholder="Select In Progress WO"
+                options={[{ value: NONE_WO, label: "Select In Progress WO" }, ...woSelectOptions.map((wo) => ({ value: wo.id, label: truncateLabel(`${wo.number} · ${wo.productName}`) }))]}
+              />
               {!formReadOnly && !editingId ? (
                 <p className="text-xs text-muted-foreground">
                   {woAvailable

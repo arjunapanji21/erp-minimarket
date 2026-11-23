@@ -119,6 +119,7 @@ import { AppUpdateSettingsPanel } from "@/components/app-update-settings-panel";
 import { PosPinSettings } from "@/components/pos-pin-settings";
 import { OutletsSettingsPanel } from "@/components/outlets-settings-panel";
 import { useIsErpModuleEnabled } from "@/hooks/use-enabled-erp-modules";
+import { SearchableSelect } from "@/components/searchable-select"
 
 const SETTINGS_KEY = "starter.app-settings";
 const AVATAR_KEY = "starter.account-avatar";
@@ -1110,30 +1111,20 @@ export function SettingsPage() {
 
                     <div className="grid max-w-xl gap-2">
                       <Label htmlFor="profile-timezone">{lang === "id" ? "Zona waktu" : "Timezone"}</Label>
-                      <Select
+                      <SearchableSelect
+                        id="profile-timezone"
                         value={settings.timezone}
                         onValueChange={(value) =>
                           updateSetting("timezone", value)
                         }
-                      >
-                        <SelectTrigger id="profile-timezone" className="w-full">
-                          <SelectValue placeholder={lang === "id" ? "Pilih zona waktu" : "Select timezone"} />
-                        </SelectTrigger>
-                        <SelectContent>
-                          {TIMEZONE_OPTIONS.map((option) => (
-                            <SelectItem key={option.value} value={option.value}>
-                              {option.label}
-                            </SelectItem>
-                          ))}
-                          {!TIMEZONE_OPTIONS.some(
-                            (option) => option.value === settings.timezone,
-                          ) ? (
-                            <SelectItem value={settings.timezone}>
-                              {settings.timezone}
-                            </SelectItem>
-                          ) : null}
-                        </SelectContent>
-                      </Select>
+                        placeholder={lang === "id" ? "Pilih zona waktu" : "Select timezone"}
+                        options={[
+                          ...TIMEZONE_OPTIONS.map((option) => ({ value: option.value, label: option.label })),
+                          ...(!TIMEZONE_OPTIONS.some((option) => option.value === settings.timezone)
+                            ? [{ value: settings.timezone, label: settings.timezone }]
+                            : []),
+                        ]}
+                      />
                       <p className="text-muted-foreground text-xs">
                         {lang === "id" ? "Dipakai untuk waktu dan jadwal yang Anda lihat." : "Used for timestamps and schedules shown to you."}
                       </p>
@@ -1795,9 +1786,8 @@ export function SettingsPage() {
 
                     <div className="grid max-w-xl gap-2">
                       <Label htmlFor="currency-code">Mata uang</Label>
-                      <Select
+                      <SearchableSelect
                         value={currencySettings.code}
-                        disabled={storeConfigReadOnly}
                         onValueChange={(value) => {
                           const code = value as CurrencyCode;
                           setCurrencySettings((prev) => ({
@@ -1808,18 +1798,12 @@ export function SettingsPage() {
                                 : prev.locale,
                           }));
                         }}
-                      >
-                        <SelectTrigger id="currency-code" className="w-full">
-                          <SelectValue placeholder="Pilih mata uang" />
-                        </SelectTrigger>
-                        <SelectContent>
-                          {CURRENCY_OPTIONS.map((option) => (
-                            <SelectItem key={option.code} value={option.code}>
-                              {option.label}
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
+                        disabled={storeConfigReadOnly}
+                        id="currency-code"
+                        className="w-full"
+                        placeholder="Pilih mata uang"
+                        options={CURRENCY_OPTIONS.map((option) => ({ value: option.code, label: option.label }))}
+                      />
                       <p className="text-muted-foreground text-xs">
                         Kode mata uang ISO untuk harga, total, dan kembalian.
                       </p>
@@ -1827,32 +1811,21 @@ export function SettingsPage() {
 
                     <div className="grid max-w-xl gap-2">
                       <Label htmlFor="currency-locale">Lokal</Label>
-                      <Select
+                      <SearchableSelect
+                        id="currency-locale"
                         value={currencySettings.locale}
                         disabled={storeConfigReadOnly}
                         onValueChange={(value) =>
                           updateCurrencySetting("locale", value)
                         }
-                      >
-                        <SelectTrigger id="currency-locale" className="w-full">
-                          <SelectValue placeholder="Pilih lokal" />
-                        </SelectTrigger>
-                        <SelectContent>
-                          {CURRENCY_LOCALE_OPTIONS.map((option) => (
-                            <SelectItem key={option.value} value={option.value}>
-                              {option.label}
-                            </SelectItem>
-                          ))}
-                          {!CURRENCY_LOCALE_OPTIONS.some(
-                            (option) =>
-                              option.value === currencySettings.locale,
-                          ) ? (
-                            <SelectItem value={currencySettings.locale}>
-                              {currencySettings.locale}
-                            </SelectItem>
-                          ) : null}
-                        </SelectContent>
-                      </Select>
+                        placeholder="Pilih lokal"
+                        options={[
+                          ...CURRENCY_LOCALE_OPTIONS.map((option) => ({ value: option.value, label: option.label })),
+                          ...(!CURRENCY_LOCALE_OPTIONS.some((option) => option.value === currencySettings.locale)
+                            ? [{ value: currencySettings.locale, label: currencySettings.locale }]
+                            : []),
+                        ]}
+                      />
                       <p className="text-muted-foreground text-xs">
                         Mengatur pemisah ribuan dan posisi simbol. Bawaan mengikuti mata uang terpilih.
                       </p>

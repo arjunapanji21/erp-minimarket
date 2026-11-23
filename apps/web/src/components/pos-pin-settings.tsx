@@ -5,13 +5,7 @@ import { toast } from "sonner"
 import { Button } from "@starter/ui/button"
 import { Input } from "@starter/ui/input"
 import { Label } from "@starter/ui/label"
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@starter/ui/select"
+import { SearchableSelect } from "@/components/searchable-select"
 import { getSession } from "@/lib/auth"
 import { useTx } from "@/lib/i18n"
 import { isLanSlaveDevice } from "@/lib/lan-role-store"
@@ -205,19 +199,12 @@ export function PosPinSettings({ mode }: { mode: PosPinSettingsMode }) {
         {mode === "admin" ? (
           <div className="grid min-w-44 flex-1 gap-2">
             <Label htmlFor={`pos-pin-user-${mode}`}>{tx("User", "Pengguna")}</Label>
-            <Select value={pinUser} onValueChange={setPinUser}>
-              <SelectTrigger id={`pos-pin-user-${mode}`}>
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {operators.map((op) => (
-                  <SelectItem key={op.username} value={op.username}>
-                    {op.name} ({op.role})
-                    {hasPosPin(op.username) ? " · PIN aktif" : ""}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
+            <SearchableSelect
+              value={pinUser}
+              onValueChange={setPinUser}
+              id={`pos-pin-user-${mode}`}
+              options={operators.map((op) => ({ value: op.username, label: `${op.name} (${op.role}) ${hasPosPin(op.username) ? " · PIN aktif" : ""}` }))}
+            />
           </div>
         ) : (
           <div className="grid min-w-44 flex-1 gap-2">
@@ -263,20 +250,14 @@ export function PosPinSettings({ mode }: { mode: PosPinSettingsMode }) {
               <Label htmlFor={`pos-pin-approver-${mode}`}>
                 {tx("Approver", "Penyetuju")}
               </Label>
-              <Select value={approverUser} onValueChange={setApproverUser}>
-                <SelectTrigger id={`pos-pin-approver-${mode}`}>
-                  <SelectValue placeholder={tx("Select manager", "Pilih manager")} />
-                </SelectTrigger>
-                <SelectContent>
-                  {operators
-                    .filter((op) => isPrivilegedRole(op.role))
-                    .map((op) => (
-                      <SelectItem key={op.username} value={op.username}>
-                        {op.name}
-                      </SelectItem>
-                    ))}
-                </SelectContent>
-              </Select>
+              <SearchableSelect
+                value={approverUser}
+                onValueChange={setApproverUser}
+                id={`pos-pin-approver-${mode}`}
+                placeholder={tx("Select manager", "Pilih manager")}
+                options={operators
+                    .filter((op) => isPrivilegedRole(op.role)).map((op) => ({ value: op.username, label: op.name }))}
+              />
             </div>
             <div className="grid gap-2">
               <Label htmlFor={`pos-pin-approver-pin-${mode}`}>

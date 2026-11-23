@@ -35,7 +35,7 @@ import {
 } from "@starter/ui/dropdown-menu"
 import { Input } from "@starter/ui/input"
 import { Label } from "@starter/ui/label"
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@starter/ui/select"
+import { SearchableSelect } from "@/components/searchable-select"
 import { Textarea } from "@starter/ui/textarea"
 import { formatMoney } from "@/lib/currency-settings"
 import { bomUnitCost, BOM_STORAGE_KEY, BOM_UPDATED_EVENT, loadBomStore, type Bom, type BomStore } from "@/lib/bom-store"
@@ -410,14 +410,13 @@ export function ProductionsPage() {
           <form id="wo-form" className="grid min-w-0 gap-4" onSubmit={onSave}>
             <div className="grid min-w-0 gap-2">
               <Label>Bill of Materials (Active only)</Label>
-              <Select value={form.bomId || undefined} onValueChange={(v) => setForm((p) => ({ ...p, bomId: v }))}>
-                <SelectTrigger className="w-full min-w-0" title={selectedBom ? `${selectedBom.code} · ${selectedBom.productName}` : undefined}><SelectValue placeholder="Select an active BoM…" /></SelectTrigger>
-                <SelectContent className="max-w-[min(24rem,calc(100vw-2rem))]">
-                  {formBomOptions.map((bom) => (
-                    <SelectItem key={bom.id} value={bom.id} title={`${bom.code} ${bom.version} · ${bom.productSku} · ${bom.productName}`}>{truncateLabel(`${bom.code} ${bom.version} · ${bom.productName}`)}</SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+              <SearchableSelect
+                value={form.bomId || undefined}
+                onValueChange={(v) => setForm((p) => ({ ...p, bomId: v }))}
+                className="w-full min-w-0"
+                placeholder="Select an active BoM…"
+                options={formBomOptions.map((bom) => ({ value: bom.id, label: truncateLabel(`${bom.code} ${bom.version} · ${bom.productName}`) }))}
+              />
               {activeBoms.length === 0 && !editingOrder ? <p className="text-xs text-destructive">No Active BoMs yet — activate a BoM first, then create a work order.</p> : null}
               {previewSnapshot ? (
                 <div className="flex min-w-0 items-center gap-2.5">
@@ -451,12 +450,13 @@ export function ProductionsPage() {
 
             <div className="grid min-w-0 gap-2">
               <Label>Owner</Label>
-              <Select value={form.owner || undefined} onValueChange={(v) => setForm((p) => ({ ...p, owner: v }))}>
-                <SelectTrigger className="w-full min-w-0"><SelectValue placeholder="Select owner…" /></SelectTrigger>
-                <SelectContent className="max-w-[min(24rem,calc(100vw-2rem))]">
-                  {WORK_ORDER_OWNERS.map((owner) => <SelectItem key={owner} value={owner}>{owner}</SelectItem>)}
-                </SelectContent>
-              </Select>
+              <SearchableSelect
+                value={form.owner || undefined}
+                onValueChange={(v) => setForm((p) => ({ ...p, owner: v }))}
+                className="w-full min-w-0"
+                placeholder="Select owner…"
+                options={WORK_ORDER_OWNERS.map((owner) => ({ value: owner, label: owner }))}
+              />
             </div>
 
             <div className="grid min-w-0 gap-2">

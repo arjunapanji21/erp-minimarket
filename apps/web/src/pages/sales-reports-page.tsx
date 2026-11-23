@@ -26,6 +26,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@starter/ui/select"
+import { SearchableSelect } from "@/components/searchable-select"
 import {
   Table,
   TableBody,
@@ -452,35 +453,19 @@ export function SalesReportsPage() {
               </div>
               <div className="grid gap-1.5">
                 <Label>{tx("Cashier", "Kasir")}</Label>
-                <Select value={cashier} onValueChange={setCashier}>
-                  <SelectTrigger>
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="all">{tx("All cashiers", "Semua kasir")}</SelectItem>
-                    {cashiers.map((c) => (
-                      <SelectItem key={c} value={c}>
-                        {c}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
+                <SearchableSelect
+                  value={cashier}
+                  onValueChange={setCashier}
+                  options={[{ value: "all", label: tx("All cashiers", "Semua kasir") }, ...cashiers.map((c) => ({ value: c, label: c }))]}
+                />
               </div>
               <div className="grid gap-1.5">
                 <Label>{tx("Payment", "Pembayaran")}</Label>
-                <Select value={paymentMethod} onValueChange={setPaymentMethod}>
-                  <SelectTrigger>
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="all">{tx("All methods", "Semua metode")}</SelectItem>
-                    {payments.map((p) => (
-                      <SelectItem key={p} value={p}>
-                        {p}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
+                <SearchableSelect
+                  value={paymentMethod}
+                  onValueChange={setPaymentMethod}
+                  options={[{ value: "all", label: tx("All methods", "Semua metode") }, ...payments.map((p) => ({ value: p, label: p }))]}
+                />
               </div>
               <div className="grid gap-1.5 sm:col-span-2 lg:col-span-5">
                 <Label htmlFor="sr-search">{tx("Search", "Cari")}</Label>

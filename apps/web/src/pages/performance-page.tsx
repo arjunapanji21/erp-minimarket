@@ -23,7 +23,14 @@ import {
 import { Input } from "@starter/ui/input"
 import { Label } from "@starter/ui/label"
 import { Progress } from "@starter/ui/progress"
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@starter/ui/select"
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@starter/ui/select"
+import { SearchableSelect } from "@/components/searchable-select"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@starter/ui/tabs"
 import { Textarea } from "@starter/ui/textarea"
 import {
@@ -763,21 +770,23 @@ export function PerformancePage() {
             <div className="grid grid-cols-2 gap-3 [&>*]:min-w-0">
               <div className="grid min-w-0 gap-2">
                 <Label>Employee</Label>
-                <Select value={reviewForm.employeeId || undefined} onValueChange={(v) => setReviewForm((p) => ({ ...p, employeeId: v, reviewerId: p.reviewerId === v ? "" : p.reviewerId }))}>
-                  <SelectTrigger className="w-full min-w-0"><SelectValue placeholder="Select an employee…" /></SelectTrigger>
-                  <SelectContent>
-                    {selectableEmployees.map((emp) => <SelectItem key={emp.id} value={emp.id}>{emp.name} · {emp.department}</SelectItem>)}
-                  </SelectContent>
-                </Select>
+                <SearchableSelect
+                  value={reviewForm.employeeId || undefined}
+                  onValueChange={(v) => setReviewForm((p) => ({ ...p, employeeId: v, reviewerId: p.reviewerId === v ? "" : p.reviewerId }))}
+                  className="w-full min-w-0"
+                  placeholder="Select an employee…"
+                  options={selectableEmployees.map((emp) => ({ value: emp.id, label: `${emp.name} · ${emp.department}` }))}
+                />
               </div>
               <div className="grid min-w-0 gap-2">
                 <Label>Reviewer</Label>
-                <Select value={reviewForm.reviewerId || undefined} onValueChange={(v) => setReviewForm((p) => ({ ...p, reviewerId: v }))}>
-                  <SelectTrigger className="w-full min-w-0"><SelectValue placeholder="Select a reviewer…" /></SelectTrigger>
-                  <SelectContent>
-                    {selectableEmployees.filter((emp) => emp.id !== reviewForm.employeeId).map((emp) => <SelectItem key={emp.id} value={emp.id}>{emp.name} · {emp.title}</SelectItem>)}
-                  </SelectContent>
-                </Select>
+                <SearchableSelect
+                  value={reviewForm.reviewerId || undefined}
+                  onValueChange={(v) => setReviewForm((p) => ({ ...p, reviewerId: v }))}
+                  className="w-full min-w-0"
+                  placeholder="Select a reviewer…"
+                  options={selectableEmployees.filter((emp) => emp.id !== reviewForm.employeeId).map((emp) => ({ value: emp.id, label: `${emp.name} · ${emp.title}` }))}
+                />
                 {reviewForm.employeeId && reviewForm.reviewerId === reviewForm.employeeId ? (
                   <p className="text-xs text-destructive">Reviewer cannot review themselves.</p>
                 ) : null}
@@ -787,12 +796,13 @@ export function PerformancePage() {
             <div className="grid grid-cols-2 gap-3 [&>*]:min-w-0">
               <div className="grid min-w-0 gap-2">
                 <Label>KPI Template</Label>
-                <Select value={reviewForm.templateId || undefined} onValueChange={onReviewTemplateChange}>
-                  <SelectTrigger className="w-full min-w-0"><SelectValue placeholder="Select a template…" /></SelectTrigger>
-                  <SelectContent>
-                    {store.templates.map((t) => <SelectItem key={t.id} value={t.id} disabled={t.status === "archived" && t.id !== reviewForm.templateId}>{t.name}{t.status === "archived" ? " (archived)" : ""}</SelectItem>)}
-                  </SelectContent>
-                </Select>
+                <SearchableSelect
+                  value={reviewForm.templateId || undefined}
+                  onValueChange={onReviewTemplateChange}
+                  className="w-full min-w-0"
+                  placeholder="Select a template…"
+                  options={store.templates.map((t) => ({ value: t.id, label: `${t.name}${t.status === "archived" ? " (archived)" : ""}`, disabled: t.status === "archived" && t.id !== reviewForm.templateId }))}
+                />
               </div>
               <div className="grid min-w-0 gap-2">
                 <Label>Period type</Label>

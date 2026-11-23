@@ -59,6 +59,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@starter/ui/select"
+import { SearchableSelect } from "@/components/searchable-select"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@starter/ui/tabs"
 import { Textarea } from "@starter/ui/textarea"
 import { AR_STORAGE_KEY } from "@/lib/ar-store"
@@ -1233,26 +1234,13 @@ export function CustomerManagementPage() {
           {!editingId ? (
             <div className="grid min-w-0 gap-2">
               <Label>Dari Prospek (opsional)</Label>
-              <Select value={form.leadId} onValueChange={onLeadChange}>
-                <SelectTrigger
-                  className="w-full min-w-0"
-                  title={selectedLead ? selectedLead.company : undefined}
-                >
-                  <SelectValue placeholder="Prospek menang yang belum jadi pelanggan" />
-                </SelectTrigger>
-                <SelectContent className="max-w-[min(24rem,calc(100vw-2rem))]">
-                  <SelectItem value={NONE_LEAD}>Tidak ada</SelectItem>
-                  {convertibleLeads.map((lead) => (
-                    <SelectItem
-                      key={lead.id}
-                      value={lead.id}
-                      title={lead.company || lead.name}
-                    >
-                      {truncateLabel(lead.company || lead.name)}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+              <SearchableSelect
+                value={form.leadId}
+                onValueChange={onLeadChange}
+                className="w-full min-w-0"
+                placeholder="Prospek menang yang belum jadi pelanggan"
+                options={[{ value: NONE_LEAD, label: "Tidak ada" }, ...convertibleLeads.map((lead) => ({ value: lead.id, label: truncateLabel(lead.company || lead.name) }))]}
+              />
               {selectedLead ? (
                 <p
                   className="truncate text-xs text-muted-foreground"

@@ -72,6 +72,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@starter/ui/select"
+import { SearchableSelect } from "@/components/searchable-select"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@starter/ui/tabs"
 import { Textarea } from "@starter/ui/textarea"
 import { CustomerCombobox } from "@/components/customer-combobox"
@@ -1572,7 +1573,7 @@ export function AccountsReceivablePage() {
             </div>
             <div className="grid gap-2">
               <Label>Mata uang</Label>
-              <Select
+              <SearchableSelect
                 value={invoiceForm.currency}
                 onValueChange={(value) =>
                   setInvoiceForm((prev) => ({
@@ -1580,18 +1581,10 @@ export function AccountsReceivablePage() {
                     currency: value as CurrencyCode,
                   }))
                 }
-              >
-                <SelectTrigger className="w-full">
-                  <SelectValue placeholder="Mata uang" />
-                </SelectTrigger>
-                <SelectContent>
-                  {CURRENCY_OPTIONS.map((option) => (
-                    <SelectItem key={option.code} value={option.code}>
-                      {option.code}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+                className="w-full"
+                placeholder="Mata uang"
+                options={CURRENCY_OPTIONS.map((option) => ({ value: option.code, label: option.code }))}
+              />
             </div>
           </div>
           <div className="grid grid-cols-2 gap-3">
@@ -1655,7 +1648,7 @@ export function AccountsReceivablePage() {
           <form className="grid gap-4" onSubmit={onConfirmPayment}>
             <div className="grid gap-2">
               <Label>Faktur</Label>
-              <Select
+              <SearchableSelect
                 value={paymentForm.invoiceId}
                 onValueChange={(value) => {
                   const invoice = store.invoices.find(
@@ -1669,26 +1662,15 @@ export function AccountsReceivablePage() {
                       : prev.amount,
                   }))
                 }}
-              >
-                <SelectTrigger className="w-full">
-                  <SelectValue placeholder="Pilih faktur" />
-                </SelectTrigger>
-                <SelectContent>
-                  {payableInvoices.map((invoice) => {
-                    const customer = customerById.get(invoice.customerId)
-                    return (
-                      <SelectItem key={invoice.id} value={invoice.id}>
-                        {invoice.number} · {customer?.name ?? "Tidak diketahui"} (
-                        {formatArMoney(
-                          invoiceOutstanding(invoice),
-                          invoice.currency,
-                        )}
-                        )
-                      </SelectItem>
-                    )
-                  })}
-                </SelectContent>
-              </Select>
+                placeholder="Pilih faktur"
+                options={payableInvoices.map((invoice) => {
+                  const customer = customerById.get(invoice.customerId)
+                  return {
+                    value: invoice.id,
+                    label: `${invoice.number} · ${customer?.name ?? "Tidak diketahui"} (${formatArMoney(invoiceOutstanding(invoice), invoice.currency)})`,
+                  }
+                })}
+              />
             </div>
             {paymentInvoice ? (
               <p className="text-sm text-muted-foreground">
