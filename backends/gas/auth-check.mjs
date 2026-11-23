@@ -21,7 +21,7 @@ function load(props) {
     },
     LockService: { getScriptLock: () => ({ waitLock() {}, releaseLock() {} }) },
     CacheService: { getScriptCache: () => cacheStore },
-    SpreadsheetApp: { openById: () => ({ getSheetByName: () => ({ getRange: () => ({ getValue: () => JSON.stringify({ publishedAt: "x", products: [], ownerMetrics: { revenueToday: 123456 } }) }) }), getSheets: () => [1, 2] }) },
+    SpreadsheetApp: { openById: () => ({ getSheetByName: () => ({ getRange: () => ({ getValue: () => JSON.stringify({ publishedAt: "x", config: { storeName: "T" }, products: [], promos: [], ownerMetrics: { revenueToday: 123456 }, ownerDashboard: { currency: "IDR", finance: { cashTotal: 777 } }, ownerNav: [{ id: "g" }] }) }) }), getSheets: () => [1, 2] }) },
     DriveApp: {},
   }
   runInNewContext(readFileSync(new URL("./Code.gs", import.meta.url), "utf8"), ctx)
@@ -49,6 +49,13 @@ ok(get({ action: "owner" }).error === "unauthorized", "owner alias without secre
 ok(get({ action: "owner-summary", secret: "wrong" }).error === "unauthorized", "wrong secret is rejected")
 ok(get({ action: "owner-summary", secret: "s3cret" }).revenueToday === 123456, "valid secret gets the summary")
 ok(get({ action: "health" }).health === true, "health stays public")
+// #253: public site (explicit and default action) never carries owner data
+for (const params of [{ action: "site" }, {}]) {
+  const site = get(params)
+  ok(site.publishedAt === "x" && Array.isArray(site.products) && site.config.storeName === "T", "public site keeps catalog")
+  ok(!("ownerMetrics" in site) && !("ownerDashboard" in site) && !("ownerNav" in site), "public site hides owner data")
+  ok(!JSON.stringify(site).includes("123456") && !JSON.stringify(site).includes("777"), "public site has no owner figures")
+}
 
 const dash = get({ action: "dashboard" })
 ok(typeof dash.html === "string" && dash.html.includes("Masukkan token") && !dash.html.includes("Omzet hari ini"), "dashboard is closed without OWNER_DASHBOARD_TOKEN (login gate)")

@@ -10,6 +10,7 @@ import {
   UnauthorizedException,
   UnprocessableEntityException,
 } from "@nestjs/common";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { randomBytes, randomUUID, scrypt, timingSafeEqual } from "node:crypto";
 import { DATA_STORE, inTransaction, putAndLog, type DataStore, type EntityRow, type WhereClause } from "../database";
 import type { AuthedDevice } from "../devices/device-auth.guard";
@@ -195,6 +196,8 @@ export class PosService {
    */
   private stockQueue: Promise<unknown> = Promise.resolve();
   private registerQueue: Promise<unknown> = Promise.resolve();
+  /** #253 A1: marks the async call chain that currently holds the stock queue (re-entrant). */
+  private readonly stockScope = new AsyncLocalStorage<true>();
 
   constructor(
     @Inject(DATA_STORE) private readonly db: DataStore,
@@ -284,7 +287,19 @@ export class PosService {
   }
 
   private exclusiveStock<T>(fn: () => Promise<T>): Promise<T> {
-    return this.enqueue("stock", fn);
+    // Re-entrant: a chain that already holds the stock queue (e.g. sync push) runs nested stock work inline.
+    if (this.stockScope.getStore()) return fn();
+    return this.enqueue("stock", () => this.stockScope.run(true, fn));
+  }
+
+  /**
+   * #253 A1: hold the stock queue around `fn`. Callers that open a DB transaction and apply stock
+   * effects inside it must take this lock FIRST (lock order: stock queue -> transaction, same as
+   * submitSale/void/return). Taking the transaction first and then waiting for the queue deadlocks
+   * against a stock task that is waiting for that transaction to settle.
+   */
+  withStockLock<T>(fn: () => Promise<T>): Promise<T> {
+    return this.exclusiveStock(fn);
   }
 
   private exclusiveRegister<T>(fn: () => Promise<T>): Promise<T> {

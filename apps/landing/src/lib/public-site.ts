@@ -323,8 +323,10 @@ export async function getPublicSite(): Promise<PublicSiteData> {
       ...data,
       products: data.products ?? [],
       promos: data.promos ?? [],
-      ownerNav: data.ownerNav ?? [],
-      ownerDashboard: data.ownerDashboard,
+      // #253: the public relay no longer returns owner data; owner pages use getOwnerSite().
+      ownerNav: [],
+      ownerDashboard: undefined,
+      ownerMetrics: undefined,
     }
   } catch {
     return FALLBACK_SITE
@@ -341,8 +343,11 @@ export async function getPublicProduct(
   return { site, product }
 }
 
+/** Owner-only snapshot: dashboard + nav (secret-gated `owner-detail`). */
+export type PublicOwnerDetail = PublicOwnerDashboard & { ownerNav?: PublicOwnerNavGroup[] }
+
 /** Cuplikan modul owner. Hanya dari server (secret tidak ke browser). */
-export async function getOwnerDetail(): Promise<PublicOwnerDashboard | null> {
+export async function getOwnerDetail(): Promise<PublicOwnerDetail | null> {
   const base = resolveGasActionUrl("owner-detail")
   const secret = getPublishSecret()
   if (!base || !secret) return null
@@ -352,12 +357,23 @@ export async function getOwnerDetail(): Promise<PublicOwnerDashboard | null> {
       headers: { "x-publish-secret": secret },
     })
     if (!res.ok) return null
-    const data = (await res.json()) as PublicOwnerDashboard & { error?: string; status?: string }
+    const data = (await res.json()) as PublicOwnerDetail & { error?: string; status?: string }
     if (!data || data.error || data.status === "not-published" || !data.currency) return null
     return data
   } catch {
     return null
   }
+}
+
+/**
+ * #253: public catalog merged with the secret-gated owner detail, for pages behind owner login.
+ * Server-only; never pass the secret to the browser.
+ */
+export async function getOwnerSite(): Promise<{ site: PublicSiteData; detail: PublicOwnerDetail | null }> {
+  const [site, detail] = await Promise.all([getPublicSite(), getOwnerDetail()])
+  if (!detail) return { site, detail }
+  const { ownerNav, ...dashboard } = detail
+  return { site: { ...site, ownerNav: ownerNav ?? [], ownerDashboard: dashboard }, detail }
 }
 
 export async function getOwnerSummary(): Promise<OwnerSummary | null> {

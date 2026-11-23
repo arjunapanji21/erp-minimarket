@@ -1,5 +1,5 @@
 import { OwnerDashboard } from "@/components/owner-dashboard"
-import { getOwnerSummary, getPublicSite } from "@/lib/public-site"
+import { getOwnerSite, getOwnerSummary } from "@/lib/public-site"
 import { BRAND_NAME } from "@/lib/site"
 
 /** Dashboard owner: read-only. Auth via /login (cookie), lihat middleware. */
@@ -10,6 +10,6 @@ export const metadata = {
 export const dynamic = "force-dynamic"
 
 export default async function OwnerPage() {
-  const [summary, site] = await Promise.all([getOwnerSummary(), getPublicSite()])
+  const [summary, { site }] = await Promise.all([getOwnerSummary(), getOwnerSite()])
   return <OwnerDashboard site={site} summary={summary} />
 }

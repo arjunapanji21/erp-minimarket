@@ -17,6 +17,18 @@ const SITE_ID = "site";
 const OWNER_AUTH_ID = "owner-auth";
 const OWNER_DETAIL_ID = "owner-detail";
 
+/**
+ * #253 A2: fields the unauthenticated storefront may read. Allowlist, so owner-only data
+ * (ownerMetrics, ownerDashboard, ownerNav, or anything added later) never leaks via /public/site.
+ */
+const PUBLIC_SITE_KEYS = ["version", "publishedAt", "updatedAt", "config", "products", "promos"] as const;
+
+export function publicSiteView(site: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const key of PUBLIC_SITE_KEYS) if (key in site) out[key] = site[key];
+  return out;
+}
+
 const OWNER_COLLECTIONS = new Set([
   "items",
   "parties",
@@ -129,9 +141,8 @@ export class PublicController {
   async site() {
     const site = await this.db.get(PUBLIC_COLLECTION, SITE_ID);
     if (!site) throw new NotFoundException({ status: "not-published" });
-    // #29: metrik pemilik (omzet/void/refund) hanya lewat /public/owner-summary yang ber-secret.
-    const { id: _id, ownerMetrics: _metrics, ...rest } = site as Record<string, unknown> & { id: string };
-    return rest;
+    // #29 / #253: owner metrics and dashboard are only served by the secret-gated owner-* endpoints.
+    return publicSiteView(site as Record<string, unknown>);
   }
 
   @Get("owner-summary")
@@ -332,7 +343,15 @@ export class PublicController {
   @Get("owner-detail")
   async ownerDetail(@Headers("x-publish-secret") secret: string | undefined) {
     this.checkSecret(secret);
-    const row = await this.db.get(PUBLIC_COLLECTION, OWNER_DETAIL_ID);
+    let row = await this.db.get(PUBLIC_COLLECTION, OWNER_DETAIL_ID);
+    if (!row) {
+      // #253: snapshots published before the split kept the dashboard inside the site row.
+      const site = (await this.db.get(PUBLIC_COLLECTION, SITE_ID)) as Record<string, unknown> | null;
+      const legacy = site?.ownerDashboard;
+      if (legacy && typeof legacy === "object") {
+        row = { ...(legacy as Record<string, unknown>), ownerNav: site?.ownerNav, id: OWNER_DETAIL_ID };
+      }
+    }
     if (!row) throw new NotFoundException({ status: "not-published" });
     const { id: _id, updatedAt: _u, ...rest } = row as Record<string, unknown> & {
       id?: string

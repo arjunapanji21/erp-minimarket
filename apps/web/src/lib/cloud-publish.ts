@@ -1,6 +1,7 @@
 import type {
   OwnerSalesMetrics,
   PublicOwnerAuthSnapshot,
+  PublicOwnerDetailSnapshot,
   PublicSiteData,
 } from "@starter/contracts"
 import { buildPublicProjection } from "@starter/core"
@@ -158,11 +159,20 @@ export function buildSiteSnapshot(): PublicSiteData {
       active: p.active,
     })),
   })
+  // #253: owner dashboard/nav are NOT part of the site row (it is publicly readable);
+  // they go in the secret-gated `ownerDetail` (buildOwnerDetailSnapshot).
+  // ownerMetrics stays here for the secret-gated owner-summary; public reads strip it.
   return {
     ...base,
     ownerMetrics: buildOwnerSalesMetrics(),
+  }
+}
+
+/** Owner-only snapshot, served by the relay only behind the publish secret (`owner-detail`). */
+export function buildOwnerDetailSnapshot(): PublicOwnerDetailSnapshot {
+  return {
+    ...buildOwnerDashboardProjection(),
     ownerNav: buildPublishedOwnerNav(),
-    ownerDashboard: buildOwnerDashboardProjection(),
   }
 }
 
@@ -438,7 +448,8 @@ async function publishToGas(settings: CloudRelaySettings, site: PublicSiteData):
       message: "Tidak ada akun owner/admin/manager dengan hash PBKDF2 yang dapat dipublish. Buka Pengguna & Peran di PC master, pastikan akun aktif lalu simpan ulang kata sandinya.",
     }
   }
-  const payload = JSON.stringify({ action: "publish", site, ownerAuth })
+  const ownerDetail = buildOwnerDetailSnapshot()
+  const payload = JSON.stringify({ action: "publish", site, ownerAuth, ownerDetail })
   const { status, bodyText } = await postToGasWebApp(
     settings.baseUrl,
     settings.publishSecret,
@@ -494,7 +505,7 @@ async function publishToNest(settings: CloudRelaySettings, site: PublicSiteData)
       "content-type": "application/json",
       ...(settings.publishSecret ? { "x-publish-secret": settings.publishSecret } : {}),
     },
-    body: JSON.stringify({ site, ownerAuth }),
+    body: JSON.stringify({ site, ownerAuth, ownerDetail: buildOwnerDetailSnapshot() }),
   })
   if (!res.ok) return { ok: false, message: `Nest HTTP ${res.status}` }
   return { ok: true, publishedAt: site.publishedAt }
