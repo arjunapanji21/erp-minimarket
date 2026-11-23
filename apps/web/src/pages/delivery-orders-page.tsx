@@ -30,7 +30,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@star
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@starter/ui/dropdown-menu"
 import { Input } from "@starter/ui/input"
 import { Label } from "@starter/ui/label"
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@starter/ui/select"
+import { SearchableSelect } from "@/components/searchable-select"
 import { Textarea } from "@starter/ui/textarea"
 import {
   canCancelDo,
@@ -634,17 +634,14 @@ export function DeliveryOrdersPage() {
 
           <div className="grid min-w-0 gap-2">
             <Label>Pesanan Penjualan</Label>
-            <Select value={form.soKey} onValueChange={onSoChange} disabled={formReadOnly || Boolean(editingId)}>
-              <SelectTrigger className="w-full min-w-0"><SelectValue placeholder="Pilih SO terkonfirmasi" /></SelectTrigger>
-              <SelectContent className="max-w-[min(24rem,calc(100vw-2rem))]">
-                <SelectItem value={NONE_SO}>Tanpa pesanan penjualan (manual)</SelectItem>
-                {soSelectOptions.map((so) => (
-                  <SelectItem key={so.id} value={so.id} title={`${so.number} · ${so.company || so.customerName}`}>
-                    {truncateLabel(`${so.number} · ${so.company || so.customerName}`)}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
+            <SearchableSelect
+              value={form.soKey}
+              onValueChange={onSoChange}
+              disabled={formReadOnly || Boolean(editingId)}
+              className="w-full min-w-0"
+              placeholder="Pilih SO terkonfirmasi"
+              options={[{ value: NONE_SO, label: "Tanpa pesanan penjualan (manual)" }, ...soSelectOptions.map((so) => ({ value: so.id, label: truncateLabel(`${so.number} · ${so.company || so.customerName}`) }))]}
+            />
             <p className="line-clamp-1 text-xs text-muted-foreground" title="Hanya SO terkonfirmasi/terkirim sebagian yang masih ada sisa qty.">
               Hanya SO berstatus dikonfirmasi / terkirim sebagian dengan sisa qty yang ditampilkan.
             </p>

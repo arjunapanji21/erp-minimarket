@@ -30,6 +30,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@starter/ui/select"
+import { SearchableSelect } from "@/components/searchable-select"
 import { Switch } from "@starter/ui/switch"
 import {
   Table,
@@ -971,14 +972,13 @@ export function PromotionsPage() {
             {form.scope === "category" && (form.kind === "percent" || form.kind === "fixed") ? (
               <div className="grid gap-2">
                 <Label htmlFor="promo-scope-category">Kategori</Label>
-                <Select value={form.scopeValue} onValueChange={(value) => setForm((p) => ({ ...p, scopeValue: value }))}>
-                  <SelectTrigger id="promo-scope-category"><SelectValue placeholder="Pilih kategori" /></SelectTrigger>
-                  <SelectContent>
-                    {INVENTORY_CATEGORIES.map((category) => (
-                      <SelectItem key={category.value} value={category.value}>{category.label}</SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
+                <SearchableSelect
+                  value={form.scopeValue}
+                  onValueChange={(value) => setForm((p) => ({ ...p, scopeValue: value }))}
+                  id="promo-scope-category"
+                  placeholder="Pilih kategori"
+                  options={INVENTORY_CATEGORIES.map((category) => ({ value: category.value, label: category.label }))}
+                />
               </div>
             ) : null}
             {form.scope === "item" && (form.kind === "percent" || form.kind === "fixed") ? (

@@ -55,6 +55,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@starter/ui/select"
+import { SearchableSelect } from "@/components/searchable-select"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@starter/ui/tabs"
 import { Textarea } from "@starter/ui/textarea"
 import { GR_STORAGE_KEY, loadGrStore, type GoodsReceipt } from "@/lib/gr-store"
@@ -1107,21 +1108,14 @@ export function VendorManagementPage() {
           <div className="grid grid-cols-2 gap-3">
             <div className="grid gap-2">
               <Label>Kategori</Label>
-              <Select
+              <SearchableSelect
                 value={form.category}
                 onValueChange={(value) => setForm((prev) => ({ ...prev, category: value }))}
-              >
-                <SelectTrigger className="w-full">
-                  <SelectValue placeholder="Kategori" />
-                </SelectTrigger>
-                <SelectContent>
-                  {categoryOptions.map((option) => (
-                    <SelectItem key={option.value} value={option.value}>
-                      {option.label}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+                className="w-full"
+                placeholder="Kategori"
+                searchPlaceholder="Cari kategori…"
+                options={categoryOptions.map((option) => ({ value: option.value, label: option.label }))}
+              />
             </div>
             <div className="grid gap-2">
               <Label>Termin Pembayaran</Label>

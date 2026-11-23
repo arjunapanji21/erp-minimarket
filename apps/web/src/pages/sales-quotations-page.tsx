@@ -54,13 +54,7 @@ import {
   parseNominalInput,
 } from "@/components/amount-input"
 import { Label } from "@starter/ui/label"
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@starter/ui/select"
+import { SearchableSelect } from "@/components/searchable-select"
 import { Textarea } from "@starter/ui/textarea"
 import {
   CURRENCY_OPTIONS,
@@ -813,24 +807,27 @@ export function SalesQuotationsPage() {
             </div>
             <div className="grid min-w-0 gap-2">
               <Label>Mata uang</Label>
-              <Select value={form.currency} onValueChange={(v) => setForm((p) => ({ ...p, currency: v as CurrencyCode }))} disabled={formReadOnly}>
-                <SelectTrigger className="w-full min-w-0"><SelectValue placeholder="Mata uang" /></SelectTrigger>
-                <SelectContent className="max-w-[min(24rem,calc(100vw-2rem))]">{CURRENCY_OPTIONS.map((o) => <SelectItem key={o.code} value={o.code}>{o.code}</SelectItem>)}</SelectContent>
-              </Select>
+              <SearchableSelect
+                value={form.currency}
+                onValueChange={(v) => setForm((p) => ({ ...p, currency: v as CurrencyCode }))}
+                disabled={formReadOnly}
+                className="w-full min-w-0"
+                placeholder="Mata uang"
+                options={CURRENCY_OPTIONS.map((o) => ({ value: o.code, label: o.code }))}
+              />
             </div>
           </div>
 
           <div className="grid min-w-0 gap-2">
             <Label>Prospek terkait (opsional)</Label>
-            <Select value={form.leadId} onValueChange={onLeadChange} disabled={formReadOnly}>
-              <SelectTrigger className="w-full min-w-0" title={leadHintFull ?? undefined}><SelectValue placeholder="Tidak ada" /></SelectTrigger>
-              <SelectContent className="max-w-[min(24rem,calc(100vw-2rem))]">
-                <SelectItem value={NONE_LEAD}>Tidak ada</SelectItem>
-                {leads.map((lead) => (
-                  <SelectItem key={lead.id} value={lead.id} title={leadOptionTitle(lead)}>{leadOptionLabel(lead)}</SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
+            <SearchableSelect
+              value={form.leadId}
+              onValueChange={onLeadChange}
+              disabled={formReadOnly}
+              className="w-full min-w-0"
+              placeholder="Tidak ada"
+              options={[{ value: NONE_LEAD, label: "Tidak ada" }, ...leads.map((lead) => ({ value: lead.id, label: leadOptionLabel(lead) }))]}
+            />
             {leadHint ? <p className="truncate text-xs text-muted-foreground" title={leadHintFull ?? undefined}>{leadHint}</p> : null}
           </div>
 

@@ -7,13 +7,7 @@ import { Badge } from "@starter/ui/badge"
 import { Button } from "@starter/ui/button"
 import { Input } from "@starter/ui/input"
 import { Label } from "@starter/ui/label"
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@starter/ui/select"
+import { SearchableSelect } from "@/components/searchable-select"
 import { Switch } from "@starter/ui/switch"
 import {
   Table,
@@ -307,20 +301,14 @@ export function CategoryMasterSettingsPanel() {
           </div>
           <div className="grid gap-2">
             <Label>{tx("Group", "Grup")}</Label>
-            <Select value={newCatGroupId} onValueChange={setNewCatGroupId}>
-              <SelectTrigger className="w-full">
-                <SelectValue placeholder={tx("Select group", "Pilih grup")} />
-              </SelectTrigger>
-              <SelectContent>
-                {groups
-                  .filter((g) => g.active)
-                  .map((g) => (
-                    <SelectItem key={g.id} value={g.id}>
-                      {g.name}
-                    </SelectItem>
-                  ))}
-              </SelectContent>
-            </Select>
+            <SearchableSelect
+              value={newCatGroupId}
+              onValueChange={setNewCatGroupId}
+              className="w-full"
+              placeholder={tx("Select group", "Pilih grup")}
+              options={groups
+                  .filter((g) => g.active).map((g) => ({ value: g.id, label: g.name }))}
+            />
           </div>
           <div className="flex items-end">
             <Button type="submit" className="w-full sm:w-auto">
@@ -371,24 +359,15 @@ export function CategoryMasterSettingsPanel() {
                     />
                   </TableCell>
                   <TableCell>
-                    <Select
+                    <SearchableSelect
                       value={cat.groupId}
                       onValueChange={(gid) => {
                         upsertProductCategory({ ...cat, groupId: gid })
                         refresh()
                       }}
-                    >
-                      <SelectTrigger size="sm" className="w-[10rem]">
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {groups.map((g) => (
-                          <SelectItem key={g.id} value={g.id}>
-                            {g.name}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
+                      className="w-[10rem]"
+                      options={groups.map((g) => ({ value: g.id, label: g.name }))}
+                    />
                   </TableCell>
                   <TableCell>
                     <Switch

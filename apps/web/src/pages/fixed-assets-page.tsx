@@ -62,13 +62,7 @@ import {
   parseNominalInput,
 } from "@/components/amount-input"
 import { Label } from "@starter/ui/label"
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@starter/ui/select"
+import { SearchableSelect } from "@/components/searchable-select"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@starter/ui/tabs"
 import { Textarea } from "@starter/ui/textarea"
 import {
@@ -1160,21 +1154,14 @@ export function FixedAssetsPage() {
           </div>
           <div className="grid gap-2">
             <Label>Kategori</Label>
-            <Select
+            <SearchableSelect
               value={assetForm.categoryId}
               onValueChange={onCategoryChange}
-            >
-              <SelectTrigger className="w-full">
-                <SelectValue placeholder="Pilih kategori" />
-              </SelectTrigger>
-              <SelectContent>
-                {store.categories.map((category) => (
-                  <SelectItem key={category.id} value={category.id}>
-                    {category.name}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
+              className="w-full"
+              placeholder="Pilih kategori"
+              searchPlaceholder="Cari kategori…"
+              options={store.categories.map((category) => ({ value: category.id, label: category.name }))}
+            />
           </div>
           <div className="grid gap-2">
             <Label htmlFor="fa-acquired">Tanggal perolehan</Label>

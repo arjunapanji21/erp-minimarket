@@ -27,6 +27,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@starter/ui/select"
+import { SearchableSelect } from "@/components/searchable-select"
 import { useSidebar } from "@starter/ui/sidebar"
 import { Textarea } from "@starter/ui/textarea"
 import { formatMoney, loadCurrencySettings } from "@/lib/currency-settings"
@@ -964,25 +965,12 @@ export function GoodsReceiptFormPage() {
                 </div>
                 <div className="grid gap-1.5 sm:col-span-2">
                   <Label>{tx("Source", "Sumber")}</Label>
-                  <Select
+                  <SearchableSelect
                     value={form.poKey}
                     onValueChange={onPoChange}
                     disabled={formReadOnly}
-                  >
-                    <SelectTrigger>
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value={GR_NONE_PO}>
-                        {tx("Direct receipt (no PO)", "Penerimaan langsung (tanpa PO)")}
-                      </SelectItem>
-                      {poSelectOptions.map((po) => (
-                        <SelectItem key={po.id} value={poKeyFor(po)}>
-                          {po.number} · {po.vendor}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
+                    options={[{ value: GR_NONE_PO, label: tx("Direct receipt (no PO)", "Penerimaan langsung (tanpa PO)") }, ...poSelectOptions.map((po) => ({ value: poKeyFor(po), label: `${po.number} · ${po.vendor}` }))]}
+                  />
                 </div>
               </div>
 

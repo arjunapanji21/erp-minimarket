@@ -51,6 +51,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@starter/ui/select"
+import { SearchableSelect } from "@/components/searchable-select"
 import {
   createEmptyProject,
   DEMO_USERS,
@@ -480,18 +481,13 @@ export function ProjectsPage() {
           </div>
           <div className="grid gap-2">
             <Label>Pemilik</Label>
-            <Select value={ownerId} onValueChange={onOwnerChange}>
-              <SelectTrigger className="w-full">
-                <SelectValue placeholder="Select owner" />
-              </SelectTrigger>
-              <SelectContent>
-                {DEMO_USERS.map((user) => (
-                  <SelectItem key={user.id} value={user.id}>
-                    {user.name}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
+            <SearchableSelect
+              value={ownerId}
+              onValueChange={onOwnerChange}
+              className="w-full"
+              placeholder="Select owner"
+              options={DEMO_USERS.map((user) => ({ value: user.id, label: user.name }))}
+            />
           </div>
           <ProjectAssigneesField
             ownerId={ownerId}

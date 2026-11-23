@@ -69,6 +69,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@starter/ui/select"
+import { SearchableSelect } from "@/components/searchable-select"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@starter/ui/tabs"
 import { Textarea } from "@starter/ui/textarea"
 import {
@@ -1171,7 +1172,7 @@ export function CashBankPage() {
             </div>
             <div className="grid gap-2">
               <Label>Mata uang</Label>
-              <Select
+              <SearchableSelect
                 value={form.currency}
                 onValueChange={(value) =>
                   setForm((prev) => ({
@@ -1179,18 +1180,10 @@ export function CashBankPage() {
                     currency: value as CurrencyCode,
                   }))
                 }
-              >
-                <SelectTrigger className="w-full">
-                  <SelectValue placeholder="Mata uang" />
-                </SelectTrigger>
-                <SelectContent>
-                  {CURRENCY_OPTIONS.map((option) => (
-                    <SelectItem key={option.code} value={option.code}>
-                      {option.code}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+                className="w-full"
+                placeholder="Mata uang"
+                options={CURRENCY_OPTIONS.map((option) => ({ value: option.code, label: option.code }))}
+              />
             </div>
           </div>
           {!editingId ? (
@@ -1286,7 +1279,7 @@ export function CashBankPage() {
               <Label>
                 {movementMode === "transfer" ? "Dari akun" : "Akun"}
               </Label>
-              <Select
+              <SearchableSelect
                 value={movementForm.accountId}
                 onValueChange={(value) =>
                   setMovementForm((prev) => ({
@@ -1296,25 +1289,16 @@ export function CashBankPage() {
                       prev.toAccountId === value ? "" : prev.toAccountId,
                   }))
                 }
-              >
-                <SelectTrigger className="w-full">
-                  <SelectValue placeholder="Pilih akun" />
-                </SelectTrigger>
-                <SelectContent>
-                  {store.accounts
-                    .filter((account) => account.status !== "closed")
-                    .map((account) => (
-                      <SelectItem key={account.id} value={account.id}>
-                        {account.name} ({account.currency})
-                      </SelectItem>
-                    ))}
-                </SelectContent>
-              </Select>
+                className="w-full"
+                placeholder="Pilih akun"
+                options={store.accounts
+                    .filter((account) => account.status !== "closed").map((account) => ({ value: account.id, label: `${account.name} (${account.currency})` }))}
+              />
             </div>
             {movementMode === "transfer" ? (
               <div className="grid gap-2">
                 <Label>Ke akun</Label>
-                <Select
+                <SearchableSelect
                   value={movementForm.toAccountId}
                   onValueChange={(value) =>
                     setMovementForm((prev) => ({
@@ -1322,18 +1306,10 @@ export function CashBankPage() {
                       toAccountId: value,
                     }))
                   }
-                >
-                  <SelectTrigger className="w-full">
-                    <SelectValue placeholder="Pilih tujuan" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {transferableAccounts.map((account) => (
-                      <SelectItem key={account.id} value={account.id}>
-                        {account.name} ({account.currency})
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
+                  className="w-full"
+                  placeholder="Pilih tujuan"
+                  options={transferableAccounts.map((account) => ({ value: account.id, label: `${account.name} (${account.currency})` }))}
+                />
               </div>
             ) : null}
             <div className="grid grid-cols-2 gap-3">
@@ -1369,7 +1345,7 @@ export function CashBankPage() {
             {movementMode !== "transfer" ? (
               <div className="grid gap-2">
                 <Label>Akun lawan (Buku Besar)</Label>
-                <Select
+                <SearchableSelect
                   value={movementForm.counter}
                   onValueChange={(value) =>
                     setMovementForm((prev) => ({
@@ -1377,18 +1353,9 @@ export function CashBankPage() {
                       counter: value as MovementCounter,
                     }))
                   }
-                >
-                  <SelectTrigger className="w-full">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {MOVEMENT_COUNTERS.map((c) => (
-                      <SelectItem key={c.value} value={c.value}>
-                        {c.label}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
+                  className="w-full"
+                  options={MOVEMENT_COUNTERS.map((c) => ({ value: c.value, label: c.label }))}
+                />
               </div>
             ) : null}
             <div className="grid gap-2">

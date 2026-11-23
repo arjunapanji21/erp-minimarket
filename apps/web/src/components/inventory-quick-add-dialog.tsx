@@ -20,15 +20,7 @@ import {
 } from "@starter/ui/dialog"
 import { Input } from "@starter/ui/input"
 import { Label } from "@starter/ui/label"
-import {
-  Select,
-  SelectContent,
-  SelectGroup,
-  SelectItem,
-  SelectLabel,
-  SelectTrigger,
-  SelectValue,
-} from "@starter/ui/select"
+import { SearchableSelect } from "@/components/searchable-select"
 import { useTx } from "@/lib/i18n"
 import {
   buildQuickAddPrefill,
@@ -248,28 +240,19 @@ export function InventoryQuickAddDialog({
               </div>
               <div className="grid gap-1.5">
                 <Label>{tx("Category", "Kategori")}</Label>
-                <Select
+                <SearchableSelect
                   value={form.category || undefined}
                   onValueChange={(category) => patch({ category })}
-                >
-                  <SelectTrigger className="w-full">
-                    <SelectValue
-                      placeholder={tx("Select category", "Pilih kategori")}
-                    />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {categoryGroups.map((group) => (
-                      <SelectGroup key={group.groupId}>
-                        <SelectLabel>{group.groupName}</SelectLabel>
-                        {group.categories.map((cat) => (
-                          <SelectItem key={cat.value} value={cat.value}>
-                            {cat.label}
-                          </SelectItem>
-                        ))}
-                      </SelectGroup>
-                    ))}
-                  </SelectContent>
-                </Select>
+                  placeholder={tx("Select category", "Pilih kategori")}
+                  searchPlaceholder={tx("Search category…", "Cari kategori…")}
+                  options={categoryGroups.flatMap((group) =>
+                    group.categories.map((cat) => ({
+                      value: cat.value,
+                      label: cat.label,
+                      group: group.groupName,
+                    })),
+                  )}
+                />
               </div>
             </div>
 
