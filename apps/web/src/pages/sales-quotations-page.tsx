@@ -123,6 +123,7 @@ import {
   type SalesOrder,
 } from "@/lib/sales-order-store"
 import { downloadCsv } from "@/lib/valuation-store"
+import { blankAs } from "@/lib/form-defaults"
 import { cn } from "@/lib/utils"
 import { businessDate } from "@/lib/business-day"
 
@@ -166,15 +167,17 @@ function plusDays(dateStr: string, days: number): string {
   d.setDate(d.getDate() + days)
   return businessDate(d)
 }
+/** A blank line quantity saves as 1 (the value the form used to pre-fill). */
+const DEFAULT_LINE_QTY = "1"
 function emptyLine(): LineFormState {
-  return { key: `line_${Math.random().toString(36).slice(2, 9)}`, description: "", quantity: "1", unit: "pcs", unitPrice: "", discountPercent: "0" }
+  return { key: `line_${Math.random().toString(36).slice(2, 9)}`, description: "", quantity: "", unit: "pcs", unitPrice: "", discountPercent: "" }
 }
 function emptyForm(currency: CurrencyCode, number = ""): QuotationFormState {
   const date = todayStr()
   return {
     number, customerName: "", company: "", leadId: NONE_LEAD,
     date, validUntil: plusDays(date, 14), owner: QUOTATION_OWNERS[0],
-    status: "draft", currency, discountPercent: "0", taxPercent: "11",
+    status: "draft", currency, discountPercent: "", taxPercent: "11",
     notes: "", terms: DEFAULT_TERMS, lines: [emptyLine()],
   }
 }
@@ -399,7 +402,7 @@ export function SalesQuotationsPage() {
     taxPercent: Number(form.taxPercent) || 0,
     lines: form.lines.map((l) => ({
       id: l.key, sku: l.sku, description: l.description,
-      quantity: Number(l.quantity) || 0, unit: l.unit,
+      quantity: Number(blankAs(l.quantity, DEFAULT_LINE_QTY)) || 0, unit: l.unit,
       unitPrice: parseNominalInput(l.unitPrice) || 0, discountPercent: Number(l.discountPercent) || 0,
     })),
   }), [form])
@@ -478,8 +481,8 @@ export function SalesQuotationsPage() {
     setForm((prev) => {
       const newLine: LineFormState = {
         key: `line_${Math.random().toString(36).slice(2, 9)}`,
-        sku: item.sku, description: item.name, quantity: "1", unit: item.unit,
-        unitPrice: price ? formatNominalDisplay(price) : "", discountPercent: "0",
+        sku: item.sku, description: item.name, quantity: "", unit: item.unit,
+        unitPrice: price ? formatNominalDisplay(price) : "", discountPercent: "",
       }
       const blankOnly = prev.lines.length === 1 && !prev.lines[0].description.trim()
       return { ...prev, lines: blankOnly ? [newLine] : [...prev.lines, newLine] }
@@ -506,7 +509,7 @@ export function SalesQuotationsPage() {
       notes: form.notes, terms: form.terms,
       lines: form.lines.map((l) => ({
         id: l.id, sku: l.sku, description: l.description,
-        quantity: Number(l.quantity) || 0, unit: l.unit || "pcs",
+        quantity: Number(blankAs(l.quantity, DEFAULT_LINE_QTY)) || 0, unit: l.unit || "pcs",
         unitPrice: parseNominalInput(l.unitPrice) || 0, discountPercent: Number(l.discountPercent) || 0,
       })),
     }
@@ -911,13 +914,13 @@ export function SalesQuotationsPage() {
                 </div>
                 <Input value={line.description} onChange={(e) => updateLine(line.key, { description: e.target.value })} placeholder="Barang atau deskripsi" disabled={formReadOnly} />
                 <div className="grid grid-cols-4 gap-2 [&>*]:min-w-0">
-                  <div className="grid min-w-0 gap-1.5"><Label className="text-xs">Qty</Label><Input type="number" min={0} step="any" inputMode="decimal" value={line.quantity} onChange={(e) => updateLine(line.key, { quantity: e.target.value })} disabled={formReadOnly} /></div>
+                  <div className="grid min-w-0 gap-1.5"><Label className="text-xs">Qty</Label><Input type="number" min={0} step="any" inputMode="decimal" value={line.quantity} onChange={(e) => updateLine(line.key, { quantity: e.target.value })} placeholder={DEFAULT_LINE_QTY} disabled={formReadOnly} /></div>
                   <div className="grid gap-1.5"><Label className="text-xs">Satuan</Label><Input value={line.unit} onChange={(e) => updateLine(line.key, { unit: e.target.value })} placeholder="pcs" disabled={formReadOnly} /></div>
                   <div className="grid gap-1.5"><Label className="text-xs">Harga satuan</Label><AmountInput value={line.unitPrice} onValueChange={(unitPrice) => updateLine(line.key, { unitPrice })} placeholder="0" disabled={formReadOnly} /></div>
-                  <div className="grid gap-1.5"><Label className="text-xs">Disk. %</Label><Input type="number" min={0} max={100} step="any" inputMode="decimal" value={line.discountPercent} onChange={(e) => updateLine(line.key, { discountPercent: e.target.value })} disabled={formReadOnly} /></div>
+                  <div className="grid gap-1.5"><Label className="text-xs">Disk. %</Label><Input type="number" min={0} max={100} step="any" inputMode="decimal" value={line.discountPercent} onChange={(e) => updateLine(line.key, { discountPercent: e.target.value })} placeholder="0" disabled={formReadOnly} /></div>
                 </div>
                 <p className="text-xs text-muted-foreground tabular-nums">
-                  Total baris: {money(quotationLineTotal({ id: line.key, sku: line.sku, description: line.description, quantity: Number(line.quantity) || 0, unit: line.unit, unitPrice: parseNominalInput(line.unitPrice) || 0, discountPercent: Number(line.discountPercent) || 0 }), form.currency)}
+                  Total baris: {money(quotationLineTotal({ id: line.key, sku: line.sku, description: line.description, quantity: Number(blankAs(line.quantity, DEFAULT_LINE_QTY)) || 0, unit: line.unit, unitPrice: parseNominalInput(line.unitPrice) || 0, discountPercent: Number(line.discountPercent) || 0 }), form.currency)}
                 </p>
               </div>
             ))}
@@ -925,7 +928,7 @@ export function SalesQuotationsPage() {
             <div className="grid grid-cols-2 gap-3 [&>*]:min-w-0">
               <div className="grid min-w-0 gap-2">
                 <Label htmlFor="qt-discount">Diskon Global %</Label>
-                <Input id="qt-discount" type="number" min={0} max={100} step="any" inputMode="decimal" value={form.discountPercent} onChange={(e) => setForm((p) => ({ ...p, discountPercent: e.target.value }))} disabled={formReadOnly} />
+                <Input id="qt-discount" type="number" min={0} max={100} step="any" inputMode="decimal" value={form.discountPercent} onChange={(e) => setForm((p) => ({ ...p, discountPercent: e.target.value }))} placeholder="0" disabled={formReadOnly} />
               </div>
               <div className="grid min-w-0 gap-2">
                 <Label htmlFor="qt-tax">Pajak / PPN %</Label>

@@ -51,6 +51,7 @@ import {
 } from "@/lib/sales-order-store"
 import { downloadCsv } from "@/lib/valuation-store"
 import { cn } from "@/lib/utils"
+import { blankAs } from "@/lib/form-defaults"
 import { businessDate } from "@/lib/business-day"
 
 const columnHelper = createResourceColumnHelper<SalesOrder>()
@@ -65,10 +66,12 @@ type FormState = {
 
 function todayStr() { return businessDate(new Date()) }
 function plusDays(s: string, d: number) { const dt = new Date(`${s.slice(0, 10)}T12:00:00`); if (Number.isNaN(dt.getTime())) return s; dt.setDate(dt.getDate() + d); return businessDate(dt) }
-function emptyLine(): LineForm { return { key: `line_${Math.random().toString(36).slice(2, 9)}`, description: "", quantity: "1", unit: "pcs", unitPrice: "", discountPercent: "0", deliveredQty: "0" } }
+/** A blank line quantity saves as 1 (the value the form used to pre-fill). */
+const DEFAULT_LINE_QTY = "1"
+function emptyLine(): LineForm { return { key: `line_${Math.random().toString(36).slice(2, 9)}`, description: "", quantity: "", unit: "pcs", unitPrice: "", discountPercent: "", deliveredQty: "0" } }
 function emptyForm(currency: CurrencyCode, number = ""): FormState {
   const date = todayStr()
-  return { number, customerName: "", company: "", quotationId: NONE_QT, date, deliveryDate: plusDays(date, 7), owner: SALES_ORDER_OWNERS[0], paymentStatus: "unpaid", currency, discountPercent: "0", taxPercent: "11", shippingAddress: "", notes: "", lines: [emptyLine()] }
+  return { number, customerName: "", company: "", quotationId: NONE_QT, date, deliveryDate: plusDays(date, 7), owner: SALES_ORDER_OWNERS[0], paymentStatus: "unpaid", currency, discountPercent: "", taxPercent: "11", shippingAddress: "", notes: "", lines: [emptyLine()] }
 }
 function money(n: number, c: CurrencyCode) { return formatSalesOrderMoney(n, c) }
 function truncateLabel(text: string, max = 36) { const t = text.trim(); return t.length > max ? `${t.slice(0, max - 1).trimEnd()}…` : t }
@@ -203,7 +206,7 @@ export function SalesOrdersPage() {
 
   const formTotals = useMemo(() => salesOrderTotals({
     currency: form.currency, discountPercent: Number(form.discountPercent) || 0, taxPercent: Number(form.taxPercent) || 0,
-    lines: form.lines.map((l) => ({ id: l.key, itemId: l.itemId, sku: l.sku, description: l.description, quantity: Number(l.quantity) || 0, unit: l.unit, unitPrice: parseNominalInput(l.unitPrice) || 0, discountPercent: Number(l.discountPercent) || 0, deliveredQty: Number(l.deliveredQty) || 0 })),
+    lines: form.lines.map((l) => ({ id: l.key, itemId: l.itemId, sku: l.sku, description: l.description, quantity: Number(blankAs(l.quantity, DEFAULT_LINE_QTY)) || 0, unit: l.unit, unitPrice: parseNominalInput(l.unitPrice) || 0, discountPercent: Number(l.discountPercent) || 0, deliveredQty: Number(l.deliveredQty) || 0 })),
   }), [form])
 
   const editingOrder = editingId ? store.orders.find((o) => o.id === editingId) ?? null : null
@@ -244,7 +247,7 @@ export function SalesOrdersPage() {
     if (!item) return
     const price = suggestedSellPrice(item)
     setForm((prev) => {
-      const nl: LineForm = { key: `line_${Math.random().toString(36).slice(2, 9)}`, itemId: item.id, sku: item.sku, description: item.name, quantity: "1", unit: item.unit, unitPrice: price ? formatNominalDisplay(price) : "", discountPercent: "0", deliveredQty: "0" }
+      const nl: LineForm = { key: `line_${Math.random().toString(36).slice(2, 9)}`, itemId: item.id, sku: item.sku, description: item.name, quantity: "", unit: item.unit, unitPrice: price ? formatNominalDisplay(price) : "", discountPercent: "", deliveredQty: "0" }
       const blank = prev.lines.length === 1 && !prev.lines[0].description.trim()
       return { ...prev, lines: blank ? [nl] : [...prev.lines, nl] }
     })
@@ -263,7 +266,7 @@ export function SalesOrdersPage() {
         leadId: selectedQuotation?.leadId ?? editingOrder?.leadId, leadName: selectedQuotation?.leadName ?? editingOrder?.leadName,
         owner: form.owner, paymentStatus: form.paymentStatus, currency: form.currency,
         discountPercent: Number(form.discountPercent) || 0, taxPercent: Number(form.taxPercent) || 0, shippingAddress: form.shippingAddress, notes: form.notes,
-        lines: form.lines.map((l) => ({ id: l.id, itemId: l.itemId, sku: l.sku, description: l.description, quantity: Number(l.quantity) || 0, unit: l.unit || "pcs", unitPrice: parseNominalInput(l.unitPrice) || 0, discountPercent: Number(l.discountPercent) || 0 })),
+        lines: form.lines.map((l) => ({ id: l.id, itemId: l.itemId, sku: l.sku, description: l.description, quantity: Number(blankAs(l.quantity, DEFAULT_LINE_QTY)) || 0, unit: l.unit || "pcs", unitPrice: parseNominalInput(l.unitPrice) || 0, discountPercent: Number(l.discountPercent) || 0 })),
       })
       if ("error" in created) { toast.error(created.error); return }
       commit({ orders: [created, ...store.orders] })
@@ -275,7 +278,7 @@ export function SalesOrdersPage() {
         leadId: selectedQuotation?.leadId ?? editingOrder?.leadId, leadName: selectedQuotation?.leadName ?? editingOrder?.leadName,
         owner: form.owner, paymentStatus: form.paymentStatus, currency: form.currency,
         discountPercent: Number(form.discountPercent) || 0, taxPercent: Number(form.taxPercent) || 0, shippingAddress: form.shippingAddress, notes: form.notes,
-        lines: form.lines.map((l) => ({ id: l.id, itemId: l.itemId, sku: l.sku, description: l.description, quantity: Number(l.quantity) || 0, unit: l.unit || "pcs", unitPrice: parseNominalInput(l.unitPrice) || 0, discountPercent: Number(l.discountPercent) || 0 })),
+        lines: form.lines.map((l) => ({ id: l.id, itemId: l.itemId, sku: l.sku, description: l.description, quantity: Number(blankAs(l.quantity, DEFAULT_LINE_QTY)) || 0, unit: l.unit || "pcs", unitPrice: parseNominalInput(l.unitPrice) || 0, discountPercent: Number(l.discountPercent) || 0 })),
       })
       if ("error" in result) { toast.error(result.error); return }
       commit(result); toast.success("Pesanan penjualan diperbarui")
@@ -452,17 +455,17 @@ export function SalesOrdersPage() {
 
             {form.lines.map((line, index) => {
               const stockItem = lineStockItem({ itemId: line.itemId, sku: line.sku, description: line.description }, inventoryItems)
-              const qtyNum = Number(line.quantity) || 0
+              const qtyNum = Number(blankAs(line.quantity, DEFAULT_LINE_QTY)) || 0
               const overStock = stockItem && qtyNum > stockItem.quantity
               return (
               <div key={line.key} className="grid min-w-0 gap-2 rounded-lg border p-3">
                 <div className="flex min-w-0 items-center justify-between gap-2"><span className="min-w-0 truncate text-xs font-medium text-muted-foreground" title={line.sku || undefined}>Baris {index + 1}{line.sku ? ` · ${line.sku}` : ""}</span>{isDraftEdit && form.lines.length > 1 ? <Button type="button" variant="ghost" size="icon" className="size-7 text-muted-foreground" onClick={() => setForm((p) => ({ ...p, lines: p.lines.filter((l) => l.key !== line.key) }))}><Trash2Icon className="size-3.5" /><span className="sr-only">Hapus baris</span></Button> : null}</div>
                 <Input value={line.description} onChange={(e) => updateLine(line.key, { description: e.target.value })} placeholder="Barang atau deskripsi" disabled={!isDraftEdit} />
                 <div className="grid grid-cols-4 gap-2 [&>*]:min-w-0">
-                  <div className="grid min-w-0 gap-1.5"><Label className="text-xs">Qty</Label><Input type="number" min={0} step="any" inputMode="decimal" value={line.quantity} onChange={(e) => updateLine(line.key, { quantity: e.target.value })} disabled={!isDraftEdit} /></div>
+                  <div className="grid min-w-0 gap-1.5"><Label className="text-xs">Qty</Label><Input type="number" min={0} step="any" inputMode="decimal" value={line.quantity} onChange={(e) => updateLine(line.key, { quantity: e.target.value })} placeholder={DEFAULT_LINE_QTY} disabled={!isDraftEdit} /></div>
                   <div className="grid gap-1.5"><Label className="text-xs">Satuan</Label><Input value={line.unit} onChange={(e) => updateLine(line.key, { unit: e.target.value })} placeholder="pcs" disabled={!isDraftEdit} /></div>
                   <div className="grid gap-1.5"><Label className="text-xs">Harga satuan</Label><AmountInput value={line.unitPrice} onValueChange={(unitPrice) => updateLine(line.key, { unitPrice })} placeholder="0" disabled={!isDraftEdit} /></div>
-                  <div className="grid gap-1.5"><Label className="text-xs">Disk. %</Label><Input type="number" min={0} max={100} step="any" inputMode="decimal" value={line.discountPercent} onChange={(e) => updateLine(line.key, { discountPercent: e.target.value })} disabled={!isDraftEdit} /></div>
+                  <div className="grid gap-1.5"><Label className="text-xs">Disk. %</Label><Input type="number" min={0} max={100} step="any" inputMode="decimal" value={line.discountPercent} onChange={(e) => updateLine(line.key, { discountPercent: e.target.value })} placeholder="0" disabled={!isDraftEdit} /></div>
                 </div>
                 {canFulfill ? <div className="grid grid-cols-2 gap-2"><div className="grid gap-1.5"><Label className="text-xs">Delivered qty</Label><Input type="number" min={0} max={qtyNum || undefined} step="any" inputMode="decimal" value={line.deliveredQty} onChange={(e) => updateLine(line.key, { deliveredQty: e.target.value })} disabled={Boolean(editingOrder?.fulfillmentApplied)} /></div><p className="self-end truncate text-xs text-muted-foreground">Dipesan {qtyNum} {line.unit}</p></div> : null}
                 <p className={cn("truncate text-xs tabular-nums", overStock ? "text-amber-700 dark:text-amber-400" : "text-muted-foreground")} title={stockItem ? `Stok ${stockItem.quantity} ${stockItem.unit}` : undefined}>
@@ -472,7 +475,7 @@ export function SalesOrdersPage() {
             )})}
 
             <div className="grid grid-cols-2 gap-3 [&>*]:min-w-0">
-              <div className="grid min-w-0 gap-2"><Label htmlFor="so-discount">Diskon Global %</Label><Input id="so-discount" type="number" min={0} max={100} step="any" inputMode="decimal" value={form.discountPercent} onChange={(e) => setForm((p) => ({ ...p, discountPercent: e.target.value }))} disabled={!isDraftEdit} /></div>
+              <div className="grid min-w-0 gap-2"><Label htmlFor="so-discount">Diskon Global %</Label><Input id="so-discount" type="number" min={0} max={100} step="any" inputMode="decimal" value={form.discountPercent} onChange={(e) => setForm((p) => ({ ...p, discountPercent: e.target.value }))} placeholder="0" disabled={!isDraftEdit} /></div>
               <div className="grid min-w-0 gap-2"><Label htmlFor="so-tax">Pajak / PPN %</Label><Input id="so-tax" type="number" min={0} max={100} step="any" inputMode="decimal" value={form.taxPercent} onChange={(e) => setForm((p) => ({ ...p, taxPercent: e.target.value }))} disabled={!isDraftEdit} /><p className="truncate text-xs text-muted-foreground">PPN 11% bawaan · 0 = tanpa pajak</p></div>
             </div>
             <div className="grid min-w-0 gap-1.5 rounded-lg border bg-muted/40 px-3 py-2 text-sm">

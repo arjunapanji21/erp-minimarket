@@ -53,10 +53,13 @@ import {
 } from "@/lib/work-order-store"
 import { cn } from "@/lib/utils"
 import { businessDate } from "@/lib/business-day"
+import { blankAs } from "@/lib/form-defaults"
 
 const columnHelper = createResourceColumnHelper<WorkOrder>()
 
 type SheetMode = "form" | "view" | "complete"
+/** A blank planned quantity saves as 1 (the value the form used to pre-fill). */
+const DEFAULT_QTY = "1"
 type FormState = { bomId: string; plannedQty: string; plannedStart: string; dueDate: string; owner: string; notes: string }
 
 function truncateLabel(text: string, max = 36): string {
@@ -73,7 +76,7 @@ function addDays(dateStr: string, days: number): string {
 }
 function emptyForm(): FormState {
   const start = today()
-  return { bomId: "", plannedQty: "1", plannedStart: start, dueDate: addDays(start, 7), owner: WORK_ORDER_OWNERS[0]!, notes: "" }
+  return { bomId: "", plannedQty: "", plannedStart: start, dueDate: addDays(start, 7), owner: WORK_ORDER_OWNERS[0]!, notes: "" }
 }
 
 function StatusBadge({ status }: { status: WorkOrderStatus }) {
@@ -101,7 +104,7 @@ export function ProductionsPage() {
   const [editingId, setEditingId] = useState<string | null>(null)
   const [form, setForm] = useState<FormState>(() => emptyForm())
   const [producedQty, setProducedQty] = useState("1")
-  const [rejectedQty, setRejectedQty] = useState("0")
+  const [rejectedQty, setRejectedQty] = useState("")
 
   useEffect(() => { setStore(loadWorkOrderStore()); setBomStore(loadBomStore()) }, [])
   useEffect(() => {
@@ -159,7 +162,7 @@ export function ProductionsPage() {
     return null
   }, [selectedBom, editingOrder])
   const previewWo = useMemo(
-    () => (previewSnapshot ? { ...previewSnapshot, plannedQty: Number(form.plannedQty) || 0 } : null),
+    () => (previewSnapshot ? { ...previewSnapshot, plannedQty: Number(blankAs(form.plannedQty, DEFAULT_QTY)) || 0 } : null),
     [previewSnapshot, form.plannedQty],
   )
   const previewRequirements = useMemo(
@@ -183,7 +186,7 @@ export function ProductionsPage() {
     commit(result, ok); return true
   }
   function refreshSources() { setBomStore(loadBomStore()) }
-  function resetSheet() { setEditingId(null); setSheetMode("form"); setForm(emptyForm()); setProducedQty("1"); setRejectedQty("0") }
+  function resetSheet() { setEditingId(null); setSheetMode("form"); setForm(emptyForm()); setProducedQty("1"); setRejectedQty("") }
   function onSheetOpenChange(open: boolean) { setSheetOpen(open); if (!open) resetSheet() }
   function openCreate() {
     refreshSources(); setEditingId(null); setSheetMode("form"); setForm(emptyForm()); setSheetOpen(true)
@@ -200,7 +203,7 @@ export function ProductionsPage() {
   }
   function openComplete(wo: WorkOrder) {
     refreshSources(); setEditingId(wo.id); setSheetMode("complete")
-    setProducedQty(String(wo.plannedQty)); setRejectedQty("0"); setSheetOpen(true)
+    setProducedQty(String(wo.plannedQty)); setRejectedQty(""); setSheetOpen(true)
   }
 
   function buildInput(): Parameters<typeof createWorkOrder>[1] | null {
@@ -208,7 +211,7 @@ export function ProductionsPage() {
     return {
       ...previewSnapshot,
       components: previewSnapshot.components.map((c) => ({ ...c })),
-      plannedQty: Number(form.plannedQty) || 0,
+      plannedQty: Number(blankAs(form.plannedQty, DEFAULT_QTY)) || 0,
       plannedStart: form.plannedStart, dueDate: form.dueDate, owner: form.owner, notes: form.notes,
     }
   }
@@ -427,7 +430,7 @@ export function ProductionsPage() {
             <div className="grid grid-cols-2 gap-3 [&>*]:min-w-0">
               <div className="grid min-w-0 gap-2">
                 <Label htmlFor="wo-planned">Planned finished qty</Label>
-                <Input id="wo-planned" type="number" min={0} step="any" inputMode="decimal" className="min-w-0" value={form.plannedQty} onChange={(e) => setForm((p) => ({ ...p, plannedQty: e.target.value }))} />
+                <Input id="wo-planned" type="number" min={0} step="any" inputMode="decimal" className="min-w-0" value={form.plannedQty} onChange={(e) => setForm((p) => ({ ...p, plannedQty: e.target.value }))} placeholder={DEFAULT_QTY} />
               </div>
               <div className="grid min-w-0 gap-2">
                 <Label>Batches</Label>
@@ -562,7 +565,7 @@ export function ProductionsPage() {
               </div>
               <div className="grid min-w-0 gap-2">
                 <Label htmlFor="wo-rejected">Rejected / scrap qty</Label>
-                <Input id="wo-rejected" type="number" min={0} step="any" inputMode="decimal" className="min-w-0" value={rejectedQty} onChange={(e) => setRejectedQty(e.target.value)} />
+                <Input id="wo-rejected" type="number" min={0} step="any" inputMode="decimal" className="min-w-0" value={rejectedQty} onChange={(e) => setRejectedQty(e.target.value)} placeholder="0" />
               </div>
             </div>
             <p className="text-xs break-words text-muted-foreground">Components are consumed for the planned quantity (below), even if good output differs — rejected qty is recorded for reporting only and is not received into stock. Completion posts stock exactly once and cannot be undone here.</p>

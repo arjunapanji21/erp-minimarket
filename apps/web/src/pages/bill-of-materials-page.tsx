@@ -55,16 +55,19 @@ import {
 } from "@/lib/bom-store"
 import { cn } from "@/lib/utils"
 import { businessDate } from "@/lib/business-day"
+import { blankAs } from "@/lib/form-defaults"
 
 const columnHelper = createResourceColumnHelper<Bom>()
 
+/** Blank quantities save as 1 (the value the form used to pre-fill). */
+const DEFAULT_QTY = "1"
 type LineForm = { key: string; itemId: string; sku: string; name: string; unit: string; qty: string; scrapPct: string; unitCost: string }
 type FormState = { code: string; productItemId: string; outputQty: string; version: string; notes: string; components: LineForm[] }
 
 let seq = 0
 const newKey = () => `line_${++seq}_${Date.now().toString(36)}`
 function fmtQty(v: number): string { return Number.isInteger(v) ? String(v) : v.toFixed(2).replace(/\.?0+$/, "") }
-function emptyForm(code = ""): FormState { return { code, productItemId: "", outputQty: "1", version: "v1", notes: "", components: [] } }
+function emptyForm(code = ""): FormState { return { code, productItemId: "", outputQty: "", version: "v1", notes: "", components: [] } }
 
 function StatusBadge({ status }: { status: BomStatus }) {
   if (status === "active") return <Badge variant="outline" className="gap-1 border-emerald-500/25 bg-emerald-500/10 px-1.5 text-emerald-700 dark:text-emerald-400"><CheckCircle2Icon className="size-3.5" />{bomStatusLabel(status)}</Badge>
@@ -122,10 +125,10 @@ export function BillOfMaterialsPage() {
 
   // Live roll-up / buildable from the (possibly unsaved) form.
   const formBom = useMemo(() => ({
-    outputQty: Number(form.outputQty) || 0,
+    outputQty: Number(blankAs(form.outputQty, DEFAULT_QTY)) || 0,
     components: form.components.filter((l) => l.itemId).map((l) => ({
       itemId: l.itemId, sku: l.sku, name: l.name, unit: l.unit,
-      qty: Number(l.qty) || 0, scrapPct: Number(l.scrapPct) || 0, unitCost: parseNominalInput(l.unitCost) || 0,
+      qty: Number(blankAs(l.qty, DEFAULT_QTY)) || 0, scrapPct: Number(l.scrapPct) || 0, unitCost: parseNominalInput(l.unitCost) || 0,
     })),
   }), [form])
   const formBuildable = useMemo(() => bomBuildable(formBom, items), [formBom, items])
@@ -165,7 +168,7 @@ export function BillOfMaterialsPage() {
     if (item.id === form.productItemId) { toast.error("The finished product cannot be its own component"); return }
     if (chosenIds.has(item.id)) { toast.error(`${item.name} is already a component — increase its quantity instead`); return }
     const cost = valuation ? unitCostFor(valuation, item) : 0
-    setForm((prev) => ({ ...prev, components: [...prev.components, { key: newKey(), itemId: item.id, sku: item.sku, name: item.name, unit: item.unit, qty: "1", scrapPct: "0", unitCost: cost ? formatNominalDisplay(cost) : "" }] }))
+    setForm((prev) => ({ ...prev, components: [...prev.components, { key: newKey(), itemId: item.id, sku: item.sku, name: item.name, unit: item.unit, qty: "", scrapPct: "", unitCost: cost ? formatNominalDisplay(cost) : "" }] }))
     setPicker("")
     if (!cost) toast.message(`${item.name} has no valuation cost — enter a unit cost for this line`)
   }
@@ -179,10 +182,10 @@ export function BillOfMaterialsPage() {
       productItemId: form.productItemId,
       productSku: product?.sku ?? editingBom?.productSku ?? "",
       productName: product?.name ?? editingBom?.productName ?? "",
-      outputQty: Number(form.outputQty) || 0,
+      outputQty: Number(blankAs(form.outputQty, DEFAULT_QTY)) || 0,
       unit: product?.unit ?? editingBom?.unit ?? "pcs",
       version: form.version, notes: form.notes,
-      components: form.components.map((l) => ({ itemId: l.itemId, sku: l.sku, name: l.name, unit: l.unit, qty: Number(l.qty) || 0, scrapPct: Number(l.scrapPct) || 0, unitCost: parseNominalInput(l.unitCost) || 0 })),
+      components: form.components.map((l) => ({ itemId: l.itemId, sku: l.sku, name: l.name, unit: l.unit, qty: Number(blankAs(l.qty, DEFAULT_QTY)) || 0, scrapPct: Number(l.scrapPct) || 0, unitCost: parseNominalInput(l.unitCost) || 0 })),
     }
   }
   function onSave(e: FormEvent) {
@@ -395,7 +398,7 @@ export function BillOfMaterialsPage() {
           <div className="grid grid-cols-2 gap-3 [&>*]:min-w-0">
             <div className="grid min-w-0 gap-2">
               <Label htmlFor="bom-output">Output qty per batch</Label>
-              <Input id="bom-output" type="number" min={0} step="any" inputMode="decimal" className="min-w-0" value={form.outputQty} onChange={(e) => setForm((p) => ({ ...p, outputQty: e.target.value }))} disabled={formReadOnly} />
+              <Input id="bom-output" type="number" min={0} step="any" inputMode="decimal" className="min-w-0" value={form.outputQty} onChange={(e) => setForm((p) => ({ ...p, outputQty: e.target.value }))} placeholder={DEFAULT_QTY} disabled={formReadOnly} />
             </div>
             <div className="grid min-w-0 gap-2">
               <Label>Unit</Label>
@@ -448,7 +451,7 @@ export function BillOfMaterialsPage() {
 
             {form.components.map((line, index) => {
               const item = itemById.get(line.itemId)
-              const need = effectiveQty({ qty: Number(line.qty) || 0, scrapPct: Number(line.scrapPct) || 0 })
+              const need = effectiveQty({ qty: Number(blankAs(line.qty, DEFAULT_QTY)) || 0, scrapPct: Number(line.scrapPct) || 0 })
               const stock = item ? Math.max(0, item.quantity) : 0
               const batches = need > 0 ? Math.floor(stock / need) : 0
               const shortage = stock < need
@@ -467,8 +470,8 @@ export function BillOfMaterialsPage() {
                     ) : null}
                   </div>
                   <div className="grid grid-cols-3 gap-2 [&>*]:min-w-0">
-                    <div className="grid min-w-0 gap-1.5"><Label className="text-xs">Qty / batch</Label><Input type="number" min={0} step="any" inputMode="decimal" value={line.qty} onChange={(e) => updateLine(line.key, { qty: e.target.value })} disabled={formReadOnly} /></div>
-                    <div className="grid min-w-0 gap-1.5"><Label className="text-xs">Scrap %</Label><Input type="number" min={0} max={100} step="any" inputMode="decimal" value={line.scrapPct} onChange={(e) => updateLine(line.key, { scrapPct: e.target.value })} disabled={formReadOnly} /></div>
+                    <div className="grid min-w-0 gap-1.5"><Label className="text-xs">Qty / batch</Label><Input type="number" min={0} step="any" inputMode="decimal" value={line.qty} onChange={(e) => updateLine(line.key, { qty: e.target.value })} placeholder={DEFAULT_QTY} disabled={formReadOnly} /></div>
+                    <div className="grid min-w-0 gap-1.5"><Label className="text-xs">Scrap %</Label><Input type="number" min={0} max={100} step="any" inputMode="decimal" value={line.scrapPct} onChange={(e) => updateLine(line.key, { scrapPct: e.target.value })} placeholder="0" disabled={formReadOnly} /></div>
                     <div className="grid min-w-0 gap-1.5"><Label className="text-xs">Unit cost</Label><AmountInput placeholder="0" value={line.unitCost} onValueChange={(unitCost) => updateLine(line.key, { unitCost })} disabled={formReadOnly} /></div>
                   </div>
                   <p className={cn("flex flex-wrap gap-x-2 text-xs tabular-nums text-muted-foreground", shortage && "text-destructive")}>

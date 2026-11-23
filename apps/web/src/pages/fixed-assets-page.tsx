@@ -132,7 +132,7 @@ function emptyAssetForm(code = "", categoryId = ""): AssetFormState {
     acquisitionDate: businessDate(new Date()),
     acquisitionCost: "",
     usefulLifeMonths: "60",
-    salvageValue: "0",
+    salvageValue: "",
     notes: "",
   }
 }

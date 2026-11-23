@@ -130,7 +130,7 @@ const EMPTY_ACCOUNT_FORM: AccountFormState = {
   name: "",
   type: "bank",
   currency: "USD",
-  balance: "0",
+  balance: "",
   status: "active",
   institution: "",
   accountRef: "",
@@ -1202,6 +1202,7 @@ export function CashBankPage() {
                 onValueChange={(balance) =>
                   setForm((prev) => ({ ...prev, balance }))
                 }
+                placeholder="0"
               />
             </div>
           ) : null}

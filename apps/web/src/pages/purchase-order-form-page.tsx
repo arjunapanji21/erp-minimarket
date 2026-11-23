@@ -75,6 +75,7 @@ import {
   type InventoryItem,
 } from "@/lib/inventory-store"
 import { loadValuationStore, unitCostFor } from "@/lib/valuation-store"
+import { blankAs } from "@/lib/form-defaults"
 
 const PO_LIST_PATH = "/procurement/purchase-orders"
 
@@ -99,13 +100,16 @@ type PoFormState = {
   lines: LineFormState[]
 }
 
+/** A blank line quantity saves as 1 (the value the form used to pre-fill). */
+const DEFAULT_LINE_QTY = "1"
+
 function emptyLine(): LineFormState {
   return {
     key: `line_${Math.random().toString(36).slice(2, 9)}`,
     itemId: undefined,
     sku: undefined,
     description: "",
-    quantity: "1",
+    quantity: "",
     unit: "pcs",
     unitPrice: "",
   }
@@ -122,7 +126,7 @@ function lineFromInventoryItem(
     itemId: item.id,
     sku: item.sku,
     description: item.name,
-    quantity: existing?.quantity ?? "1",
+    quantity: existing?.quantity ?? "",
     unit: item.unit || existing?.unit || "pcs",
     unitPrice:
       existing?.unitPrice && existing.unitPrice.trim()
@@ -223,7 +227,7 @@ export function PurchaseOrderFormPage() {
 
   const formTotal = useMemo(() => {
     return form.lines.reduce((acc, line) => {
-      const qty = Math.max(0, Number(line.quantity) || 0)
+      const qty = Math.max(0, Number(blankAs(line.quantity, DEFAULT_LINE_QTY)) || 0)
       const price = Math.max(0, parseNominalInput(line.unitPrice) || 0)
       return acc + qty * price
     }, 0)
@@ -360,7 +364,7 @@ export function PurchaseOrderFormPage() {
     const lines = form.lines.map((line) => ({
       id: line.id,
       description: line.description,
-      quantity: Number(line.quantity) || 0,
+      quantity: Number(blankAs(line.quantity, DEFAULT_LINE_QTY)) || 0,
       unit: line.unit,
       unitPrice: parseNominalInput(line.unitPrice) || 0,
       itemId: line.itemId,
@@ -706,6 +710,7 @@ export function PurchaseOrderFormPage() {
                       onChange={(e) =>
                         updateLine(line.key, { quantity: e.target.value })
                       }
+                      placeholder={DEFAULT_LINE_QTY}
                       disabled={formReadOnly}
                     />
                   </div>
@@ -735,7 +740,7 @@ export function PurchaseOrderFormPage() {
                 <p className="text-xs text-muted-foreground tabular-nums">
                   Total baris:{" "}
                   {formatMoney(
-                    Math.max(0, Number(line.quantity) || 0) *
+                    Math.max(0, Number(blankAs(line.quantity, DEFAULT_LINE_QTY)) || 0) *
                       Math.max(0, parseNominalInput(line.unitPrice) || 0),
                     {
                       code: form.currency,
