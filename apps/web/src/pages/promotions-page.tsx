@@ -112,27 +112,27 @@ const EMPTY_FORM: PromoFormState = {
   value: "10",
   scope: "all",
   scopeValue: "",
-  minSubtotal: "0",
-  maxDiscount: "0",
+  minSubtotal: "",
+  maxDiscount: "",
   startsAt: "",
   endsAt: "",
-  usageLimit: "0",
+  usageLimit: "",
   memberOnly: false,
   active: true,
   buyQty: "1",
   getQty: "1",
   groupQty: "2",
-  groupPrice: "0",
+  groupPrice: "",
   bundleItemIds: [],
-  minQty: "0",
-  maxQtyPerTransaction: "0",
+  minQty: "",
+  maxQtyPerTransaction: "",
   excludedItemIds: [],
   excludedCategories: [],
   scheduleDays: [],
   scheduleStartTime: "",
   scheduleEndTime: "",
   paymentMethod: "",
-  maxUsesPerMemberPerDay: "0",
+  maxUsesPerMemberPerDay: "",
   redeemItemId: "",
 }
 
@@ -857,13 +857,13 @@ export function PromotionsPage() {
                 </div>
                 <div className="grid gap-2">
                   <Label htmlFor="promo-group-price">Harga per grup</Label>
-                  <AmountInput id="promo-group-price" value={form.groupPrice} onValueChange={(groupPrice) => setForm((p) => ({ ...p, groupPrice }))} required />
+                  <AmountInput id="promo-group-price" value={form.groupPrice} onValueChange={(groupPrice) => setForm((p) => ({ ...p, groupPrice }))} placeholder="0" />
                 </div>
               </div>
             ) : form.kind === "bundle" ? (
               <div className="grid gap-2">
                 <Label htmlFor="promo-bundle-price">Harga satu paket</Label>
-                <AmountInput id="promo-bundle-price" value={form.groupPrice} onValueChange={(groupPrice) => setForm((p) => ({ ...p, groupPrice }))} required />
+                <AmountInput id="promo-bundle-price" value={form.groupPrice} onValueChange={(groupPrice) => setForm((p) => ({ ...p, groupPrice }))} placeholder="0" />
               </div>
             ) : (
               <div className="grid grid-cols-2 gap-3">
@@ -992,25 +992,25 @@ export function PromotionsPage() {
             <div className="grid grid-cols-3 gap-3">
               <div className="grid gap-2">
                 <Label htmlFor="promo-min">Min. belanja</Label>
-                <AmountInput id="promo-min" value={form.minSubtotal} onValueChange={(minSubtotal) => setForm((p) => ({ ...p, minSubtotal }))} />
+                <AmountInput id="promo-min" value={form.minSubtotal} onValueChange={(minSubtotal) => setForm((p) => ({ ...p, minSubtotal }))} placeholder="0" />
               </div>
               <div className="grid gap-2">
                 <Label htmlFor="promo-max">Maks. diskon</Label>
-                <AmountInput id="promo-max" value={form.maxDiscount} onValueChange={(maxDiscount) => setForm((p) => ({ ...p, maxDiscount }))} disabled={form.kind !== "percent"} />
+                <AmountInput id="promo-max" value={form.maxDiscount} onValueChange={(maxDiscount) => setForm((p) => ({ ...p, maxDiscount }))} placeholder="0" disabled={form.kind !== "percent"} />
               </div>
               <div className="grid gap-2">
                 <Label htmlFor="promo-limit">Batas pakai (0=∞)</Label>
-                <Input id="promo-limit" type="number" min={0} step={1} value={form.usageLimit} onChange={(e) => setForm((p) => ({ ...p, usageLimit: e.target.value }))} />
+                <Input id="promo-limit" type="number" min={0} step={1} value={form.usageLimit} onChange={(e) => setForm((p) => ({ ...p, usageLimit: e.target.value }))} placeholder="0" />
               </div>
             </div>
             <div className="grid grid-cols-2 gap-3">
               <div className="grid gap-2">
                 <Label htmlFor="promo-min-qty">Min. kuantitas item</Label>
-                <Input id="promo-min-qty" type="number" min={0} step={1} value={form.minQty} onChange={(e) => setForm((p) => ({ ...p, minQty: e.target.value }))} />
+                <Input id="promo-min-qty" type="number" min={0} step={1} value={form.minQty} onChange={(e) => setForm((p) => ({ ...p, minQty: e.target.value }))} placeholder="0" />
               </div>
               <div className="grid gap-2">
                 <Label htmlFor="promo-max-qty">Maks. unit promo / transaksi (0=∞)</Label>
-                <Input id="promo-max-qty" type="number" min={0} step={1} value={form.maxQtyPerTransaction} onChange={(e) => setForm((p) => ({ ...p, maxQtyPerTransaction: e.target.value }))} />
+                <Input id="promo-max-qty" type="number" min={0} step={1} value={form.maxQtyPerTransaction} onChange={(e) => setForm((p) => ({ ...p, maxQtyPerTransaction: e.target.value }))} placeholder="0" />
               </div>
             </div>
             <div className="grid grid-cols-2 gap-3">
@@ -1028,7 +1028,7 @@ export function PromotionsPage() {
               </div>
               <div className="grid gap-2">
                 <Label htmlFor="promo-member-limit">Maks. pakai / member / hari (0=∞)</Label>
-                <Input id="promo-member-limit" type="number" min={0} step={1} value={form.maxUsesPerMemberPerDay} onChange={(e) => setForm((p) => ({ ...p, maxUsesPerMemberPerDay: e.target.value }))} />
+                <Input id="promo-member-limit" type="number" min={0} step={1} value={form.maxUsesPerMemberPerDay} onChange={(e) => setForm((p) => ({ ...p, maxUsesPerMemberPerDay: e.target.value }))} placeholder="0" />
               </div>
             </div>
             <div className="grid gap-2">

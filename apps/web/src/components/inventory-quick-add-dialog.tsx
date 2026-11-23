@@ -70,11 +70,10 @@ type FormState = {
 }
 
 function emptyForm(prefill: QuickAddPrefill): FormState {
-  const items = typeof window !== "undefined" ? loadInventory() : []
-  const sku =
-    prefill.sku.trim() ||
-    (typeof window !== "undefined" ? generateUniqueSku(items) : "")
-  const barcode = prefill.barcode.trim() || sku
+  // SKU/barcode stay empty (placeholder explains auto-generation) unless the
+  // scanned/typed query already supplied a code.
+  const sku = prefill.sku.trim()
+  const barcode = prefill.barcode.trim()
   return {
     name: prefill.name,
     sku,
@@ -142,9 +141,13 @@ export function InventoryQuickAddDialog({
 
     setBusy(true)
     try {
+      // Generate the codes here (not as pre-filled input values) so blank
+      // fields still save an auto SKU and a barcode equal to the SKU.
+      const sku = form.sku.trim() || generateUniqueSku(loadInventory())
+      const barcode = form.barcode.trim() || sku
       if (usesRemoteCatalog()) {
         // Hanya himpunan kerja kecil di perangkat ini: kode unik harus dicek ke master.
-        const holders = await findCatalogCodeHolders([form.sku, form.barcode])
+        const holders = await findCatalogCodeHolders([sku, barcode])
         if (!holders) {
           toast.error(tx("Master is unreachable", "Master tidak terjangkau"))
           return
@@ -158,8 +161,8 @@ export function InventoryQuickAddDialog({
         sellPrice,
         buyPrice,
         category,
-        sku: form.sku,
-        barcode: form.barcode,
+        sku,
+        barcode,
       })
       if (!result.ok) {
         setConflictMessage(result.error)
@@ -217,7 +220,7 @@ export function InventoryQuickAddDialog({
                   id="qa-sku"
                   value={form.sku}
                   onChange={(e) => patch({ sku: e.target.value.toUpperCase() })}
-                  placeholder={tx("Auto if empty", "Otomatis jika kosong")}
+                  placeholder={tx("Auto if left empty", "Otomatis jika dikosongkan")}
                   className="font-mono text-xs"
                 />
               </div>

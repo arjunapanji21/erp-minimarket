@@ -138,6 +138,7 @@ import {
 import { businessDate } from "@/lib/business-day"
 import { useLatestHandlers } from "@/lib/use-latest-handlers"
 import { validateInventoryCodesUnique } from "@/lib/inventory-quick-add"
+import { blankAs } from "@/lib/form-defaults"
 import {
   fetchCatalogPageRemote,
   fetchRemoteStockStats,
@@ -265,17 +266,20 @@ function defaultFormGroupId(): string {
   return listActiveGroups()[0]?.id ?? "grp-umum"
 }
 
+/** Used when the create form leaves "Batas stok menipis" blank. */
+const DEFAULT_LOW_STOCK_THRESHOLD = "5"
+
 const EMPTY_FORM: ItemFormState = {
   name: "",
   sku: "",
   groupId: "grp-umum",
   category: "supplies",
   categoryCustom: "",
-  quantity: "0",
-  sellPrice: "0",
+  quantity: "",
+  sellPrice: "",
   unit: "pcs",
   conversions: [],
-  lowStockThreshold: "5",
+  lowStockThreshold: "",
   status: "in_stock",
   images: [],
   showOnPublic: false,
@@ -405,7 +409,7 @@ export function InventoryPage() {
   const [form, setForm] = useState<ItemFormState>(EMPTY_FORM)
   const [adjustOpen, setAdjustOpen] = useState(false)
   const [adjustItem, setAdjustItem] = useState<InventoryItem | null>(null)
-  const [adjustDelta, setAdjustDelta] = useState("0")
+  const [adjustDelta, setAdjustDelta] = useState("")
   const [imageUrlDraft, setImageUrlDraft] = useState("")
   const [detailItem, setDetailItem] = useState<InventoryItem | null>(null)
   const [importOpen, setImportOpen] = useState(false)
@@ -750,7 +754,7 @@ export function InventoryPage() {
 
   function openAdjust(item: InventoryItem) {
     setAdjustItem(item)
-    setAdjustDelta("0")
+    setAdjustDelta("")
     setAdjustOpen(true)
   }
 
@@ -768,7 +772,7 @@ export function InventoryPage() {
     const quantity = Math.max(0, Number(form.quantity) || 0)
     const lowStockThreshold = Math.max(
       0,
-      Math.floor(Number(form.lowStockThreshold) || 0),
+      Math.floor(Number(blankAs(form.lowStockThreshold, DEFAULT_LOW_STOCK_THRESHOLD)) || 0),
     )
     const unit = normalizeUnitCode(form.unit, "pcs")
     const conversions = parseConversionsForm(
@@ -1940,6 +1944,7 @@ export function InventoryPage() {
                 onChange={(e) =>
                   setForm((prev) => ({ ...prev, quantity: e.target.value }))
                 }
+                placeholder="0"
               />
             </div>
             <div className="grid gap-2">
@@ -2160,6 +2165,7 @@ export function InventoryPage() {
                   lowStockThreshold: e.target.value,
                 }))
               }
+              placeholder={DEFAULT_LOW_STOCK_THRESHOLD}
             />
           </div>
           <div className="grid gap-2">
