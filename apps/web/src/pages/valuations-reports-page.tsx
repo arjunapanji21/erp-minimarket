@@ -9,6 +9,7 @@ import {
   InfoIcon,
   PackageIcon,
   PrinterIcon,
+  RefreshCwIcon,
   ScaleIcon,
 } from "lucide-react"
 import { toast } from "sonner"
@@ -62,14 +63,10 @@ import {
   fillMissingCostsFromOpeningBalances,
   loadValuationStore,
   persistValuationStore,
-  setValuationMethod,
   summarizeValuation,
   unitCostFor,
-  VALUATION_METHODS,
   VALUATION_STORAGE_KEY,
   VALUATION_UPDATED_EVENT,
-  valuationMethodLabel,
-  valuationMethodShortLabel,
   type ValuationMethod,
   type ValuationRow,
   type ValuationStore,
@@ -99,44 +96,25 @@ const varianceHelper = createResourceColumnHelper<VarianceRow>()
 
 type ReportType = "summary" | "low-stock" | "movement" | "variance"
 
+const LOAD_TIMEOUT_MS = 30_000
+
 function fmtQty(v: number): string { return Number.isInteger(v) ? String(v) : v.toFixed(2) }
 function signedQty(v: number): string { if (v === 0) return "0"; return `${v > 0 ? "+" : "−"}${fmtQty(Math.abs(v))}` }
 function signedMoney(v: number): string { if (v === 0) return formatMoney(0); return `${v > 0 ? "+" : "−"}${formatMoney(Math.abs(v))}` }
 
 type Tx = (en: string, id: string) => string
 
-function methodLabelTx(method: ValuationMethod, tx: Tx): string {
-  if (method === "average") return tx("Weighted Average", "Rata-rata Tertimbang")
-  if (method === "fifo") return tx("FIFO (First In, First Out)", "FIFO (Masuk Pertama, Keluar Pertama)")
-  if (method === "lifo") return tx("LIFO (Last In, First Out)", "LIFO (Masuk Terakhir, Keluar Pertama)")
-  return valuationMethodLabel(method)
-}
-
-function methodShortTx(method: ValuationMethod, tx: Tx): string {
-  if (method === "average") return tx("Average", "Rata-rata")
-  if (method === "fifo") return "FIFO"
-  if (method === "lifo") return "LIFO"
-  return valuationMethodShortLabel(method)
-}
-
-function methodDescTx(method: ValuationMethod, tx: Tx): string {
-  if (method === "average") {
-    return tx(
-      "Every unit is valued at the current average unit cost (HPP from Item Master / import). This report is read-only.",
-      "Setiap unit dinilai pada biaya satuan rata-rata saat ini (HPP dari Master Item / impor). Laporan ini hanya baca.",
-    )
-  }
-  if (method === "fifo") {
-    return tx(
-      "Oldest receipt layers are costed first. No receipt layers are stored yet, so FIFO currently values stock at the single current cost layer — the same total as Average.",
-      "Lapisan penerimaan tertua dibiayai lebih dulu. Belum ada lapisan penerimaan tersimpan, jadi FIFO saat ini menilai stok pada satu lapisan biaya — total sama dengan Rata-rata.",
-    )
-  }
-  return tx(
-    "Newest receipt layers are costed first. No receipt layers are stored yet, so LIFO currently values stock at the single current cost layer — the same total as Average.",
-    "Lapisan penerimaan terbaru dibiayai lebih dulu. Belum ada lapisan penerimaan tersimpan, jadi LIFO saat ini menilai stok pada satu lapisan biaya — total sama dengan Rata-rata.",
+/**
+ * Owner policy: inventory value and COGS must use actual FIFO cost from purchases.
+ * FIFO layers are not wired into this report yet, so every number here is the
+ * average-cost helper (pricing guidance only), never the official valuation.
+ */
+const VALUATION_BASIS_SHORT = (tx: Tx) => tx("Average (helper)", "Rata-rata (acuan)")
+const VALUATION_BASIS_LONG = (tx: Tx) =>
+  tx(
+    "Average cost (helper) — awaiting FIFO",
+    "HPP rata-rata (acuan) — menunggu penerapan FIFO",
   )
-}
 
 function sessionStatusTx(status: string, tx: Tx): string {
   if (status === "completed") return tx("Completed", "Selesai")
@@ -298,11 +276,13 @@ export function ValuationsReportsPage() {
   const tx = useTx()
   const [items, setItems] = useState<InventoryItem[]>([])
   const [itemsReady, setItemsReady] = useState(false)
+  const [loadError, setLoadError] = useState<string | null>(null)
   // Klien server-only: laporan dihitung di master (tanpa mengunduh katalog).
   const [remote] = useState(() => usesRemoteCatalog())
   const [remoteReports, setRemoteReports] = useState<Partial<Record<"valuation" | "low-stock", RemoteValuationReport>>>({})
   const remoteReport = remoteReports.valuation ?? remoteReports["low-stock"] ?? null
   const [remoteFailed, setRemoteFailed] = useState(false)
+  const remoteLoaded = remoteReport !== null || remoteFailed
   const [remoteTick, setRemoteTick] = useState(0)
   const [printData, setPrintData] = useState<{ rows: ValuationRow[]; low: LowStockRow[] } | null>(null)
   const [valuation, setValuation] = useState<ValuationStore>(() => loadValuationStore())
@@ -335,15 +315,34 @@ export function ValuationsReportsPage() {
   }
 
   function refreshInventory() {
+    setLoadError(null)
     if (remote) {
       setItemsReady(true)
       setRemoteTick((n) => n + 1)
       return
     }
-    void loadInventoryAsync().then((next) => {
-      setItems(next)
-      setItemsReady(true)
-    })
+    // Never leave the page on an endless "Loading…": surface failures (or a stuck
+    // load) as a retryable error instead.
+    let settled = false
+    const watchdog = setTimeout(() => {
+      if (settled) return
+      setLoadError(tx(
+        "Loading inventory is taking too long.",
+        "Memuat persediaan terlalu lama.",
+      ))
+    }, LOAD_TIMEOUT_MS)
+    loadInventoryAsync()
+      .then((next) => {
+        settled = true
+        setItems(next)
+        setItemsReady(true)
+        setLoadError(null)
+      })
+      .catch((error: unknown) => {
+        settled = true
+        setLoadError(error instanceof Error && error.message ? error.message : tx("Could not read inventory.", "Gagal membaca persediaan."))
+      })
+      .finally(() => clearTimeout(watchdog))
   }
 
   function refresh() {
@@ -396,21 +395,6 @@ export function ValuationsReportsPage() {
     }
   }, [remote, remoteView, remoteTick, valQuery, categoryFilters, valPagination, lowQuery, lowStatusFilters, lowPagination])
 
-  function commitValuation(next: ValuationStore, success?: string) {
-    setValuation(next)
-    if (!persistValuationStore(next)) {
-      toast.error(tx("Could not save — storage may be full", "Gagal menyimpan — penyimpanan mungkin penuh"))
-    } else if (success) toast.success(success)
-  }
-  function onMethodChange(method: ValuationMethod) {
-    commitValuation(
-      setValuationMethod(valuation, method),
-      tx(
-        `Valuation method set to ${valuationMethodLabel(method)}`,
-        `Metode valuasi diubah ke ${methodLabelTx(method, tx)}`,
-      ),
-    )
-  }
   /* ── Derived data ─────────────────────────────────────────────── */
   const rows = useMemo(() => buildValuationRows(items, valuation), [items, valuation])
   const localSummary = useMemo(() => summarizeValuation(rows), [rows])
@@ -421,6 +405,9 @@ export function ValuationsReportsPage() {
     return { ...s, attentionCount: s.lowStockCount + s.outOfStockCount }
   }, [remote, remoteReport, localSummary])
 
+  const itemsById = useMemo(() => new Map(items.map((i) => [i.id, i])), [items])
+  const itemsBySku = useMemo(() => new Map(items.map((i) => [i.sku, i])), [items])
+
   const varianceReport = useMemo<VarianceRow[]>(() => {
     const out: VarianceRow[] = []
     for (const session of stockTaking.sessions) {
@@ -429,7 +416,7 @@ export function ValuationsReportsPage() {
         if (line.countedQty === null) continue
         const variance = line.countedQty - line.systemQty
         if (variance === 0) continue
-        const inventoryItem = items.find((i) => i.id === line.itemId)
+        const inventoryItem = itemsById.get(line.itemId)
         const unitCost = line.unitCost > 0 ? line.unitCost : inventoryItem ? unitCostFor(valuation, inventoryItem) : 0
         out.push({
           id: `${session.id}:${line.id}`, sessionNumber: session.number, date: session.date,
@@ -440,7 +427,7 @@ export function ValuationsReportsPage() {
       }
     }
     return out.sort((a, b) => b.date.localeCompare(a.date) || b.sessionNumber.localeCompare(a.sessionNumber))
-  }, [stockTaking, items, valuation])
+  }, [stockTaking, itemsById, valuation])
 
   const completedVariance = useMemo(() => {
     let units = 0, value = 0, sessions = 0
@@ -550,19 +537,15 @@ export function ValuationsReportsPage() {
       cell: ({ row }) => <span className="tabular-nums">{fmtQty(row.original.quantity)} <span className="text-xs text-muted-foreground">{row.original.item.unit}</span></span>,
     }),
     valuationHelper.accessor("unitCost", {
-      header: ({ column }) => <ResourceColumnHeader column={column} title={tx("Unit Cost", "Biaya satuan")} />,
+      header: ({ column }) => <ResourceColumnHeader column={column} title={tx("Avg cost (helper)", "HPP rata-rata (acuan)")} />,
       cell: ({ row }) => (
         <span className="tabular-nums text-muted-foreground" title={tx("Set HPP on Item Master or CSV import", "Atur HPP di Master Item atau impor CSV")}>
           {row.original.unitCost > 0 ? formatMoney(row.original.unitCost) : "—"}
         </span>
       ),
     }),
-    valuationHelper.accessor((r) => methodShortTx(r.method, tx), {
-      id: "method", header: ({ column }) => <ResourceColumnHeader column={column} title={tx("Method", "Metode")} />,
-      cell: ({ row }) => <Badge variant="secondary" className="px-1.5">{methodShortTx(row.original.method, tx)}</Badge>,
-    }),
     valuationHelper.accessor("totalValue", {
-      header: ({ column }) => <ResourceColumnHeader column={column} title={tx("Total Value", "Nilai total")} />,
+      header: ({ column }) => <ResourceColumnHeader column={column} title={tx("Value at avg cost", "Nilai × rata-rata")} />,
       cell: ({ row }) => <span className="tabular-nums font-medium">{formatMoney(row.original.totalValue)}</span>,
     }),
     valuationHelper.display({
@@ -594,26 +577,26 @@ export function ValuationsReportsPage() {
 
   const movementColumns = useMemo(() => movementHelper.columns([
     ...resourceBaseColumns<MovementRow>(),
-    movementHelper.display({ id: "item", header: ({ column }) => <ResourceColumnHeader column={column} title={tx("Item", "Item")} />, cell: ({ row }) => { const item = items.find((i) => i.sku === row.original.sku); return <ItemCell name={row.original.name} sku={row.original.sku} unit={row.original.unit} imageUrl={item ? primaryImage(item) : ""} /> } }),
+    movementHelper.display({ id: "item", header: ({ column }) => <ResourceColumnHeader column={column} title={tx("Item", "Item")} />, cell: ({ row }) => { const item = itemsBySku.get(row.original.sku); return <ItemCell name={row.original.name} sku={row.original.sku} unit={row.original.unit} imageUrl={item ? primaryImage(item) : ""} /> } }),
     movementHelper.accessor("transferIn", { header: ({ column }) => <ResourceColumnHeader column={column} title={tx("Transferred In", "Transfer masuk")} />, cell: ({ row }) => <span className="tabular-nums text-emerald-600 dark:text-emerald-400">{fmtQty(row.original.transferIn)}</span> }),
     movementHelper.accessor("transferOut", { header: ({ column }) => <ResourceColumnHeader column={column} title={tx("Transferred Out", "Transfer keluar")} />, cell: ({ row }) => <span className="tabular-nums text-amber-600 dark:text-amber-400">{fmtQty(row.original.transferOut)}</span> }),
     movementHelper.accessor("adjustmentNet", { header: ({ column }) => <ResourceColumnHeader column={column} title={tx("Adjustment (Net)", "Penyesuaian (neto)")} />, cell: ({ row }) => <span className={cn("tabular-nums font-medium", row.original.adjustmentNet > 0 && "text-emerald-600 dark:text-emerald-400", row.original.adjustmentNet < 0 && "text-destructive")}>{signedQty(row.original.adjustmentNet)}</span> }),
     movementHelper.accessor("entries", { header: ({ column }) => <ResourceColumnHeader column={column} title={tx("Ledger Entries", "Entri buku")} />, cell: ({ row }) => <span className="tabular-nums text-muted-foreground">{row.original.entries}</span> }),
     movementHelper.accessor("lastDate", { header: ({ column }) => <ResourceColumnHeader column={column} title={tx("Last Movement", "Pergerakan terakhir")} />, cell: ({ row }) => <span className="tabular-nums text-muted-foreground">{row.original.lastDate}</span> }),
-  ]), [items, tx])
+  ]), [itemsBySku, tx])
 
   const varianceColumns = useMemo(() => varianceHelper.columns([
     ...resourceBaseColumns<VarianceRow>(),
     varianceHelper.accessor("sessionNumber", { header: ({ column }) => <ResourceColumnHeader column={column} title={tx("Session", "Sesi")} />, cell: ({ row }) => <span className="font-medium">{row.original.sessionNumber}</span> }),
     varianceHelper.accessor("date", { header: ({ column }) => <ResourceColumnHeader column={column} title={tx("Date", "Tanggal")} />, cell: ({ row }) => <span className="tabular-nums text-muted-foreground">{row.original.date}</span> }),
     varianceHelper.accessor((r) => locationLabel(r.locationId), { id: "location", header: ({ column }) => <ResourceColumnHeader column={column} title={tx("Location", "Lokasi")} />, cell: ({ row }) => <span>{locationLabel(row.original.locationId)}</span> }),
-    varianceHelper.display({ id: "item", header: ({ column }) => <ResourceColumnHeader column={column} title={tx("Item", "Item")} />, cell: ({ row }) => { const item = items.find((i) => i.sku === row.original.sku); return <ItemCell name={row.original.name} sku={row.original.sku} unit={item?.unit ?? ""} imageUrl={item ? primaryImage(item) : ""} /> } }),
+    varianceHelper.display({ id: "item", header: ({ column }) => <ResourceColumnHeader column={column} title={tx("Item", "Item")} />, cell: ({ row }) => { const item = itemsBySku.get(row.original.sku); return <ItemCell name={row.original.name} sku={row.original.sku} unit={item?.unit ?? ""} imageUrl={item ? primaryImage(item) : ""} /> } }),
     varianceHelper.accessor("systemQty", { header: ({ column }) => <ResourceColumnHeader column={column} title={tx("System Qty", "Qty sistem")} />, cell: ({ row }) => <span className="tabular-nums text-muted-foreground">{fmtQty(row.original.systemQty)}</span> }),
     varianceHelper.accessor("countedQty", { header: ({ column }) => <ResourceColumnHeader column={column} title={tx("Counted Qty", "Qty hitung")} />, cell: ({ row }) => <span className="tabular-nums">{fmtQty(row.original.countedQty)}</span> }),
     varianceHelper.accessor("variance", { header: ({ column }) => <ResourceColumnHeader column={column} title={tx("Variance", "Selisih")} />, cell: ({ row }) => <span className={cn("tabular-nums font-medium", row.original.variance > 0 && "text-emerald-600 dark:text-emerald-400", row.original.variance < 0 && "text-destructive")}>{signedQty(row.original.variance)}</span> }),
     varianceHelper.accessor("varianceValue", { header: ({ column }) => <ResourceColumnHeader column={column} title={tx("Variance Value", "Nilai selisih")} />, cell: ({ row }) => <span className="tabular-nums">{signedMoney(row.original.varianceValue)}</span> }),
     varianceHelper.display({ id: "status", header: ({ column }) => <ResourceColumnHeader column={column} title={tx("Session Status", "Status sesi")} />, cell: ({ row }) => <Badge variant={row.original.status === "completed" ? "outline" : "secondary"} className={cn("px-1.5", row.original.status === "completed" && "border-emerald-500/25 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400")}>{sessionStatusTx(row.original.status, tx)}</Badge> }),
-  ]), [items, tx])
+  ]), [itemsBySku, tx])
 
   /* ── Export / print ───────────────────────────────────────────── */
   // Export always uses the FULL computed arrays (`rows`, `summaryRows`,
@@ -621,8 +604,10 @@ export function ValuationsReportsPage() {
   // search/filter/pagination-limited `*Filtered` arrays shown on screen.
   // Report-defining choices (group-by dimension, movement period) are kept;
   // search text, facet filters and table pagination are ignored.
-  const printRows = remote ? (printData?.rows ?? []) : rows
-  const printLow = remote ? (printData?.low ?? []) : lowStockRows
+  // The print-only section renders every row; mounting it eagerly for a 28k-SKU
+  // catalog froze the page right after loading. Build it only while printing.
+  const printRows = printData?.rows ?? []
+  const printLow = printData?.low ?? []
 
   /** Klien server-only: seluruh baris dari master (per 500) untuk ekspor/cetak. */
   async function loadRemoteFull(need: "valuation" | "low-stock" | "both") {
@@ -640,9 +625,9 @@ export function ValuationsReportsPage() {
       if (activeTab === "valuation") {
         const exportRows = remote ? (await loadRemoteFull("valuation")).rows : rows
         await downloadCsv(`valuation-${stamp}.csv`,
-          [tx("SKU", "SKU"), tx("Item", "Item"), tx("Category", "Kategori"), tx("Qty on Hand", "Qty di tangan"), tx("Unit", "Satuan"), tx("Unit Cost", "HPP satuan"), tx("Method", "Metode"), tx("Total Value", "Nilai persediaan"), tx("Status", "Status")],
-          exportRows.map((r) => [r.item.sku, r.item.name, categoryLabel(r.item.category), r.quantity, r.item.unit, r.unitCost, methodLabelTx(r.method, tx), Number(r.totalValue.toFixed(2)), statusLabel(r.item.status)]),
-          { title: `${tx("Inventory Valuation", "Valuasi Persediaan")} — ${methodLabelTx(valuation.method, tx)}` })
+          [tx("SKU", "SKU"), tx("Item", "Item"), tx("Category", "Kategori"), tx("Qty on Hand", "Qty di tangan"), tx("Unit", "Satuan"), tx("Avg cost (helper)", "HPP rata-rata (acuan)"), tx("Basis", "Dasar nilai"), tx("Value at avg cost", "Nilai × rata-rata"), tx("Status", "Status")],
+          exportRows.map((r) => [r.item.sku, r.item.name, categoryLabel(r.item.category), r.quantity, r.item.unit, r.unitCost, VALUATION_BASIS_SHORT(tx), Number(r.totalValue.toFixed(2)), statusLabel(r.item.status)]),
+          { title: `${tx("Inventory Valuation", "Valuasi Persediaan")} — ${VALUATION_BASIS_LONG(tx)}` })
         toast.success(tx(`Exported all ${exportRows.length} valuation rows`, `Diekspor semua ${exportRows.length} baris valuasi`))
         return
       }
@@ -681,16 +666,16 @@ export function ValuationsReportsPage() {
     if (remote) {
       try {
         const need = activeTab === "valuation" ? "valuation" : reportType === "low-stock" ? "low-stock" : null
-        if (need) {
-          const full = await loadRemoteFull(need)
-          setPrintData({ rows: full.rows, low: full.low })
-          await new Promise((r) => setTimeout(r, 80))
-        }
+        const full = need ? await loadRemoteFull(need) : { rows: [], low: [] }
+        setPrintData({ rows: full.rows, low: full.low })
       } catch (error) {
         toast.error(error instanceof Error ? error.message : tx("Print failed", "Cetak gagal"))
         return
       }
+    } else {
+      setPrintData({ rows, low: lowStockRows })
     }
+    await new Promise((r) => setTimeout(r, 80))
     toast.message(tx("Opening print dialog…", "Membuka dialog cetak…"), {
       description: tx(
         "Desktop uses the system print dialog; browser uses the web print dialog.",
@@ -701,6 +686,7 @@ export function ValuationsReportsPage() {
       title: tx("Inventory Valuation & Reports", "Valuasi & Laporan Persediaan"),
     })
     toast.dismiss()
+    setPrintData(null)
     if (!result.ok) toast.error(result.error)
   }
 
@@ -746,11 +732,20 @@ export function ValuationsReportsPage() {
     )
   }
 
+  // Remote clients are "ready" once the master answered at least once; a failed
+  // request turns into the retryable error banner instead of an endless spinner.
+  const dataReady = remote ? remoteReport !== null : itemsReady
+  const loadErrorText = remote
+    ? (remoteFailed && remoteLoaded
+        ? tx("Master PC is unreachable — the valuation report is computed on the master.", "PC master tidak terjangkau — laporan valuasi dihitung di master.")
+        : null)
+    : loadError
+
   const summaryCards = [
     {
-      label: tx("Total Inventory Value", "Total Nilai Persediaan"),
+      label: tx("Inventory value (avg helper)", "Nilai persediaan (acuan rata-rata)"),
       value: formatMoney(summary.totalValue),
-      hint: `${methodLabelTx(valuation.method, tx)} · ${summary.missingCostCount > 0
+      hint: `${tx("Not FIFO yet", "Belum FIFO")} · ${summary.missingCostCount > 0
         ? tx(`${summary.missingCostCount} SKU${summary.missingCostCount === 1 ? "" : "s"} without a cost`, `${summary.missingCostCount} SKU tanpa HPP`)
         : tx("all SKUs costed", "semua SKU sudah ada HPP")}`,
       icon: ScaleIcon,
@@ -786,8 +781,8 @@ export function ValuationsReportsPage() {
   const printSubtitle =
     activeTab === "valuation"
       ? tx(
-          `Inventory valuation (${methodLabelTx(valuation.method, tx)}) · ${printRows.length} SKUs · Total ${formatMoney(summary.totalValue)}`,
-          `Valuasi persediaan (${methodLabelTx(valuation.method, tx)}) · ${printRows.length} SKU · Total ${formatMoney(summary.totalValue)}`,
+          `Inventory valuation (${VALUATION_BASIS_LONG(tx)}) · ${printRows.length} SKUs · Total ${formatMoney(summary.totalValue)}`,
+          `Valuasi persediaan (${VALUATION_BASIS_LONG(tx)}) · ${printRows.length} SKU · Total ${formatMoney(summary.totalValue)}`,
         )
       : reportType === "summary"
         ? tx(
@@ -808,8 +803,6 @@ export function ValuationsReportsPage() {
                 `Stock taking variance · ${varianceReport.length} lines`,
                 `Selisih stok opname · ${varianceReport.length} baris`,
               )
-
-  const methodInfo = VALUATION_METHODS.find((m) => m.value === valuation.method)
 
   return (
     <div className="flex flex-1 flex-col">
@@ -843,12 +836,22 @@ export function ValuationsReportsPage() {
             </div>
           </div>
 
-          {remote && remoteFailed ? (
-            <p className="rounded-lg border border-destructive/30 bg-destructive/10 px-4 py-3 text-sm text-destructive print:hidden">
-              {tx("Master PC is unreachable — the valuation report is computed on the master.", "PC master tidak terjangkau — laporan valuasi dihitung di master.")}
-            </p>
-          ) : null}
-          {!itemsReady ? (
+          {loadErrorText ? (
+            <div
+              role="alert"
+              data-testid="valuation-load-error"
+              className="flex flex-col gap-3 rounded-lg border border-destructive/30 bg-destructive/10 px-4 py-3 text-sm text-destructive sm:flex-row sm:items-center sm:justify-between print:hidden"
+            >
+              <div className="grid gap-0.5">
+                <p className="font-medium">{tx("Inventory valuation could not be loaded", "Valuasi persediaan gagal dimuat")}</p>
+                <p className="text-xs">{loadErrorText}</p>
+              </div>
+              <Button variant="outline" size="sm" className="shrink-0 bg-background" onClick={refresh}>
+                <RefreshCwIcon />
+                {tx("Try again", "Coba lagi")}
+              </Button>
+            </div>
+          ) : !dataReady ? (
             <p className="rounded-lg border border-dashed px-4 py-6 text-center text-sm text-muted-foreground print:hidden">
               {tx("Loading inventory…", "Memuat persediaan…")}
             </p>
@@ -859,9 +862,9 @@ export function ValuationsReportsPage() {
               <Card key={card.label}>
                 <CardHeader className="pb-2">
                   <CardDescription className="flex items-center gap-1.5"><card.icon className="size-3.5" />{card.label}</CardDescription>
-                  <CardTitle className="text-2xl tabular-nums">{itemsReady ? card.value : "…"}</CardTitle>
+                  <CardTitle className="text-2xl tabular-nums">{dataReady ? card.value : loadErrorText ? "—" : "…"}</CardTitle>
                 </CardHeader>
-                <CardContent><p className="text-sm text-muted-foreground">{itemsReady ? card.hint : tx("Loading…", "Memuat…")}</p></CardContent>
+                <CardContent><p className="text-sm text-muted-foreground">{dataReady ? card.hint : loadErrorText ? tx("Not available", "Tidak tersedia") : tx("Loading…", "Memuat…")}</p></CardContent>
               </Card>
             ))}
           </div>
@@ -886,32 +889,28 @@ export function ValuationsReportsPage() {
                   <div className="flex flex-col gap-3 lg:flex-row lg:items-end lg:justify-between print:hidden">
                     <div>
                       <h3 className="text-base font-semibold tracking-tight">{tx("Inventory Valuation", "Valuasi Persediaan")}</h3>
-                      <p className="text-sm text-muted-foreground">{tx("Per-item value at qty on hand × unit cost (HPP). Read-only here — change HPP on Item Master or via CSV import.", "Nilai per item = qty di tangan × HPP satuan. Hanya baca di sini — ubah HPP di Master Item atau lewat impor CSV.")}</p>
-                    </div>
-                    <div className="grid gap-1.5 sm:w-64">
-                      <Label htmlFor="valuation-method">{tx("Valuation Method", "Metode Valuasi")}</Label>
-                      <Select value={valuation.method} onValueChange={(v) => onMethodChange(v as ValuationMethod)}>
-                        <SelectTrigger id="valuation-method" className="w-full"><SelectValue /></SelectTrigger>
-                        <SelectContent>{VALUATION_METHODS.map((m) => <SelectItem key={m.value} value={m.value}>{methodLabelTx(m.value, tx)}</SelectItem>)}</SelectContent>
-                      </Select>
+                      <p className="text-sm text-muted-foreground">{tx("Per item: qty on hand × average cost (helper). Read-only — average cost comes from Item Master, CSV import and goods receipts.", "Per item: qty di tangan × HPP rata-rata (acuan). Hanya baca — HPP rata-rata berasal dari Master Item, impor CSV, dan penerimaan barang.")}</p>
                     </div>
                   </div>
 
-                  {methodInfo ? (
-                    <p className="flex items-start gap-1.5 rounded-lg border bg-muted/30 p-3 text-xs text-muted-foreground print:hidden">
-                      <InfoIcon className="mt-0.5 size-3.5 shrink-0" />
-                      <span>
-                        <span className="font-medium text-foreground">{methodLabelTx(methodInfo.value, tx)}:</span>{" "}
-                        {methodDescTx(methodInfo.value, tx)}{" "}
-                        {tx("Costs are stored separately in", "Biaya disimpan terpisah di")}{" "}
-                        <span className="font-mono">{VALUATION_STORAGE_KEY}</span>{" "}
+                  <div
+                    role="note"
+                    data-testid="valuation-fifo-pending"
+                    className="flex items-start gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-sm text-amber-900 dark:text-amber-200 print:hidden"
+                  >
+                    <InfoIcon className="mt-0.5 size-4 shrink-0" />
+                    <div className="grid gap-1">
+                      <p className="font-medium">
+                        {tx("Inventory value is awaiting FIFO", "Nilai persediaan menunggu penerapan FIFO")}
+                      </p>
+                      <p className="text-xs leading-relaxed">
                         {tx(
-                          "because Item Master has no cost field; seeded costs match the Stock Taking cost snapshots so totals agree across pages.",
-                          "karena Master Item tidak punya field biaya; biaya seed cocok dengan snapshot biaya Stok Opname agar total konsisten antar halaman.",
+                          "Store policy: inventory value and COGS use actual FIFO cost from purchases. FIFO layers are not shown in this report yet, so the figures below use the average cost as a helper only (pricing guidance) — not the official inventory value.",
+                          "Kebijakan toko: nilai persediaan dan HPP memakai HPP aktual FIFO dari pembelian. Lapisan FIFO belum tampil di laporan ini, jadi angka di bawah memakai HPP rata-rata hanya sebagai acuan (panduan harga) — bukan nilai persediaan resmi.",
                         )}
-                      </span>
-                    </p>
-                  ) : null}
+                      </p>
+                    </div>
+                  </div>
 
                   <ResourceDataTable
                     data={valPageRows}
@@ -936,8 +935,8 @@ export function ValuationsReportsPage() {
                   />
 
                   <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-muted/30 px-4 py-3">
-                    <span className="text-sm text-muted-foreground">{tx(`${valCount} of ${summary.skuCount} items`, `${valCount} dari ${summary.skuCount} item`)} · {methodLabelTx(valuation.method, tx)}</span>
-                    <span className="text-sm">{tx("Total Valuation", "Total Valuasi")} <span className="ms-2 text-base font-semibold tabular-nums">{formatMoney(valTotal)}</span></span>
+                    <span className="text-sm text-muted-foreground">{tx(`${valCount} of ${summary.skuCount} items`, `${valCount} dari ${summary.skuCount} item`)} · {VALUATION_BASIS_SHORT(tx)}</span>
+                    <span className="text-sm">{tx("Total at avg cost", "Total × rata-rata")} <span className="ms-2 text-base font-semibold tabular-nums">{formatMoney(valTotal)}</span></span>
                   </div>
                 </div>
               </TabsContent>
@@ -1089,7 +1088,9 @@ export function ValuationsReportsPage() {
               </TabsContent>
             </Tabs>
 
-            {/* Print-only: active report, all rows (ignores search/filter/pagination). */}
+            {/* Print-only: active report, all rows (ignores search/filter/pagination).
+                Mounted only while printing — see printRows above. */}
+            {printData ? (
             <div className="hidden flex-col gap-4 print:flex">
               <div className="grid grid-cols-2 gap-2">
                 {summaryCards.map((card) => (
@@ -1103,11 +1104,11 @@ export function ValuationsReportsPage() {
 
               {activeTab === "valuation" ? (
                 <PrintSection
-                  title={`${tx("Inventory Valuation", "Valuasi Persediaan")} — ${methodLabelTx(valuation.method, tx)}`}
+                  title={`${tx("Inventory Valuation", "Valuasi Persediaan")} — ${VALUATION_BASIS_LONG(tx)}`}
                   subtitle={tx(`${printRows.length} items · all rows`, `${printRows.length} item · semua baris`)}
-                  headers={[tx("SKU", "SKU"), tx("Item", "Item"), tx("Category", "Kategori"), tx("Qty on Hand", "Qty"), tx("Unit Cost", "HPP"), tx("Method", "Metode"), tx("Total Value", "Nilai persediaan"), tx("Status", "Status")]}
-                  rows={printRows.map((r) => [r.item.sku, r.item.name, categoryLabel(r.item.category), `${fmtQty(r.quantity)} ${r.item.unit}`, formatMoney(r.unitCost), methodShortTx(r.method, tx), formatMoney(r.totalValue), statusLabel(r.item.status)])}
-                  footer={`${tx("Total Valuation", "Total valuasi")} ${formatMoney(summary.totalValue)} · ${fmtQty(summary.totalUnits)} ${tx("units", "unit")} · ${summary.skuCount} SKU`}
+                  headers={[tx("SKU", "SKU"), tx("Item", "Item"), tx("Category", "Kategori"), tx("Qty on Hand", "Qty"), tx("Avg cost (helper)", "HPP rata-rata (acuan)"), tx("Value at avg cost", "Nilai × rata-rata"), tx("Status", "Status")]}
+                  rows={printRows.map((r) => [r.item.sku, r.item.name, categoryLabel(r.item.category), `${fmtQty(r.quantity)} ${r.item.unit}`, formatMoney(r.unitCost), formatMoney(r.totalValue), statusLabel(r.item.status)])}
+                  footer={`${tx("Total at avg cost (not FIFO)", "Total × rata-rata (belum FIFO)")} ${formatMoney(summary.totalValue)} · ${fmtQty(summary.totalUnits)} ${tx("units", "unit")} · ${summary.skuCount} SKU`}
                   emptyText={tx("No valuation items.", "Tidak ada item valuasi.")}
                   alignEndFrom={3}
                 />
@@ -1161,6 +1162,7 @@ export function ValuationsReportsPage() {
                 />
               ) : null}
             </div>
+            ) : null}
           </div>
 
           <p className="flex items-start gap-1.5 text-xs text-muted-foreground print:hidden">
