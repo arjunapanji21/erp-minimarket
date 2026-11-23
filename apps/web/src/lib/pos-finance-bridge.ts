@@ -620,6 +620,8 @@ export function reconcilePosSaleToLedger(sale: PosSaleRecord):
   let salePosted = false
   let refundPosted = false
 
+  // #253: Kas & Bank and the GL journal share the sale's business date (not the reconcile day).
+  const saleDate = businessDate(sale.completedAt || today()) || today()
   const needSaleCash = amount > 0 && !hasPosSaleCashMovement(sale.saleNo)
   const needSaleGl = amount > 0 && !isPosSalePostedToGl(sale.saleNo)
 
@@ -630,7 +632,7 @@ export function reconcilePosSaleToLedger(sale: PosSaleRecord):
           accountId: option.accountId,
           amount,
           memo: `POS penjualan ${sale.saleNo} · ${option.label}`,
-          date: businessDate(sale.completedAt || today()) || today(),
+          date: saleDate,
         }),
       )
       if (err) return { ok: false, error: err }
@@ -643,6 +645,7 @@ export function reconcilePosSaleToLedger(sale: PosSaleRecord):
         amount,
         paymentKind: option.kind,
         vatAmount: posVatPortion(amount, sale),
+        date: saleDate,
       })
       if (!gl.ok) return { ok: false, error: gl.error }
       salePosted = true

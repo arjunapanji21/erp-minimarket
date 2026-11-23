@@ -54,6 +54,8 @@ ok(ref.ok === true, "refund reconciled: " + JSON.stringify(ref))
 ok(cashMovement("POS retur/refund A8-0001")?.date === "2026-11-03", `refund dated refund day (got ${cashMovement("POS retur/refund A8-0001")?.date})`)
 ok(journal("POS-REFUND A8-0001")?.date === "2026-11-03", "GL refund dated refund day")
 ok(cashMovement("POS penjualan A8-0001")?.date === "2026-11-02", "sale still dated sale day")
+// #253: the POS-SALE GL journal uses the sale date too, consistent with Kas & Bank.
+ok(journal("[POS-SALE A8-0001]")?.date === "2026-11-02", `GL sale dated sale day (got ${journal("[POS-SALE A8-0001]")?.date})`)
 
 // Without an event time the movement falls back to today (existing behaviour).
 const today = posb.reconcilePosCashMovementToLedger({ id: "mv-a8-now", shiftId: "sh-1", kind: "cash-in", amount: 1_000, reason: "x" })
