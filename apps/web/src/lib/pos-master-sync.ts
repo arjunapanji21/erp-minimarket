@@ -18,7 +18,7 @@ import { getLanStatus, LAN_RECONNECTED_EVENT, probeMaster, setLanStatus } from "
 import { lanUserSessionHeaders } from "@/lib/lan-user-session"
 import { isCashierMidSale } from "@/lib/cashier-presence"
 import { limitsSyncToCashierData } from "@/lib/sync-scope"
-import { classifyOutboxFailure, isAutoRetryableDeadLetter } from "@/lib/pos-outbox-failure"
+import { appendDeadLetter, classifyOutboxFailure, isAutoRetryableDeadLetter } from "@/lib/pos-outbox-failure"
 import { SALES_LOCAL_CAP } from "@/lib/store-sync-policy"
 import { adoptedShiftTotals, normalizeStorePolicy, type StorePolicy } from "@/lib/pos-cash-rules"
 import { remapOutboxShiftId } from "@/lib/pos-shift-recovery"
@@ -254,8 +254,9 @@ function loadDeadLetters(): DeadLetterItem[] {
 
 function saveDeadLetters(items: DeadLetterItem[]): void {
   try {
-    // Jangan buang penjualan gagal diam-diam (B18): batas besar + tetap terlihat di Pengaturan LAN.
-    localStorage.setItem(OUTBOX_DEAD_KEY, JSON.stringify(items.slice(0, 2000)))
+    // Jangan buang penjualan gagal diam-diam (B18, #253 A10): simpan semua (desktop = SQLite lokal),
+    // jumlahnya tampil di Pengaturan LAN dan owner diperingatkan bila menumpuk.
+    localStorage.setItem(OUTBOX_DEAD_KEY, JSON.stringify(items))
     emitOutboxChanged()
   } catch {
     /* ignore */
@@ -269,7 +270,7 @@ function pushDeadLetter(item: OutboxItem, error: string): void {
     error: error.slice(0, 300),
     attempts: 1,
   }
-  saveDeadLetters([entry, ...loadDeadLetters()])
+  saveDeadLetters(appendDeadLetter(loadDeadLetters(), entry))
 }
 
 function errorText(error: unknown): string {

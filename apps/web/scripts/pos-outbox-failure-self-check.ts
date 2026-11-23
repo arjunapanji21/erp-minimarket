@@ -5,6 +5,9 @@ import {
   DEVICE_TOKEN_INVALID_CODE,
   isAutoRetryableDeadLetter,
   PIN_LOCKED_CODE,
+  appendDeadLetter,
+  DEAD_LETTER_WARN_AT,
+  isDeadLetterBacklogHigh,
 } from "../src/lib/pos-outbox-failure.ts"
 
 class HttpErr extends Error {
@@ -52,5 +55,14 @@ assert.equal(isAutoRetryableDeadLetter({ error: "HTTP 403 PIN force-close tidak 
 assert.equal(isAutoRetryableDeadLetter({ error: "Master menolak /pos/sales: HTTP 422" }), false)
 assert.equal(isAutoRetryableDeadLetter({ error: "HTTP 409 konflik" }), true, "dead letter lama non-permanen")
 assert.equal(isAutoRetryableDeadLetter({ error: "Failed to fetch" }), true)
+
+// #253 A10: dead letters are never truncated; a large backlog is flagged for the owner.
+let dead: number[] = []
+for (let i = 0; i < 2500; i += 1) dead = appendDeadLetter(dead, i)
+assert.equal(dead.length, 2500, "no dead letter is dropped past 2000")
+assert.equal(dead[0], 2499, "newest first")
+assert.equal(dead[2499], 0, "oldest kept")
+assert.equal(isDeadLetterBacklogHigh(DEAD_LETTER_WARN_AT - 1), false)
+assert.equal(isDeadLetterBacklogHigh(DEAD_LETTER_WARN_AT), true)
 
 console.log("pos-outbox-failure: ok")

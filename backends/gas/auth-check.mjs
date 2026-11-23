@@ -71,6 +71,10 @@ ok(get.post(fresh).pong === true, "fresh ts + nonce accepted")
 ok(get.post(fresh).error === "replayed-request", "same nonce is rejected as replay")
 ok(get.post({ action: "ping", ts: now - 3_600_000, nonce: "n-2" }).error === "stale-request", "old timestamp rejected")
 ok(get.post({ action: "ping", ts: now }).error === "nonce-required", "ts without nonce rejected")
+// #253 A12: a bad signature reveals nothing about the configured secret.
+const bad = get.post({ action: "ping" }, "not-the-secret")
+ok(bad.error === "bad-signature", "wrong HMAC key is rejected")
+ok(!("secretLength" in bad) && !JSON.stringify(bad).includes("s3cret"), "bad-signature response has no secret length or secret")
 props.REQUIRE_TS = "true"
 ok(get2.post({ action: "ping" }).error === "timestamp-required", "REQUIRE_TS rejects payloads without ts")
 ok(get2.post({ action: "ping", ts: Date.now(), nonce: "n-3" }).pong === true, "REQUIRE_TS accepts stamped payloads")

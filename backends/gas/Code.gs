@@ -244,7 +244,6 @@ function installSecretForExeV118() {
   var result = {
     ok: true,
     publishSecret: secret,
-    secretLength: secret.length,
     pasteIntoErp: "Pengaturan → Publikasi Cloud → PUBLISH_SECRET",
     exeCompat: "v1.0.18 menandatangani body JSON mentah + query ?signature=HMAC-SHA256",
     nextSteps: [
@@ -893,7 +892,6 @@ function doPost_(e) {
       signatureLength: String(signature || "").length,
       contentType: parsed.contentType || "",
       secretConfigured: true,
-      secretLength: secret_().length,
     });
   }
   var body;
