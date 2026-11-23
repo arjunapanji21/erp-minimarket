@@ -479,7 +479,8 @@ function doGet_(e) {
   var siteJson = readSite_();
   if (action === "site") {
     if (!siteJson) return jsonOut({ status: "not-published" });
-    return jsonOut(siteJson);
+    // #253: public, unauthenticated — never return owner metrics/dashboard/nav.
+    return jsonOut(publicSiteView_(siteJson));
   }
   if (action === "owner-summary" || action === "owner") {
     // #195: omzet/void/refund hari ini hanya untuk pemegang secret publish (atau token dashboard).
@@ -494,6 +495,10 @@ function doGet_(e) {
       return jsonOut({ error: "unauthorized" });
     }
     var detail = readOwnerDetail_();
+    // #253: snapshots published before the split kept the dashboard inside the site row.
+    if (!detail && siteJson && siteJson.ownerDashboard && typeof siteJson.ownerDashboard === "object") {
+      detail = Object.assign({}, siteJson.ownerDashboard, { ownerNav: siteJson.ownerNav });
+    }
     if (!detail) return jsonOut({ status: "not-published" });
     return jsonOut(detail);
   }
@@ -582,6 +587,21 @@ function savePublicSite_(site) {
       }),
     );
   return { storage: "drive", fileId: file.getId(), bytes: json.length };
+}
+
+/**
+ * #253: fields the unauthenticated storefront may read (allowlist). Owner-only data
+ * (ownerMetrics, ownerDashboard, ownerNav, or anything added later) stays server-side.
+ */
+var PUBLIC_SITE_KEYS = ["version", "publishedAt", "updatedAt", "config", "products", "promos"];
+
+function publicSiteView_(site) {
+  var out = {};
+  for (var i = 0; i < PUBLIC_SITE_KEYS.length; i++) {
+    var key = PUBLIC_SITE_KEYS[i];
+    if (Object.prototype.hasOwnProperty.call(site, key)) out[key] = site[key];
+  }
+  return out;
 }
 
 function readSite_() {
