@@ -42,7 +42,7 @@ export const VALUATION_METHODS: { label: string; value: ValuationMethod; shortLa
     label: "Rata-rata Tertimbang",
     shortLabel: "Average",
     value: "average",
-    description: "Setiap unit dinilai dengan harga pokok rata-rata saat ini (HPP dari Master Item / impor). Laporan valuasi tidak mengedit HPP.",
+    description: "Setiap unit dinilai dengan harga pokok rata-rata bergerak: tiap penerimaan barang menggabungkan nilai stok lama dan nilai penerimaan. HPP juga bisa diatur dari Master Item / impor.",
   },
   {
     label: "FIFO (Masuk Pertama, Keluar Pertama)",
@@ -163,6 +163,31 @@ export function persistValuationCostPatch(costsByItemId: Record<string, number>)
     window.dispatchEvent(new Event(VALUATION_UPDATED_EVENT))
   }
   return true
+}
+
+const roundCost = (n: number): number => Math.round(n * 100) / 100
+
+/**
+ * Perpetual weighted (moving) average after a receipt (#253 A6): the value already on hand
+ * plus the received value, spread over the new quantity. With no positive stock or no known
+ * cost, the received unit cost becomes the new cost.
+ */
+export function movingAverageCost(onHandBefore: number, currentCost: number, qtyIn: number, valueIn: number): number {
+  if (!(qtyIn > 0)) return Math.max(0, currentCost)
+  const incoming = Math.max(0, valueIn) / qtyIn
+  if (!(onHandBefore > 0) || !(currentCost > 0)) return roundCost(incoming)
+  return roundCost((onHandBefore * currentCost + Math.max(0, valueIn)) / (onHandBefore + qtyIn))
+}
+
+/**
+ * Reverse a receipt out of the moving average: remove its value from the stock it was added
+ * to. Keeps the current cost when nothing positive remains to value.
+ */
+export function unwindMovingAverageCost(onHandAfter: number, currentCost: number, qtyOut: number, valueOut: number): number {
+  if (!(qtyOut > 0) || !(onHandAfter > 0)) return Math.max(0, currentCost)
+  const remainingValue = (onHandAfter + qtyOut) * Math.max(0, currentCost) - Math.max(0, valueOut)
+  if (!(remainingValue > 0)) return Math.max(0, currentCost)
+  return roundCost(remainingValue / onHandAfter)
 }
 
 export function loadValuationStore(): ValuationStore {
