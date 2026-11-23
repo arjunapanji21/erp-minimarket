@@ -28,8 +28,7 @@ import {
   type SalesQuotation,
 } from "@/lib/quotation-store"
 import { businessDate } from "@/lib/business-day"
-import { postSalesOrderCogsToGl } from "@/lib/ops-gl-bridge"
-import { loadValuationStore, unitCostFor } from "@/lib/valuation-store"
+import { flushFifoJournals, queueFifoJournal } from "@/lib/fifo-cost-client"
 
 export const SALES_ORDER_STORAGE_KEY = "starter.sales.orders"
 
@@ -304,18 +303,13 @@ function deductStockForDeliveredOrder(order: SalesOrder): void {
     }
     if (changed) persistInventory([...byKey.values()], { dirtyIds: [...changedIds] })
     if (ledgerLines.length > 0) {
-      // Audit: the goods leaving stock are cost of sales (Persediaan → HPP), like POS sales.
-      const valuation = loadValuationStore()
-      const cost = ledgerLines.reduce((sum, l) => sum + l.quantity * unitCostFor(valuation, { id: l.itemId, sku: l.sku }), 0)
-      postSalesOrderCogsToGl({ orderId: order.id, orderNumber: order.number, amount: Math.round(cost * 100) / 100, date: today() })
+      const entries = salesOutMovementsFor({ date: today(), refNumber: order.number, refId: order.id, notes: `Sales delivery ${order.number}`, lines: ledgerLines })
       const movementStore = loadMovementStore()
-      persistMovementStore({
-        ...movementStore,
-        movements: [
-          ...salesOutMovementsFor({ date: today(), refNumber: order.number, refId: order.id, notes: `Sales delivery ${order.number}`, lines: ledgerLines }),
-          ...movementStore.movements,
-        ],
-      })
+      persistMovementStore({ ...movementStore, movements: [...entries, ...movementStore.movements] })
+      // Audit: the goods leaving stock are cost of sales (Persediaan → HPP), like POS sales — at the
+      // FIFO actual cost the master draws from the purchase layers (never the average helper).
+      queueFifoJournal({ kind: "so-cogs", id: `so-cogs-${order.id}`, orderId: order.id, orderNumber: order.number, date: today(), movements: entries })
+      void flushFifoJournals()
     }
   } catch { /* stock side effect is best-effort; flag still prevents retries from UI state */ }
 }

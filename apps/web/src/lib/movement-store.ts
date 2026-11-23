@@ -81,6 +81,11 @@ export type StockMovement = {
   refNumber: string
   transferId: string
   notes?: string
+  /**
+   * `purchase_in` only: actual purchase cost per base unit (PPN treatment applied). The master
+   * turns it into a FIFO cost layer for this receipt.
+   */
+  unitCost?: number
 }
 
 export type MovementStore = {
@@ -330,6 +335,8 @@ type PurchaseLine = {
   unit: string
   /** Qty in the line's unit (positive). */
   quantity: number
+  /** Receipts: purchase cost per base unit (FIFO layer cost). */
+  unitCost?: number
 }
 
 function purchaseMovementsFor(
@@ -359,6 +366,9 @@ function purchaseMovementsFor(
       refNumber: input.refNumber,
       transferId: input.refId,
       notes: input.notes,
+      ...(type === "purchase_in" && line.unitCost !== undefined && Number.isFinite(line.unitCost)
+        ? { unitCost: Math.max(0, line.unitCost) }
+        : {}),
     }))
 }
 
@@ -540,6 +550,9 @@ export function normalizeMovement(raw: Partial<StockMovement> & { id: string }):
     refNumber: String(raw.refNumber || ""),
     transferId: String(raw.transferId || ""),
     notes: raw.notes ? String(raw.notes) : undefined,
+    ...(raw.unitCost !== undefined && raw.unitCost !== null && Number.isFinite(Number(raw.unitCost))
+      ? { unitCost: Math.max(0, Number(raw.unitCost)) }
+      : {}),
   }
 }
 
@@ -552,6 +565,15 @@ export function recordStockAdjustments(input: {
   notes?: string
   lines: Array<{ itemId: string; sku: string; name: string; unit: string; quantity: number }>
 }): number {
+  return recordStockAdjustmentEntries(input).length
+}
+
+/** Same as `recordStockAdjustments`, returning the movement rows (for the FIFO journal). */
+export function recordStockAdjustmentEntries(input: {
+  refNumber: string
+  notes?: string
+  lines: Array<{ itemId: string; sku: string; name: string; unit: string; quantity: number }>
+}): StockMovement[] {
   const entries = adjustmentMovementsFor({
     date: today(),
     locationId: "warehouse",
@@ -560,10 +582,10 @@ export function recordStockAdjustments(input: {
     notes: input.notes,
     lines: input.lines,
   })
-  if (entries.length === 0) return 0
+  if (entries.length === 0) return []
   const store = loadMovementStore()
   persistMovementStore({ ...store, movements: [...entries, ...store.movements] })
-  return entries.length
+  return entries
 }
 
 export function persistMovementStore(store: MovementStore) {

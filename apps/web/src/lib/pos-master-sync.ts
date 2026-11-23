@@ -893,6 +893,12 @@ async function autoFlushTick(): Promise<void> {
       /* lanjut flush biasa */
     }
   }
+  // FIFO journals of SO delivery / stock count / adjustment waiting for the master's cost.
+  if (getLanStatus() !== "offline") {
+    void import("@/lib/fifo-cost-client")
+      .then((m) => (m.pendingFifoJournalCount() > 0 ? m.flushFifoJournals() : null))
+      .catch(() => undefined)
+  }
   const pending = loadOutbox().length
   if (pending === 0) {
     // Master (dan admin di slave) menarik nota kasir lain walau antrean lokal kosong.
@@ -914,6 +920,30 @@ async function autoFlushTick(): Promise<void> {
     autoFlushDelay = 0
   }
   scheduleAutoFlush(autoFlushDelay)
+}
+
+/**
+ * FIFO cost of back-office stock movements, computed and applied once by the master
+ * (`POST /pos/stock/fifo-apply`). Throws when the master is unreachable or refuses.
+ */
+export async function applyFifoMovementsOnMaster(
+  movements: Array<{ id: string } & Record<string, unknown>>,
+): Promise<Array<{ id: string; status: string; value: number | null }>> {
+  const base = apiUrl()
+  if (!base) throw new Error("API master tidak tersedia")
+  const rows = movements.map((m) => ({ ...m, _kind: "movement" }))
+  const res = await fetch(`${base}/pos/stock/fifo-apply`, {
+    method: "POST",
+    headers: await authHeaders(),
+    body: JSON.stringify({ movements: rows }),
+  })
+  if (!res.ok) throw new MasterHttpError(`Master menolak /pos/stock/fifo-apply: HTTP ${res.status}`, res.status, null)
+  const body = (await res.json()) as { results?: Array<{ id?: unknown; status?: unknown; value?: unknown }> }
+  return (Array.isArray(body.results) ? body.results : []).map((r) => ({
+    id: String(r.id ?? ""),
+    status: String(r.status ?? ""),
+    value: r.value === null || r.value === undefined ? null : Number(r.value),
+  }))
 }
 
 /**

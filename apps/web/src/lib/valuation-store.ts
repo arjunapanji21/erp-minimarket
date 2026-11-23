@@ -12,57 +12,47 @@ import {
 /**
  * Valuations & Reports — frontend/localStorage only.
  *
- * Item Master (`starter.inventory`) intentionally has NO cost field, so unit
- * costs live in this separate map keyed by item id (SKU as fallback on read).
- * HPP is written from Item Master form / CSV import (`mergeItemUnitCosts`);
- * the Valuations & Reports UI is read-only for unit cost (report surface).
+ * Owner policy (#253 follow-up): stock value, COGS (HPP) and every Persediaan journal use FIFO
+ * actual purchase cost. The master keeps the FIFO layers (one per goods receipt) and publishes a
+ * per-item summary here as `fifo` (rows `fifo_<itemId>`, written only by the master).
  *
- * Valuation methods: the app tracks one global quantity per item and there
- * are no purchase cost layers (PO lines are free-text descriptions with no
- * clean SKU mapping, Goods Receipts do not persist per-receipt cost layers),
- * so FIFO / LIFO / Weighted Average all consume the single current cost
- * layer and therefore yield the same total today. The selected method is
- * persisted and labelled on every row. If receipt layers are introduced later,
- * FIFO/LIFO can consume them without changing this store's shape.
+ * `costs` (rows `vc_<itemId>`) is the moving-average HPP: a HELPER for display and for the
+ * "harga jual di bawah HPP rata-rata" warning only. It must never feed a journal, a stock value or a
+ * COGS amount (guard: apps/web/scripts/fifo-average-guard-self-check.ts). It also seeds the single
+ * opening layer of legacy stock that has no receipt history (master side).
  */
 export const VALUATION_STORAGE_KEY = "starter.inventory.valuation"
 export const VALUATION_UPDATED_EVENT = "starter:valuation-updated"
 
 export type ValuationMethod = "average" | "fifo" | "lifo"
 
+/** Master-published FIFO summary of one item (base unit). */
+export type FifoSummary = { qty: number; value: number; lastCost: number }
+
 export type ValuationStore = {
   method: ValuationMethod
-  /** Unit cost per inventory item id. */
+  /** Moving-average HPP per inventory item id (helper only — never for journals/stock value). */
   costs: Record<string, number>
+  /** FIFO layers summary per item id, published by the master (read-only on clients). */
+  fifo?: Record<string, FifoSummary>
   updatedAt: string
 }
 
 export const VALUATION_METHODS: { label: string; value: ValuationMethod; shortLabel: string; description: string }[] = [
   {
-    label: "Rata-rata Tertimbang",
-    shortLabel: "Average",
-    value: "average",
-    description: "Setiap unit dinilai dengan harga pokok rata-rata bergerak: tiap penerimaan barang menggabungkan nilai stok lama dan nilai penerimaan. HPP juga bisa diatur dari Master Item / impor.",
-  },
-  {
     label: "FIFO (Masuk Pertama, Keluar Pertama)",
     shortLabel: "FIFO",
     value: "fifo",
-    description: "Lapisan penerimaan terlama dibebankan lebih dulu. Lapisan penerimaan belum disimpan, jadi FIFO saat ini menilai stok pada satu lapisan harga pokok — totalnya sama dengan Rata-rata.",
-  },
-  {
-    label: "LIFO (Masuk Terakhir, Keluar Pertama)",
-    shortLabel: "LIFO",
-    value: "lifo",
-    description: "Lapisan penerimaan terbaru dibebankan lebih dulu. Lapisan penerimaan belum disimpan, jadi LIFO saat ini menilai stok pada satu lapisan harga pokok — totalnya sama dengan Rata-rata.",
+    description:
+      "HPP dan nilai persediaan memakai harga beli aktual per penerimaan barang: lapisan terlama dibebankan lebih dulu. HPP rata-rata hanya ditampilkan sebagai bantuan menentukan harga jual.",
   },
 ]
 
 export function valuationMethodLabel(method: ValuationMethod): string {
-  return VALUATION_METHODS.find((m) => m.value === method)?.label ?? method
+  return VALUATION_METHODS.find((m) => m.value === method)?.label ?? VALUATION_METHODS[0].label
 }
 export function valuationMethodShortLabel(method: ValuationMethod): string {
-  return VALUATION_METHODS.find((m) => m.value === method)?.shortLabel ?? method
+  return VALUATION_METHODS.find((m) => m.value === method)?.shortLabel ?? VALUATION_METHODS[0].shortLabel
 }
 
 /**
@@ -96,13 +86,22 @@ function nowIso(): string {
   return new Date().toISOString()
 }
 
-function isMethod(v: unknown): v is ValuationMethod {
-  return v === "average" || v === "fifo" || v === "lifo"
+function parseFifoSummaries(raw: unknown): Record<string, FifoSummary> | null {
+  if (!raw || typeof raw !== "object") return null
+  const out: Record<string, FifoSummary> = {}
+  for (const [id, v] of Object.entries(raw as Record<string, unknown>)) {
+    const row = v as Partial<FifoSummary> | null
+    const qty = Number(row?.qty)
+    const value = Number(row?.value)
+    if (!id || !Number.isFinite(qty) || !Number.isFinite(value)) continue
+    out[id] = { qty, value, lastCost: Math.max(0, Number(row?.lastCost) || 0) }
+  }
+  return out
 }
 
 export function createSeedValuationStore(): ValuationStore {
-  if (isSeedBlank()) return { method: "average", costs: {}, updatedAt: nowIso() }
-  return { method: "average", costs: seedCosts(), updatedAt: nowIso() }
+  if (isSeedBlank()) return { method: "fifo", costs: {}, updatedAt: nowIso() }
+  return { method: "fifo", costs: seedCosts(), updatedAt: nowIso() }
 }
 
 export function persistValuationStore(store: ValuationStore): boolean {
@@ -194,7 +193,7 @@ export function loadValuationStore(): ValuationStore {
   try {
     const raw = localStorage.getItem(VALUATION_STORAGE_KEY)
     if (!raw) {
-      if (isSeedBlank()) return { method: "average", costs: {}, updatedAt: new Date().toISOString() }
+      if (isSeedBlank()) return { method: "fifo", costs: {}, updatedAt: new Date().toISOString() }
       const seed = createSeedValuationStore()
       persistValuationStore(seed)
       return seed
@@ -212,21 +211,25 @@ export function loadValuationStore(): ValuationStore {
     for (const [key, value] of Object.entries(seedCosts())) {
       if (!(key in costs)) costs[key] = value
     }
+    const fifo = parseFifoSummaries(parsed.fifo)
     return {
-      method: isMethod(parsed.method) ? parsed.method : "average",
+      // Only FIFO is used for stock value / COGS; older saved choices are read as FIFO.
+      method: "fifo",
       costs,
+      ...(fifo ? { fifo } : {}),
       updatedAt: typeof parsed.updatedAt === "string" ? parsed.updatedAt : nowIso(),
     }
   } catch {
-    if (isSeedBlank()) return { method: "average", costs: {}, updatedAt: new Date().toISOString() }
+    if (isSeedBlank()) return { method: "fifo", costs: {}, updatedAt: new Date().toISOString() }
     const seed = createSeedValuationStore()
     persistValuationStore(seed)
     return seed
   }
 }
 
-export function setValuationMethod(store: ValuationStore, method: ValuationMethod): ValuationStore {
-  return { ...store, method, updatedAt: nowIso() }
+export function setValuationMethod(store: ValuationStore, _method: ValuationMethod): ValuationStore {
+  // Owner policy: FIFO only (the choice is kept for API compatibility).
+  return { ...store, method: "fifo", updatedAt: nowIso() }
 }
 
 export function setItemUnitCost(store: ValuationStore, item: Pick<InventoryItem, "id">, unitCost: number): ValuationStore {
@@ -318,7 +321,23 @@ export function fillMissingCostsFromOpeningBalances(
   }
 }
 
-/** Unit cost for an item: by item id first, then by SKU (seed / legacy keys). */
+/**
+ * Stock value per base unit at FIFO actual cost (master layers). Items without a FIFO summary yet
+ * (no movement since FIFO started) use the recorded cost — exactly their future opening layer.
+ */
+export function stockUnitCostFor(store: ValuationStore, item: Pick<InventoryItem, "id" | "sku">): number {
+  const f = store.fifo?.[item.id]
+  if (f) {
+    if (f.qty > 0) return Math.max(0, f.value / f.qty)
+    if (f.lastCost > 0) return f.lastCost
+  }
+  return unitCostFor(store, item)
+}
+
+/**
+ * Moving-average HPP (helper for display / below-cost warning only): by item id first, then by SKU
+ * (seed / legacy keys). Never use it for journals, stock value or COGS.
+ */
 export function unitCostFor(store: ValuationStore, item: Pick<InventoryItem, "id" | "sku">): number {
   const byId = store.costs[item.id]
   if (typeof byId === "number" && Number.isFinite(byId)) return Math.max(0, byId)
@@ -339,9 +358,10 @@ export function buildValuationRows(items: InventoryItem[], store: ValuationStore
   return items
     .filter((item) => item.status !== "archived")
     .map((item) => {
-      const unitCost = unitCostFor(store, item)
+      // Stock value = FIFO layers (owner policy), never the average helper.
+      const unitCost = stockUnitCostFor(store, item)
       const quantity = Math.max(0, item.quantity)
-      return { id: item.id, item, unitCost, quantity, totalValue: quantity * unitCost, method: store.method }
+      return { id: item.id, item, unitCost, quantity, totalValue: quantity * unitCost, method: "fifo" as const }
     })
     .sort((a, b) => b.totalValue - a.totalValue || a.item.name.localeCompare(b.item.name))
 }

@@ -19,6 +19,23 @@ import type { AuthedDevice } from "../devices/device-auth.guard";
 import { isManagerUser, type AuthedUser } from "../auth/user-sessions.service";
 import { DEVICE_META, DevicesService } from "../devices/devices.service";
 import { STOCK_LEDGER, STOCK_MOVEMENTS, stockDeltaOf } from "../inventory/stock-ledger";
+import {
+  FIFO_COLLECTION,
+  drawsValue,
+  fifoRowFields,
+  fifoRowId,
+  fifoStateFromRow,
+  issueFifo,
+  latestCost,
+  receiveFifo,
+  restoreFifo,
+  roundMoney,
+  scaleDraws,
+  seedFifoState,
+  trueUpFifo,
+  type FifoDraw,
+  type FifoState,
+} from "../inventory/fifo";
 import { buildValuationReport, type ValuationReportQuery } from "./valuation-report";
 import { decideIncomingNote } from "./sale-conflict";
 import { LAN_PIN_STEPS_MS, PIN_LOCKED_CODE, PinLockout, REMOTE_PIN_STEPS_MS, type PinOrigin } from "./pin-lockout";
@@ -184,6 +201,23 @@ type SaleLine = Record<string, unknown> & {
   inventoryId?: string;
 };
 
+/**
+ * Sale line costed from its FIFO draws: `unitCost` (per sale unit) × quantity = the actual cost of
+ * the layers drawn, so the POS COGS journal equals the inventory value that left the layers.
+ * Quantity not drawn from stock (shortage without negative stock) carries no layer and no cost.
+ */
+function withFifoCost(line: SaleLine, deducted: number, draws: FifoDraw[]): SaleLine {
+  const qty = Number(line.quantity ?? 0) || 0;
+  const cost = drawsValue(draws);
+  return {
+    ...line,
+    stockDeducted: deducted,
+    unitCost: qty > 0 ? Math.round((cost / qty) * 1e6) / 1e6 : 0,
+    costTotal: cost,
+    costDraws: draws,
+  };
+}
+
 @Injectable()
 export class PosService {
   private readonly pinLan = new PinLockout({ maxFails: MAX_PIN_ATTEMPTS, stepsMs: LAN_PIN_STEPS_MS });
@@ -233,8 +267,8 @@ export class PosService {
       : null;
     const key = rev === null ? null : `${rev}|${JSON.stringify(query)}`;
     if (key !== null && this.valuationCache?.key === key) return this.valuationCache.result;
-    const [rows, costs] = await Promise.all([this.db.inventoryValuationRows("inventory"), this.runningCosts()]);
-    const result = buildValuationReport(rows, (row) => this.baseCostFor(costs, row), query);
+    const [rows, unitCosts] = await Promise.all([this.db.inventoryValuationRows("inventory"), this.stockUnitCosts()]);
+    const result = buildValuationReport(rows, (row) => unitCosts(row), query);
     // Same revision pair + same query = same answer; any write to either collection changes the key (#170).
     if (key !== null && rev === `${this.db.collectionRevision!("inventory")}:${this.db.collectionRevision!("valuations")}`) {
       this.valuationCache = { key, result };
@@ -313,6 +347,35 @@ export class PosService {
     return this.exclusiveStock(() => this.exclusiveRegister(fn));
   }
 
+  /**
+   * Stock value per base unit for the valuation report: the FIFO layers' actual cost (value ÷ qty).
+   * Items never touched since FIFO started are valued at the recorded cost, which is exactly the
+   * opening layer they will get on their first movement.
+   */
+  private async stockUnitCosts(): Promise<(item: EntityRow) => number> {
+    const fifo = new Map<string, number>();
+    const recorded = new Map<string, number>();
+    for (const row of await this.db.find(FIFO_COLLECTION, {})) {
+      if (row.deletedAt) continue;
+      const itemId = String(row.itemId ?? "");
+      if (!itemId) continue;
+      if (row._kind === "fifo") {
+        const qty = Number(row.qty) || 0;
+        const value = Number(row.value) || 0;
+        if (qty > 0) fifo.set(itemId, value / qty);
+        else if (Number(row.lastCost) > 0) fifo.set(itemId, Number(row.lastCost));
+      } else if (row._kind === "cost") {
+        const n = Number(row.unitCost);
+        if (Number.isFinite(n) && n > 0) recorded.set(itemId, n);
+      }
+    }
+    const legacy = await this.runningCosts();
+    return (item) => {
+      const id = String(item.id ?? "");
+      return fifo.get(id) ?? recorded.get(id) ?? this.baseCostFor(legacy, item);
+    };
+  }
+
   /** HPP berjalan di valuasi master (per satuan dasar item). */
   private async runningCosts(): Promise<Record<string, number>> {
     const row = await this.db.get("valuations", "valuation_current");
@@ -323,6 +386,141 @@ export class PosService {
       if (Number.isFinite(n) && n > 0) costs[key] = n;
     }
     return costs;
+  }
+
+  /**
+   * Cost already recorded for an item (Item Master HPP / import / moving-average helper), per base
+   * unit. Used ONLY to seed the opening FIFO layer of legacy stock and as the last-resort surplus
+   * cost when an item has no receipt history (never for COGS of stock that has layers).
+   */
+  private async recordedCost(item: EntityRow): Promise<number> {
+    const id = String(item.id ?? "");
+    const row = id ? await this.db.get(FIFO_COLLECTION, `vc_${id}`) : null;
+    const n = Number(row?.unitCost);
+    if (row && !row.deletedAt && Number.isFinite(n) && n > 0) return n;
+    return this.baseCostFor(await this.runningCosts(), item);
+  }
+
+  /**
+   * FIFO layers of an item, aligned with the master quantity before the operation. Missing →
+   * seeded from the current stock at the recorded cost (legacy stock, no history rewritten).
+   */
+  private async fifoLoad(item: EntityRow, qtyBefore: number, at: string): Promise<FifoState> {
+    const itemId = String(item.id ?? "");
+    const stored = fifoStateFromRow(await this.db.get(FIFO_COLLECTION, fifoRowId(itemId)));
+    const recorded = stored ? 0 : await this.recordedCost(item);
+    // The opening layer is older than any receipt (consumed first).
+    if (!stored) return seedFifoState({ itemId, quantity: qtyBefore, recordedCost: recorded, at: "0000-00-00" });
+    return trueUpFifo(stored, qtyBefore, at, stored.lastCost > 0 ? stored.lastCost : await this.recordedCost(item));
+  }
+
+  private async fifoSave(itemId: string, state: FifoState, deviceId: string): Promise<void> {
+    const id = fifoRowId(itemId);
+    const prior = await this.db.get(FIFO_COLLECTION, id);
+    const now = new Date().toISOString();
+    await this.save(
+      FIFO_COLLECTION,
+      {
+        ...(prior ?? {}),
+        id,
+        ...fifoRowFields(itemId, state),
+        createdAt: typeof prior?.createdAt === "string" ? prior.createdAt : now,
+        updatedAt: now,
+        version: Number(prior?.version ?? 0) + 1,
+        deletedAt: null,
+        originDeviceId: deviceId,
+      },
+      prior ? "update" : "insert",
+      deviceId,
+    );
+  }
+
+  /**
+   * Apply one stock effect to the item's FIFO layers. Returns the signed inventory value
+   * (+ in, − out) and, for issues, the draws (kept so a return restores the same cost).
+   */
+  private async fifoApplyEffect(input: {
+    item: EntityRow;
+    qtyBefore: number;
+    delta: number;
+    type: string;
+    movementId: string;
+    ref: string;
+    source: string;
+    at: string;
+    /** Per base unit; purchase receipts only. `undefined` = not sent (old client). */
+    unitCost?: number;
+    deviceId: string;
+  }): Promise<{ value: number; draws: FifoDraw[] }> {
+    const itemId = String(input.item.id ?? "");
+    if (!itemId || !input.delta) return { value: 0, draws: [] };
+    let state = await this.fifoLoad(input.item, input.qtyBefore, input.at);
+    let value = 0;
+    let draws: FifoDraw[] = [];
+    if (input.delta > 0) {
+      const purchase = input.type === "purchase_in";
+      const cost =
+        purchase && input.unitCost !== undefined && Number.isFinite(input.unitCost) && input.unitCost >= 0
+          ? input.unitCost
+          : // Count surplus / adjustment + / production output (and GR rows of an old client without
+            // unitCost): latest purchase cost, else last known, else recorded cost.
+            latestCost(state, await this.recordedCost(input.item));
+      const res = receiveFifo(state, {
+        id: input.movementId,
+        qty: input.delta,
+        unitCost: cost,
+        at: input.at,
+        ref: input.ref,
+        source: input.source,
+        origin: purchase ? "purchase" : "surplus",
+      });
+      state = res.state;
+      value = res.value;
+    } else {
+      const res = issueFifo(state, -input.delta, input.type === "purchase_out" ? { preferSource: input.source } : {});
+      state = res.state;
+      draws = res.draws;
+      value = -res.cost;
+    }
+    await this.fifoSave(itemId, state, input.deviceId);
+    return { value: roundMoney(value), draws };
+  }
+
+  /** Put a sale's drawn units back (void / return) at their original cost. */
+  private async fifoRestore(item: EntityRow, qtyBefore: number, draws: FifoDraw[], deviceId: string): Promise<number> {
+    const itemId = String(item.id ?? "");
+    if (!itemId || draws.length === 0) return 0;
+    const state = await this.fifoLoad(item, qtyBefore, new Date().toISOString());
+    const res = restoreFifo(state, draws);
+    await this.fifoSave(itemId, res.state, deviceId);
+    return res.value;
+  }
+
+  /**
+   * Draws to put back for a sale line being returned. FIFO lines carry `costDraws`; legacy lines
+   * (sold before FIFO) come back as one layer at the cost their COGS was booked with, so the GL
+   * reversal (qty × unitCost) and the layer value stay equal.
+   */
+  private lineRestoreDraws(line: SaleLine, fraction: number, baseQty: number, saleRef: string): FifoDraw[] {
+    const stored = Array.isArray(line.costDraws) ? (line.costDraws as FifoDraw[]) : null;
+    if (stored && stored.length > 0) return scaleDraws(stored, fraction);
+    const sold = Number(line.quantity ?? 0) || 0;
+    const deducted = Number(line.stockDeducted ?? line.baseQuantity ?? sold) || 0;
+    const unitCost = Number(line.unitCost) || 0;
+    if (!(baseQty > 0) || !(deducted > 0)) return [];
+    const perBase = (unitCost * sold) / deducted;
+    return [
+      {
+        id: `legacy-${saleRef}`,
+        qty: baseQty,
+        unitCost: perBase,
+        at: new Date().toISOString(),
+        ref: saleRef,
+        source: "",
+        origin: "return",
+        seq: 0,
+      },
+    ];
   }
 
   private baseCostFor(costs: Record<string, number>, item: EntityRow): number {
@@ -1378,7 +1576,6 @@ export class PosService {
     const checked: Checked[] = [];
     /** P2 #25: kumpulkan dulu; konsumsi setelah seluruh payload valid. */
     const pendingApprovals: PendingApproval[] = [];
-    const costs = await this.runningCosts();
     let subtotal = 0;
     let itemCount = 0;
     for (const raw of rawLines) {
@@ -1497,7 +1694,8 @@ export class PosService {
           // Qty dasar dihitung server dari konversi master (abaikan klaim klien).
           baseQuantity: baseQty,
           unitPrice,
-          unitCost: saleLineUnitCost(raw.unitCost, this.baseCostFor(costs, item), unit.factor),
+          // FIFO cost is set below when the stock is drawn; client/average costs are ignored.
+          unitCost: 0,
           lineTotal: roundTo(expectedLineTotal, Math.max(digits, 2)),
           masterUnitPrice: masterPrice,
         },
@@ -1615,6 +1813,7 @@ export class PosService {
     // Klaim ledger pending sebelum writeStock agar retry setelah gagal simpan nota
     // tidak memotong stok dua kali (#21).
     // #126: seluruh potong stok + movement + nota + exception dalam SATU transaksi (satu fsync, atomik).
+    const saleDay = businessDate(typeof sale.completedAt === "string" ? sale.completedAt : new Date().toISOString());
     return inTransaction(this.db, async () => {
       const finalLines: SaleLine[] = [];
       for (const { line, item, baseQty } of checked) {
@@ -1635,6 +1834,17 @@ export class PosService {
             const after = Number(priorLedger.after ?? before - deducted);
             const current = Number(fresh.quantity ?? 0) || 0;
             if (current === before) await this.writeStock(fresh, after, device.id);
+            const fifo = await this.fifoApplyEffect({
+              item: fresh,
+              qtyBefore: before,
+              delta: -deducted,
+              type: "sales_out",
+              movementId,
+              ref: String(sale.saleNo ?? id),
+              source: id,
+              at: saleDay,
+              deviceId: device.id,
+            });
             await this.postPosMovement(device.id, {
               id: movementId,
               type: "sales_out",
@@ -1647,8 +1857,14 @@ export class PosService {
               at: typeof sale.completedAt === "string" ? sale.completedAt : undefined,
               notes: `Penjualan POS ${String(sale.saleNo ?? id)} (${String(sale.cashierUsername ?? "-")})`,
             });
+            finalLines.push(withFifoCost(line, deducted, fifo.draws));
+            continue;
           }
-          finalLines.push({ ...line, stockDeducted: deducted });
+          // Stock already drawn by an earlier attempt whose cost is not known: no layer is consumed
+          // again; COGS stays 0 and the sale is flagged so the owner can check it.
+          const knownDraws = Array.isArray(priorLedger?.fifoDraws) ? (priorLedger!.fifoDraws as FifoDraw[]) : [];
+          if (knownDraws.length === 0 && deducted > 0) reviewReasons.push(`hpp-fifo-tidak-diketahui:${String(item.id)}`);
+          finalLines.push(withFifoCost(line, deducted, knownDraws));
           continue;
         }
 
@@ -1695,6 +1911,21 @@ export class PosService {
           });
           await this.writeStock(fresh, nextQty, device.id);
         }
+        // FIFO: the units drawn are costed at their layers' actual purchase cost.
+        const fifo =
+          deducted !== 0
+            ? await this.fifoApplyEffect({
+                item: fresh,
+                qtyBefore: current,
+                delta: -deducted,
+                type: "sales_out",
+                movementId,
+                ref: String(sale.saleNo ?? id),
+                source: id,
+                at: saleDay,
+                deviceId: device.id,
+              })
+            : { value: 0, draws: [] as FifoDraw[] };
         if (deducted > 0) {
           // E10: penjualan tercatat di kartu stok (sudah diterapkan → tandai di ledger).
           await this.postPosMovement(device.id, {
@@ -1710,7 +1941,7 @@ export class PosService {
             notes: `Penjualan POS ${String(sale.saleNo ?? id)} (${String(sale.cashierUsername ?? "-")})`,
           });
         }
-        finalLines.push({ ...line, stockDeducted: deducted });
+        finalLines.push(withFifoCost(line, deducted, fifo.draws));
       }
 
       const stored: EntityRow = {
@@ -1729,6 +1960,8 @@ export class PosService {
         deviceId: device.id,
         originDeviceId: device.id,
         status: "completed",
+        // Line unitCost = FIFO actual cost (owner policy); the client reconciles COGS from it.
+        costMethod: "fifo",
         serverReceivedAt: new Date().toISOString(),
         reviewRequired: reviewReasons.length > 0,
         reviewReasons,
@@ -1960,9 +2193,64 @@ export class PosService {
         }
         return { applied: false, reason: "stock-diverged", quantity: current };
       }
-      await this.db.put(STOCK_LEDGER, { ...baseLedger, status: "applied", before, after });
+      // FIFO layers move with the stock; the layer write and the "applied" mark are atomic so a
+      // retry never consumes/adds a layer twice (a crash before this point leaves status pending).
+      await inTransaction(this.db, async () => {
+        const unitCostRaw = row.unitCost;
+        const fifo = await this.fifoApplyEffect({
+          item,
+          qtyBefore: before,
+          delta: effect.delta,
+          type: effect.type,
+          movementId,
+          ref: String(row.refNumber ?? ""),
+          source: String(row.transferId ?? ""),
+          at: String(row.date ?? "").slice(0, 10) || businessDate(now),
+          unitCost: unitCostRaw === undefined || unitCostRaw === null || unitCostRaw === "" ? undefined : Number(unitCostRaw),
+          deviceId,
+        });
+        await this.db.put(STOCK_LEDGER, {
+          ...baseLedger,
+          status: "applied",
+          before,
+          after,
+          fifoValue: fifo.value,
+          ...(fifo.draws.length > 0 ? { fifoDraws: fifo.draws } : {}),
+        });
+      });
       return { applied: true, quantity: after };
     });
+  }
+
+  /**
+   * FIFO cost of back-office stock movements (SO delivery, stock count, manual adjustment): the
+   * client sends the movement rows it just recorded; each is applied exactly once (same ledger as
+   * the sync push, whichever arrives first) and the signed inventory value it moved is returned.
+   * `value` null = applied before FIFO existed (no cost recorded).
+   */
+  async fifoApplyMovements(
+    rows: EntityRow[],
+    deviceId: string,
+  ): Promise<Array<{ id: string; status: string; value: number | null }>> {
+    const out: Array<{ id: string; status: string; value: number | null }> = [];
+    for (const row of rows.slice(0, 500)) {
+      const id = String(row?.id ?? "");
+      if (!id) continue;
+      const result = await this.applyStockMovement({ ...row, _kind: "movement" }, deviceId);
+      const ledger = await this.db.get(STOCK_LEDGER, id);
+      const status = result.applied ? "applied" : String(result.reason ?? ledger?.status ?? "unknown");
+      const raw = ledger?.fifoValue;
+      const value =
+        ledger && (ledger.status === "applied" || ledger.status === "applied-by-pos") && raw !== undefined && raw !== null
+          ? Number(raw) || 0
+          : ledger && ledger.status === "skipped"
+            ? 0
+            : result.reason === "no-stock-effect"
+              ? 0
+              : null;
+      out.push({ id, status, value });
+    }
+    return out;
   }
 
   /**
@@ -2193,6 +2481,8 @@ export class PosService {
           if (!item) continue;
           const before = Number(item.quantity ?? 0) || 0;
           await this.writeStock(item, before + back, device.id);
+          // FIFO: the drawn units return to their original layers at their original cost.
+          await this.fifoRestore(item, before, this.lineRestoreDraws(line, 1, back, String(sale.saleNo ?? id)), device.id);
           await this.postPosMovement(device.id, {
             id: `pos-${id}-${status}-${index}`,
             type: "sales_return_in",
@@ -2322,6 +2612,13 @@ export class PosService {
             if (item) {
               const beforeQty = Number(item.quantity ?? 0) || 0;
               await this.writeStock(item, beforeQty + restore, device.id);
+              // FIFO: the same slice of the original draws (returned ÷ sold) goes back at its cost.
+              await this.fifoRestore(
+                item,
+                beforeQty,
+                this.lineRestoreDraws(line, sold > 0 ? qty / sold : 0, restore, String(sale.saleNo ?? saleId)),
+                device.id,
+              );
               await this.postPosMovement(device.id, {
                 id: `pos-${returnId}-${idx}`,
                 type: "sales_return_in",

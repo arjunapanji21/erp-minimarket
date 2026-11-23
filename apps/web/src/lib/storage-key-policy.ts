@@ -11,6 +11,7 @@ export const LOCAL_DEVICE_KEYS: readonly string[] = [
   "starter.runtime.force-browser-server-only", // flag dev
   "starter.sync.settings-bundle-etags", // cache etag bundle pengaturan (bukan data toko)
   "starter.procurement.doc-seq", // #229: high-water nomor GR/PO milik perangkat ini
+  "starter.finance.fifo-journal-queue", // jurnal FIFO menunggu HPP dari master (antrean perangkat ini)
 ]
 
 export const UNREVIEWED_BASELINE: readonly string[] = [

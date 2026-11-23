@@ -1,7 +1,7 @@
 import { Body, Controller, NotFoundException, UnauthorizedException, Get, Param, Post, Put, Query, Req, Res, UseGuards } from "@nestjs/common";
 import { DeviceAuthGuard, requestDevice, requestUser, type AuthedRequest } from "../devices/device-auth.guard";
 import type { EntityRow } from "../database";
-import { assertCollectionReadable } from "../access/collection-policy";
+import { assertCollectionReadable, assertCollectionWritable } from "../access/collection-policy";
 import { requestOrigin } from "../net/request-origin";
 import { PosService } from "./pos.service";
 
@@ -288,6 +288,19 @@ export class PosController {
       offset: offset ? Number(offset) : 0,
       limit: limit ? Number(limit) : 25,
     });
+  }
+
+  /**
+   * FIFO cost of back-office stock movements (SO delivery / stock count / adjustment). Applies each
+   * movement once (same idempotent ledger as sync) and returns the inventory value it moved, which
+   * the client journals. Same write rule as pushing `stock_movements`.
+   */
+  @Post("stock/fifo-apply")
+  async fifoApply(@Req() request: AuthedRequest, @Body() body: { movements?: EntityRow[] }) {
+    const device = requestDevice(request);
+    assertCollectionWritable("stock_movements", device, requestUser(request), "insert");
+    const rows = Array.isArray(body?.movements) ? body.movements.filter((r) => r && typeof r === "object") : [];
+    return { results: await this.pos.fifoApplyMovements(rows, device.id) };
   }
 
   /** #227: pemakaian promo berkuota dihitung dari nota di master (kuota yang berlaku). */

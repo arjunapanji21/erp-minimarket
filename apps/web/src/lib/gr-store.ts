@@ -856,7 +856,9 @@ function applyStockFromReceipt(
     name: string
     unit: string
     quantity: number
+    unitCost?: number
   }> = []
+  const pkp = direction > 0 ? loadTaxSettings().pkp : false
 
   for (const line of receipt.lines) {
     if (line.receivedQty <= 0) continue
@@ -877,12 +879,20 @@ function applyStockFromReceipt(
     changed.set(item.id, adjustInventoryQuantity(item, direction * baseQty))
     stockLines += 1
     baseUnits += baseQty
+    // FIFO layer cost of this receipt (per base unit, #222 PPN treatment). A line without a
+    // price sends no cost: the master then uses the latest known purchase cost.
+    const factor = factorToBase(item, line.unit)
+    const unitCost =
+      direction > 0 && line.unitCost != null && line.unitCost >= 0 && factor > 0
+        ? Math.max(0, inventoryUnitCost(line.unitCost, receipt.purchaseTaxMode, receipt.purchaseTaxPercent, pkp) / factor)
+        : undefined
     movementLines.push({
       itemId: item.id,
       sku: item.sku,
       name: item.name,
       unit: item.unit,
       quantity: baseQty,
+      ...(unitCost !== undefined ? { unitCost } : {}),
     })
   }
 

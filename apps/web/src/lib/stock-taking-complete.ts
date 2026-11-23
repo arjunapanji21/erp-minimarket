@@ -1,17 +1,15 @@
 import { toast } from "sonner"
 import { loadInventory, persistInventory } from "@/lib/inventory-store"
 import { loadMovementStore, persistMovementStore } from "@/lib/movement-store"
-import { postInventoryAdjustmentToGl } from "@/lib/ops-gl-bridge"
-import { adjustmentValue } from "@/lib/stock-adjustment"
+import { flushFifoJournals, queueFifoJournal } from "@/lib/fifo-cost-client"
+import { businessDate } from "@/lib/business-day"
 import {
   completeStockTakingSession,
-  lineVariance,
   persistStockTakingStore,
   sessionTotals,
   type StockTakingSession,
   type StockTakingStore,
 } from "@/lib/stock-taking-store"
-import { loadValuationStore, unitCostFor } from "@/lib/valuation-store"
 
 type Tx = (en: string, id: string) => string
 
@@ -35,18 +33,31 @@ export function completeAndPostStockTaking(
   if (!persistStockTakingStore(result.stockTaking, { upsertIds: [id] })) {
     toast.error(tx("Session saved locally but storage may be full", "Sesi tersimpan lokal tetapi penyimpanan mungkin penuh"))
   }
-  // Audit: count differences move Persediaan in the GL at current cost (shrinkage → Selisih Persediaan).
-  const valuation = loadValuationStore()
-  const value = adjustmentValue(
-    result.session.lines.map((l) => ({ itemId: l.itemId, sku: l.sku, quantity: lineVariance(l) })),
-    (line) => unitCostFor(valuation, { id: line.itemId, sku: line.sku }),
+  // Audit: count differences move Persediaan in the GL (shrinkage → Selisih Persediaan) at FIFO
+  // cost from the master: shortage draws the oldest layers, surplus is valued at the latest
+  // purchase cost. Never the moving-average helper.
+  const before = new Set(freshMovements.movements.map((m) => m.id))
+  const sessionMovements = result.movements.movements.filter(
+    (m) => !before.has(m.id) && m.type === "adjustment" && m.transferId === result.session.id,
   )
-  const gl = postInventoryAdjustmentToGl({
+  queueFifoJournal({
+    kind: "stock-adj",
+    id: `st-${result.session.id}`,
     ref: `ST ${result.session.id}`,
-    valueDelta: value,
     memo: `Stok opname ${result.session.number}`,
+    date: businessDate(new Date()),
+    movements: sessionMovements,
   })
-  if (!gl.ok) toast.error(tx(`Stock adjusted, but the GL journal failed: ${gl.error}`, `Stok disesuaikan, tetapi jurnal GL gagal: ${gl.error}`))
+  void flushFifoJournals().then((r) => {
+    if (r.errors.length > 0) {
+      toast.message(
+        tx(
+          "Stock adjusted. The GL journal will be posted once the master confirms the FIFO cost.",
+          "Stok disesuaikan. Jurnal GL diposting setelah master mengonfirmasi HPP FIFO.",
+        ),
+      )
+    }
+  })
   const totals = sessionTotals(result.session)
   toast.success(
     totals.varianceLines > 0

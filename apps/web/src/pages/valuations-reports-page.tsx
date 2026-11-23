@@ -64,7 +64,7 @@ import {
   loadValuationStore,
   persistValuationStore,
   summarizeValuation,
-  unitCostFor,
+  stockUnitCostFor,
   VALUATION_STORAGE_KEY,
   VALUATION_UPDATED_EVENT,
   type ValuationMethod,
@@ -105,15 +105,15 @@ function signedMoney(v: number): string { if (v === 0) return formatMoney(0); re
 type Tx = (en: string, id: string) => string
 
 /**
- * Owner policy: inventory value and COGS must use actual FIFO cost from purchases.
- * FIFO layers are not wired into this report yet, so every number here is the
- * average-cost helper (pricing guidance only), never the official valuation.
+ * Owner policy: inventory value and COGS use actual FIFO cost from purchases. The figures here are
+ * the master's FIFO layers (value ÷ qty per item); items with no movement since FIFO started show
+ * the recorded cost they will open with. The average cost is a pricing helper shown elsewhere.
  */
-const VALUATION_BASIS_SHORT = (tx: Tx) => tx("Average (helper)", "Rata-rata (acuan)")
+const VALUATION_BASIS_SHORT = (tx: Tx) => tx("FIFO", "FIFO")
 const VALUATION_BASIS_LONG = (tx: Tx) =>
   tx(
-    "Average cost (helper) — awaiting FIFO",
-    "HPP rata-rata (acuan) — menunggu penerapan FIFO",
+    "FIFO actual cost from purchases",
+    "HPP aktual FIFO dari pembelian",
   )
 
 function sessionStatusTx(status: string, tx: Tx): string {
@@ -417,7 +417,7 @@ export function ValuationsReportsPage() {
         const variance = line.countedQty - line.systemQty
         if (variance === 0) continue
         const inventoryItem = itemsById.get(line.itemId)
-        const unitCost = line.unitCost > 0 ? line.unitCost : inventoryItem ? unitCostFor(valuation, inventoryItem) : 0
+        const unitCost = line.unitCost > 0 ? line.unitCost : inventoryItem ? stockUnitCostFor(valuation, inventoryItem) : 0
         out.push({
           id: `${session.id}:${line.id}`, sessionNumber: session.number, date: session.date,
           locationId: session.locationId, status: session.status, sku: line.sku, name: line.name,
@@ -477,7 +477,7 @@ export function ValuationsReportsPage() {
   const lowStockRows = useMemo<LowStockRow[]>(() => items
     .filter((item) => item.status === "low_stock" || item.status === "out_of_stock")
     .map((item) => {
-      const unitCost = unitCostFor(valuation, item)
+      const unitCost = stockUnitCostFor(valuation, item)
       const shortage = Math.max(0, item.lowStockThreshold - item.quantity)
       return { id: item.id, item, shortage, reorderQty: Math.max(1, item.lowStockThreshold * 2 - item.quantity), value: item.quantity * unitCost, unitCost }
     })
@@ -537,7 +537,7 @@ export function ValuationsReportsPage() {
       cell: ({ row }) => <span className="tabular-nums">{fmtQty(row.original.quantity)} <span className="text-xs text-muted-foreground">{row.original.item.unit}</span></span>,
     }),
     valuationHelper.accessor("unitCost", {
-      header: ({ column }) => <ResourceColumnHeader column={column} title={tx("Avg cost (helper)", "HPP rata-rata (acuan)")} />,
+      header: ({ column }) => <ResourceColumnHeader column={column} title={tx("FIFO cost", "HPP FIFO")} />,
       cell: ({ row }) => (
         <span className="tabular-nums text-muted-foreground" title={tx("Set HPP on Item Master or CSV import", "Atur HPP di Master Item atau impor CSV")}>
           {row.original.unitCost > 0 ? formatMoney(row.original.unitCost) : "—"}
@@ -545,7 +545,7 @@ export function ValuationsReportsPage() {
       ),
     }),
     valuationHelper.accessor("totalValue", {
-      header: ({ column }) => <ResourceColumnHeader column={column} title={tx("Value at avg cost", "Nilai × rata-rata")} />,
+      header: ({ column }) => <ResourceColumnHeader column={column} title={tx("Value (FIFO)", "Nilai (FIFO)")} />,
       cell: ({ row }) => <span className="tabular-nums font-medium">{formatMoney(row.original.totalValue)}</span>,
     }),
     valuationHelper.display({
@@ -625,7 +625,7 @@ export function ValuationsReportsPage() {
       if (activeTab === "valuation") {
         const exportRows = remote ? (await loadRemoteFull("valuation")).rows : rows
         await downloadCsv(`valuation-${stamp}.csv`,
-          [tx("SKU", "SKU"), tx("Item", "Item"), tx("Category", "Kategori"), tx("Qty on Hand", "Qty di tangan"), tx("Unit", "Satuan"), tx("Avg cost (helper)", "HPP rata-rata (acuan)"), tx("Basis", "Dasar nilai"), tx("Value at avg cost", "Nilai × rata-rata"), tx("Status", "Status")],
+          [tx("SKU", "SKU"), tx("Item", "Item"), tx("Category", "Kategori"), tx("Qty on Hand", "Qty di tangan"), tx("Unit", "Satuan"), tx("FIFO cost", "HPP FIFO"), tx("Basis", "Dasar nilai"), tx("Value (FIFO)", "Nilai (FIFO)"), tx("Status", "Status")],
           exportRows.map((r) => [r.item.sku, r.item.name, categoryLabel(r.item.category), r.quantity, r.item.unit, r.unitCost, VALUATION_BASIS_SHORT(tx), Number(r.totalValue.toFixed(2)), statusLabel(r.item.status)]),
           { title: `${tx("Inventory Valuation", "Valuasi Persediaan")} — ${VALUATION_BASIS_LONG(tx)}` })
         toast.success(tx(`Exported all ${exportRows.length} valuation rows`, `Diekspor semua ${exportRows.length} baris valuasi`))
@@ -743,9 +743,9 @@ export function ValuationsReportsPage() {
 
   const summaryCards = [
     {
-      label: tx("Inventory value (avg helper)", "Nilai persediaan (acuan rata-rata)"),
+      label: tx("Inventory value (FIFO)", "Nilai persediaan (FIFO)"),
       value: formatMoney(summary.totalValue),
-      hint: `${tx("Not FIFO yet", "Belum FIFO")} · ${summary.missingCostCount > 0
+      hint: `${tx("FIFO from purchases", "FIFO dari pembelian")} · ${summary.missingCostCount > 0
         ? tx(`${summary.missingCostCount} SKU${summary.missingCostCount === 1 ? "" : "s"} without a cost`, `${summary.missingCostCount} SKU tanpa HPP`)
         : tx("all SKUs costed", "semua SKU sudah ada HPP")}`,
       icon: ScaleIcon,
@@ -889,24 +889,24 @@ export function ValuationsReportsPage() {
                   <div className="flex flex-col gap-3 lg:flex-row lg:items-end lg:justify-between print:hidden">
                     <div>
                       <h3 className="text-base font-semibold tracking-tight">{tx("Inventory Valuation", "Valuasi Persediaan")}</h3>
-                      <p className="text-sm text-muted-foreground">{tx("Per item: qty on hand × average cost (helper). Read-only — average cost comes from Item Master, CSV import and goods receipts.", "Per item: qty di tangan × HPP rata-rata (acuan). Hanya baca — HPP rata-rata berasal dari Master Item, impor CSV, dan penerimaan barang.")}</p>
+                      <p className="text-sm text-muted-foreground">{tx("Per item: value of the FIFO purchase layers on hand. Read-only — layers come from goods receipts.", "Per item: nilai lapisan pembelian FIFO yang masih ada. Hanya baca — lapisan berasal dari penerimaan barang.")}</p>
                     </div>
                   </div>
 
                   <div
                     role="note"
-                    data-testid="valuation-fifo-pending"
+                    data-testid="valuation-fifo-basis"
                     className="flex items-start gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-sm text-amber-900 dark:text-amber-200 print:hidden"
                   >
                     <InfoIcon className="mt-0.5 size-4 shrink-0" />
                     <div className="grid gap-1">
                       <p className="font-medium">
-                        {tx("Inventory value is awaiting FIFO", "Nilai persediaan menunggu penerapan FIFO")}
+                        {tx("Inventory value uses FIFO", "Nilai persediaan memakai FIFO")}
                       </p>
                       <p className="text-xs leading-relaxed">
                         {tx(
-                          "Store policy: inventory value and COGS use actual FIFO cost from purchases. FIFO layers are not shown in this report yet, so the figures below use the average cost as a helper only (pricing guidance) — not the official inventory value.",
-                          "Kebijakan toko: nilai persediaan dan HPP memakai HPP aktual FIFO dari pembelian. Lapisan FIFO belum tampil di laporan ini, jadi angka di bawah memakai HPP rata-rata hanya sebagai acuan (panduan harga) — bukan nilai persediaan resmi.",
+                          "Store policy: inventory value and COGS use actual FIFO cost from purchases (oldest receipt first). Items with no stock movement since FIFO started show the recorded cost they open with. The average cost is only a pricing helper in Item Master.",
+                          "Kebijakan toko: nilai persediaan dan HPP memakai HPP aktual FIFO dari pembelian (penerimaan terlama dibebankan lebih dulu). Item yang belum bergerak sejak FIFO aktif memakai HPP tercatat sebagai lapisan awalnya. HPP rata-rata hanya acuan harga jual di Master Item.",
                         )}
                       </p>
                     </div>
@@ -936,7 +936,7 @@ export function ValuationsReportsPage() {
 
                   <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-muted/30 px-4 py-3">
                     <span className="text-sm text-muted-foreground">{tx(`${valCount} of ${summary.skuCount} items`, `${valCount} dari ${summary.skuCount} item`)} · {VALUATION_BASIS_SHORT(tx)}</span>
-                    <span className="text-sm">{tx("Total at avg cost", "Total × rata-rata")} <span className="ms-2 text-base font-semibold tabular-nums">{formatMoney(valTotal)}</span></span>
+                    <span className="text-sm">{tx("Total (FIFO)", "Total (FIFO)")} <span className="ms-2 text-base font-semibold tabular-nums">{formatMoney(valTotal)}</span></span>
                   </div>
                 </div>
               </TabsContent>
@@ -1106,9 +1106,9 @@ export function ValuationsReportsPage() {
                 <PrintSection
                   title={`${tx("Inventory Valuation", "Valuasi Persediaan")} — ${VALUATION_BASIS_LONG(tx)}`}
                   subtitle={tx(`${printRows.length} items · all rows`, `${printRows.length} item · semua baris`)}
-                  headers={[tx("SKU", "SKU"), tx("Item", "Item"), tx("Category", "Kategori"), tx("Qty on Hand", "Qty"), tx("Avg cost (helper)", "HPP rata-rata (acuan)"), tx("Value at avg cost", "Nilai × rata-rata"), tx("Status", "Status")]}
+                  headers={[tx("SKU", "SKU"), tx("Item", "Item"), tx("Category", "Kategori"), tx("Qty on Hand", "Qty"), tx("FIFO cost", "HPP FIFO"), tx("Value (FIFO)", "Nilai (FIFO)"), tx("Status", "Status")]}
                   rows={printRows.map((r) => [r.item.sku, r.item.name, categoryLabel(r.item.category), `${fmtQty(r.quantity)} ${r.item.unit}`, formatMoney(r.unitCost), formatMoney(r.totalValue), statusLabel(r.item.status)])}
-                  footer={`${tx("Total at avg cost (not FIFO)", "Total × rata-rata (belum FIFO)")} ${formatMoney(summary.totalValue)} · ${fmtQty(summary.totalUnits)} ${tx("units", "unit")} · ${summary.skuCount} SKU`}
+                  footer={`${tx("Total (FIFO)", "Total (FIFO)")} ${formatMoney(summary.totalValue)} · ${fmtQty(summary.totalUnits)} ${tx("units", "unit")} · ${summary.skuCount} SKU`}
                   emptyText={tx("No valuation items.", "Tidak ada item valuasi.")}
                   alignEndFrom={3}
                 />
