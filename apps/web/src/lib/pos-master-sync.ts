@@ -18,6 +18,7 @@ import { getLanStatus, LAN_RECONNECTED_EVENT, probeMaster, setLanStatus } from "
 import { lanUserSessionHeaders } from "@/lib/lan-user-session"
 import { isCashierMidSale } from "@/lib/cashier-presence"
 import { limitsSyncToCashierData } from "@/lib/sync-scope"
+import { classifyOutboxFailure, isAutoRetryableDeadLetter } from "@/lib/pos-outbox-failure"
 import { SALES_LOCAL_CAP } from "@/lib/store-sync-policy"
 import { adoptedShiftTotals, normalizeStorePolicy, type StorePolicy } from "@/lib/pos-cash-rules"
 import { remapOutboxShiftId } from "@/lib/pos-shift-recovery"
@@ -271,25 +272,8 @@ function pushDeadLetter(item: OutboxItem, error: string): void {
   saveDeadLetters([entry, ...loadDeadLetters()])
 }
 
-/**
- * Konflik permanen (4xx selain 401/408/429) → dead-letter; 401 = re-pair (B18).
- * 409 shift tertutup / belum ada BUKAN permanen: nota offline harus dicoba lagi
- * (master baru hidup, atau shift-close terkirim lebih dulu).
- */
-function isPermanentFailure(error: unknown): boolean {
-  const msg = error instanceof Error ? error.message : String(error)
-  if (/shift sudah tertutup|shift penjualan tidak ditemukan|buka shift dulu/i.test(msg)) return false
-  const match = /HTTP (\d{3})/.exec(msg)
-  if (!match) return false
-  const code = Number(match[1])
-  // 409 = konflik yang bisa hilang setelah shift/nota lain masuk. Jangan dead-letter.
-  if (code === 409 || code === 401 || code === 408 || code === 429) return false
-  return code >= 400 && code < 500
-}
-
-function isUnauthorizedFailure(error: unknown): boolean {
-  const msg = error instanceof Error ? error.message : String(error)
-  return /HTTP 401\b/.test(msg)
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
 }
 
 async function authHeaders(): Promise<Record<string, string>> {
@@ -750,7 +734,8 @@ export async function flushPosOutbox(
           })
         }
       } catch (error) {
-        if (isUnauthorizedFailure(error)) {
+        const failure = classifyOutboxFailure(error)
+        if (failure === "device-revoked") {
           // Token dicabut / invalid — jangan dead-letter; wajib pair ulang.
           clearLanDeviceCredentials()
           blocked = true
@@ -766,8 +751,17 @@ export async function flushPosOutbox(
           await yieldToUi()
           continue
         }
-        if (isPermanentFailure(error)) {
-          pushDeadLetter(item, error instanceof Error ? error.message : String(error))
+        if (failure === "pin-locked") {
+          // PIN supervisor terkunci sementara: tahan antrean, jangan unpair / dead-letter (#253 A5).
+          blocked = true
+          remaining.push(item)
+          emitOutboxChanged()
+          processed += 1
+          await yieldToUi()
+          continue
+        }
+        if (failure === "permanent") {
+          pushDeadLetter(item, errorText(error))
           // Skip item bermasalah — jangan blok seluruh antrean.
           processed += 1
           await yieldToUi()
@@ -889,11 +883,11 @@ async function autoFlushTick(): Promise<void> {
       /* ledger lokal tetap aman */
     }
   }
-  // Auto: dead letter ikut diantre ulang tanpa tombol terpisah.
-  // Termasuk saat status masih "offline" tetapi master baru saja menjawab probe.
-  if (loadDeadLetters().length > 0 && getLanStatus() !== "offline") {
+  // Auto: hanya dead letter yang bukan penolakan permanen (#253 A4). Penolakan 4xx
+  // (mis. PIN force-close salah) tetap terlihat dan menunggu "Sync sekarang".
+  if (loadDeadLetters().some(isAutoRetryableDeadLetter) && getLanStatus() !== "offline") {
     try {
-      await requeuePosDeadLetters({ quiet: true, flush: false })
+      await requeuePosDeadLetters({ quiet: true, flush: false, onlyAutoRetryable: true })
     } catch {
       /* lanjut flush biasa */
     }
@@ -1477,6 +1471,18 @@ export function posOutboxDeadCount(): number {
   return loadDeadLetters().length
 }
 
+/** Dead letter yang masih akan dicoba ulang otomatis (bukan penolakan permanen). */
+export function posOutboxAutoRetryableDeadCount(): number {
+  return loadDeadLetters().filter(isAutoRetryableDeadLetter).length
+}
+
+/** Penolakan permanen terbaru untuk ditampilkan ke kasir/owner (#253 A4). */
+export function posOutboxLatestRejection(): { count: number; error: string; failedAt: string } | null {
+  const rejected = loadDeadLetters().filter((entry) => !isAutoRetryableDeadLetter(entry))
+  if (rejected.length === 0) return null
+  return { count: rejected.length, error: rejected[0].error, failedAt: rejected[0].failedAt }
+}
+
 export function clearPosOutboxDeadLetters(): void {
   saveDeadLetters([])
 }
@@ -1494,14 +1500,18 @@ export async function requeuePosDeadLetters(opts?: {
   quiet?: boolean
   /** Default true — flush setelah requeue. */
   flush?: boolean
+  /** Jalur otomatis: lewati penolakan permanen (tetap di dead-letter untuk ditinjau). */
+  onlyAutoRetryable?: boolean
 }): Promise<number> {
-  const dead = loadDeadLetters()
+  const all = loadDeadLetters()
+  const dead = opts?.onlyAutoRetryable ? all.filter(isAutoRetryableDeadLetter) : all
   if (dead.length === 0) return 0
+  const kept = opts?.onlyAutoRetryable ? all.filter((entry) => !isAutoRetryableDeadLetter(entry)) : []
   const items: OutboxItem[] = dead.map(
     ({ failedAt: _f, error: _e, attempts: _a, ...item }) => item as OutboxItem,
   )
   saveOutbox([...loadOutbox(), ...items.reverse()])
-  saveDeadLetters([])
+  saveDeadLetters(kept)
   emitOutboxChanged()
   const shouldFlush = opts?.flush !== false
   if (!shouldFlush) return items.length

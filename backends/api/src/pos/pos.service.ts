@@ -4,6 +4,8 @@ import {
   ConflictException,
   ForbiddenException,
   GoneException,
+  HttpException,
+  HttpStatus,
   Inject,
   Injectable,
   NotFoundException,
@@ -19,7 +21,7 @@ import { DEVICE_META, DevicesService } from "../devices/devices.service";
 import { STOCK_LEDGER, STOCK_MOVEMENTS, stockDeltaOf } from "../inventory/stock-ledger";
 import { buildValuationReport, type ValuationReportQuery } from "./valuation-report";
 import { decideIncomingNote } from "./sale-conflict";
-import { LAN_PIN_STEPS_MS, PinLockout, REMOTE_PIN_STEPS_MS, type PinOrigin } from "./pin-lockout";
+import { LAN_PIN_STEPS_MS, PIN_LOCKED_CODE, PinLockout, REMOTE_PIN_STEPS_MS, type PinOrigin } from "./pin-lockout";
 import {
   ALL_POS_ROLES,
   isApproverRole,
@@ -503,7 +505,17 @@ export class PosService {
       ? Math.max(this.pinRemote.remainingMs(ipKey), this.pinRemoteUser.remainingMs(key))
       : this.pinLan.remainingMs(key);
     if (locked > 0) {
-      throw new UnauthorizedException("PIN terkunci sementara akibat terlalu banyak percobaan");
+      // 429 + code, never 401: cashier PCs treat 401 as a revoked device token and unpair (#253 A5).
+      throw new HttpException(
+        {
+          statusCode: HttpStatus.TOO_MANY_REQUESTS,
+          error: "Too Many Requests",
+          code: PIN_LOCKED_CODE,
+          message: "PIN terkunci sementara akibat terlalu banyak percobaan",
+          retryAfterSec: Math.ceil(locked / 1000),
+        },
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
     }
     const user = await this.db.get(USERS, key);
     const valid = Boolean(user && !user.deletedAt && /^\d{4,6}$/.test(pin ?? ""));

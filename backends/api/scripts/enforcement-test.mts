@@ -1147,6 +1147,22 @@ async function main() {
     check("toleransi Rp 5.000 yang dipilih owner tetap dihormati", chosen.body?.cashVarianceTolerance === 5000, chosen.body);
     await call("PUT", "/pos/settings", master, { cashVarianceTolerance: null }, BASE, masterOwnerSess);
 
+    console.log("PIN terkunci bukan 401 token perangkat (#253 A5)");
+    await call("POST", "/pos/users", master, { username: "spvlock", name: "Spv Kunci", role: "supervisor", pin: "4321" }, BASE, masterOwnerSess);
+    const lockTry = (pin: string) =>
+      call("POST", "/pos/approvals/verify", slave1, { action: "refundSale", targetId: "x-lock", approverUsername: "spvlock", pin, requestedByUsername: "kasir1" });
+    for (let i = 0; i < 5; i += 1) await lockTry("0000");
+    const lockedRes = await lockTry("4321");
+    check(
+      "PIN terkunci → 429 + code PIN_LOCKED (bukan 401)",
+      lockedRes.status === 429 && lockedRes.body?.code === "PIN_LOCKED" && typeof lockedRes.body?.message === "string",
+      lockedRes,
+    );
+    const slave1Still = await call("GET", "/devices/me", slave1);
+    check("perangkat tetap terpasang setelah PIN terkunci", slave1Still.status === 200, slave1Still.status);
+    const badToken = await call("GET", "/devices/me", "token-palsu");
+    check("token perangkat tidak valid → 401 + code DEVICE_TOKEN_INVALID", badToken.status === 401 && badToken.body?.code === "DEVICE_TOKEN_INVALID", badToken);
+
     console.log("Pencabutan perangkat oleh master");
     const ownerForRevoke = await call("POST", "/auth/verify", master, { login: "owner", password: "rahasia123" });
     check(
@@ -1163,7 +1179,11 @@ async function main() {
       ownerForRevoke.body?.sessionToken,
     );
     const s2After = await call("GET", "/devices/me", slave2);
-    check("master mencabut slave-2 → 401", rev.status === 200 && s2After.status === 401, { rev, s2After });
+    check(
+      "master mencabut slave-2 → 401 DEVICE_TOKEN_INVALID",
+      rev.status === 200 && s2After.status === 401 && s2After.body?.code === "DEVICE_TOKEN_INVALID",
+      { rev, s2After },
+    );
     const code4 = await call("POST", "/devices/pairing-codes", master, undefined, BASE, masterOwnerSess);
     const repair = await call("POST", "/devices/pair", null, { code: code4.body.code, name: "Kasir 2", registerCode: reg2 });
     check("pairing ulang mengambil kembali register perangkat yang dicabut", repair.status === 201 && repair.body.registerCode === reg2, repair.body);

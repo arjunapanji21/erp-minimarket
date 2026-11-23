@@ -61,6 +61,7 @@ export async function runUnifiedStoreSync(opts?: {
     const { reconcileDbEpochFromMaster, snapshotsMayPush } = await import("@/lib/db-epoch-client")
     const epoch = await reconcileDbEpochFromMaster()
     const {
+      posOutboxAutoRetryableDeadCount,
       posOutboxDeadCount,
       posOutboxPendingCount,
       requeuePosDeadLetters,
@@ -68,14 +69,16 @@ export async function runUnifiedStoreSync(opts?: {
     } = await import("@/lib/pos-master-sync")
 
     let requeued = 0
-    if (posOutboxDeadCount() > 0) {
+    // Auto (quiet) hanya mengulang dead letter non-permanen; tombol manual mengulang semua (#253 A4).
+    const deadToRequeue = quiet ? posOutboxAutoRetryableDeadCount() : posOutboxDeadCount()
+    if (deadToRequeue > 0) {
       if (!quiet) {
         updateHeavyWork(workId, {
           detail: "Menyiapkan ulang item gagal…",
           percent: 8,
         })
       }
-      requeued = await requeuePosDeadLetters({ quiet: true, flush: true })
+      requeued = await requeuePosDeadLetters({ quiet: true, flush: true, onlyAutoRetryable: quiet })
       await yieldToUi()
     } else if (posOutboxPendingCount() > 0) {
       if (!quiet) {
@@ -278,10 +281,10 @@ export function startAutoStoreSync(): void {
         const { getLanStatus } = await import("@/lib/lan-status")
         if (getLanStatus() === "offline") return
         const {
-          posOutboxDeadCount,
+          posOutboxAutoRetryableDeadCount,
           posOutboxPendingCount,
         } = await import("@/lib/pos-master-sync")
-        if (posOutboxDeadCount() > 0 || posOutboxPendingCount() > 0) {
+        if (posOutboxAutoRetryableDeadCount() > 0 || posOutboxPendingCount() > 0) {
           scheduleUnifiedStoreSync("outbox")
           return
         }

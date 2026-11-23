@@ -1,0 +1,56 @@
+/** #253 A4/A5: klasifikasi kegagalan outbox POS. Jalankan: node scripts/pos-outbox-failure-self-check.ts */
+import assert from "node:assert/strict"
+import {
+  classifyOutboxFailure,
+  DEVICE_TOKEN_INVALID_CODE,
+  isAutoRetryableDeadLetter,
+  PIN_LOCKED_CODE,
+} from "../src/lib/pos-outbox-failure.ts"
+
+class HttpErr extends Error {
+  readonly status: number
+  readonly body: unknown
+  constructor(status: number, message: string, body: unknown = null) {
+    super(`HTTP ${status} ${message}`)
+    this.status = status
+    this.body = body
+  }
+}
+
+// A5: hanya token perangkat yang dicabut yang memicu unpair.
+assert.equal(
+  classifyOutboxFailure(new HttpErr(401, "Token perangkat tidak valid", { code: DEVICE_TOKEN_INVALID_CODE })),
+  "device-revoked",
+)
+assert.equal(classifyOutboxFailure(new Error("HTTP 401 Token perangkat tidak valid")), "device-revoked", "master lama")
+assert.equal(
+  classifyOutboxFailure(new HttpErr(429, "PIN terkunci sementara", { code: PIN_LOCKED_CODE })),
+  "pin-locked",
+)
+assert.equal(
+  classifyOutboxFailure(new Error("HTTP 401 PIN terkunci sementara akibat terlalu banyak percobaan")),
+  "pin-locked",
+  "master lama: PIN terkunci via 401 tidak boleh unpair",
+)
+assert.equal(classifyOutboxFailure(new Error("HTTP 401 PIN penyetuju tidak valid")), "permanent")
+
+// A4: penolakan bisnis permanen vs sementara.
+assert.equal(classifyOutboxFailure(new HttpErr(403, "PIN force-close tidak valid")), "permanent")
+assert.equal(classifyOutboxFailure(new HttpErr(422, "Total tidak cocok")), "permanent")
+assert.equal(classifyOutboxFailure(new HttpErr(400, "Payload tidak valid")), "permanent")
+assert.equal(classifyOutboxFailure(new HttpErr(409, "Nomor struk ganda")), "transient")
+assert.equal(classifyOutboxFailure(new HttpErr(408, "Timeout")), "transient")
+assert.equal(classifyOutboxFailure(new HttpErr(429, "Terlalu banyak permintaan")), "transient")
+assert.equal(classifyOutboxFailure(new HttpErr(500, "Internal")), "transient")
+assert.equal(classifyOutboxFailure(new HttpErr(503, "Unavailable")), "transient")
+assert.equal(classifyOutboxFailure(new TypeError("Failed to fetch")), "transient")
+assert.equal(classifyOutboxFailure(new HttpErr(404, "Shift penjualan tidak ditemukan")), "transient")
+assert.equal(classifyOutboxFailure(new HttpErr(400, "Buka shift dulu")), "transient")
+
+// Dead letter permanen tidak lagi diantre ulang otomatis tiap tick.
+assert.equal(isAutoRetryableDeadLetter({ error: "HTTP 403 PIN force-close tidak valid" }), false)
+assert.equal(isAutoRetryableDeadLetter({ error: "Master menolak /pos/sales: HTTP 422" }), false)
+assert.equal(isAutoRetryableDeadLetter({ error: "HTTP 409 konflik" }), true, "dead letter lama non-permanen")
+assert.equal(isAutoRetryableDeadLetter({ error: "Failed to fetch" }), true)
+
+console.log("pos-outbox-failure: ok")
