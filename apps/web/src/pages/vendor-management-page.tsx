@@ -60,6 +60,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@starter/ui/tabs"
 import { Textarea } from "@starter/ui/textarea"
 import { GR_STORAGE_KEY, loadGrStore, type GoodsReceipt } from "@/lib/gr-store"
 import { useTx } from "@/lib/i18n"
+import { RowDetailButton } from "@/components/row-detail-button"
 import {
   formatPoMoney,
   loadPoStore,
@@ -605,7 +606,9 @@ export function VendorManagementPage() {
             <ResourceColumnHeader column={column} title="Kode" />
           ),
           cell: ({ row }) => (
-            <span className="font-medium tabular-nums">{row.original.code}</span>
+            <RowDetailButton className="font-medium tabular-nums" onOpen={() => openEdit(row.original)}>
+              {row.original.code}
+            </RowDetailButton>
           ),
         }),
         columnHelper.accessor("name", {

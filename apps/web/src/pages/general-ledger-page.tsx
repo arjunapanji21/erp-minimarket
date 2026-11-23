@@ -113,6 +113,7 @@ import {
 import { cn } from "@/lib/utils"
 import { businessDate } from "@/lib/business-day"
 import { useLatestHandlers } from "@/lib/use-latest-handlers"
+import { RowDetailButton } from "@/components/row-detail-button"
 
 const accountColumnHelper = createResourceColumnHelper<GlAccountRow>()
 const journalColumnHelper = createResourceColumnHelper<GlJournalEntry>()
@@ -685,7 +686,9 @@ export function GeneralLedgerPage() {
             <ResourceColumnHeader column={column} title="Kode" />
           ),
           cell: ({ row }) => (
-            <span className="font-medium tabular-nums">{row.original.code}</span>
+            <RowDetailButton className="font-medium tabular-nums" onOpen={() => openEditAccount(row.original)}>
+              {row.original.code}
+            </RowDetailButton>
           ),
           enableHiding: false,
         }),

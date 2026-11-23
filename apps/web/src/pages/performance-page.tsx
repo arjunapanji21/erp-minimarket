@@ -54,6 +54,7 @@ import {
 } from "@/lib/timesheet-store"
 import { downloadCsv } from "@/lib/valuation-store"
 import { businessDate } from "@/lib/business-day"
+import { RowDetailButton } from "@/components/row-detail-button"
 
 const reviewHelper = createResourceColumnHelper<PerformanceReview>()
 const summaryHelper = createResourceColumnHelper<EmployeeScoreSummary>()
@@ -525,7 +526,7 @@ export function PerformancePage() {
       header: ({ column }) => <ResourceColumnHeader column={column} title="Template" />,
       cell: ({ row }) => (
         <div className="grid min-w-44">
-          <span className="font-medium">{row.original.name}</span>
+          <RowDetailButton className="font-medium" onOpen={() => openEditTemplate(row.original)}>{row.original.name}</RowDetailButton>
           <span className="truncate text-xs text-muted-foreground">{row.original.description || "—"}</span>
         </div>
       ),

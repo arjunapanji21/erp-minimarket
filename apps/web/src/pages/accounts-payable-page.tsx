@@ -800,12 +800,12 @@ export function AccountsPayablePage() {
           cell: ({ row }) => (
             <button
               type="button"
-              className="flex min-w-0 flex-col gap-0.5 text-left"
+              className="group flex min-w-0 flex-col gap-0.5 rounded-sm text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
               onClick={() =>
                 selectVendor(row.original.id, { switchToBills: true })
               }
             >
-              <span className="font-medium">{row.original.name}</span>
+              <span className="font-medium underline-offset-4 group-hover:text-primary group-hover:underline group-focus-visible:underline">{row.original.name}</span>
               <span className="text-xs text-muted-foreground">
                 {row.original.company || row.original.email || "—"}
               </span>

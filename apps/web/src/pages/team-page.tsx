@@ -54,6 +54,7 @@ import {
 } from "@/lib/auth-accounts"
 import { syncStorageKeyToNest } from "@/lib/business-collections"
 import { businessDate } from "@/lib/business-day"
+import { RowDetailButton } from "@/components/row-detail-button"
 
 const TEAM_KEY = "starter.team"
 
@@ -602,7 +603,9 @@ export function TeamPage({ embedded = false }: { embedded?: boolean } = {}) {
             <ResourceColumnHeader column={column} title="Username" />
           ),
           cell: ({ row }) => (
-            <span className="font-medium">{row.original.username}</span>
+            <RowDetailButton className="font-medium" onOpen={() => openEditDialog(row.original)}>
+              {row.original.username}
+            </RowDetailButton>
           ),
           enableHiding: false,
         }),
@@ -714,7 +717,9 @@ export function TeamPage({ embedded = false }: { embedded?: boolean } = {}) {
             return (
               <div className="flex items-center gap-2">
                 <Icon className="size-4 text-muted-foreground" />
-                <span className="font-medium">{row.original.name}</span>
+                <RowDetailButton className="font-medium" onOpen={() => openEditRole(row.original)}>
+                  {row.original.name}
+                </RowDetailButton>
               </div>
             )
           },

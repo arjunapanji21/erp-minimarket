@@ -57,6 +57,7 @@ import {
 } from "@/lib/employees-store"
 import { cn } from "@/lib/utils"
 import { useLatestHandlers } from "@/lib/use-latest-handlers"
+import { RowDetailButton } from "@/components/row-detail-button"
 
 const columnHelper = createResourceColumnHelper<Employee>()
 
@@ -296,7 +297,9 @@ export function EmployeesPage() {
             <ResourceColumnHeader column={column} title="Name" />
           ),
           cell: ({ row }) => (
-            <span className="font-medium">{row.original.name}</span>
+            <RowDetailButton className="font-medium" onOpen={() => openEditSheet(row.original)}>
+              {row.original.name}
+            </RowDetailButton>
           ),
           enableHiding: false,
         }),

@@ -141,6 +141,7 @@ import { useLatestHandlers } from "@/lib/use-latest-handlers"
 import { validateInventoryCodesUnique } from "@/lib/inventory-quick-add"
 import { blankAs } from "@/lib/form-defaults"
 import { SearchableSelect } from "@/components/searchable-select"
+import { RowDetailButton } from "@/components/row-detail-button"
 import {
   fetchCatalogPageRemote,
   fetchRemoteStockStats,
@@ -1333,7 +1334,12 @@ export function InventoryPage() {
             <div className="flex min-w-0 items-center gap-3">
               <ItemThumbnail item={row.original} />
               <div className="flex min-w-0 flex-col gap-0.5">
-                <span className="truncate font-medium">{row.original.name}</span>
+                <RowDetailButton
+                  className="font-medium"
+                  onOpen={() => setDetailItem(row.original)}
+                >
+                  {row.original.name}
+                </RowDetailButton>
                 <span className="font-mono text-xs text-muted-foreground">
                   {row.original.sku}
                   {row.original.barcode
