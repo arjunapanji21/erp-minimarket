@@ -65,6 +65,7 @@ import { Textarea } from "@starter/ui/textarea"
 import { AR_STORAGE_KEY } from "@/lib/ar-store"
 import { useTx } from "@/lib/i18n"
 import { loadCurrencySettings, type CurrencyCode } from "@/lib/currency-settings"
+import { RowDetailButton } from "@/components/row-detail-button"
 import {
   createCustomer,
   CUSTOMER_PAYMENT_TERMS,
@@ -768,7 +769,9 @@ export function CustomerManagementPage() {
         columnHelper.accessor("code", {
           header: ({ column }) => <ResourceColumnHeader column={column} title="Kode" />,
           cell: ({ row }) => (
-            <span className="font-medium tabular-nums">{row.original.code}</span>
+            <RowDetailButton className="font-medium tabular-nums" onOpen={() => openEdit(row.original)}>
+              {row.original.code}
+            </RowDetailButton>
           ),
         }),
         columnHelper.accessor("name", {

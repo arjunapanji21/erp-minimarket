@@ -54,6 +54,7 @@ import { downloadCsv } from "@/lib/valuation-store"
 import { businessDate } from "@/lib/business-day"
 import { postPayrollRunToGl } from "@/lib/ops-gl-bridge"
 import { postCashBankMovement } from "@/lib/cash-bank-posting"
+import { RowDetailButton } from "@/components/row-detail-button"
 
 const runHelper = createResourceColumnHelper<PayrollRun>()
 const lineHelper = createResourceColumnHelper<PayrollLine>()
@@ -522,7 +523,7 @@ export function PayrollPage() {
       header: ({ column }) => <ResourceColumnHeader column={column} title="Run" />,
       cell: ({ row }) => (
         <div className="grid">
-          <span className="font-medium">{row.original.number}</span>
+          <RowDetailButton className="font-medium" onOpen={() => viewRun(row.original)}>{row.original.number}</RowDetailButton>
           <span className="text-xs text-muted-foreground">{periodLabel(row.original.period)}</span>
         </div>
       ),
