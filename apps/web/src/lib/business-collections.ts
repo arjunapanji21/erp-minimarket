@@ -330,6 +330,8 @@ export const ACTIVE_COLLECTION_BINDINGS: CollectionBinding[] = [
     collection: "valuations",
     storageKey: "starter.inventory.valuation",
     shape: "raw",
+    // `fifo_<itemId>` rows are written by the master only (FIFO layers): never removed from here.
+    appendOnly: { removableKinds: ["cost", "meta"] },
     /**
      * Phase 4: meta + satu baris per itemId (dirty patch HPP),
      * plus kompatibilitas blob legacy `valuation_current.costs`.
@@ -361,10 +363,20 @@ export const ACTIVE_COLLECTION_BINDINGS: CollectionBinding[] = [
     },
     fromRows: (rows) => {
       const costs: Record<string, number> = {}
-      let method = "average"
+      const fifo: Record<string, { qty: number; value: number; lastCost: number }> = {}
+      let method = "fifo"
       let updatedAt = new Date().toISOString()
       for (const row of rows) {
         const kind = String(row._kind ?? "")
+        if (kind === "fifo") {
+          const itemId = String(row.itemId ?? "").trim()
+          const qty = Number(row.qty)
+          const value = Number(row.value)
+          if (itemId && Number.isFinite(qty) && Number.isFinite(value)) {
+            fifo[itemId] = { qty, value, lastCost: Math.max(0, Number(row.lastCost) || 0) }
+          }
+          continue
+        }
         if (kind === "cost" || (row.itemId != null && row.unitCost != null && kind !== "meta")) {
           const itemId = String(row.itemId ?? "").trim()
           const n = Number(row.unitCost)
@@ -381,7 +393,7 @@ export const ACTIVE_COLLECTION_BINDINGS: CollectionBinding[] = [
         if (typeof row.method === "string") method = row.method
         if (typeof row.updatedAt === "string") updatedAt = row.updatedAt
       }
-      return { method, costs, updatedAt }
+      return { method, costs, fifo, updatedAt }
     },
   },
 ]

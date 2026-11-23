@@ -39,7 +39,6 @@ import {
   Trash2Icon,
 } from "lucide-react"
 import { toast } from "sonner"
-import { postInventoryAdjustmentToGl } from "@/lib/ops-gl-bridge"
 import { isLanSlaveDevice } from "@/lib/lan-role-store"
 import {
   CreateSheet,
@@ -115,7 +114,8 @@ import {
 import { formatMoney } from "@/lib/currency-settings"
 import { UnitCombobox } from "@/components/unit-combobox"
 import { recordAudit } from "@/lib/audit-store"
-import { recordStockAdjustments } from "@/lib/movement-store"
+import { recordStockAdjustmentEntries, recordStockAdjustments } from "@/lib/movement-store"
+import { flushFifoJournals, queueFifoJournal } from "@/lib/fifo-cost-client"
 import { quantityAdjustmentLines } from "@/lib/stock-adjustment"
 import { pushNotification } from "@/lib/notifications-inbox"
 import { normalizeUnitCode, unitLabel } from "@/lib/unit-master-store"
@@ -1289,18 +1289,23 @@ export function InventoryPage() {
       { dirtyIds: [adjustItem.id] },
     )
     // E06: kirim delta ke master sebagai mutasi penyesuaian (qty snapshot diabaikan server).
-    recordStockAdjustments({
+    const adjEntries = recordStockAdjustmentEntries({
       refNumber: `ADJ-${adjustItem.sku}`,
       notes: tx("Manual stock adjustment", "Penyesuaian stok manual"),
       lines: [{ itemId: adjustItem.id, sku: adjustItem.sku, name: adjustItem.name, unit: adjustItem.unit, quantity: delta }],
     })
-    // Audit: the stock change also moves Persediaan in the GL (at current cost).
-    const gl = postInventoryAdjustmentToGl({
-      ref: `ADJ ${adjustItem.id} ${Date.now().toString(36)}`,
-      valueDelta: delta * unitCostFor(loadValuationStore(), adjustItem),
+    // Audit: the stock change also moves Persediaan in the GL at FIFO cost from the master
+    // (− draws the oldest layers, + is valued at the latest purchase cost), never the average.
+    const adjRef = `ADJ ${adjustItem.id} ${Date.now().toString(36)}`
+    queueFifoJournal({
+      kind: "stock-adj",
+      id: adjRef,
+      ref: adjRef,
       memo: `Penyesuaian stok ${adjustItem.sku} (${delta > 0 ? "+" : ""}${delta})`,
+      date: businessDate(new Date()),
+      movements: adjEntries,
     })
-    if (!gl.ok) toast.error(`Stok disesuaikan, tetapi jurnal GL gagal: ${gl.error}`)
+    void flushFifoJournals()
     setAdjustOpen(false)
     setAdjustItem(null)
     toast.success(

@@ -53,9 +53,14 @@ assert.ok(!("error" in created))
 const posted = grs.postGoodsReceipt({ receipts: [created] }, created.id)
 assert.ok(!("error" in posted), JSON.stringify(posted))
 grs.persistGrStore(posted.store)
-ok(costOf() === 10_181.82, `GR uses weighted average, not last cost (got ${costOf()})`)
+ok(costOf() === 10_181.82, `helper HPP is the weighted average (got ${costOf()})`)
 const qty = inv.loadInventory().find((i) => i.id === item.id)!.quantity
-ok(Math.round(qty * costOf()) === 1_120_000, "inventory value = 1.000.000 + 120.000 (matches GL Persediaan)")
+ok(Math.round(qty * costOf()) === 1_120_000, "average helper = 1.000.000 + 120.000")
+// Owner policy: the GR movement carries its ACTUAL cost so the master creates a FIFO layer at
+// 12.000 — the average above is a display helper only.
+const mvs = (await import("../src/lib/movement-store.ts")).loadMovementStore().movements
+const grIn = mvs.find((m) => m.type === "purchase_in" && m.refNumber === "GR-WA1")
+ok(grIn?.unitCost === 12_000, `purchase_in carries the actual GR cost for the FIFO layer (got ${grIn?.unitCost})`)
 
 const reversed = grs.reversePostedGoodsReceipt(posted.store, created.id)
 assert.ok(!("error" in reversed), JSON.stringify(reversed))
