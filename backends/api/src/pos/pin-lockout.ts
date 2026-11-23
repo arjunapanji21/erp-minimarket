@@ -5,6 +5,9 @@
  * kasir/owner di LAN. Plafon per username untuk semua IP remote menahan penyerang
  * yang berganti IP.
  */
+/** Error code for a temporarily locked PIN (HTTP 429); clients must not unpair on it (#253 A5). */
+export const PIN_LOCKED_CODE = "PIN_LOCKED";
+
 export type LockoutOptions = {
   maxFails: number;
   /** Lama kunci per tingkat; tingkat terakhir dipakai berulang. */

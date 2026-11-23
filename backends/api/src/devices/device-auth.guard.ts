@@ -15,6 +15,8 @@ import { isLoopbackIp, normalizePolicyPath, requestOrigin } from "../net/request
 
 /** #78: rute ber-token perangkat yang boleh dipakai remote sebelum login manager. */
 const REMOTE_PRE_LOGIN_PATHS = new Set(["/auth/verify", "/auth/logout", "/devices/me"]);
+/** The only 401 that means "device unpaired/revoked" to clients (#253 A5). */
+export const DEVICE_TOKEN_INVALID_CODE = "DEVICE_TOKEN_INVALID";
 export const REMOTE_MANAGER_REQUIRED = "Akses online memerlukan login owner/admin/manager";
 
 export type AuthedDevice = {
@@ -52,7 +54,14 @@ export class DeviceAuthGuard implements CanActivate {
     const header = request.headers["x-device-token"];
     const token = Array.isArray(header) ? header[0] : header;
     const device = await this.devices.authenticate(token);
-    if (!device) throw new UnauthorizedException("Token perangkat tidak valid");
+    if (!device) {
+      throw new UnauthorizedException({
+        statusCode: 401,
+        error: "Unauthorized",
+        code: DEVICE_TOKEN_INVALID_CODE,
+        message: "Token perangkat tidak valid",
+      });
+    }
     request.device = device;
     // Sesi pengguna opsional: tanpa/invalid → level kasir (juga di PC master untuk
     // aksi administratif — lihat assertManagerUser / MASTER_WRITE_ONLY).
