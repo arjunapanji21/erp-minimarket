@@ -597,6 +597,37 @@ export function reverseTaggedJournalToGl(input: {
  * `valueDelta` > 0 = stock found (Dr Persediaan / Cr Selisih Persediaan); < 0 = shrinkage
  * (Dr Selisih Persediaan / Cr Persediaan). Idempotent per reference.
  */
+/**
+ * B4 (FIFO, owner policy): units sold below zero were charged to HPP at the last known cost. When
+ * a later goods receipt fills that negative stock, the difference to its actual cost is posted as
+ * a NEW journal (historical journals are never rewritten): + → Dr HPP / Cr Persediaan,
+ * − → Dr Persediaan / Cr HPP. Idempotent per receipt.
+ */
+export function postFifoDeficitCorrectionToGl(input: {
+  ref: string
+  /** Unique per posting of the receipt (a GR can post stock more than once). */
+  key?: string
+  amount: number
+  date?: string
+}): { ok: true } | { ok: false; error: string } | { ok: true; skipped: true } {
+  const tag = input.key ? `[FIFO-MINUS ${input.ref} ${input.key}]` : `[FIFO-MINUS ${input.ref}]`
+  const store = loadGlStore()
+  if (alreadyPosted(store, tag)) return { ok: true, skipped: true }
+  if (Math.abs(input.amount) < 0.005) return { ok: true, skipped: true }
+  const more = input.amount > 0
+  const posted = postBalanced(store, {
+    memo: `${tag} Koreksi HPP stok minus (biaya aktual penerimaan ${input.ref})`,
+    debitKey: more ? "cogs" : "inventory",
+    creditKey: more ? "inventory" : "cogs",
+    amount: Math.abs(input.amount),
+    date: input.date,
+  })
+  if (!posted.ok) return { ok: false, error: posted.error }
+  persistGlStore(posted.store)
+  markPostedTag(tag)
+  return { ok: true }
+}
+
 export function postInventoryAdjustmentToGl(input: {
   ref: string
   valueDelta: number

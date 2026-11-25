@@ -57,4 +57,28 @@ await fifo.flushFifoJournals()
 ok(fifo.pendingFifoJournalCount() === 0 && bal("gla_sys_inventory") === 8, "posted once the master value arrives")
 ok(gl.summarizeLedger(gl.loadGlStore()).isBalanced, "ledger balanced")
 
+// B4: a GR that fills negative stock → NEW correction journal for actual − booked HPP.
+const cogs = () => bal("gla_sys_cogs")
+const corrections: Record<string, number> = { "mv-gr-a": 6, "mv-gr-b": -2, "mv-gr-c": 0 }
+fifo.setFifoApplier(async (movements) => movements.map((m) => ({ id: m.id, status: "applied", value: 48, deficitCorrection: corrections[m.id] ?? 0 })))
+const grMv = (id: string) => ({ ...mv(id, 4), type: "purchase_in" }) as any
+const inv0 = bal("gla_sys_inventory")
+const cogs0 = cogs()
+fifo.queueFifoJournal({ kind: "deficit-correction", id: "gr-a", ref: "GR-A", date: "2026-11-06", movements: [grMv("mv-gr-a")] })
+await fifo.flushFifoJournals()
+ok(cogs() - cogs0 === 6 && inv0 - bal("gla_sys_inventory") === 6, `costlier GR: Dr HPP 6 / Cr Persediaan 6 (got ${cogs() - cogs0})`)
+const corr = gl.loadGlStore().journals.find((j) => (j.memo ?? "").includes("[FIFO-MINUS GR-A mv-gr-a]"))
+ok(corr?.date === "2026-11-06", "correction is a new journal dated the receipt day")
+fifo.queueFifoJournal({ kind: "deficit-correction", id: "gr-a", ref: "GR-A", date: "2026-11-06", movements: [grMv("mv-gr-a")] })
+await fifo.flushFifoJournals()
+ok(cogs() - cogs0 === 6, "replayed correction is not posted twice")
+fifo.queueFifoJournal({ kind: "deficit-correction", id: "gr-b", ref: "GR-B", date: "2026-11-07", movements: [grMv("mv-gr-b")] })
+await fifo.flushFifoJournals()
+ok(cogs() - cogs0 === 4, "cheaper GR: Dr Persediaan 2 / Cr HPP 2")
+const before = gl.loadGlStore().journals.length
+fifo.queueFifoJournal({ kind: "deficit-correction", id: "gr-c", ref: "GR-C", date: "2026-11-07", movements: [grMv("mv-gr-c")] })
+await fifo.flushFifoJournals()
+ok(gl.loadGlStore().journals.length === before && fifo.pendingFifoJournalCount() === 0, "no negative stock → no journal, entry cleared")
+ok(gl.summarizeLedger(gl.loadGlStore()).isBalanced, "ledger balanced after corrections")
+
 console.log(`fifo-journal self-check: ${n} checks passed`)
