@@ -3,6 +3,7 @@
 import * as React from "react"
 import { PencilIcon, PlusIcon, SearchIcon, TicketPercentIcon, Trash2Icon } from "lucide-react"
 import { toast } from "sonner"
+import { TableRowsSkeleton } from "@/components/loading-skeletons"
 import { InventoryProductPicker } from "@/components/inventory-product-picker"
 import { ShellMainContent } from "@/components/shell-main-content"
 import { Badge } from "@starter/ui/badge"
@@ -474,9 +475,12 @@ export function PromotionsPage() {
           </TabsTrigger>
           <TabsTrigger value="report">
             Laporan
-            <Badge variant="secondary" className="ms-1 h-5 px-1.5 text-[10px]">
-              {reportReady ? promoReport.rows.length : "…"}
-            </Badge>
+            {/* The report is built only when its tab opens; no badge until then (was "…" forever). */}
+            {reportReady ? (
+              <Badge variant="secondary" className="ms-1 h-5 px-1.5 text-[10px]">
+                {promoReport.rows.length}
+              </Badge>
+            ) : null}
           </TabsTrigger>
         </TabsList>
 
@@ -694,7 +698,7 @@ export function PromotionsPage() {
               <h3 className="text-base font-semibold tracking-tight">Laporan Efektivitas Promo</h3>
               <p className="text-sm text-muted-foreground">
                 {!reportReady
-                  ? "Memuat laporan dari ledger penjualan…"
+                  ? "Menghitung dari ledger penjualan lokal perangkat ini…"
                   : `Dari ledger penjualan lokal perangkat ini (status selesai): ${promoReport.transactions} transaksi memakai promo, total diskon promo ${formatMoney(promoReport.totalDiscount, currencySettings)}.`}
               </p>
             </div>
@@ -711,11 +715,7 @@ export function PromotionsPage() {
                   </TableHeader>
                   <TableBody>
                     {!reportReady ? (
-                      <TableRow>
-                        <TableCell colSpan={4} className="py-8 text-center text-sm text-muted-foreground">
-                          Memuat laporan…
-                        </TableCell>
-                      </TableRow>
+                      <TableRowsSkeleton columns={4} rows={4} />
                     ) : promoReport.rows.length === 0 ? (
                       <TableRow>
                         <TableCell colSpan={4} className="py-8 text-center text-sm text-muted-foreground">

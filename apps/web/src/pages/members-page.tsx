@@ -4,6 +4,7 @@ import * as React from "react"
 import { CrownIcon, PencilIcon, PlusIcon, SearchIcon, Trash2Icon } from "lucide-react"
 import { toast } from "sonner"
 import { ShellMainContent } from "@/components/shell-main-content"
+import { ListRowsSkeleton } from "@/components/loading-skeletons"
 import { LoyaltySettingsCard } from "@/components/loyalty-settings-card"
 import { Badge } from "@starter/ui/badge"
 import { Button } from "@starter/ui/button"
@@ -86,6 +87,7 @@ export function MembersPage() {
     return list
   })
   const [detailSales, setDetailSales] = React.useState<PosSaleRecord[]>([])
+  const [detailSalesLoading, setDetailSalesLoading] = React.useState(false)
   const [query, setQuery] = React.useState("")
   const [formOpen, setFormOpen] = React.useState(false)
   const [editingId, setEditingId] = React.useState<string | null>(null)
@@ -99,6 +101,7 @@ export function MembersPage() {
   React.useEffect(() => {
     if (!detail) {
       setDetailSales([])
+      setDetailSalesLoading(false)
       return
     }
     const memberId = detail.id
@@ -109,12 +112,18 @@ export function MembersPage() {
       if (rows.length >= 10) break
     }
     setDetailSales(rows)
-    if (rows.length >= 10) return
+    if (rows.length >= 10) {
+      setDetailSalesLoading(false)
+      return
+    }
     let cancelled = false
+    setDetailSalesLoading(true)
     void import("@/lib/pos-master-sync").then(({ fetchPosSalesPage }) =>
       fetchPosSalesPage({ limit: 10, offset: 0, memberId }),
-    ).then((page) => {
-      if (cancelled || !page?.rows.length) return
+    ).catch(() => null).then((page) => {
+      if (cancelled) return
+      setDetailSalesLoading(false)
+      if (!page?.rows.length) return
       const seen = new Set(rows.map((r) => r.id))
       const merged = [...rows]
       for (const sale of page.rows) {
@@ -461,7 +470,9 @@ export function MembersPage() {
               </div>
               <div className="grid gap-2">
                 <p className="text-sm font-medium">Transaksi POS Terakhir</p>
-                {detailSales.length === 0 ? (
+                {detailSales.length === 0 && detailSalesLoading ? (
+                  <ListRowsSkeleton rows={3} className="rounded-lg border px-3 py-2" />
+                ) : detailSales.length === 0 ? (
                   <p className="rounded-lg border border-dashed px-3 py-4 text-center text-sm text-muted-foreground">
                     Belum ada transaksi POS atas member ini.
                   </p>

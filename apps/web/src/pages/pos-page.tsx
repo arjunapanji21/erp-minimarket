@@ -53,6 +53,7 @@ import {
 } from "@starter/ui/avatar"
 import { Badge } from "@starter/ui/badge"
 import { Button } from "@starter/ui/button"
+import { Skeleton } from "@starter/ui/skeleton"
 import {
   Card,
   CardContent,
@@ -958,15 +959,24 @@ const PosProductGrid = React.memo(function PosProductGrid({
 
   if (products.length === 0) {
     if (catalogLoading) {
+      // Same grid template as the product cards so nothing shifts when the catalog lands.
       return (
-        <Card>
-          <CardHeader>
-            <CardTitle>Memuat katalog…</CardTitle>
-            <CardDescription>
-              Menyiapkan daftar produk dari Item Master.
-            </CardDescription>
-          </CardHeader>
-        </Card>
+        <div
+          className="grid gap-3"
+          style={{ gridTemplateColumns: "repeat(auto-fill, minmax(10rem, 1fr))" }}
+          role="status"
+          aria-label="Memuat katalog"
+          data-testid="pos-catalog-skeleton"
+        >
+          {Array.from({ length: 8 }, (_, i) => (
+            <div key={i} className="flex flex-col gap-2 rounded-xl border p-3">
+              <Skeleton className="aspect-square w-full rounded-lg" />
+              <Skeleton className="h-4 w-3/4" />
+              <Skeleton className="h-3 w-1/2" />
+              <Skeleton className="h-5 w-20" />
+            </div>
+          ))}
+        </div>
       )
     }
     return (
