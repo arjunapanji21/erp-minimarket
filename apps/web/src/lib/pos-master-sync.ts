@@ -928,7 +928,7 @@ async function autoFlushTick(): Promise<void> {
  */
 export async function applyFifoMovementsOnMaster(
   movements: Array<{ id: string } & Record<string, unknown>>,
-): Promise<Array<{ id: string; status: string; value: number | null }>> {
+): Promise<Array<{ id: string; status: string; value: number | null; deficitCorrection: number }>> {
   const base = apiUrl()
   if (!base) throw new Error("API master tidak tersedia")
   const rows = movements.map((m) => ({ ...m, _kind: "movement" }))
@@ -938,11 +938,15 @@ export async function applyFifoMovementsOnMaster(
     body: JSON.stringify({ movements: rows }),
   })
   if (!res.ok) throw new MasterHttpError(`Master menolak /pos/stock/fifo-apply: HTTP ${res.status}`, res.status, null)
-  const body = (await res.json()) as { results?: Array<{ id?: unknown; status?: unknown; value?: unknown }> }
+  const body = (await res.json()) as {
+    results?: Array<{ id?: unknown; status?: unknown; value?: unknown; deficitCorrection?: unknown }>
+  }
   return (Array.isArray(body.results) ? body.results : []).map((r) => ({
     id: String(r.id ?? ""),
     status: String(r.status ?? ""),
     value: r.value === null || r.value === undefined ? null : Number(r.value),
+    // B4: older masters do not send it → 0 (no correction known).
+    deficitCorrection: Number(r.deficitCorrection) || 0,
   }))
 }
 

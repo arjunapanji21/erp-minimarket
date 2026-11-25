@@ -10,7 +10,11 @@
  * never doubles it. When the master is unreachable the entry stays queued and is retried by the POS
  * auto-sync tick; nothing is booked at an estimated cost.
  */
-import { postInventoryAdjustmentToGl, postSalesOrderCogsToGl } from "@/lib/ops-gl-bridge"
+import {
+  postFifoDeficitCorrectionToGl,
+  postInventoryAdjustmentToGl,
+  postSalesOrderCogsToGl,
+} from "@/lib/ops-gl-bridge"
 import type { StockMovement } from "@/lib/movement-store"
 
 export const FIFO_JOURNAL_QUEUE_KEY = "starter.finance.fifo-journal-queue"
@@ -32,8 +36,25 @@ export type FifoJournalEntry =
       date: string
       movements: StockMovement[]
     }
+  | {
+      /**
+       * B4: a goods receipt that fills negative stock. The master re-costs the units sold below
+       * zero at this receipt's actual cost; the difference is posted as a NEW journal.
+       */
+      kind: "deficit-correction"
+      id: string
+      ref: string
+      date: string
+      movements: StockMovement[]
+    }
 
-export type FifoApplyResult = { id: string; status: string; value: number | null }
+export type FifoApplyResult = {
+  id: string
+  status: string
+  value: number | null
+  /** B4: actual − booked cost of units that filled negative stock (receipts only). */
+  deficitCorrection?: number
+}
 export type FifoApplier = (movements: StockMovement[]) => Promise<FifoApplyResult[]>
 
 function loadQueue(): FifoJournalEntry[] {
@@ -86,7 +107,7 @@ export function fifoEntryValue(entry: FifoJournalEntry, results: FifoApplyResult
   for (const m of entry.movements) {
     const r = byId.get(m.id)
     if (!r || r.value === null || !Number.isFinite(r.value)) return null
-    total += r.value
+    total += entry.kind === "deficit-correction" ? Number(r.deficitCorrection) || 0 : r.value
   }
   return Math.round(total * 100) / 100
 }
@@ -100,6 +121,10 @@ function postEntry(entry: FifoJournalEntry, value: number): { ok: true } | { ok:
       amount: Math.max(0, -value),
       date: entry.date,
     })
+    return r.ok ? { ok: true } : r
+  }
+  if (entry.kind === "deficit-correction") {
+    const r = postFifoDeficitCorrectionToGl({ ref: entry.ref, key: entry.movements[0]?.id, amount: value, date: entry.date })
     return r.ok ? { ok: true } : r
   }
   const r = postInventoryAdjustmentToGl({ ref: entry.ref, valueDelta: value, memo: entry.memo, date: entry.date })

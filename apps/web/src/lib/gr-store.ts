@@ -918,6 +918,20 @@ function applyStockFromReceipt(
       ...movementStore,
       movements: [...entries, ...movementStore.movements],
     })
+    if (direction > 0) {
+      // B4: if these units fill negative stock, the master returns actual − booked HPP; the
+      // correction is journaled once (no-op when there was no negative stock).
+      void import("@/lib/fifo-cost-client").then((m) => {
+        m.queueFifoJournal({
+          kind: "deficit-correction",
+          id: `fifo-minus-${receipt.id}-${entries[0]?.id ?? ""}`,
+          ref: receipt.number,
+          date: receipt.date,
+          movements: entries,
+        })
+        void m.flushFifoJournals()
+      })
+    }
   }
 
   const next = changed.size > 0 ? inventory.map((row) => changed.get(row.id) ?? row) : inventory

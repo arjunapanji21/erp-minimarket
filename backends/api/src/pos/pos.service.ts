@@ -204,17 +204,36 @@ type SaleLine = Record<string, unknown> & {
 /**
  * Sale line costed from its FIFO draws: `unitCost` (per sale unit) × quantity = the actual cost of
  * the layers drawn, so the POS COGS journal equals the inventory value that left the layers.
- * Quantity not drawn from stock (shortage without negative stock) carries no layer and no cost.
+ *
+ * B5: quantity NOT drawn from stock (shortage while negative stock is not allowed) is costed
+ * explicitly at the last known FIFO cost and marked (`costSource: "last-known"`, estimated qty /
+ * value), so the line never posts without HPP. No layer is touched for it (stock was not cut).
  */
-function withFifoCost(line: SaleLine, deducted: number, draws: FifoDraw[]): SaleLine {
+function withFifoCost(
+  line: SaleLine,
+  deducted: number,
+  draws: FifoDraw[],
+  estimate?: { baseQty: number; unitCost: number },
+): SaleLine {
   const qty = Number(line.quantity ?? 0) || 0;
-  const cost = drawsValue(draws);
+  const drawn = drawsValue(draws);
+  const estQty = estimate && estimate.baseQty > 0 ? estimate.baseQty : 0;
+  const estValue = estQty > 0 ? Math.round(estQty * Math.max(0, estimate!.unitCost) * 100) / 100 : 0;
+  const cost = Math.round((drawn + estValue) * 100) / 100;
   return {
     ...line,
     stockDeducted: deducted,
     unitCost: qty > 0 ? Math.round((cost / qty) * 1e6) / 1e6 : 0,
     costTotal: cost,
     costDraws: draws,
+    ...(estQty > 0
+      ? {
+          costSource: draws.length > 0 ? "fifo+last-known" : "last-known",
+          costEstimatedBaseQty: estQty,
+          costEstimatedUnitCost: Math.max(0, estimate!.unitCost),
+          costEstimatedValue: estValue,
+        }
+      : {}),
   };
 }
 
@@ -376,7 +395,33 @@ export class PosService {
     };
   }
 
-  /** HPP berjalan di valuasi master (per satuan dasar item). */
+  /**
+   * B3: cost per base unit for sale lines that carry no `unitCost` (archive import, report
+   * fallback). Reads BOTH formats: per-item rows `valuations/vc_<itemId>` (current, preferred)
+   * and the legacy single row `valuation_current.costs` (by id or SKU). Cached per call.
+   */
+  private async lineCostResolver(): Promise<(ref: { id?: string; sku?: string }) => Promise<number>> {
+    const legacy = await this.runningCosts();
+    const cache = new Map<string, number>();
+    return async (ref) => {
+      const id = String(ref.id ?? "").trim();
+      const sku = String(ref.sku ?? "").trim();
+      const key = `${id}\u0000${sku}`;
+      const hit = cache.get(key);
+      if (hit !== undefined) return hit;
+      let cost = 0;
+      if (id) {
+        const row = await this.db.get(FIFO_COLLECTION, `vc_${id}`);
+        const n = Number(row?.unitCost);
+        if (row && !row.deletedAt && Number.isFinite(n) && n > 0) cost = n;
+      }
+      if (!(cost > 0)) cost = this.baseCostFor(legacy, { id, sku } as EntityRow);
+      cache.set(key, cost);
+      return cost;
+    };
+  }
+
+  /** Legacy format: one row `valuation_current` with `costs` per id/SKU (per base unit). */
   private async runningCosts(): Promise<Record<string, number>> {
     const row = await this.db.get("valuations", "valuation_current");
     const raw = row && typeof row.costs === "object" && row.costs ? (row.costs as Record<string, unknown>) : {};
@@ -451,12 +496,13 @@ export class PosService {
     /** Per base unit; purchase receipts only. `undefined` = not sent (old client). */
     unitCost?: number;
     deviceId: string;
-  }): Promise<{ value: number; draws: FifoDraw[] }> {
+  }): Promise<{ value: number; draws: FifoDraw[]; deficitCorrection: number }> {
     const itemId = String(input.item.id ?? "");
-    if (!itemId || !input.delta) return { value: 0, draws: [] };
+    if (!itemId || !input.delta) return { value: 0, draws: [], deficitCorrection: 0 };
     let state = await this.fifoLoad(input.item, input.qtyBefore, input.at);
     let value = 0;
     let draws: FifoDraw[] = [];
+    let deficitCorrection = 0;
     if (input.delta > 0) {
       const purchase = input.type === "purchase_in";
       const cost =
@@ -476,6 +522,8 @@ export class PosService {
       });
       state = res.state;
       value = res.value;
+      // B4: a purchase that fills negative stock re-costs those units at its actual cost.
+      if (purchase) deficitCorrection = res.deficitCorrection;
     } else {
       const res = issueFifo(state, -input.delta, input.type === "purchase_out" ? { preferSource: input.source } : {});
       state = res.state;
@@ -483,7 +531,17 @@ export class PosService {
       value = -res.cost;
     }
     await this.fifoSave(itemId, state, input.deviceId);
-    return { value: roundMoney(value), draws };
+    return { value: roundMoney(value), draws, deficitCorrection: roundMoney(deficitCorrection) };
+  }
+
+  /**
+   * B5: last known FIFO cost per base unit (latest purchase layer, else last receipt cost, else the
+   * cost the opening layer would be seeded with) — the same cost negative stock is booked at.
+   * Read-only: no layer is touched.
+   */
+  private async fifoLastKnownCost(item: EntityRow, qtyBefore: number, at: string): Promise<number> {
+    if (!String(item.id ?? "")) return 0;
+    return latestCost(await this.fifoLoad(item, qtyBefore, at));
   }
 
   /** Put a sale's drawn units back (void / return) at their original cost. */
@@ -1872,11 +1930,13 @@ export class PosService {
         const current = Number(fresh.quantity ?? 0) || 0;
         let deducted = baseQty;
         let nextQty = current - baseQty;
+        let shortBaseQty = 0;
         if (nextQty < 0) {
           // E09: stok sistem kurang dari yang terjual — selalu jadi exception untuk ditinjau.
           if (!settings.allowNegativeStock) {
             deducted = Math.max(0, current);
             nextQty = current - deducted;
+            shortBaseQty = baseQty - deducted;
           }
           reviewReasons.push(`stok-kurang:${String(item.id)}`);
           exceptions.push(
@@ -1941,6 +2001,14 @@ export class PosService {
             notes: `Penjualan POS ${String(sale.saleNo ?? id)} (${String(sale.cashierUsername ?? "-")})`,
           });
         }
+        if (shortBaseQty > 0) {
+          // B5: the shortfall left no layer; cost it at the last known FIFO cost and flag it.
+          const estimateCost = await this.fifoLastKnownCost(fresh, nextQty, saleDay);
+          reviewReasons.push(`hpp-estimasi:${String(item.id)}`);
+          if (!(estimateCost > 0)) reviewReasons.push(`hpp-tidak-diketahui:${String(item.id)}`);
+          finalLines.push(withFifoCost(line, deducted, fifo.draws, { baseQty: shortBaseQty, unitCost: estimateCost }));
+          continue;
+        }
         finalLines.push(withFifoCost(line, deducted, fifo.draws));
       }
 
@@ -1997,7 +2065,7 @@ export class PosService {
     if (rawLines.length === 0) throw new BadRequestException("Penjualan tanpa baris item");
     const settings = await this.settings();
     const digits = settings.currencyFractionDigits;
-    const costs = await this.runningCosts();
+    const lineCost = await this.lineCostResolver();
     const finalLines: SaleLine[] = [];
     let subtotal = 0;
     let itemCount = 0;
@@ -2027,7 +2095,11 @@ export class PosService {
         unit: unitName,
         baseQuantity: Number(raw.baseQuantity) || qty,
         unitPrice,
-        unitCost: saleLineUnitCost(raw.unitCost, item ? this.baseCostFor(costs, item) : 0, factor),
+        unitCost: saleLineUnitCost(
+          raw.unitCost,
+          item ? await lineCost({ id: String(item.id ?? ""), sku: String(item.sku ?? "") }) : 0,
+          factor,
+        ),
         lineTotal: roundTo(lineTotal, Math.max(digits, 2)),
         stockDeducted: 0,
       });
@@ -2216,6 +2288,7 @@ export class PosService {
           after,
           fifoValue: fifo.value,
           ...(fifo.draws.length > 0 ? { fifoDraws: fifo.draws } : {}),
+          ...(fifo.deficitCorrection !== 0 ? { fifoDeficitCorrection: fifo.deficitCorrection } : {}),
         });
       });
       return { applied: true, quantity: after };
@@ -2231,8 +2304,8 @@ export class PosService {
   async fifoApplyMovements(
     rows: EntityRow[],
     deviceId: string,
-  ): Promise<Array<{ id: string; status: string; value: number | null }>> {
-    const out: Array<{ id: string; status: string; value: number | null }> = [];
+  ): Promise<Array<{ id: string; status: string; value: number | null; deficitCorrection: number }>> {
+    const out: Array<{ id: string; status: string; value: number | null; deficitCorrection: number }> = [];
     for (const row of rows.slice(0, 500)) {
       const id = String(row?.id ?? "");
       if (!id) continue;
@@ -2248,7 +2321,9 @@ export class PosService {
             : result.reason === "no-stock-effect"
               ? 0
               : null;
-      out.push({ id, status, value });
+      // B4: correction for units that filled negative stock (0 when none / not applied here).
+      const deficitCorrection = Number(ledger?.fifoDeficitCorrection) || 0;
+      out.push({ id, status, value, deficitCorrection });
     }
     return out;
   }
@@ -2883,7 +2958,7 @@ export class PosService {
       }
     }
     // Fallback: scan berhalaman + HPP dari unitCost baris atau valuasi master.
-    const costs = await this.runningCosts();
+    const lineCost = await this.lineCostResolver();
     const page = 500;
     const cap = 20_000;
     let partial = false;
@@ -2941,9 +3016,7 @@ export class PosService {
           if (!(unitCost > 0)) {
             const id = String(raw.inventoryId ?? raw.productId ?? "").trim();
             const sku = String(raw.sku ?? "").trim();
-            const base =
-              (id && costs[id] > 0 ? costs[id] : 0) ||
-              (sku ? costs[sku] || costs[sku.toUpperCase()] || 0 : 0);
+            const base = await lineCost({ id, sku });
             const baseQty = Number(raw.baseQuantity);
             const factor =
               Number.isFinite(baseQty) && baseQty > 0 && qty > 0 ? baseQty / qty : 1;
