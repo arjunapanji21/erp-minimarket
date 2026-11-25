@@ -102,7 +102,10 @@ export function useLicense(): UseLicense {
   }, [enforced])
 
   const refresh = useCallback(async () => {
-    setState({ phase: 'loading' })
+    // Re-evaluate in the background: going back to 'loading' would unmount the whole route tree
+    // (LicenseAccessProvider renders a placeholder), resetting forms mid-typing — e.g. the
+    // pairing/login fields when the master license status hydrates (flaky e2e pairing, B9).
+    // Only the first evaluation starts from 'loading' (initial state).
     setState(await evaluate(await webLicenseStorage.getLicenseKey()))
   }, [evaluate])
 
