@@ -13,6 +13,7 @@ import {
   XCircleIcon,
 } from "lucide-react"
 import { toast } from "sonner"
+import { FormSkeleton } from "@/components/loading-skeletons"
 import { ShellMainContent } from "@/components/shell-main-content"
 import { StockLocationSelect } from "@/components/stock-location-select"
 import { StockOpnameCountingPanel } from "@/components/stock-opname/counting-panel"
@@ -321,11 +322,7 @@ export function StockTakingFormPage() {
   }
 
   if (!hydrated) {
-    return (
-      <div className="flex flex-1 items-center justify-center p-8 text-sm text-muted-foreground">
-        {tx("Loading…", "Memuat…")}
-      </div>
-    )
+    return <FormSkeleton />
   }
 
   const title = editingId

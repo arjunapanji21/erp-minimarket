@@ -18,6 +18,7 @@ import {
   formatNominalDisplay,
   parseNominalInput,
 } from "@/components/amount-input"
+import { FormSkeleton } from "@/components/loading-skeletons"
 import { InventoryProductPicker } from "@/components/inventory-product-picker"
 import { InventoryQuickAddDialog } from "@/components/inventory-quick-add-dialog"
 import { PoStatusBadge } from "@/components/po-status-badge"
@@ -413,11 +414,7 @@ export function PurchaseOrderFormPage() {
   }
 
   if (!hydrated) {
-    return (
-      <div className="flex flex-1 items-center justify-center p-8 text-sm text-muted-foreground">
-        {tx("Loading…", "Memuat…")}
-      </div>
-    )
+    return <FormSkeleton />
   }
 
   return (

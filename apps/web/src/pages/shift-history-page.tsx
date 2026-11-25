@@ -52,6 +52,9 @@ import {
 import { downloadCsv } from "@/lib/valuation-store"
 import { businessDate } from "@/lib/business-day"
 import { cn } from "@/lib/utils"
+import { ListRowsSkeleton, TableRowsSkeleton } from "@/components/loading-skeletons"
+import { resolveLoadState, showsSkeleton } from "@/lib/load-state"
+import { Skeleton } from "@starter/ui/skeleton"
 
 function fmtDt(iso: string | null | undefined): string {
   if (!iso) return "—"
@@ -155,6 +158,10 @@ export function ShiftHistoryPage() {
   )
 
   const summary = useMemo(() => summarizeShiftLedger(filtered), [filtered])
+  // First master fetch still running and nothing cached: skeleton, not "no shifts".
+  const firstLoad = showsSkeleton(
+    resolveLoadState({ loading: masterState === "loading", count: allRows.length }),
+  )
 
   const selected = useMemo(
     () => (selectedId ? filtered.find((r) => r.id === selectedId) ?? allRows.find((r) => r.id === selectedId) ?? null : null),
@@ -357,7 +364,11 @@ export function ShiftHistoryPage() {
                   <CardTitle className="text-xs font-medium text-muted-foreground">{card.label}</CardTitle>
                 </CardHeader>
                 <CardContent>
-                  <p className="text-2xl font-semibold tabular-nums">{card.value}</p>
+                  {firstLoad ? (
+                    <Skeleton className="h-8 w-20" />
+                  ) : (
+                    <p className="text-2xl font-semibold tabular-nums">{card.value}</p>
+                  )}
                 </CardContent>
               </Card>
             ))}
@@ -388,7 +399,9 @@ export function ShiftHistoryPage() {
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {filtered.length === 0 ? (
+                  {filtered.length === 0 && firstLoad ? (
+                    <TableRowsSkeleton columns={7} />
+                  ) : filtered.length === 0 ? (
                     <TableRow>
                       <TableCell colSpan={7} className="py-10 text-center text-sm text-muted-foreground">
                         {tx("No shifts match these filters.", "Tidak ada shift yang cocok dengan filter.")}
@@ -517,9 +530,7 @@ export function ShiftHistoryPage() {
                     {selectedSalesLoading ? "" : ` (${selectedSales.length})`}
                   </p>
                   {selectedSalesLoading ? (
-                    <p className="text-sm text-muted-foreground">
-                      {tx("Loading sales…", "Memuat penjualan…")}
-                    </p>
+                    <ListRowsSkeleton rows={3} className="rounded-lg border px-3 py-2" />
                   ) : selectedSales.length === 0 ? (
                     <p className="text-sm text-muted-foreground">
                       {tx(

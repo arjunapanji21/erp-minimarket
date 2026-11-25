@@ -11,6 +11,7 @@ import {
   XCircleIcon,
 } from "lucide-react"
 import { toast } from "sonner"
+import { FormSkeleton } from "@/components/loading-skeletons"
 import { GrLinesKeyboardTable } from "@/components/goods-receipt/gr-lines-keyboard-table"
 import { PurchaseReturnDialog } from "@/components/goods-receipt/purchase-return-dialog"
 import { ShellMainContent } from "@/components/shell-main-content"
@@ -812,11 +813,7 @@ export function GoodsReceiptFormPage() {
   }
 
   if (!hydrated) {
-    return (
-      <div className="flex flex-1 items-center justify-center p-8 text-sm text-muted-foreground">
-        {tx("Loading…", "Memuat…")}
-      </div>
-    )
+    return <FormSkeleton />
   }
 
   return (

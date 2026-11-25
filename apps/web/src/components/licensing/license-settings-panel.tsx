@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { CopyIcon } from 'lucide-react'
 import { toast } from 'sonner'
+import { ValueSkeleton } from '@/components/loading-skeletons'
 import { Badge } from '@starter/ui/badge'
 import { Button } from '@starter/ui/button'
 import { Separator } from '@starter/ui/separator'
@@ -118,7 +119,7 @@ export function LicenseSettingsPanel() {
           <p className="text-sm font-medium">ID Perangkat (HWID)</p>
           <div className="flex flex-wrap items-start gap-2">
             <code className="bg-muted min-w-0 flex-1 rounded-md px-3 py-2 font-mono text-xs break-all">
-              {device?.hwid ?? 'Memuat…'}
+              {device?.hwid ?? <ValueSkeleton className="h-3 w-48" />}
             </code>
             <Button
               type="button"

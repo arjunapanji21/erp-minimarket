@@ -2,6 +2,7 @@
 
 import { Link } from "react-router-dom"
 import { Badge } from "@starter/ui/badge"
+import { Skeleton } from "@starter/ui/skeleton"
 import {
   Card,
   CardAction,
@@ -21,6 +22,7 @@ import type {
   DashboardStockAttention,
   DashboardSummaryDeltas,
 } from "@/hooks/use-dashboard-overview"
+import { ValueSkeleton } from "@/components/loading-skeletons"
 import { useLanguage, useTx } from "@/lib/i18n"
 import { cn } from "@/lib/utils"
 import { MinusIcon, TrendingDownIcon, TrendingUpIcon } from "lucide-react"
@@ -94,10 +96,12 @@ export function SectionCards({
     summary: string
     detail: string
     href?: string
+    loading?: boolean
   }> = [
     {
       title: tx("Total Revenue", "Total Omzet"),
-      value: salesReady ? formatMoney(summary.revenue) : "…",
+      loading: !salesReady,
+      value: salesReady ? formatMoney(summary.revenue) : "",
       change: salesReady ? deltas.revenue : null,
       summary: !salesReady
         ? tx("Loading…", "Memuat…")
@@ -115,7 +119,8 @@ export function SectionCards({
     },
     {
       title: tx("Gross profit", "Laba kotor"),
-      value: salesReady ? formatMoney(summary.grossProfit) : "…",
+      loading: !salesReady,
+      value: salesReady ? formatMoney(summary.grossProfit) : "",
       change: salesReady ? deltas.grossProfit : null,
       summary: !salesReady
         ? tx("Loading…", "Memuat…")
@@ -135,7 +140,8 @@ export function SectionCards({
     },
     {
       title: tx("Transactions", "Transaksi"),
-      value: salesReady ? formatNumber(summary.transactions) : "…",
+      loading: !salesReady,
+      value: salesReady ? formatNumber(summary.transactions) : "",
       change: salesReady ? deltas.transactions : null,
       summary: !salesReady
         ? tx("Loading…", "Memuat…")
@@ -153,7 +159,8 @@ export function SectionCards({
     },
     {
       title: tx("Stock alerts", "Peringatan stok"),
-      value: stock.ready ? formatNumber(attention) : "…",
+      loading: !stock.ready,
+      value: stock.ready ? formatNumber(attention) : "",
       change: null,
       summary: !stock.ready
         ? tx("Loading…", "Memuat…")
@@ -180,7 +187,9 @@ export function SectionCards({
   if (showLiquidity) {
     metrics.push({
       title: tx("Cash & bank", "Kas & bank"),
-      value: liquidityReady && liquidity ? formatMoney(liquidity.combinedTotal) : "…",
+      loading: !liquidityReady,
+      // Ready without any account: show a dash instead of a never-ending "…".
+      value: liquidity ? formatMoney(liquidity.combinedTotal) : "—",
       change: null,
       summary: !liquidityReady
         ? tx("Loading…", "Memuat…")
@@ -209,7 +218,26 @@ export function SectionCards({
         showLiquidity ? "@5xl/main:grid-cols-3 @7xl/main:grid-cols-5" : "@5xl/main:grid-cols-4",
       )}
     >
-      {metrics.map((metric) => (
+      {metrics.map((metric) =>
+        metric.loading ? (
+          <Card
+            key={metric.title}
+            className="@container/card"
+            aria-busy="true"
+            data-testid="kpi-card-loading"
+          >
+            <CardHeader>
+              <CardDescription>{metric.title}</CardDescription>
+              <CardTitle className="text-2xl font-semibold tabular-nums @[250px]/card:text-3xl">
+                <ValueSkeleton className="w-32" />
+              </CardTitle>
+            </CardHeader>
+            <CardFooter className="flex-col items-start gap-1.5 text-sm">
+              <Skeleton className="h-4 w-36 max-w-full" />
+              <Skeleton className="h-4 w-28 max-w-full" />
+            </CardFooter>
+          </Card>
+        ) : (
         <Card key={metric.title} className="@container/card">
           <CardHeader>
             <CardDescription>{metric.title}</CardDescription>
@@ -233,7 +261,8 @@ export function SectionCards({
             <div className="text-muted-foreground">{metric.detail}</div>
           </CardFooter>
         </Card>
-      ))}
+        ),
+      )}
     </div>
   )
 }

@@ -64,6 +64,8 @@ import { downloadCsv } from "@/lib/valuation-store"
 import { businessDate } from "@/lib/business-day"
 import { loadInventoryAsync } from "@/lib/inventory-store"
 import { cn } from "@/lib/utils"
+import { TableRowsSkeleton } from "@/components/loading-skeletons"
+import { Skeleton } from "@starter/ui/skeleton"
 
 type TabId = "transactions" | "product" | "group" | "category" | "cashier" | "payment"
 
@@ -178,10 +180,15 @@ export function SalesReportsPage() {
     let cancelIdle: (() => void) | undefined
 
     cancelIdle = scheduleIdle(() => {
-      void loadInventoryAsync().then((items) => {
-        if (cancelled) return
-        setCategoryMap(buildInventoryCategoryMap(items))
-      })
+      void loadInventoryAsync()
+        .then((items) => {
+          if (cancelled) return
+          setCategoryMap(buildInventoryCategoryMap(items))
+        })
+        .catch(() => {
+          // Never leave the category tabs loading forever; show "Tanpa kategori" instead.
+          if (!cancelled) setCategoryMap(new Map())
+        })
     })
 
     return () => {
@@ -306,6 +313,8 @@ export function SalesReportsPage() {
   }, [digestEligible, digest, localProfit])
 
   const tablesLoading = !localReady
+  // KPI values come from the master digest or the local ledger, whichever lands first.
+  const summaryLoading = !localReady && !(digestEligible && digest)
   const categoryLoading = localReady && categoryMap === null && (tab === "category" || tab === "group")
 
   const periodLabel = allTime
@@ -481,18 +490,21 @@ export function SalesReportsPage() {
 
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6">
             <SummaryStat
+              loading={summaryLoading}
               icon={<ShoppingCartIcon className="size-4" />}
               label={tx("Transactions", "Transaksi")}
               value={`${summary.txnCount}`}
               hint={`${summary.posCount} POS · ${summary.soCount} SO`}
             />
             <SummaryStat
+              loading={summaryLoading}
               icon={<FileBarChartIcon className="size-4" />}
               label={tx("Omzet", "Omzet")}
               value={formatMoney(summary.total)}
               hint={`${fmtQty(summary.itemCount)} ${tx("items", "item")}`}
             />
             <SummaryStat
+              loading={summaryLoading}
               icon={<BanknoteIcon className="size-4" />}
               label={tx("COGS (HPP)", "HPP (COGS)")}
               value={formatMoney(profit.cogs)}
@@ -503,18 +515,21 @@ export function SalesReportsPage() {
               }
             />
             <SummaryStat
+              loading={summaryLoading}
               icon={<BanknoteIcon className="size-4" />}
               label={tx("Gross profit", "Laba kotor")}
               value={formatMoney(profit.grossProfit)}
               hint={tx("Omzet − HPP", "Omzet − HPP")}
             />
             <SummaryStat
+              loading={tablesLoading}
               icon={<BanknoteIcon className="size-4" />}
               label={tx("Discount", "Diskon")}
               value={formatMoney(summary.discount)}
               hint={tx("Period discounts", "Diskon periode")}
             />
             <SummaryStat
+              loading={tablesLoading}
               icon={<UsersIcon className="size-4" />}
               label={tx("Cashiers", "Kasir")}
               value={`${byCashier.length}`}
@@ -530,12 +545,6 @@ export function SalesReportsPage() {
             <CompanyPrintHeader title={tx("Sales Report", "Laporan Penjualan")} subtitle={periodLabel} />
           </div>
 
-          {tablesLoading ? (
-            <p className="text-sm text-muted-foreground">
-              {tx("Loading report tables…", "Memuat tabel laporan…")}
-            </p>
-          ) : null}
-
           <Tabs value={tab} onValueChange={(v) => setTab(v as TabId)}>
             <TabsList className="flex h-auto flex-wrap">
               <TabsTrigger value="transactions">{tx("Transactions", "Transaksi")}</TabsTrigger>
@@ -547,7 +556,7 @@ export function SalesReportsPage() {
             </TabsList>
 
             <TabsContent value="transactions" className="mt-3">
-              <ReportTable empty={!tablesLoading && txns.length === 0}>
+              <ReportTable empty={!tablesLoading && txns.length === 0} loading={tablesLoading} columns={8}>
                 <TableHeader>
                   <TableRow>
                     <TableHead>{tx("Date", "Tanggal")}</TableHead>
@@ -595,7 +604,7 @@ export function SalesReportsPage() {
             </TabsContent>
 
             <TabsContent value="product" className="mt-3">
-              <ReportTable empty={!tablesLoading && products.length === 0}>
+              <ReportTable empty={!tablesLoading && products.length === 0} loading={tablesLoading} columns={5}>
                 <TableHeader>
                   <TableRow>
                     <TableHead>SKU</TableHead>
@@ -635,12 +644,7 @@ export function SalesReportsPage() {
             </TabsContent>
 
             <TabsContent value="group" className="mt-3">
-              {categoryLoading ? (
-                <p className="mb-2 text-sm text-muted-foreground">
-                  {tx("Resolving categories…", "Memuat kategori…")}
-                </p>
-              ) : null}
-              <ReportTable empty={!tablesLoading && !categoryLoading && byGroup.length === 0}>
+              <ReportTable empty={!tablesLoading && !categoryLoading && byGroup.length === 0} loading={tablesLoading || categoryLoading} columns={5}>
                 <TableHeader>
                   <TableRow>
                     <TableHead>{tx("Group", "Grup")}</TableHead>
@@ -680,12 +684,7 @@ export function SalesReportsPage() {
             </TabsContent>
 
             <TabsContent value="category" className="mt-3">
-              {categoryLoading ? (
-                <p className="mb-2 text-sm text-muted-foreground">
-                  {tx("Resolving categories…", "Memuat kategori…")}
-                </p>
-              ) : null}
-              <ReportTable empty={!tablesLoading && !categoryLoading && byCategory.length === 0}>
+              <ReportTable empty={!tablesLoading && !categoryLoading && byCategory.length === 0} loading={tablesLoading || categoryLoading} columns={5}>
                 <TableHeader>
                   <TableRow>
                     <TableHead>{tx("Group", "Grup")}</TableHead>
@@ -725,7 +724,7 @@ export function SalesReportsPage() {
             </TabsContent>
 
             <TabsContent value="cashier" className="mt-3">
-              <ReportTable empty={!tablesLoading && byCashier.length === 0}>
+              <ReportTable empty={!tablesLoading && byCashier.length === 0} loading={tablesLoading} columns={5}>
                 <TableHeader>
                   <TableRow>
                     <TableHead>{tx("Cashier", "Kasir")}</TableHead>
@@ -750,7 +749,7 @@ export function SalesReportsPage() {
             </TabsContent>
 
             <TabsContent value="payment" className="mt-3">
-              <ReportTable empty={!tablesLoading && byPayment.length === 0}>
+              <ReportTable empty={!tablesLoading && byPayment.length === 0} loading={tablesLoading && byPayment.length === 0} columns={3}>
                 <TableHeader>
                   <TableRow>
                     <TableHead>{tx("Payment method", "Metode bayar")}</TableHead>
@@ -781,11 +780,13 @@ function SummaryStat({
   label,
   value,
   hint,
+  loading = false,
 }: {
   icon: ReactNode
   label: string
   value: string
   hint: string
+  loading?: boolean
 }) {
   return (
     <Card>
@@ -793,8 +794,17 @@ function SummaryStat({
         <div className="rounded-md bg-muted p-2 text-muted-foreground">{icon}</div>
         <div className="min-w-0">
           <p className="text-xs text-muted-foreground">{label}</p>
-          <p className="truncate text-lg font-semibold tabular-nums tracking-tight">{value}</p>
-          <p className="truncate text-xs text-muted-foreground">{hint}</p>
+          {loading ? (
+            <>
+              <Skeleton className="my-1 h-5 w-24" />
+              <Skeleton className="h-3 w-20" />
+            </>
+          ) : (
+            <>
+              <p className="truncate text-lg font-semibold tabular-nums tracking-tight">{value}</p>
+              <p className="truncate text-xs text-muted-foreground">{hint}</p>
+            </>
+          )}
         </div>
       </CardContent>
     </Card>
@@ -804,14 +814,29 @@ function SummaryStat({
 function ReportTable({
   children,
   empty,
+  loading = false,
+  columns,
 }: {
   children: ReactNode
   empty: boolean
+  /** Ledger still loading: skeleton rows under the header instead of an empty table. */
+  loading?: boolean
+  columns: number
 }) {
   const tx = useTx()
   return (
-    <div className={cn("overflow-x-auto rounded-lg border", empty && "opacity-90")}>
-      <Table>{children}</Table>
+    <div
+      className={cn("overflow-x-auto rounded-lg border", empty && "opacity-90")}
+      aria-busy={loading || undefined}
+    >
+      <Table>
+        {children}
+        {loading ? (
+          <TableBody>
+            <TableRowsSkeleton columns={columns} rows={6} />
+          </TableBody>
+        ) : null}
+      </Table>
       {empty ? (
         <p className="px-4 py-8 text-center text-sm text-muted-foreground">
           {tx("No rows for this filter.", "Tidak ada data untuk filter ini.")}

@@ -1,3 +1,4 @@
+import { Skeleton } from "@starter/ui/skeleton"
 import { useLanguage } from "@/lib/i18n"
 import { Area, AreaChart, CartesianGrid, XAxis } from "recharts"
 import {
@@ -71,9 +72,7 @@ export function ChartAreaInteractive({
       </CardHeader>
       <CardContent className="px-2 pt-4 sm:px-6 sm:pt-6">
         {loading && series.length === 0 ? (
-          <div className="text-muted-foreground flex h-[250px] items-center justify-center text-sm">
-            {lang === "id" ? "Memuat grafik…" : "Loading chart…"}
-          </div>
+          <Skeleton className="h-[250px] w-full rounded-lg" data-testid="chart-skeleton" />
         ) : (
           <ChartContainer
             config={chartConfig}

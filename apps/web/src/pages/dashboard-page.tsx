@@ -90,6 +90,7 @@ export function DashboardPage() {
             recentSales={overview.recentSales}
             topItems={overview.topItems}
             topItemsReady={overview.topItemsReady}
+            recentSalesReady={overview.recentSalesReady}
           />
         </div>
       </ShellMainContent>

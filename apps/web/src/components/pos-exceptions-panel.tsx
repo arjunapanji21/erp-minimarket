@@ -17,6 +17,8 @@ import { formatMoney, loadCurrencySettings } from "@/lib/currency-settings"
 import { loadRecentPosSales, type PosSaleRecord } from "@/lib/pos-sales-store"
 import { loadShiftHistory } from "@/lib/pos-security-store"
 import { businessDate } from "@/lib/business-day"
+import { Skeleton } from "@starter/ui/skeleton"
+import { ListRowsSkeleton } from "@/components/loading-skeletons"
 import {
   fetchMasterExceptionData,
   loadCachedStorePolicy,
@@ -348,11 +350,14 @@ export function PosExceptionInboxCard() {
   const [offline, setOffline] = useState(false)
   useEffect(() => {
     let alive = true
-    void fetchMasterExceptionData().then((res) => {
-      if (!alive) return
-      setOffline(!res)
-      setData((res?.exceptions ?? []).filter((e) => (e.status ?? "open") === "open"))
-    })
+    void fetchMasterExceptionData()
+      // A rejected fetch counts as offline instead of leaving the card loading forever.
+      .catch(() => null)
+      .then((res) => {
+        if (!alive) return
+        setOffline(!res)
+        setData((res?.exceptions ?? []).filter((e) => (e.status ?? "open") === "open"))
+      })
     return () => {
       alive = false
     }
@@ -363,14 +368,18 @@ export function PosExceptionInboxCard() {
       <div className="flex items-center justify-between gap-2">
         <h3 className="flex items-center gap-2 text-sm font-medium">
           <TriangleAlertIcon className="size-4" /> Pengecualian POS perlu ditinjau
-          <Badge variant={rows.length ? "destructive" : "secondary"}>{data?.length ?? 0}</Badge>
+          {data === null ? (
+            <Skeleton className="h-5 w-7 rounded-full" />
+          ) : (
+            <Badge variant={rows.length ? "destructive" : "secondary"}>{data.length}</Badge>
+          )}
         </h3>
         <Button type="button" size="sm" variant="outline" asChild>
           <Link to="/settings?tab=pos-exceptions">Buka Pengecualian POS</Link>
         </Button>
       </div>
       {data === null ? (
-        <p className="text-muted-foreground text-sm">Memuat…</p>
+        <ListRowsSkeleton rows={3} />
       ) : offline ? (
         <p className="text-muted-foreground text-sm">Master tidak terjangkau — exception POS belum bisa dimuat.</p>
       ) : rows.length === 0 ? (

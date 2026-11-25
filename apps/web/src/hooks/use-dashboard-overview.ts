@@ -72,6 +72,7 @@ export type DashboardOverview = {
   liquidityReady: boolean
   topItems: SalesProductRow[]
   topItemsReady: boolean
+  recentSalesReady: boolean
 }
 
 const EMPTY_SUMMARY: AnalyticsSummary = {
@@ -139,6 +140,7 @@ export function useDashboardOverview(range: PeriodRange): DashboardOverview {
   const [liquidityReady, setLiquidityReady] = useState(false)
   const [topItems, setTopItems] = useState<SalesProductRow[]>([])
   const [topItemsReady, setTopItemsReady] = useState(false)
+  const [recentSalesReady, setRecentSalesReady] = useState(false)
 
   useEffect(() => {
     let cancelled = false
@@ -151,7 +153,10 @@ export function useDashboardOverview(range: PeriodRange): DashboardOverview {
     void fetchSalesReportDigest({
       from: toDateKey(range.from),
       to: toDateKey(range.to),
-    }).then(async (digest) => {
+    })
+      // A rejected fetch must fall back to local data, not leave KPIs loading forever.
+      .catch(() => null)
+      .then(async (digest) => {
       if (cancelled) return
       if (digest) {
         const current = summaryFromReportDigest(digest)
@@ -162,7 +167,7 @@ export function useDashboardOverview(range: PeriodRange): DashboardOverview {
         const prevDigest = await fetchSalesReportDigest({
           from: toDateKey(prev.from),
           to: toDateKey(prev.to),
-        })
+        }).catch(() => null)
         if (cancelled) return
         if (prevDigest) {
           const previous = summaryFromReportDigest(prevDigest)
@@ -228,12 +233,19 @@ export function useDashboardOverview(range: PeriodRange): DashboardOverview {
     if (!applyMeta()) {
       cancelIdle = scheduleIdle(() => {
         void refreshInventoryStockStatsAsync().then((stats) => {
-          if (cancelled || !stats) return
+          if (cancelled) return
+          // No catalog meta yet (fresh install): settle as empty instead of "…" forever.
+          if (!stats) {
+            setStock({ ...EMPTY_STOCK, ready: true })
+            return
+          }
           setStock({
             ...stats,
             preview: loadInventoryRowsByIds<InventoryItem>(stats.attentionIds).slice(0, 6),
             ready: true,
           })
+        }, () => {
+          if (!cancelled) setStock({ ...EMPTY_STOCK, ready: true })
         })
       })
     }
@@ -272,13 +284,19 @@ export function useDashboardOverview(range: PeriodRange): DashboardOverview {
 
     const applyLocal = () => {
       const rows = loadRecentPosSales(6).filter((sale) => sale.status === "completed").slice(0, 6)
-      if (!cancelled) setRecentSales(rows)
+      if (!cancelled) {
+        setRecentSales(rows)
+        setRecentSalesReady(true)
+      }
     }
 
-    void fetchPosSalesPage({ limit: 6, offset: 0, status: "completed" }).then((page) => {
+    void fetchPosSalesPage({ limit: 6, offset: 0, status: "completed" })
+      .catch(() => null)
+      .then((page) => {
       if (cancelled) return
       if (page?.rows?.length) {
         setRecentSales(page.rows.slice(0, 6))
+        setRecentSalesReady(true)
         return
       }
       cancelIdle = scheduleIdle(applyLocal)
@@ -347,5 +365,6 @@ export function useDashboardOverview(range: PeriodRange): DashboardOverview {
     liquidityReady,
     topItems,
     topItemsReady,
+    recentSalesReady,
   }
 }
