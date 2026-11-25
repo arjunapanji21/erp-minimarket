@@ -10,6 +10,7 @@ import {
   WalletIcon,
 } from "lucide-react"
 import { toast } from "sonner"
+import { KpiCardsSkeleton, TableSkeleton } from "@/components/loading-skeletons"
 import { CompanyPrintHeader } from "@/components/company-print-header"
 import { ShellMainContent } from "@/components/shell-main-content"
 import { printPrintRootAfterPaint } from "@/lib/browser-print"
@@ -205,6 +206,8 @@ export function FinancialStatementsPage() {
     defaultStatementPeriod(),
   )
   const [activeTab, setActiveTab] = useState("income")
+  // Skeleton only before the first GL read; later refreshes keep the visible statements.
+  const firstLoad = !storeReady && store.accounts.length === 0 && store.journals.length === 0
 
   // Defer GL + journal scan off first paint — heavy stringify/parse + scans.
   useEffect(() => {
@@ -308,11 +311,6 @@ export function FinancialStatementsPage() {
             </Button>
           </div>
 
-          {!storeReady ? (
-            <p className="text-sm text-muted-foreground print:hidden">
-              Memuat buku besar dan jurnal…
-            </p>
-          ) : null}
 
           <div className="grid grid-cols-1 gap-3 print:hidden sm:grid-cols-2 sm:items-end lg:grid-cols-4">
             <div className="grid gap-1.5">
@@ -395,6 +393,16 @@ export function FinancialStatementsPage() {
             </div>
           </div>
 
+          {firstLoad ? (
+            <>
+              <KpiCardsSkeleton
+                count={4}
+                className="grid grid-cols-1 gap-4 print:hidden @xl/main:grid-cols-4"
+              />
+              <TableSkeleton rows={8} columns={3} label="Memuat buku besar dan jurnal" />
+            </>
+          ) : (
+          <>
           <div className="grid grid-cols-1 gap-4 print:hidden @xl/main:grid-cols-4">
             <Card>
               <CardHeader className="pb-2">
@@ -602,6 +610,8 @@ export function FinancialStatementsPage() {
               </TabsContent>
             </Tabs>
           </div>
+          </>
+          )}
         </div>
       </ShellMainContent>
     </div>
