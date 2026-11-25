@@ -1,5 +1,6 @@
 "use client"
 
+import { Skeleton } from "@starter/ui/skeleton"
 import { useCallback, useEffect, useState } from "react"
 import { toast } from "sonner"
 import { Badge } from "@starter/ui/badge"
@@ -148,7 +149,13 @@ export function LanDevicesCard() {
           </Button>
         </div>
       ) : null}
-      {devices === null && !error ? <p className="text-xs text-muted-foreground">{tx("Loading…", "Memuat…")}</p> : null}
+      {devices === null && !error ? (
+        <div className="grid gap-1.5" role="status" aria-label={tx("Loading devices", "Memuat perangkat")}>
+          <Skeleton className="h-3 w-32" />
+          <Skeleton className="h-8 w-full" />
+          <Skeleton className="h-8 w-full" />
+        </div>
+      ) : null}
       {devices ? (
         <p className="text-xs text-muted-foreground">
           {tx("Active cashier PCs", "PC kasir aktif")}: {slaveCount}

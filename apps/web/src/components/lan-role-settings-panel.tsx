@@ -36,6 +36,7 @@ import {
 } from "@/lib/live-refresh"
 import { runUnifiedStoreSync } from "@/lib/store-sync-now"
 import { isDesktopRuntime } from "@/lib/save-blob"
+import { ValueSkeleton } from "@/components/loading-skeletons"
 import {
   loadDesktopPrefs,
   saveDesktopPrefs,
@@ -60,6 +61,7 @@ export function LanRoleSettingsPanel() {
   const [outboxDead, setOutboxDead] = useState(() => posOutboxDeadCount())
   const [outboxRejection, setOutboxRejection] = useState(() => posOutboxLatestRejection())
   const [storeHealth, setStoreHealth] = useState<StoreSyncHealth | null>(null)
+  const [storeHealthLoading, setStoreHealthLoading] = useState(false)
   const [desktopPrefs, setDesktopPrefs] = useState<DesktopPrefs>({
     autorun: true,
     closeToTray: true,
@@ -131,9 +133,14 @@ export function LanRoleSettingsPanel() {
     if (role !== "slave" && role !== "master") return
     let cancelled = false
     const refresh = () => {
-      void checkStoreSyncHealth().then((health) => {
-        if (!cancelled) setStoreHealth(health)
-      })
+      setStoreHealthLoading(true)
+      void checkStoreSyncHealth()
+        .catch(() => null)
+        .then((health) => {
+          if (cancelled) return
+          setStoreHealth(health)
+          setStoreHealthLoading(false)
+        })
     }
     refresh()
     window.addEventListener("starter:catalog-resync", refresh)
@@ -305,6 +312,9 @@ export function LanRoleSettingsPanel() {
     }
   }
 
+  // Count not known yet: skeleton while checking, a dash when there is nothing to check.
+  const healthPlaceholder = storeHealthLoading ? <ValueSkeleton className="h-3 w-6" /> : "—"
+
   return (
     <div className="grid max-w-xl gap-6">
       <div className="space-y-1">
@@ -448,17 +458,17 @@ export function LanRoleSettingsPanel() {
             </Badge>
           ) : null}
           <Badge variant="outline">
-            SKU {storeHealth?.local ?? "…"}
+            SKU {storeHealth?.local ?? healthPlaceholder}
             {storeHealth?.remote != null ? ` / ${storeHealth.remote}` : ""}
           </Badge>
           <Badge variant="outline">
-            GR {storeHealth?.goodsReceiptsLocal ?? "…"}
+            GR {storeHealth?.goodsReceiptsLocal ?? healthPlaceholder}
             {storeHealth?.goodsReceiptsRemote != null
               ? ` / ${storeHealth.goodsReceiptsRemote}`
               : ""}
           </Badge>
           <Badge variant="outline">
-            {tx("Sales", "Jual")} {storeHealth?.salesLocal ?? "…"}
+            {tx("Sales", "Jual")} {storeHealth?.salesLocal ?? healthPlaceholder}
             {storeHealth?.salesRemote != null ? ` / ${storeHealth.salesRemote}` : ""}
           </Badge>
           {storeHealth?.reportStale ? (
