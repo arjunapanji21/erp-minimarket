@@ -24,6 +24,7 @@ import {
   APPROVALS_UPDATED_EVENT,
 } from "@/lib/approval-store"
 import { statusLabel, type InventoryItem } from "@/lib/inventory-store"
+import { ListRowsSkeleton, ValueSkeleton } from "@/components/loading-skeletons"
 import { useTx } from "@/lib/i18n"
 import type { DashboardStockAttention } from "@/hooks/use-dashboard-overview"
 import { type PosSaleRecord } from "@/lib/pos-sales-store"
@@ -73,6 +74,7 @@ type DashboardOpsWidgetsProps = {
   recentSales: PosSaleRecord[]
   topItems?: SalesProductRow[]
   topItemsReady?: boolean
+  recentSalesReady?: boolean
 }
 
 /** Widgets operasional ritel di bawah chart ringkasan (stok + penjualan/persetujuan). */
@@ -81,6 +83,7 @@ export function DashboardOpsWidgets({
   recentSales,
   topItems = [],
   topItemsReady = false,
+  recentSalesReady = true,
 }: DashboardOpsWidgetsProps) {
   const tx = useTx()
   const [approvalTick, setApprovalTick] = useState(0)
@@ -123,9 +126,7 @@ export function DashboardOpsWidgets({
         </CardHeader>
         <CardContent>
           {!topItemsReady ? (
-            <p className="text-muted-foreground text-sm">
-              {tx("Loading top items…", "Memuat barang terlaris…")}
-            </p>
+            <ListRowsSkeleton rows={5} />
           ) : topItems.length === 0 ? (
             <p className="text-muted-foreground text-sm">
               {tx(
@@ -177,7 +178,7 @@ export function DashboardOpsWidgets({
               {" · "}
               <span className="tabular-nums">
                 {!stock.ready
-                  ? "…"
+                  ? <ValueSkeleton className="h-3 w-20" />
                   : `${stock.low} ${tx("low", "menipis")} / ${stock.out} ${tx("out", "habis")}`}
               </span>
             </CardDescription>
@@ -188,9 +189,7 @@ export function DashboardOpsWidgets({
         </CardHeader>
         <CardContent>
           {!stock.ready ? (
-            <p className="text-muted-foreground text-sm">
-              {tx("Loading stock alerts…", "Memuat peringatan stok…")}
-            </p>
+            <ListRowsSkeleton rows={4} />
           ) : lowStock.length === 0 ? (
             <p className="text-muted-foreground text-sm">
               {tx(
@@ -253,7 +252,9 @@ export function DashboardOpsWidgets({
           </div>
         </CardHeader>
         <CardContent>
-          {recentSales.length === 0 ? (
+          {!recentSalesReady ? (
+            <ListRowsSkeleton rows={4} />
+          ) : recentSales.length === 0 ? (
             <p className="text-muted-foreground text-sm">
               {tx(
                 "No completed sales yet — ring them up in POS.",

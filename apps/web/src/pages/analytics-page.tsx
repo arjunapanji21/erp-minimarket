@@ -7,6 +7,7 @@ import {
   TrendingDownIcon,
   TrendingUpIcon,
 } from "lucide-react"
+import { KpiCardsSkeleton } from "@/components/loading-skeletons"
 import { ChartAreaInteractive } from "@/components/chart-area-interactive"
 import {
   createResourceColumnHelper,
@@ -154,6 +155,9 @@ export function AnalyticsPage() {
     return localSummary
   }, [digest, localSalesReady, localSummary])
 
+  // Neither the master digest nor the local ledger has landed yet: skeleton, not "Belum ada penjualan".
+  const kpiLoading = !digest && !localSalesReady
+
   const funnel = useMemo(
     () => buildRetailFunnel(range, localSales),
     [range, localSales],
@@ -265,6 +269,12 @@ export function AnalyticsPage() {
             <PeriodDateRangePicker value={range} onChange={setRange} />
           </div>
 
+          {kpiLoading ? (
+            <KpiCardsSkeleton
+              count={4}
+              className="grid grid-cols-1 gap-4 @xl/main:grid-cols-2 @5xl/main:grid-cols-4"
+            />
+          ) : (
           <div className="grid grid-cols-1 gap-4 @xl/main:grid-cols-2 @5xl/main:grid-cols-4">
             <Card>
               <CardHeader className="pb-2">
@@ -325,9 +335,10 @@ export function AnalyticsPage() {
               </CardContent>
             </Card>
           </div>
+          )}
 
           <div className="grid gap-4 md:gap-6 @5xl/main:grid-cols-[1.4fr_1fr]">
-            <ChartAreaInteractive timeRange={range} data={series} />
+            <ChartAreaInteractive timeRange={range} data={series} loading={kpiLoading} />
 
             <Card>
               <CardHeader>
