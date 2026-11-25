@@ -603,10 +603,23 @@ export function StockViewsPage() {
         icon={<ScaleIcon />}
         label={tx("Items where card ≠ on hand", "Barang selisih kartu vs saldo")}
         tone={mismatchCount ? "warn" : mismatchCount === 0 ? "ok" : undefined}
-        value={mismatchCount === null ? "—" : itemsReady ? formatStockQty(mismatchCount) : "…"}
+        value={
+          mismatchCount === null ? (
+            <span className="text-base font-medium text-muted-foreground" data-testid="mismatch-unavailable">
+              {tx("Needs the master PC", "Dibutuhkan koneksi ke PC master")}
+            </span>
+          ) : itemsReady ? (
+            formatStockQty(mismatchCount)
+          ) : (
+            "…"
+          )
+        }
         hint={
           mismatchCount === null
-            ? tx("Not available in the browser — open on the master PC", "Tidak tersedia di browser — buka di PC master")
+            ? tx(
+                "Counted from the full catalog and stock card, which only the master PC holds. Open this page on the master PC to see the number.",
+                "Dihitung dari seluruh katalog dan kartu stok yang hanya ada di PC master. Buka halaman ini di PC master untuk melihat angkanya.",
+              )
             : tx("Item Master qty ≠ sum of movements; see the Balance tab", "Qty Master Item ≠ jumlah mutasi; lihat tab Saldo")
         }
       />
