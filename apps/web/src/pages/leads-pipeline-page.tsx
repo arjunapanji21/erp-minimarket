@@ -106,7 +106,7 @@ import {
   type LeadStore,
   type LeadTemperature,
 } from "@/lib/lead-store"
-import { pageSlice, type TablePaginationState } from "@/lib/table-page"
+import { type TablePaginationState } from "@/lib/table-page"
 import { cn } from "@/lib/utils"
 import { businessDate } from "@/lib/business-day"
 
@@ -504,11 +504,6 @@ export function LeadsPipelinePage() {
         return true
       }),
     [queryFiltered, stageFilters, sourceFilters, temperatureFilters],
-  )
-
-  const pagedLeads = useMemo(
-    () => pageSlice(filtered, pagination),
-    [filtered, pagination],
   )
 
   useEffect(() => {
@@ -1058,7 +1053,7 @@ export function LeadsPipelinePage() {
                   </p>
                 </div>
                 <ResourceDataTable
-                  data={pagedLeads}
+                  data={filtered}
                   columns={columns}
                   searchValue={query}
                   onSearchChange={setQuery}
@@ -1068,8 +1063,7 @@ export function LeadsPipelinePage() {
                   addLabel="Prospek baru"
                   onAddClick={openCreate}
                   filterSlot={filterSlot}
-                  manualPagination
-                  rowCount={filtered.length}
+                  paginateClientSide
                   pagination={pagination}
                   onPaginationChange={setPagination}
                 />

@@ -111,7 +111,6 @@ import {
 } from "@/lib/currency-settings"
 import { cn } from "@/lib/utils"
 import { businessDate } from "@/lib/business-day"
-import { pageSlice } from "@/lib/table-page"
 import { useLatestHandlers } from "@/lib/use-latest-handlers"
 
 const accountColumnHelper = createResourceColumnHelper<CashBankAccount>()
@@ -359,11 +358,6 @@ export function CashBankPage() {
       prev.pageIndex === 0 ? prev : { ...prev, pageIndex: 0 },
     )
   }, [selectedAccountId, movementQuery])
-
-  const movementPageRows = useMemo(
-    () => pageSlice(filteredMovements, movementPagination),
-    [filteredMovements, movementPagination],
-  )
 
   function commitStore(next: CashBankStore) {
     setStore(next)
@@ -1095,7 +1089,7 @@ export function CashBankPage() {
                   ) : null}
                 </div>
                 <ResourceDataTable
-                  data={movementPageRows}
+                  data={filteredMovements}
                   columns={movementColumns}
                   searchValue={movementQuery}
                   onSearchChange={setMovementQuery}
@@ -1103,8 +1097,7 @@ export function CashBankPage() {
                   getRowId={(row) => row.id}
                   initialPageSize={25}
                   pageSizes={[10, 25, 50, 100]}
-                  manualPagination
-                  rowCount={filteredMovements.length}
+                  paginateClientSide
                   pagination={movementPagination}
                   onPaginationChange={setMovementPagination}
                 />

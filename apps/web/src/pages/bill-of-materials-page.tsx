@@ -27,7 +27,6 @@ import {
 } from "@/components/resource-data-table"
 import { InventoryProductPicker } from "@/components/inventory-product-picker"
 import { ShellMainContent } from "@/components/shell-main-content"
-import { pageSlice } from "@/lib/table-page"
 import { Badge } from "@starter/ui/badge"
 import { Button } from "@starter/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@starter/ui/card"
@@ -116,7 +115,6 @@ export function BillOfMaterialsPage() {
   }, [sorted, query])
   const statusFacets = useMemo(() => computeFacetCounts(queryFiltered, (b) => b.status), [queryFiltered])
   const filtered = useMemo(() => queryFiltered.filter((b) => statusFilters.length === 0 || statusFilters.includes(b.status)), [queryFiltered, statusFilters])
-  const pageRows = useMemo(() => pageSlice(filtered, pagination), [filtered, pagination])
   const isFiltered = query.trim().length > 0 || statusFilters.length > 0
 
   const editingBom = editingId ? store.boms.find((b) => b.id === editingId) ?? null : null
@@ -331,13 +329,12 @@ export function BillOfMaterialsPage() {
               <p className="text-sm text-muted-foreground">Open a row to view or edit. Draft → Activate when the recipe is ready; Archive retires a BoM (duplicate it to revive it as a draft).</p>
             </div>
             <ResourceDataTable
-              data={pageRows} columns={columns}
+              data={filtered} columns={columns}
               searchValue={query} onSearchChange={setQuery}
               searchPlaceholder="Search code, product, SKU, component…"
               initialPageSize={25}
               pageSizes={[10, 25, 50, 100]}
-              manualPagination
-              rowCount={filtered.length}
+              paginateClientSide
               pagination={pagination}
               onPaginationChange={setPagination}
               batchEntityName="BoM" onBatchDelete={onBulkDelete}

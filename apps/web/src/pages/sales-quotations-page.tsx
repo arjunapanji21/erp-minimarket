@@ -36,7 +36,6 @@ import {
 } from "@/components/resource-data-table"
 import { InventoryProductPicker } from "@/components/inventory-product-picker"
 import { ShellMainContent } from "@/components/shell-main-content"
-import { pageSlice } from "@/lib/table-page"
 import { Badge } from "@starter/ui/badge"
 import { Button } from "@starter/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@starter/ui/card"
@@ -387,7 +386,6 @@ export function SalesQuotationsPage() {
     () => queryFiltered.filter((i) => statusFilters.length === 0 || statusFilters.includes(effectiveQuotationStatus(i))),
     [queryFiltered, statusFilters],
   )
-  const pageRows = useMemo(() => pageSlice(filtered, pagination), [filtered, pagination])
   const isFiltered = query.trim().length > 0 || statusFilters.length > 0
 
   const formTotals = useMemo(() => quotationTotals({
@@ -752,15 +750,14 @@ export function SalesQuotationsPage() {
               </p>
             </div>
             <ResourceDataTable
-              data={pageRows}
+              data={filtered}
               columns={columns}
               searchValue={query}
               onSearchChange={setQuery}
               searchPlaceholder="Cari nomor, pelanggan, perusahaan, prospek, item…"
               initialPageSize={25}
               pageSizes={[10, 25, 50, 100]}
-              manualPagination
-              rowCount={filtered.length}
+              paginateClientSide
               pagination={pagination}
               onPaginationChange={setPagination}
               batchEntityName="penawaran"

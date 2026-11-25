@@ -21,7 +21,6 @@ import { computeFacetCounts, DataTableFacetedFilter } from "@/components/data-ta
 import { DataTableToolbarReset } from "@/components/data-table-toolbar-reset"
 import { createResourceColumnHelper, ResourceColumnHeader, ResourceDataTable, resourceBaseColumns } from "@/components/resource-data-table"
 import { ShellMainContent } from "@/components/shell-main-content"
-import { pageSlice } from "@/lib/table-page"
 import { cn } from "@/lib/utils"
 import { useTx } from "@/lib/i18n"
 import { Badge } from "@starter/ui/badge"
@@ -252,7 +251,6 @@ export function DeliveryOrdersPage() {
     () => queryFiltered.filter((o) => statusFilters.length === 0 || statusFilters.includes(o.status)),
     [queryFiltered, statusFilters],
   )
-  const pageRows = useMemo(() => pageSlice(filtered, pagination), [filtered, pagination])
   const isFiltered = query.trim().length > 0 || statusFilters.length > 0
 
   const editingOrder = editingId ? store.orders.find((o) => o.id === editingId) ?? null : null
@@ -577,15 +575,14 @@ export function DeliveryOrdersPage() {
               </p>
             </div>
             <ResourceDataTable
-              data={pageRows}
+              data={filtered}
               columns={columns}
               searchValue={query}
               onSearchChange={setQuery}
               searchPlaceholder="Cari DO, SO, pelanggan, resi, barang…"
               initialPageSize={25}
               pageSizes={[10, 25, 50, 100]}
-              manualPagination
-              rowCount={filtered.length}
+              paginateClientSide
               pagination={pagination}
               onPaginationChange={setPagination}
               batchEntityName="surat jalan"

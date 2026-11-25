@@ -26,7 +26,6 @@ import {
   resourceBaseColumns,
 } from "@/components/resource-data-table"
 import { ShellMainContent } from "@/components/shell-main-content"
-import { pageSlice } from "@/lib/table-page"
 import { Badge } from "@starter/ui/badge"
 import { Button } from "@starter/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@starter/ui/card"
@@ -136,7 +135,6 @@ export function ProductionsPage() {
   }, [sorted, query])
   const statusFacets = useMemo(() => computeFacetCounts(queryFiltered, (o) => o.status), [queryFiltered])
   const filtered = useMemo(() => queryFiltered.filter((o) => statusFilters.length === 0 || statusFilters.includes(o.status)), [queryFiltered, statusFilters])
-  const pageRows = useMemo(() => pageSlice(filtered, pagination), [filtered, pagination])
   const isFiltered = query.trim().length > 0 || statusFilters.length > 0
 
   const editingOrder = editingId ? store.orders.find((o) => o.id === editingId) ?? null : null
@@ -369,13 +367,12 @@ export function ProductionsPage() {
               <p className="text-sm text-muted-foreground">Open a row to view or edit. Draft → Start (availability check only) → Complete posts stock exactly once; completed work orders are read-only.</p>
             </div>
             <ResourceDataTable
-              data={pageRows} columns={columns}
+              data={filtered} columns={columns}
               searchValue={query} onSearchChange={setQuery}
               searchPlaceholder="Search number, BoM, product, SKU, owner…"
               initialPageSize={25}
               pageSizes={[10, 25, 50, 100]}
-              manualPagination
-              rowCount={filtered.length}
+              paginateClientSide
               pagination={pagination}
               onPaginationChange={setPagination}
               batchEntityName="work order" onBatchDelete={onBulkDelete}

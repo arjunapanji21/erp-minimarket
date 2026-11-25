@@ -14,7 +14,6 @@ import { DataTableToolbarReset } from "@/components/data-table-toolbar-reset"
 import { createResourceColumnHelper, ResourceColumnHeader, ResourceDataTable, resourceBaseColumns } from "@/components/resource-data-table"
 import { InventoryProductPicker } from "@/components/inventory-product-picker"
 import { ShellMainContent } from "@/components/shell-main-content"
-import { pageSlice } from "@/lib/table-page"
 import { Badge } from "@starter/ui/badge"
 import { Button } from "@starter/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@starter/ui/card"
@@ -202,7 +201,6 @@ export function SalesOrdersPage() {
   }, [sorted, query])
   const statusFacets = useMemo(() => computeFacetCounts(queryFiltered, (o) => o.status), [queryFiltered])
   const filtered = useMemo(() => queryFiltered.filter((o) => statusFilters.length === 0 || statusFilters.includes(o.status)), [queryFiltered, statusFilters])
-  const pageRows = useMemo(() => pageSlice(filtered, pagination), [filtered, pagination])
   const isFiltered = query.trim().length > 0 || statusFilters.length > 0
 
   const convertibleQuotations = useMemo(() => {
@@ -398,7 +396,7 @@ export function SalesOrdersPage() {
           </div>
           <div className="flex flex-col gap-3">
             <div><h3 className="text-base font-semibold tracking-tight">Pesanan</h3><p className="text-sm text-muted-foreground">Konversi penawaran yang diterima di panel, konfirmasi, lalu catat qty yang terkirim.</p></div>
-            <ResourceDataTable data={pageRows} columns={columns} searchValue={query} onSearchChange={setQuery} searchPlaceholder="Cari nomor, pelanggan, perusahaan, penawaran, barang…" initialPageSize={25} pageSizes={[10, 25, 50, 100]} manualPagination rowCount={filtered.length} pagination={pagination} onPaginationChange={setPagination} batchEntityName="pesanan penjualan" onBatchDelete={onBulkDelete} addLabel="Pesanan penjualan baru" onAddClick={openCreate}
+            <ResourceDataTable data={filtered} columns={columns} searchValue={query} onSearchChange={setQuery} searchPlaceholder="Cari nomor, pelanggan, perusahaan, penawaran, barang…" initialPageSize={25} pageSizes={[10, 25, 50, 100]} paginateClientSide pagination={pagination} onPaginationChange={setPagination} batchEntityName="pesanan penjualan" onBatchDelete={onBulkDelete} addLabel="Pesanan penjualan baru" onAddClick={openCreate}
               filterSlot={<div className="flex flex-wrap items-center gap-2"><DataTableFacetedFilter title="Status" options={SALES_ORDER_STATUSES} value={statusFilters} onValueChange={setStatusFilters} facets={statusFacets} />{isFiltered ? <DataTableToolbarReset onReset={() => { setQuery(""); setStatusFilters([]) }} /> : null}</div>} />
           </div>
           <p className="text-xs text-muted-foreground">Pengiriman penuh memotong stok sekali dan mencatat mutasi penjualan; Surat Jalan &amp; faktur piutang adalah langkah berikutnya.</p>

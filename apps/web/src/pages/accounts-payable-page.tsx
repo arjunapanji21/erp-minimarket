@@ -33,7 +33,6 @@ import {
   resourceBaseColumns,
 } from "@/components/resource-data-table"
 import { ShellMainContent } from "@/components/shell-main-content"
-import { pageSlice } from "@/lib/table-page"
 import { Badge } from "@starter/ui/badge"
 import { Button } from "@starter/ui/button"
 import {
@@ -444,15 +443,6 @@ export function AccountsPayablePage() {
         return billStatusFilters.includes(deriveBillStatus(bill))
       }),
     [billQueryFiltered, billStatusFilters],
-  )
-
-  const vendorPageRows = useMemo(
-    () => pageSlice(filteredVendors, vendorPagination),
-    [filteredVendors, vendorPagination],
-  )
-  const billPageRows = useMemo(
-    () => pageSlice(filteredBills, billPagination),
-    [filteredBills, billPagination],
   )
 
   const billsFiltered =
@@ -1273,7 +1263,7 @@ export function AccountsPayablePage() {
                   </p>
                 </div>
                 <ResourceDataTable
-                  data={vendorPageRows}
+                  data={filteredVendors}
                   columns={vendorColumns}
                   searchValue={vendorQuery}
                   onSearchChange={setVendorQuery}
@@ -1284,8 +1274,7 @@ export function AccountsPayablePage() {
                   onAddClick={openCreateVendor}
                   initialPageSize={25}
                   pageSizes={[10, 25, 50, 100]}
-                  manualPagination
-                  rowCount={filteredVendors.length}
+                  paginateClientSide
                   pagination={vendorPagination}
                   onPaginationChange={setVendorPagination}
                   filterSlot={
@@ -1335,7 +1324,7 @@ export function AccountsPayablePage() {
                   ) : null}
                 </div>
                 <ResourceDataTable
-                  data={billPageRows}
+                  data={filteredBills}
                   columns={billColumns}
                   searchValue={billQuery}
                   onSearchChange={setBillQuery}
@@ -1346,8 +1335,7 @@ export function AccountsPayablePage() {
                   onAddClick={() => openCreateBill()}
                   initialPageSize={25}
                   pageSizes={[10, 25, 50, 100]}
-                  manualPagination
-                  rowCount={filteredBills.length}
+                  paginateClientSide
                   pagination={billPagination}
                   onPaginationChange={setBillPagination}
                   filterSlot={

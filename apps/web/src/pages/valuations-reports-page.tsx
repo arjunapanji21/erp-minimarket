@@ -49,7 +49,6 @@ import {
   statusLabel,
   type InventoryItem,
 } from "@/lib/inventory-store"
-import { pageSlice } from "@/lib/table-page"
 import { locationLabel, loadMovementStore, MOVEMENT_STORAGE_KEY, type MovementStore } from "@/lib/movement-store"
 import {
   loadStockTakingStore,
@@ -452,8 +451,9 @@ export function ValuationsReportsPage() {
   }, [rows, valQuery, categoryFilters])
   const remoteVal = remoteReports.valuation
   const valPageRows = useMemo(
-    () => remote ? (remoteVal?.items ?? []).map((l) => remoteValuationRow(l, valuation.method)) : pageSlice(valFiltered, valPagination),
-    [remote, remoteVal, valuation.method, valFiltered, valPagination],
+    // Remote: one server page (sorting disabled, server has no sort). Local: full list; the table sorts then pages.
+    () => remote ? (remoteVal?.items ?? []).map((l) => remoteValuationRow(l, valuation.method)) : valFiltered,
+    [remote, remoteVal, valuation.method, valFiltered],
   )
   const valCategoryFacets = useMemo(
     () => remote ? new Map(Object.entries(remoteVal?.facets ?? {})) : computeFacetCounts(rows, (r) => r.item.category),
@@ -492,8 +492,8 @@ export function ValuationsReportsPage() {
   }, [lowStockRows, lowQuery, lowStatusFilters])
   const remoteLow = remoteReports["low-stock"]
   const lowPageRows = useMemo(
-    () => remote ? (remoteLow?.items ?? []).map(remoteLowStockRow) : pageSlice(lowFiltered, lowPagination),
-    [remote, remoteLow, lowFiltered, lowPagination],
+    () => remote ? (remoteLow?.items ?? []).map(remoteLowStockRow) : lowFiltered,
+    [remote, remoteLow, lowFiltered],
   )
   const lowStatusFacets = useMemo(
     () => remote ? new Map(Object.entries(remoteLow?.facets ?? {})) : computeFacetCounts(lowStockRows, (r) => r.item.status),
@@ -507,19 +507,11 @@ export function ValuationsReportsPage() {
     const q = moveQuery.trim().toLowerCase()
     return q ? movementRows.filter((r) => `${r.name} ${r.sku}`.toLowerCase().includes(q)) : movementRows
   }, [movementRows, moveQuery])
-  const movementPageRows = useMemo(
-    () => pageSlice(movementFiltered, movePagination),
-    [movementFiltered, movePagination],
-  )
 
   const varianceFiltered = useMemo(() => {
     const q = varQuery.trim().toLowerCase()
     return q ? varianceReport.filter((r) => `${r.name} ${r.sku} ${r.sessionNumber} ${locationLabel(r.locationId)}`.toLowerCase().includes(q)) : varianceReport
   }, [varianceReport, varQuery])
-  const variancePageRows = useMemo(
-    () => pageSlice(varianceFiltered, varPagination),
-    [varianceFiltered, varPagination],
-  )
 
   /* ── Columns ──────────────────────────────────────────────────── */
   const valuationColumns = useMemo(() => valuationHelper.columns([
@@ -920,7 +912,8 @@ export function ValuationsReportsPage() {
                     searchPlaceholder={tx("Search item, SKU, category…", "Cari item, SKU, kategori…")}
                     batchEntityName="item"
                     showToolbarAddButton={false}
-                    manualPagination
+                    manualPagination={remote}
+                    paginateClientSide={!remote}
                     rowCount={valCount}
                     pagination={valPagination}
                     onPaginationChange={setValPagination}
@@ -1003,7 +996,8 @@ export function ValuationsReportsPage() {
                         searchPlaceholder={tx("Search item, SKU, category…", "Cari item, SKU, kategori…")}
                         batchEntityName="item"
                         showToolbarAddButton={false}
-                        manualPagination
+                        manualPagination={remote}
+                        paginateClientSide={!remote}
                         rowCount={lowCount}
                         pagination={lowPagination}
                         onPaginationChange={setLowPagination}
@@ -1040,15 +1034,14 @@ export function ValuationsReportsPage() {
                         </div>
                       </div>
                       <ResourceDataTable
-                        data={movementPageRows}
+                        data={movementFiltered}
                         columns={movementColumns}
                         searchValue={moveQuery}
                         onSearchChange={setMoveQuery}
                         searchPlaceholder={tx("Search item or SKU…", "Cari item atau SKU…")}
                         batchEntityName="item"
                         showToolbarAddButton={false}
-                        manualPagination
-                        rowCount={movementFiltered.length}
+                        paginateClientSide
                         pagination={movePagination}
                         onPaginationChange={setMovePagination}
                         initialPageSize={25}
@@ -1064,15 +1057,14 @@ export function ValuationsReportsPage() {
                         <p className="text-sm text-muted-foreground">{tx("Every counted line where physical count differed from system qty. Completed sessions are posted to inventory; counting sessions are shown for review.", "Setiap baris hitung di mana jumlah fisik berbeda dari qty sistem. Sesi selesai diposting ke persediaan; sesi sedang dihitung ditampilkan untuk ditinjau.")}</p>
                       </div>
                       <ResourceDataTable
-                        data={variancePageRows}
+                        data={varianceFiltered}
                         columns={varianceColumns}
                         searchValue={varQuery}
                         onSearchChange={setVarQuery}
                         searchPlaceholder={tx("Search item, SKU, session, location…", "Cari item, SKU, sesi, lokasi…")}
                         batchEntityName="line"
                         showToolbarAddButton={false}
-                        manualPagination
-                        rowCount={varianceFiltered.length}
+                        paginateClientSide
                         pagination={varPagination}
                         onPaginationChange={setVarPagination}
                         initialPageSize={25}

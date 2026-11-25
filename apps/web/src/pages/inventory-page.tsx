@@ -592,11 +592,6 @@ export function InventoryPage() {
     })
   }, [remote, queryFiltered, categoryFilters, statusFilters, stockFilters])
 
-  const pageRows = useMemo(() => {
-    if (remote) return filtered
-    const start = pagination.pageIndex * pagination.pageSize
-    return filtered.slice(start, start + pagination.pageSize)
-  }, [remote, filtered, pagination.pageIndex, pagination.pageSize])
 
   const isFiltered =
     query.trim().length > 0 ||
@@ -1580,7 +1575,7 @@ export function InventoryPage() {
         </div>
       ) : (
       <ResourceDataTable
-        data={pageRows}
+        data={filtered}
         columns={columns}
         searchValue={query}
         onSearchChange={setQuery}
@@ -1590,7 +1585,10 @@ export function InventoryPage() {
         )}
         initialPageSize={25}
         pageSizes={[10, 25, 50, 100]}
-        manualPagination
+        // Remote: `filtered` is one server page (sorting disabled, no server sort yet).
+        // Local: full list; the table sorts all rows, then pages.
+        manualPagination={remote}
+        paginateClientSide={!remote}
         rowCount={remote ? (remotePage?.total ?? 0) : filtered.length}
         pagination={pagination}
         onPaginationChange={setPagination}

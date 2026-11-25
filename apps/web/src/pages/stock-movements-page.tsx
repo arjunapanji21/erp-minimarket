@@ -36,7 +36,6 @@ import {
 } from "@/components/resource-data-table"
 import { InventoryProductPicker } from "@/components/inventory-product-picker"
 import { ShellMainContent } from "@/components/shell-main-content"
-import { pageSlice } from "@/lib/table-page"
 import { useCoalescedStore, useDeferredInventorySnapshot } from "@/lib/store-snapshots"
 import { Badge } from "@starter/ui/badge"
 import { Button } from "@starter/ui/button"
@@ -215,15 +214,6 @@ export function StockMovementsPage() {
     () => queryFilteredMovements.filter((m) => typeFilters.length === 0 || typeFilters.includes(m.type)),
     [queryFilteredMovements, typeFilters])
   const isMovementFiltered = movementQuery.trim().length > 0 || typeFilters.length > 0
-
-  const transferPageRows = useMemo(
-    () => pageSlice(filteredTransfers, transferPagination),
-    [filteredTransfers, transferPagination],
-  )
-  const movementPageRows = useMemo(
-    () => pageSlice(filteredMovements, movementPagination),
-    [filteredMovements, movementPagination],
-  )
 
   const editingTransfer = editingId ? store.transfers.find((t) => t.id === editingId) : undefined
   const formReadOnly = Boolean(editingId && editingTransfer && !canEditTransfer(editingTransfer.status))
@@ -497,7 +487,7 @@ export function StockMovementsPage() {
                   <p className="text-sm text-muted-foreground">{tx("Draft → send (in transit) → receive at the destination to complete.", "Draft → kirim (dalam perjalanan) → terima di tujuan untuk menyelesaikan.")}</p>
                 </div>
                 <ResourceDataTable
-                  data={transferPageRows}
+                  data={filteredTransfers}
                   columns={transferColumns}
                   searchValue={query}
                   onSearchChange={setQuery}
@@ -508,8 +498,7 @@ export function StockMovementsPage() {
                   onAddClick={openCreate}
                   initialPageSize={25}
                   pageSizes={[10, 25, 50, 100]}
-                  manualPagination
-                  rowCount={filteredTransfers.length}
+                  paginateClientSide
                   pagination={transferPagination}
                   onPaginationChange={setTransferPagination}
                   filterSlot={
@@ -529,7 +518,7 @@ export function StockMovementsPage() {
                   <p className="text-sm text-muted-foreground">{tx("Read-only ledger — entries are generated when a transfer is sent or received, or a stock taking session is completed.", "Buku stok hanya baca — entri dibuat saat transfer dikirim atau diterima, atau sesi stok opname selesai.")}</p>
                 </div>
                 <ResourceDataTable
-                  data={movementPageRows}
+                  data={filteredMovements}
                   columns={movementColumns}
                   searchValue={movementQuery}
                   onSearchChange={setMovementQuery}
@@ -537,8 +526,7 @@ export function StockMovementsPage() {
                   initialPageSize={25}
                   pageSizes={[10, 25, 50, 100]}
                   getRowId={(row) => row.id}
-                  manualPagination
-                  rowCount={filteredMovements.length}
+                  paginateClientSide
                   pagination={movementPagination}
                   onPaginationChange={setMovementPagination}
                   filterSlot={
