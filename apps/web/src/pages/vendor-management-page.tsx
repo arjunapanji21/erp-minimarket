@@ -29,7 +29,6 @@ import {
   resourceBaseColumns,
 } from "@/components/resource-data-table"
 import { ShellMainContent } from "@/components/shell-main-content"
-import { pageSlice } from "@/lib/table-page"
 import { Badge } from "@starter/ui/badge"
 import { Button } from "@starter/ui/button"
 import {
@@ -406,15 +405,6 @@ export function VendorManagementPage() {
       }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [filtered, activityByVendor],
-  )
-
-  const pageRows = useMemo(
-    () => pageSlice(filtered, pagination),
-    [filtered, pagination],
-  )
-  const performancePageRows = useMemo(
-    () => pageSlice(performanceRows, pagination),
-    [performanceRows, pagination],
   )
 
   const editingVendor = editingId
@@ -996,7 +986,7 @@ export function VendorManagementPage() {
                   </p>
                 </div>
                 <ResourceDataTable
-                  data={pageRows}
+                  data={filtered}
                   columns={columns}
                   searchValue={query}
                   onSearchChange={setQuery}
@@ -1008,8 +998,7 @@ export function VendorManagementPage() {
                   filterSlot={filterSlot}
                   initialPageSize={25}
                   pageSizes={[10, 25, 50, 100]}
-                  manualPagination
-                  rowCount={filtered.length}
+                  paginateClientSide
                   pagination={pagination}
                   onPaginationChange={setPagination}
                 />
@@ -1027,7 +1016,7 @@ export function VendorManagementPage() {
                   </p>
                 </div>
                 <ResourceDataTable
-                  data={performancePageRows}
+                  data={performanceRows}
                   columns={performanceColumns}
                   searchValue={query}
                   onSearchChange={setQuery}
@@ -1039,8 +1028,7 @@ export function VendorManagementPage() {
                   filterSlot={filterSlot}
                   initialPageSize={25}
                   pageSizes={[10, 25, 50, 100]}
-                  manualPagination
-                  rowCount={performanceRows.length}
+                  paginateClientSide
                   pagination={pagination}
                   onPaginationChange={setPagination}
                 />

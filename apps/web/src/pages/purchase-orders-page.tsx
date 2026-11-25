@@ -28,7 +28,6 @@ import {
   resourceBaseColumns,
 } from "@/components/resource-data-table"
 import { ShellMainContent } from "@/components/shell-main-content"
-import { pageSlice } from "@/lib/table-page"
 import { Button } from "@starter/ui/button"
 import {
   Card,
@@ -119,11 +118,6 @@ export function PurchaseOrdersPage() {
         return statusFilters.includes(item.status)
       }),
     [queryFiltered, statusFilters],
-  )
-
-  const pageRows = useMemo(
-    () => pageSlice(filtered, pagination),
-    [filtered, pagination],
   )
 
   const isFiltered = query.trim().length > 0 || statusFilters.length > 0
@@ -431,15 +425,14 @@ export function PurchaseOrdersPage() {
               </p>
             </div>
             <ResourceDataTable
-              data={pageRows}
+              data={filtered}
               columns={columns}
               searchValue={query}
               onSearchChange={setQuery}
               searchPlaceholder="Cari PO, pemasok, item…"
               initialPageSize={25}
               pageSizes={[10, 25, 50, 100]}
-              manualPagination
-              rowCount={filtered.length}
+              paginateClientSide
               pagination={pagination}
               onPaginationChange={setPagination}
               batchEntityName="PO"

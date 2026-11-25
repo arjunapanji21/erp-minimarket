@@ -23,7 +23,6 @@ import {
   ResourceDataTable,
   resourceBaseColumns,
 } from "@/components/resource-data-table"
-import { pageSlice } from "@/lib/table-page"
 import { Badge } from "@starter/ui/badge"
 import { Button } from "@starter/ui/button"
 import {
@@ -174,11 +173,6 @@ export function EmployeesPage() {
             statusFilters.includes(employee.status)),
       ),
     [queryFiltered, departmentFilters, statusFilters],
-  )
-
-  const pageRows = useMemo(
-    () => pageSlice(filtered, pagination),
-    [filtered, pagination],
   )
 
   const isFiltered =
@@ -404,15 +398,14 @@ export function EmployeesPage() {
       </div>
 
       <ResourceDataTable
-        data={pageRows}
+        data={filtered}
         columns={columns}
         searchValue={query}
         onSearchChange={setQuery}
         searchPlaceholder="Filter employees..."
         initialPageSize={25}
         pageSizes={[10, 25, 50, 100]}
-        manualPagination
-        rowCount={filtered.length}
+        paginateClientSide
         pagination={pagination}
         onPaginationChange={setPagination}
         showToolbarAddButton={false}

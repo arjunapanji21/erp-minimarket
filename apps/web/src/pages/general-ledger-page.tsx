@@ -34,7 +34,6 @@ import {
   resourceBaseColumns,
 } from "@/components/resource-data-table"
 import { LoadMoreFromMaster, useMasterHistoryPages } from "@/components/load-more-from-master"
-import { pageSlice } from "@/lib/table-page"
 import { mergeById } from "@/lib/master-history"
 import { ShellMainContent } from "@/components/shell-main-content"
 import { Badge } from "@starter/ui/badge"
@@ -431,19 +430,6 @@ export function GeneralLedgerPage() {
         accountTypeLabel(row.type).toLowerCase().includes(q),
     )
   }, [trialRows, trialQuery])
-
-  const accountPageRows = useMemo(
-    () => pageSlice(filteredAccounts, accountPagination),
-    [filteredAccounts, accountPagination],
-  )
-  const journalPageRows = useMemo(
-    () => pageSlice(filteredJournals, journalPagination),
-    [filteredJournals, journalPagination],
-  )
-  const trialPageRows = useMemo(
-    () => pageSlice(filteredTrial, trialPagination),
-    [filteredTrial, trialPagination],
-  )
 
   const journalFormTotals = useMemo(() => {
     let debit = 0
@@ -1167,7 +1153,7 @@ export function GeneralLedgerPage() {
                   </p>
                 </div>
                 <ResourceDataTable
-                  data={accountPageRows}
+                  data={filteredAccounts}
                   columns={accountColumns}
                   searchValue={accountQuery}
                   onSearchChange={setAccountQuery}
@@ -1178,8 +1164,7 @@ export function GeneralLedgerPage() {
                   onAddClick={openCreateAccount}
                   initialPageSize={25}
                   pageSizes={[10, 25, 50, 100]}
-                  manualPagination
-                  rowCount={filteredAccounts.length}
+                  paginateClientSide
                   pagination={accountPagination}
                   onPaginationChange={setAccountPagination}
                   filterSlot={
@@ -1224,7 +1209,7 @@ export function GeneralLedgerPage() {
                   </p>
                 </div>
                 <ResourceDataTable
-                  data={journalPageRows}
+                  data={filteredJournals}
                   columns={journalColumns}
                   searchValue={journalQuery}
                   onSearchChange={setJournalQuery}
@@ -1235,8 +1220,7 @@ export function GeneralLedgerPage() {
                   onAddClick={openCreateJournal}
                   initialPageSize={25}
                   pageSizes={[10, 25, 50, 100]}
-                  manualPagination
-                  rowCount={filteredJournals.length}
+                  paginateClientSide
                   pagination={journalPagination}
                   onPaginationChange={setJournalPagination}
                   filterSlot={
@@ -1292,15 +1276,14 @@ export function GeneralLedgerPage() {
                   </Badge>
                 </div>
                 <ResourceDataTable
-                  data={trialPageRows}
+                  data={filteredTrial}
                   columns={trialColumns}
                   searchValue={trialQuery}
                   onSearchChange={setTrialQuery}
                   searchPlaceholder="Cari kode, nama…"
                   initialPageSize={25}
                   pageSizes={[10, 25, 50, 100]}
-                  manualPagination
-                  rowCount={filteredTrial.length}
+                  paginateClientSide
                   pagination={trialPagination}
                   onPaginationChange={setTrialPagination}
                 />

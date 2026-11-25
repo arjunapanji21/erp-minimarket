@@ -57,6 +57,7 @@ import {
 import type { CellData, Column, TableFeatures } from "@tanstack/react-table"
 import { cn } from "@/lib/utils"
 import { useLanguage } from "@/lib/i18n"
+import { columnLabelFromId, pageSlice, sortTableRows, type SortableColumnLike } from "@/lib/table-page"
 import { Button } from "@starter/ui/button"
 import { Checkbox } from "@starter/ui/checkbox"
 import {
@@ -130,6 +131,12 @@ const COLUMN_TITLE_ID: Record<string, string> = {
   Payment: "Pembayaran", Method: "Metode", Reference: "Referensi",
 }
 
+/**
+ * Column titles as rendered by `ResourceColumnHeader`, keyed by column id, so the column chooser
+ * ("Tampilan") shows the same human label instead of the technical key.
+ */
+const ColumnTitleRegistryContext = React.createContext<Map<string, string> | null>(null)
+
 export function ResourceColumnHeader<
   TFeatures extends TableFeatures = ResourceTableFeatures,
   TData extends RowData = RowData,
@@ -147,6 +154,7 @@ export function ResourceColumnHeader<
 }) {
   const { lang } = useLanguage()
   if (lang === "id") title = COLUMN_TITLE_ID[title] ?? title
+  React.useContext(ColumnTitleRegistryContext)?.set(column.id, title)
   if (!column_getCanSort(column)) {
     return (
       <div
@@ -329,10 +337,13 @@ export function ResourceDataTable<
   initialPageSize = 10,
   pageSizes,
   /** Parent sudah memotong `data` ke 1 halaman; total baris untuk UI pagination. */
-  manualPagination = false,
+  manualPagination: manualPaginationProp = false,
+  paginateClientSide = false,
   rowCount,
   pagination: controlledPagination,
   onPaginationChange: controlledOnPaginationChange,
+  sorting: controlledSorting,
+  onSortingChange: controlledOnSortingChange,
 }: {
   data: TData[]
   columns: ColumnDef<ResourceTableFeatures, TData, unknown>[]
@@ -356,11 +367,24 @@ export function ResourceDataTable<
   initialPageSize?: number
   pageSizes?: number[]
   manualPagination?: boolean
+  /**
+   * `data` is the FULL (filtered) list: the table sorts all of it, then slices the current page.
+   * Only the page reaches the table model (large-catalog performance), and sorting is never
+   * page-local. Prefer this over `manualPagination` + `pageSlice` for client-side data.
+   */
+  paginateClientSide?: boolean
   rowCount?: number
   pagination?: { pageIndex: number; pageSize: number }
   onPaginationChange?: React.Dispatch<
     React.SetStateAction<{ pageIndex: number; pageSize: number }>
   >
+  /**
+   * Controlled sorting. With `manualPagination` the parent must sort the FULL list before slicing
+   * (see `sortTableRows`); without these props sorting is disabled there, because sorting one
+   * pre-sliced page would mislead.
+   */
+  sorting?: SortingState
+  onSortingChange?: React.Dispatch<React.SetStateAction<SortingState>>
 }) {
   const [rowSelection, setRowSelection] = React.useState({})
   const [columnVisibility, setColumnVisibility] =
@@ -368,7 +392,14 @@ export function ResourceDataTable<
   const [columnFilters, setColumnFilters] = React.useState<ColumnFiltersState>(
     [],
   )
-  const [sorting, setSorting] = React.useState<SortingState>([])
+  const [uncontrolledSorting, setUncontrolledSorting] =
+    React.useState<SortingState>([])
+  const sorting = controlledSorting ?? uncontrolledSorting
+  const setSorting = controlledOnSortingChange ?? setUncontrolledSorting
+  const manualPagination = manualPaginationProp || paginateClientSide
+  const sortingEnabled =
+    !manualPagination || paginateClientSide || !!controlledOnSortingChange
+  const columnTitles = React.useMemo(() => new Map<string, string>(), [])
   const [uncontrolledPagination, setUncontrolledPagination] = React.useState({
     pageIndex: 0,
     pageSize: Math.max(5, Math.min(initialPageSize, 200)),
@@ -383,12 +414,33 @@ export function ResourceDataTable<
   )
 
   const { lang } = useLanguage()
+  const fullData = data
+  const sortedFullData = React.useMemo(
+    () =>
+      paginateClientSide
+        ? sortTableRows(
+            fullData,
+            sorting,
+            columns as unknown as readonly SortableColumnLike[],
+          )
+        : fullData,
+    [paginateClientSide, fullData, sorting, columns],
+  )
+  const tableData = React.useMemo(
+    () =>
+      paginateClientSide ? pageSlice(sortedFullData, pagination) : fullData,
+    [paginateClientSide, sortedFullData, pagination, fullData],
+  )
   const dataIds = React.useMemo<UniqueIdentifier[]>(
-    () => data.map((row) => row.id),
-    [data],
+    () => tableData.map((row) => row.id),
+    [tableData],
   )
 
-  const totalRows = manualPagination ? (rowCount ?? data.length) : data.length
+  const totalRows = paginateClientSide
+    ? fullData.length
+    : manualPagination
+      ? (rowCount ?? fullData.length)
+      : fullData.length
 
   // Filter/cari berubah → kembali ke halaman 1 (hindari halaman kosong).
   React.useEffect(() => {
@@ -397,9 +449,16 @@ export function ResourceDataTable<
     )
   }, [searchValue, totalRows, setPagination])
 
+  // Sort berubah → kembali ke halaman 1 (urutan berlaku untuk seluruh data).
+  React.useEffect(() => {
+    setPagination((prev) =>
+      prev.pageIndex === 0 ? prev : { ...prev, pageIndex: 0 },
+    )
+  }, [sorting, setPagination])
+
   const table = useTable({
     features: resourceTableFeatures,
-    data,
+    data: tableData,
     columns,
     state: {
       sorting,
@@ -411,6 +470,8 @@ export function ResourceDataTable<
     getRowId,
     enableRowSelection: true,
     manualPagination,
+    manualSorting: manualPagination,
+    enableSorting: sortingEnabled,
     rowCount: manualPagination ? totalRows : undefined,
     onRowSelectionChange: setRowSelection,
     onSortingChange: setSorting,
@@ -425,7 +486,7 @@ export function ResourceDataTable<
     if (!onDataChange || !active || !over || active.id === over.id) return
     const oldIndex = dataIds.indexOf(active.id)
     const newIndex = dataIds.indexOf(over.id)
-    onDataChange(arrayMove(data, oldIndex, newIndex))
+    onDataChange(arrayMove(tableData, oldIndex, newIndex))
   }
 
   const batchContext = React.useMemo(
@@ -437,7 +498,18 @@ export function ResourceDataTable<
     [table, rowSelection],
   )
 
+  function columnLabel(column: { id: string; columnDef: { header?: unknown } }) {
+    const rendered = columnTitles.get(column.id)
+    if (rendered) return rendered
+    const header = column.columnDef.header
+    if (typeof header === "string" && header.trim()) {
+      return lang === "id" ? (COLUMN_TITLE_ID[header] ?? header) : header
+    }
+    return columnLabelFromId(column.id, lang === "id" ? "id" : "en")
+  }
+
   return (
+    <ColumnTitleRegistryContext.Provider value={columnTitles}>
     <div className="flex w-full flex-col justify-start gap-6">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div className="flex min-w-0 flex-1 flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
@@ -475,13 +547,12 @@ export function ResourceDataTable<
                 .map((column) => (
                   <DropdownMenuCheckboxItem
                     key={column.id}
-                    className="capitalize"
                     checked={column.getIsVisible()}
                     onCheckedChange={(value) =>
                       column.toggleVisibility(!!value)
                     }
                   >
-                    {column.id}
+                    {columnLabel(column)}
                   </DropdownMenuCheckboxItem>
                 ))}
             </DropdownMenuContent>
@@ -595,5 +666,6 @@ export function ResourceDataTable<
         )}
       </ResourceDataTableBatchBar>
     </div>
+    </ColumnTitleRegistryContext.Provider>
   )
 }

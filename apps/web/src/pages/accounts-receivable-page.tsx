@@ -33,7 +33,6 @@ import {
   resourceBaseColumns,
 } from "@/components/resource-data-table"
 import { ShellMainContent } from "@/components/shell-main-content"
-import { pageSlice } from "@/lib/table-page"
 import { Badge } from "@starter/ui/badge"
 import { Button } from "@starter/ui/button"
 import {
@@ -446,15 +445,6 @@ export function AccountsReceivablePage() {
         return invoiceStatusFilters.includes(deriveInvoiceStatus(invoice))
       }),
     [invoiceQueryFiltered, invoiceStatusFilters],
-  )
-
-  const customerPageRows = useMemo(
-    () => pageSlice(filteredCustomers, customerPagination),
-    [filteredCustomers, customerPagination],
-  )
-  const invoicePageRows = useMemo(
-    () => pageSlice(filteredInvoices, invoicePagination),
-    [filteredInvoices, invoicePagination],
   )
 
   const invoicesFiltered =
@@ -1276,7 +1266,7 @@ export function AccountsReceivablePage() {
                   </p>
                 </div>
                 <ResourceDataTable
-                  data={customerPageRows}
+                  data={filteredCustomers}
                   columns={customerColumns}
                   searchValue={customerQuery}
                   onSearchChange={setCustomerQuery}
@@ -1287,8 +1277,7 @@ export function AccountsReceivablePage() {
                   onAddClick={openCreateCustomer}
                   initialPageSize={25}
                   pageSizes={[10, 25, 50, 100]}
-                  manualPagination
-                  rowCount={filteredCustomers.length}
+                  paginateClientSide
                   pagination={customerPagination}
                   onPaginationChange={setCustomerPagination}
                   filterSlot={
@@ -1338,7 +1327,7 @@ export function AccountsReceivablePage() {
                   ) : null}
                 </div>
                 <ResourceDataTable
-                  data={invoicePageRows}
+                  data={filteredInvoices}
                   columns={invoiceColumns}
                   searchValue={invoiceQuery}
                   onSearchChange={setInvoiceQuery}
@@ -1349,8 +1338,7 @@ export function AccountsReceivablePage() {
                   onAddClick={() => openCreateInvoice()}
                   initialPageSize={25}
                   pageSizes={[10, 25, 50, 100]}
-                  manualPagination
-                  rowCount={filteredInvoices.length}
+                  paginateClientSide
                   pagination={invoicePagination}
                   onPaginationChange={setInvoicePagination}
                   filterSlot={

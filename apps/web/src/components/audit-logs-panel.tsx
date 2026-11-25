@@ -42,7 +42,6 @@ import {
   SheetTitle,
 } from "@starter/ui/sheet"
 import { PeriodDateRangePicker } from "@/components/period-date-range-picker"
-import { pageSlice } from "@/lib/table-page"
 import { cn } from "@/lib/utils"
 import {
   isMonthToDate,
@@ -176,7 +175,6 @@ export function AuditLogsPanel() {
       }),
     [entries, query, actionFilters, moduleFilters, range],
   )
-  const pageRows = useMemo(() => pageSlice(filtered, pagination), [filtered, pagination])
 
   const actionOptions = useMemo(
     () =>
@@ -402,15 +400,14 @@ export function AuditLogsPanel() {
       </div>
 
       <ResourceDataTable
-        data={pageRows}
+        data={filtered}
         columns={columns}
         searchValue={query}
         onSearchChange={setQuery}
         searchPlaceholder="Cari pelaku, entitas, detail…"
         initialPageSize={25}
         pageSizes={[10, 25, 50, 100]}
-        manualPagination
-        rowCount={filtered.length}
+        paginateClientSide
         pagination={pagination}
         onPaginationChange={setPagination}
         batchEntityName="kejadian"

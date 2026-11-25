@@ -25,7 +25,6 @@ import {
 } from "@/components/resource-data-table"
 import { InventoryProductPicker } from "@/components/inventory-product-picker"
 import { ShellMainContent } from "@/components/shell-main-content"
-import { pageSlice } from "@/lib/table-page"
 import { Badge } from "@starter/ui/badge"
 import { Button } from "@starter/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@starter/ui/card"
@@ -241,7 +240,6 @@ export function MaterialIssuancePage() {
     () => queryFiltered.filter((d) => statusFilters.length === 0 || statusFilters.includes(d.status)),
     [queryFiltered, statusFilters],
   )
-  const pageRows = useMemo(() => pageSlice(filtered, pagination), [filtered, pagination])
   const isFiltered = query.trim().length > 0 || statusFilters.length > 0
 
   const editing = editingId ? store.issuances.find((d) => d.id === editingId) ?? null : null
@@ -558,13 +556,12 @@ export function MaterialIssuancePage() {
               </p>
             </div>
             <ResourceDataTable
-              data={pageRows} columns={columns}
+              data={filtered} columns={columns}
               searchValue={query} onSearchChange={setQuery}
               searchPlaceholder="Search MI, WO, product, item, PIC…"
               initialPageSize={25}
               pageSizes={[10, 25, 50, 100]}
-              manualPagination
-              rowCount={filtered.length}
+              paginateClientSide
               pagination={pagination}
               onPaginationChange={setPagination}
               batchEntityName="issuance" onBatchDelete={onBulkDelete}

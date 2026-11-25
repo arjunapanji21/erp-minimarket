@@ -32,7 +32,6 @@ import {
   resourceBaseColumns,
 } from "@/components/resource-data-table"
 import { ShellMainContent } from "@/components/shell-main-content"
-import { pageSlice } from "@/lib/table-page"
 import { useCoalescedStore } from "@/lib/store-snapshots"
 import { Badge } from "@starter/ui/badge"
 import { Button } from "@starter/ui/button"
@@ -226,11 +225,6 @@ export function GoodsReceiptPage() {
         return statusFilters.includes(item.status)
       }),
     [queryFiltered, statusFilters],
-  )
-
-  const pageRows = useMemo(
-    () => pageSlice(filtered, pagination),
-    [filtered, pagination],
   )
 
   const isFiltered = query.trim().length > 0 || statusFilters.length > 0
@@ -577,7 +571,7 @@ export function GoodsReceiptPage() {
               </p>
             </div>
             <ResourceDataTable
-              data={pageRows}
+              data={filtered}
               columns={columns}
               searchValue={query}
               onSearchChange={setQuery}
@@ -587,8 +581,7 @@ export function GoodsReceiptPage() {
               )}
               initialPageSize={25}
               pageSizes={[10, 25, 50, 100]}
-              manualPagination
-              rowCount={filtered.length}
+              paginateClientSide
               pagination={pagination}
               onPaginationChange={setPagination}
               batchEntityName="penerimaan"
