@@ -30,7 +30,6 @@ import {
   FileUpIcon,
   GlobeIcon,
   ImagePlusIcon,
-  Loader2Icon,
   PackageIcon,
   PackageXIcon,
   PlusIcon,
@@ -56,6 +55,8 @@ import {
   resourceBaseColumns,
 } from "@/components/resource-data-table"
 import { Badge } from "@starter/ui/badge"
+import { Skeleton } from "@starter/ui/skeleton"
+import { TableSkeleton } from "@/components/loading-skeletons"
 import { Button } from "@starter/ui/button"
 import {
   Dialog,
@@ -1490,11 +1491,21 @@ export function InventoryPage() {
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <Badge variant="secondary">{counts.total} SKU</Badge>
-          <Badge variant={counts.low > 0 ? "destructive" : "outline"}>
-            {counts.low} {tx("low", "menipis")}
-          </Badge>
-          <Badge variant="outline">{counts.out} {tx("out", "habis")}</Badge>
+          {catalogUiReady ? (
+            <>
+              <Badge variant="secondary">{counts.total} SKU</Badge>
+              <Badge variant={counts.low > 0 ? "destructive" : "outline"}>
+                {counts.low} {tx("low", "menipis")}
+              </Badge>
+              <Badge variant="outline">{counts.out} {tx("out", "habis")}</Badge>
+            </>
+          ) : (
+            <>
+              <Skeleton className="h-5 w-16 rounded-full" />
+              <Skeleton className="h-5 w-16 rounded-full" />
+              <Skeleton className="h-5 w-14 rounded-full" />
+            </>
+          )}
           <Button
             type="button"
             variant="outline"
@@ -1549,7 +1560,13 @@ export function InventoryPage() {
       </div>
 
       {!catalogUiReady ? (
-        <div className="flex min-h-[30vh] flex-col items-center justify-center gap-2 rounded-lg border border-dashed text-sm text-muted-foreground">
+        <div
+          className={cn(
+            "flex min-w-0 flex-col",
+            remote && remoteError &&
+              "min-h-[30vh] items-center justify-center gap-2 rounded-lg border border-dashed text-sm text-muted-foreground",
+          )}
+        >
           {remote && remoteError ? (
             <>
               <p>{tx("Master is unreachable.", "Master tidak terjangkau.")}</p>
@@ -1558,10 +1575,7 @@ export function InventoryPage() {
               </Button>
             </>
           ) : (
-            <>
-              <Loader2Icon className="size-5 animate-spin" />
-              <p>{tx("Loading catalog…", "Memuat katalog…")}</p>
-            </>
+            <TableSkeleton rows={10} columns={7} label={tx("Loading catalog", "Memuat katalog")} className="w-full" />
           )}
         </div>
       ) : (
