@@ -25,13 +25,28 @@ export async function pairAndLogin(page: Page, claimCode?: string) {
     }
   })
   await page.goto(`${base}/pair-browser`)
-  await page.locator("#browser-claim-code").fill(claimCode)
-  await page.getByRole("button", { name: /pasang|hubungkan|daftar|pair|lanjut/i }).first().click()
-  await page.locator("#login").waitFor({ state: "visible", timeout: 30_000 })
-  await page.locator("#login").fill(OWNER.username)
-  await page.locator("#password").fill(OWNER.password)
-  await page.locator("form button[type=submit]").first().click()
-  await expect(page).not.toHaveURL(/\/login|\/pair-browser/, { timeout: 30_000 })
+  const code = claimCode
+  // B9: fill and submit as one retried step. The form can re-render while the app boots; a value
+  // lost before the click left the submit disabled and the test timed out "at pairing".
+  await expect(async () => {
+    if (!/\/pair-browser/.test(page.url())) return
+    const input = page.locator("#browser-claim-code")
+    await input.fill(code, { timeout: 5_000 })
+    await expect(input).toHaveValue(code, { timeout: 1_000 })
+    const submit = page.locator("form button[type=submit]").first()
+    await expect(submit).toBeEnabled({ timeout: 1_000 })
+    await submit.click({ timeout: 2_000 })
+    await page.waitForURL(/\/login/, { timeout: 10_000 })
+  }).toPass({ timeout: 45_000 })
+  await expect(async () => {
+    if (!/\/login/.test(page.url())) return
+    await page.locator("#login").fill(OWNER.username, { timeout: 5_000 })
+    await page.locator("#password").fill(OWNER.password, { timeout: 5_000 })
+    await expect(page.locator("#login")).toHaveValue(OWNER.username, { timeout: 1_000 })
+    await expect(page.locator("#password")).toHaveValue(OWNER.password, { timeout: 1_000 })
+    await page.locator("form button[type=submit]").first().click({ timeout: 2_000 })
+    await expect(page).not.toHaveURL(/\/login|\/pair-browser/, { timeout: 10_000 })
+  }).toPass({ timeout: 45_000 })
 }
 
 /** Teks halaman ringkas (untuk eksplorasi/debug tanpa screenshot). */
