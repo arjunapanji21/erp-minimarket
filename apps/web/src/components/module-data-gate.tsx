@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react"
 import { useLocation } from "react-router-dom"
-import { AlertCircleIcon, Loader2Icon, RefreshCwIcon } from "lucide-react"
+import { AlertCircleIcon, RefreshCwIcon } from "lucide-react"
+import { PageSkeleton } from "@/components/loading-skeletons"
 import { Button } from "@starter/ui/button"
 import {
   pendingModuleHydration,
@@ -170,13 +171,11 @@ export function ModuleDataGate({ children }: { children: ReactNode }) {
 
   if (status === "loading" || readyFor !== moduleKey) {
     return (
-      <div
-        className="flex min-h-[40vh] items-center justify-center gap-2 text-sm text-muted-foreground"
-        data-testid="module-data-gate"
+      <PageSkeleton
+        testId="module-data-gate"
         data-status="loading"
-      >
-        <Loader2Icon className="size-4 animate-spin" /> Memuat data modul…
-      </div>
+        label="Memuat data modul"
+      />
     )
   }
 
