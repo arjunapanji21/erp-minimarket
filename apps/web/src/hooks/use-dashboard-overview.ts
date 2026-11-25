@@ -5,7 +5,7 @@
  * - nota terbaru dari API page kecil / window lokal
  * - kas/bank, top item, tren vs periode sebelumnya (#71)
  */
-import { useEffect, useState } from "react"
+import { useCallback, useEffect, useState } from "react"
 import {
   buildAnalyticsSummary,
   buildDailySeries,
@@ -29,6 +29,7 @@ import {
   type InventoryStockStats,
 } from "@/lib/inventory-store"
 import { INVENTORY_STOCK_STATS_UPDATED_EVENT } from "@/lib/inventory-row-storage"
+import { isBrowserServerOnly } from "@/lib/runtime-mode"
 import {
   percentChange,
   previousPeriodRange,
@@ -53,6 +54,8 @@ import {
 export type DashboardStockAttention = InventoryStockStats & {
   preview: InventoryItem[]
   ready: boolean
+  /** Browser server-only: the master could not be reached (counts unknown, not "no SKU"). */
+  error?: boolean
 }
 
 export type DashboardSummaryDeltas = {
@@ -66,6 +69,8 @@ export type DashboardOverview = {
   series: Array<{ date: string; desktop: number; mobile: number }>
   salesReady: boolean
   stock: DashboardStockAttention
+  /** Retry loading the stock counters (after a connection error). */
+  retryStock: () => void
   recentSales: PosSaleRecord[]
   deltas: DashboardSummaryDeltas
   liquidity: LiquiditySummary | null
@@ -101,6 +106,9 @@ const EMPTY_DELTAS: DashboardSummaryDeltas = {
 }
 
 function stockFromMeta(): DashboardStockAttention {
+  // Browser server-only: local meta counts only a working subset of the catalog — always ask the
+  // master (B7), so an unreachable master shows an error instead of a stale "no SKU".
+  if (isBrowserServerOnly()) return EMPTY_STOCK
   const stats = loadInventoryStockStats()
   if (!stats) return EMPTY_STOCK
   const preview = loadInventoryRowsByIds<InventoryItem>(stats.attentionIds).slice(0, 6)
@@ -134,6 +142,11 @@ export function useDashboardOverview(range: PeriodRange): DashboardOverview {
   )
   const [salesReady, setSalesReady] = useState(false)
   const [stock, setStock] = useState<DashboardStockAttention>(() => stockFromMeta())
+  const [stockTick, setStockTick] = useState(0)
+  const retryStock = useCallback(() => {
+    setStock(EMPTY_STOCK)
+    setStockTick((n) => n + 1)
+  }, [])
   const [recentSales, setRecentSales] = useState<PosSaleRecord[]>([])
   const [deltas, setDeltas] = useState<DashboardSummaryDeltas>(EMPTY_DELTAS)
   const [liquidity, setLiquidity] = useState<LiquiditySummary | null>(null)
@@ -234,9 +247,10 @@ export function useDashboardOverview(range: PeriodRange): DashboardOverview {
       cancelIdle = scheduleIdle(() => {
         void refreshInventoryStockStatsAsync().then((stats) => {
           if (cancelled) return
-          // No catalog meta yet (fresh install): settle as empty instead of "…" forever.
           if (!stats) {
-            setStock({ ...EMPTY_STOCK, ready: true })
+            // Browser server-only: null = master unreachable → connection error, not "no SKU".
+            // Otherwise no catalog meta yet (fresh install): settle as empty instead of "…".
+            setStock({ ...EMPTY_STOCK, ready: true, error: isBrowserServerOnly() })
             return
           }
           setStock({
@@ -245,7 +259,7 @@ export function useDashboardOverview(range: PeriodRange): DashboardOverview {
             ready: true,
           })
         }, () => {
-          if (!cancelled) setStock({ ...EMPTY_STOCK, ready: true })
+          if (!cancelled) setStock({ ...EMPTY_STOCK, ready: true, error: isBrowserServerOnly() })
         })
       })
     }
@@ -276,7 +290,7 @@ export function useDashboardOverview(range: PeriodRange): DashboardOverview {
       window.removeEventListener(INVENTORY_UPDATED_EVENT, onInventory)
       window.removeEventListener("storage", onInventory)
     }
-  }, [])
+  }, [stockTick])
 
   useEffect(() => {
     let cancelled = false
@@ -359,6 +373,7 @@ export function useDashboardOverview(range: PeriodRange): DashboardOverview {
     series,
     salesReady,
     stock,
+    retryStock,
     recentSales,
     deltas,
     liquidity,

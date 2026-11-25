@@ -299,6 +299,8 @@ export async function refreshInventoryStockStatsAsync(
       persistInventoryStockStats(remote)
       return remote
     }
+    // B7: the local rows are only a working subset here; counting them would report "no SKU".
+    return null
   }
   const meta = readMeta()
   if (!meta) return null

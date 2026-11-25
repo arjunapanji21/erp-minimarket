@@ -74,6 +74,7 @@ export function DashboardPage() {
             range={range}
             summary={overview.summary}
             stock={overview.stock}
+            onRetryStock={overview.retryStock}
             salesReady={overview.salesReady}
             deltas={overview.deltas}
             liquidity={overview.liquidity}

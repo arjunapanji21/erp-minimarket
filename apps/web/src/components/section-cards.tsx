@@ -1,6 +1,8 @@
 "use client"
 
+import type { ReactNode } from "react"
 import { Link } from "react-router-dom"
+import { Button } from "@starter/ui/button"
 import { Badge } from "@starter/ui/badge"
 import { Skeleton } from "@starter/ui/skeleton"
 import {
@@ -69,6 +71,8 @@ type SectionCardsProps = {
   liquidity?: LiquiditySummary | null
   liquidityReady?: boolean
   showLiquidity?: boolean
+  /** Retry the stock counters after a master connection error. */
+  onRetryStock?: () => void
 }
 
 export function SectionCards({
@@ -80,6 +84,7 @@ export function SectionCards({
   liquidity = null,
   liquidityReady = false,
   showLiquidity = false,
+  onRetryStock,
 }: SectionCardsProps) {
   const tx = useTx()
   const { lang } = useLanguage()
@@ -94,7 +99,7 @@ export function SectionCards({
     value: string
     change: number | null
     summary: string
-    detail: string
+    detail: ReactNode
     href?: string
     loading?: boolean
   }> = [
@@ -157,7 +162,26 @@ export function SectionCards({
             )
           : tx("Add sales from the POS register", "Tambah penjualan dari kasir POS"),
     },
-    {
+    stock.ready && stock.error
+      ? {
+          // B7: master unreachable in browser server-only mode — never pretend there are no SKUs.
+          title: tx("Stock alerts", "Peringatan stok"),
+          value: "—",
+          change: null,
+          summary: tx("Cannot reach the master PC", "Tidak terhubung ke PC master"),
+          detail: (
+            <span className="flex flex-wrap items-center gap-2">
+              {tx("Stock counts unavailable.", "Jumlah stok belum bisa dimuat.")}
+              {onRetryStock ? (
+                <Button type="button" variant="outline" size="sm" className="h-7" onClick={onRetryStock}>
+                  {tx("Retry", "Coba lagi")}
+                </Button>
+              ) : null}
+            </span>
+          ),
+          href: "/inventory",
+        }
+      : {
       title: tx("Stock alerts", "Peringatan stok"),
       loading: !stock.ready,
       value: stock.ready ? formatNumber(attention) : "",

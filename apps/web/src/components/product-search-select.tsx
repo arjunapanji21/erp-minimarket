@@ -38,6 +38,13 @@ type ProductSearchSelectProps = {
   optionsAreSearchResults?: boolean
   /** Aksi saat query terisi tetapi hasil kosong (mis. tambah barang baru). */
   emptyAction?: { label: string; onSelect: (query: string) => void }
+  /**
+   * Gagal memuat (mis. PC master tak terjangkau). Ditampilkan sebagai galat + tombol coba lagi,
+   * tidak pernah sebagai daftar kosong yang terlihat seperti "tidak ada barang".
+   */
+  loadError?: { message: string; onRetry: () => void } | null
+  /** Pencarian sedang berjalan (hasil kosong = belum tentu tidak ada). */
+  searching?: boolean
 }
 
 export function ProductSearchSelect({
@@ -56,6 +63,8 @@ export function ProductSearchSelect({
   onQueryChange,
   optionsAreSearchResults = false,
   emptyAction,
+  loadError = null,
+  searching = false,
 }: ProductSearchSelectProps) {
   const [query, setQuery] = useState("")
   const selected = useMemo(() => {
@@ -117,7 +126,22 @@ export function ProductSearchSelect({
         autoComplete="off"
       />
       <div className="max-h-40 overflow-y-auto rounded-lg border">
-        {filtered.length === 0 ? (
+        {loadError ? (
+          <div className="grid gap-2 px-3 py-4" role="alert" data-testid="product-search-error">
+            <p className="text-destructive text-center text-xs">{loadError.message}</p>
+            <button
+              type="button"
+              className="text-primary hover:bg-muted/60 mx-auto rounded-md px-3 py-1.5 text-xs font-medium"
+              onClick={loadError.onRetry}
+            >
+              Coba lagi
+            </button>
+          </div>
+        ) : filtered.length === 0 && searching ? (
+          <p className="text-muted-foreground px-3 py-4 text-center text-xs" aria-busy="true">
+            Mencari…
+          </p>
+        ) : filtered.length === 0 ? (
           <div className="grid gap-2 px-3 py-4">
             <p className="text-muted-foreground text-center text-xs">{emptyText}</p>
             {emptyAction && query.trim() ? (

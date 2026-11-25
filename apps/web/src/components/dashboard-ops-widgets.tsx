@@ -179,7 +179,9 @@ export function DashboardOpsWidgets({
               <span className="tabular-nums">
                 {!stock.ready
                   ? <ValueSkeleton className="h-3 w-20" />
-                  : `${stock.low} ${tx("low", "menipis")} / ${stock.out} ${tx("out", "habis")}`}
+                  : stock.error
+                    ? "—"
+                    : `${stock.low} ${tx("low", "menipis")} / ${stock.out} ${tx("out", "habis")}`}
               </span>
             </CardDescription>
           </div>
@@ -190,6 +192,13 @@ export function DashboardOpsWidgets({
         <CardContent>
           {!stock.ready ? (
             <ListRowsSkeleton rows={4} />
+          ) : stock.error ? (
+            <p className="text-muted-foreground text-sm" role="alert">
+              {tx(
+                "Cannot reach the master PC — stock alerts are unavailable.",
+                "Tidak terhubung ke PC master — peringatan stok belum bisa dimuat.",
+              )}
+            </p>
           ) : lowStock.length === 0 ? (
             <p className="text-muted-foreground text-sm">
               {tx(

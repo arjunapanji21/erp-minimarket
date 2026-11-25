@@ -86,13 +86,35 @@ export function InventoryProductPicker({
 
   const deferredQuery = useDeferredValue(query)
   // Klien server-only: master yang mencari; hasilnya masuk himpunan kerja → indeks lokal ikut terbarui.
+  // B6: gagal (master tak terjangkau) → status galat + coba lagi, bukan daftar kosong.
+  const [remoteResult, setRemoteResult] = useState<{ q: string; ok: boolean } | null>(null)
+  const [retryTick, setRetryTick] = useState(0)
+  const remoteQuery = readsCatalogFromMaster() && !optionsProp ? query.trim() : ""
+  const remoteStatus: "idle" | "loading" | "error" = !remoteQuery
+    ? "idle"
+    : remoteResult?.q !== remoteQuery
+      ? "loading"
+      : remoteResult.ok
+        ? "idle"
+        : "error"
   useEffect(() => {
-    if (!readsCatalogFromMaster() || optionsProp) return
-    const q = query.trim()
-    if (!q) return
-    const timer = setTimeout(() => void searchCatalogRemote(q, limit), 200)
-    return () => clearTimeout(timer)
-  }, [query, optionsProp, limit])
+    if (!remoteQuery) return
+    let cancelled = false
+    const timer = setTimeout(() => {
+      searchCatalogRemote(remoteQuery, limit).then(
+        (rows) => {
+          if (!cancelled) setRemoteResult({ q: remoteQuery, ok: rows !== null })
+        },
+        () => {
+          if (!cancelled) setRemoteResult({ q: remoteQuery, ok: false })
+        },
+      )
+    }, 200)
+    return () => {
+      cancelled = true
+      clearTimeout(timer)
+    }
+  }, [remoteQuery, limit, retryTick])
   const options = useMemo(() => {
     if (optionsProp) return optionsProp
     if (!ready) return []
@@ -130,6 +152,18 @@ export function InventoryProductPicker({
       onQueryChange={usingIndex ? setQuery : undefined}
       optionsAreSearchResults={usingIndex}
       emptyAction={emptyAction}
+      searching={remoteStatus === "loading"}
+      loadError={
+        remoteStatus === "error"
+          ? {
+              message: "Gagal memuat barang dari PC master. Periksa koneksi lalu coba lagi.",
+              onRetry: () => {
+                setRemoteResult(null)
+                setRetryTick((n) => n + 1)
+              },
+            }
+          : null
+      }
     />
   )
 }
