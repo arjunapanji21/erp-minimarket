@@ -3,6 +3,7 @@
  * mengunduh seluruh katalog. Aturan sama dengan `valuation-store.ts` di web.
  */
 import type { EntityRow } from "../database";
+import { formatListSort, parseListSort, sortRows } from "../list-sort";
 
 export type ValuationView = "valuation" | "low-stock";
 
@@ -13,7 +14,13 @@ export type ValuationReportQuery = {
   filter?: string;
   offset?: number;
   limit?: number;
+  /** `field[:desc]`, see VALUATION_SORT_FIELDS / LOW_STOCK_SORT_FIELDS; default order otherwise. */
+  sort?: string;
 };
+
+/** Report columns the master can sort by (whole filtered list, before paging). */
+export const VALUATION_SORT_FIELDS = ["name", "sku", "category", "quantity", "unitCost", "totalValue"] as const;
+export const LOW_STOCK_SORT_FIELDS = ["name", "sku", "status", "quantity", "threshold", "shortage", "reorderQty", "value"] as const;
 
 type Base = { id: string; sku: string; name: string; category: string; unit: string; status: string; quantity: number; unitCost: number };
 export type ValuationLine = Base & { totalValue: number };
@@ -41,6 +48,8 @@ export type ValuationReport = {
   facets: Record<string, number>;
   lowStockTotal: number;
   items: Array<ValuationLine | LowStockLine>;
+  /** Applied sort (`field:asc|desc`), null = default order. Older masters omit it. */
+  sort: string | null;
 };
 
 const MAX_LIMIT = 500;
@@ -138,14 +147,16 @@ export function buildValuationReport(
   let total: number;
   let filteredValue = 0;
   let items: Array<ValuationLine | LowStockLine>;
+  const sort = parseListSort(query.sort, query.view === "low-stock" ? LOW_STOCK_SORT_FIELDS : VALUATION_SORT_FIELDS);
+  const field = (row: object, key: string): unknown => (row as Record<string, unknown>)[key];
   if (query.view === "low-stock") {
     for (const l of low) facets[l.status] = (facets[l.status] ?? 0) + 1;
-    const f = low.filter((l) => (filters.length === 0 || filters.includes(l.status)) && matches(l, q));
+    const f = sortRows(low.filter((l) => (filters.length === 0 || filters.includes(l.status)) && matches(l, q)), sort, field);
     total = f.length;
     items = f.slice(offset, offset + limit);
   } else {
     for (const l of valuation) facets[l.category] = (facets[l.category] ?? 0) + 1;
-    const f = valuation.filter((l) => (filters.length === 0 || filters.includes(l.category)) && matches(l, q));
+    const f = sortRows(valuation.filter((l) => (filters.length === 0 || filters.includes(l.category)) && matches(l, q)), sort, field);
     total = f.length;
     for (const l of f) filteredValue += l.totalValue;
     items = f.slice(offset, offset + limit);
@@ -160,5 +171,6 @@ export function buildValuationReport(
     facets,
     lowStockTotal: low.length,
     items,
+    sort: formatListSort(sort),
   };
 }

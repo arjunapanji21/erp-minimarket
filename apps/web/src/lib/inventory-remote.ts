@@ -119,12 +119,25 @@ export type CatalogPageQuery = {
   stocks: string[]
   offset: number
   limit: number
+  /** `field` / `field:desc` (see CATALOG_SORT_FIELDS); the master sorts the full list before paging. */
+  sort?: string
+}
+
+/** Master Item column id → field the master sorts by (backend `CATALOG_SORT_FIELDS`). */
+export const CATALOG_SORT_FIELDS: Readonly<Record<string, string>> = {
+  name: "name",
+  category: "category",
+  quantity: "quantity",
+  status: "status",
+  updatedAt: "updatedAt",
 }
 
 export type CatalogPage = {
   items: InventoryItem[]
   total: number
   facets: { category: Record<string, number>; status: Record<string, number>; stock: Record<string, number> }
+  /** Sort the master applied; null = default order or an older master that ignores `sort`. */
+  sort: string | null
 }
 
 /**
@@ -137,12 +150,13 @@ export async function fetchCatalogPageRemote(query: CatalogPageQuery): Promise<C
   if (query.categories.length) params.set("category", query.categories.join(","))
   if (query.statuses.length) params.set("status", query.statuses.join(","))
   if (query.stocks.length) params.set("stock", query.stocks.join(","))
-  const res = await getJson<{ items: Array<Record<string, unknown>>; total: number; facets: CatalogPage["facets"] }>(
+  if (query.sort) params.set("sort", query.sort)
+  const res = await getJson<{ items: Array<Record<string, unknown>>; total: number; facets: CatalogPage["facets"]; sort?: unknown }>(
     `/pos/catalog/page?${params.toString()}`,
   )
   if (!res.body) return null
   const items = normalizeInventoryRows(res.body.items.map(stripSyncMeta) as Array<Partial<InventoryItem> & { id: string }>)
-  return { items, total: res.body.total, facets: res.body.facets }
+  return { items, total: res.body.total, facets: res.body.facets, sort: typeof res.body.sort === "string" ? res.body.sort : null }
 }
 
 const FULL_PAGE = 200
@@ -213,14 +227,40 @@ export type RemoteValuationReport = {
   facets: Record<string, number>
   lowStockTotal: number
   items: RemoteValuationLine[]
+  /** Sort the master applied; missing/null on an older master that ignores `sort`. */
+  sort?: string | null
 }
-export type RemoteValuationQuery = { view: "valuation" | "low-stock"; q: string; filter: string[]; offset: number; limit: number }
+export type RemoteValuationQuery = {
+  view: "valuation" | "low-stock"
+  q: string
+  filter: string[]
+  offset: number
+  limit: number
+  /** `field` / `field:desc`, see VALUATION_SORT_FIELDS / LOW_STOCK_SORT_FIELDS. */
+  sort?: string
+}
+
+/** Report column id → field the master sorts by (backend `valuation-report.ts`). */
+export const VALUATION_SORT_FIELDS: Readonly<Record<string, string>> = {
+  category: "category",
+  quantity: "quantity",
+  unitCost: "unitCost",
+  totalValue: "totalValue",
+}
+export const LOW_STOCK_SORT_FIELDS: Readonly<Record<string, string>> = {
+  qty: "quantity",
+  threshold: "threshold",
+  shortage: "shortage",
+  reorderQty: "reorderQty",
+  value: "value",
+}
 
 /** Laporan valuasi dihitung di master (ringkasan penuh + satu halaman baris). null = master tak terjangkau. */
 export async function fetchValuationReportRemote(query: RemoteValuationQuery): Promise<RemoteValuationReport | null> {
   const params = new URLSearchParams({ view: query.view, offset: String(query.offset), limit: String(query.limit) })
   if (query.q.trim()) params.set("q", query.q.trim())
   if (query.filter.length) params.set("filter", query.filter.join(","))
+  if (query.sort) params.set("sort", query.sort)
   return (await getJson<RemoteValuationReport>(`/pos/valuation/report?${params.toString()}`)).body
 }
 

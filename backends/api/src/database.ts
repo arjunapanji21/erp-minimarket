@@ -1,3 +1,4 @@
+import { sortRows, type ListSort } from "./list-sort";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { DatabaseSync, type StatementSync } from "node:sqlite";
 import { copyFileSync, existsSync, mkdirSync, rmSync } from "node:fs";
@@ -75,7 +76,21 @@ export type CatalogPageOptions = {
   stocks: string[];
   offset: number;
   limit: number;
+  /** Whole filtered list sorted before paging; null = default order (most recently updated). */
+  sort?: ListSort | null;
 };
+
+/** Master Item columns the master can sort by (`sort=<field>[:desc]`). */
+export const CATALOG_SORT_FIELDS = ["name", "category", "quantity", "status", "updatedAt"] as const;
+
+function catalogSortValue(row: EntityRow, field: string): unknown {
+  if (field === "status") return resolvedStatusOf(row);
+  if (field === "quantity") {
+    const n = Number(row.quantity);
+    return row.quantity === null || row.quantity === undefined || !Number.isFinite(n) ? null : n;
+  }
+  return row[field];
+}
 
 export type CatalogPageResult = {
   items: EntityRow[];
@@ -109,7 +124,7 @@ function clampPage(opts: CatalogPageOptions): { offset: number; limit: number } 
  */
 export function pageCatalogRows(rows: EntityRow[], opts: CatalogPageOptions): { total: number; pageIds: string[]; facets: CatalogPageResult["facets"] } {
   const facets: CatalogPageResult["facets"] = { category: {}, status: {}, stock: {} };
-  const ids: string[] = [];
+  const matched: EntityRow[] = [];
   for (const row of rows) {
     const status = resolvedStatusOf(row);
     const category = typeof row.category === "string" ? row.category : "";
@@ -120,8 +135,9 @@ export function pageCatalogRows(rows: EntityRow[], opts: CatalogPageOptions): { 
     if (opts.categories.length && !opts.categories.includes(category)) continue;
     if (opts.statuses.length && !opts.statuses.includes(status)) continue;
     if (opts.stocks.length && !opts.stocks.includes(stock)) continue;
-    ids.push(String(row.id));
+    matched.push(row);
   }
+  const ids = sortRows(matched, opts.sort ?? null, catalogSortValue).map((row) => String(row.id));
   const { offset, limit } = clampPage(opts);
   return { total: ids.length, pageIds: ids.slice(offset, offset + limit), facets };
 }
@@ -915,7 +931,7 @@ class SqliteStore implements DataStore {
     const like = tokens.map(() => ` AND ${textExpr} LIKE ? ESCAPE '\\'`).join("");
     const params = tokens.map((t) => `%${t.replace(/[\\%_]/g, (c) => `\\${c}`)}%`);
     const light = this.stmt(
-      `SELECT id, json_extract(data, '$.category') AS category, json_extract(data, '$.quantity') AS quantity, json_extract(data, '$.lowStockThreshold') AS lowStockThreshold, json_extract(data, '$.status') AS status FROM entities WHERE collection = ? AND deleted_at IS NULL${like} ORDER BY +updated_at DESC, id DESC`,
+      `SELECT id, json_extract(data, '$.category') AS category, json_extract(data, '$.quantity') AS quantity, json_extract(data, '$.lowStockThreshold') AS lowStockThreshold, json_extract(data, '$.status') AS status, json_extract(data, '$.name') AS name, COALESCE(json_extract(data, '$.updatedAt'), updated_at) AS updatedAt FROM entities WHERE collection = ? AND deleted_at IS NULL${like} ORDER BY +updated_at DESC, id DESC`,
     ).all(collection, ...params) as EntityRow[];
     const { total, pageIds, facets } = pageCatalogRows(light, opts);
     const items: EntityRow[] = [];
