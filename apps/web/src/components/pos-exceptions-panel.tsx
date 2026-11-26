@@ -13,6 +13,7 @@ import {
   TableRow,
 } from "@starter/ui/table"
 import { loadEntries, type AuditEntry } from "@/lib/audit-store"
+import { posExceptionLabel } from "@/lib/review-reasons"
 import { formatMoney, loadCurrencySettings } from "@/lib/currency-settings"
 import { loadRecentPosSales, type PosSaleRecord } from "@/lib/pos-sales-store"
 import { loadShiftHistory } from "@/lib/pos-security-store"
@@ -332,12 +333,20 @@ function exceptionText(e: MasterPosException, currency: ReturnType<typeof loadCu
     return e.message ?? `Selisih kas ${formatMoney(Number(e.variance ?? 0), currency)} (shift ${e.registerCode ?? e.shiftId ?? "-"})`
   }
   if (e.type === "stock-shortage") {
-    return `Stok kurang saat jual: ${e.name ?? "-"} kurang ${e.shortBy ?? "?"}${e.saleNo ? ` · ${e.saleNo}` : ""}`
+    const costNote =
+      e.recordedNegative === false
+        ? " · HPP perkiraan (harga beli terakhir)"
+        : e.recordedNegative === true
+          ? " · stok tercatat minus"
+          : ""
+    return `Stok kurang saat jual: ${e.name ?? "-"} kurang ${e.shortBy ?? "?"}${costNote}${e.saleNo ? ` · ${e.saleNo}` : ""}`
   }
   if (e.type === "clock-skew") {
     return (e as { message?: string }).message ?? `Jam perangkat kasir lebih cepat dari PC master${e.saleNo ? ` · ${e.saleNo}` : ""}`
   }
-  return `${e.type}${e.saleNo ? ` · ${e.saleNo}` : ""}`
+  const message = (e as { message?: unknown }).message
+  if (typeof message === "string" && message.trim()) return message
+  return `${posExceptionLabel(e.type)}${e.saleNo ? ` · ${e.saleNo}` : ""}`
 }
 
 /**
@@ -390,7 +399,7 @@ export function PosExceptionInboxCard() {
             <li key={e.id} className="flex flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-2">
               <span className="min-w-0 truncate">
                 <Badge variant={e.type === "cash-variance" ? "destructive" : "secondary"} className="mr-2">
-                  {e.type === "cash-variance" ? "Selisih kas" : e.type === "stock-shortage" ? "Stok kurang" : e.type === "clock-skew" ? "Jam kasir salah" : "Tinjau"}
+                  {posExceptionLabel(e.type)}
                 </Badge>
                 {exceptionText(e, currency)}
               </span>
