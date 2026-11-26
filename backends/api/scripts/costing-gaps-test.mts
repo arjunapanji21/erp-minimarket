@@ -41,7 +41,32 @@ const near = (a: number, b: number) => Math.abs(a - b) < 0.005;
   const legacyRow = fifo.fifoStateFromRow({ layers: [], deficitQty: 2, lastCost: 7, seq: 3 });
   check("B4 pure: old rows without deficitValue assume last cost", near(legacyRow.deficitValue, 14), legacyRow);
   const voided = fifo.restoreFifo(out.state, out.draws);
-  check("B4 pure: void of the deficit sale clears it without correction", voided.state.deficitQty === 0 && voided.state.deficitValue === 0, voided.state);
+  check("B4 pure: void of the deficit sale clears it without correction", voided.state.deficitQty === 0 && voided.state.deficitValue === 0 && voided.deficitCorrection === 0, voided);
+  const afterGr = fifo.restoreFifo(gr.state, out.draws);
+  check("B4 pure: void after a GR covered the negative units → back at GR cost, +6 undone", near(afterGr.deficitCorrection, -6) && fifo.fifoQty(afterGr.state) === 6 && near(fifo.fifoValue(afterGr.state), 68), afterGr);
+  check("B4 pure: own deficit reversed first, real units back to their layer", voided.state.layers.length === 1 && voided.state.layers[0].id === "gr1" && voided.state.layers[0].qty === 2, voided.state);
+}
+
+// ---------------------------------------------------------------- B4 edge: void fills ANOTHER sale's deficit
+{
+  let s = fifo.emptyFifoState();
+  s = fifo.receiveFifo(s, { id: "g1", qty: 2, unitCost: 10, at: "2026-11-01", ref: "GR-1", source: "g1", origin: "purchase" }).state;
+  s = fifo.receiveFifo(s, { id: "g2", qty: 2, unitCost: 14, at: "2026-11-02", ref: "GR-2", source: "g2", origin: "purchase" }).state;
+  const saleX = fifo.issueFifo(s, 2); // 2×10 from g1
+  const saleY = fifo.issueFifo(saleX.state, 5); // 2×14 from g2, 3 negative at 14 (booked 42)
+  check("B4 edge pure: Y booked 2×14 + 3×14", near(saleY.cost, 70) && saleY.state.deficitQty === 3 && near(saleY.state.deficitValue, 42), saleY);
+  const voidX = fifo.restoreFifo(saleY.state, saleX.draws);
+  check("B4 edge pure: X's 2 units fill Y's negative stock", voidX.state.deficitQty === 1 && near(voidX.state.deficitValue, 14) && fifo.fifoQty(voidX.state) === -1, voidX.state);
+  check("B4 edge pure: correction = 2×10 − 2×14 = −8", near(voidX.deficitCorrection, -8), voidX.deficitCorrection);
+  check("B4 edge pure: inventory value unchanged (no layer added)", near(voidX.value, 20) && voidX.state.layers.length === 0, voidX);
+  const voidYAfter = fifo.restoreFifo(voidX.state, saleY.draws);
+  // Y's 2 covered negative units come back at the covering cost (10); X's −8 is undone (+8).
+  check("B4 edge pure: then voiding Y undoes the correction (+8)", near(voidYAfter.deficitCorrection, 8) && voidYAfter.state.deficitQty === 0 && fifo.fifoQty(voidYAfter.state) === 4, voidYAfter);
+  check("B4 edge pure: layers back to 2×10 + 2×14", near(fifo.fifoValue(voidYAfter.state), 48), voidYAfter.state.layers);
+  const own = fifo.restoreFifo(saleY.state, saleY.draws);
+  check("B4 edge pure: voiding Y alone posts no correction", own.deficitCorrection === 0 && own.state.deficitQty === 0 && near(fifo.fifoValue(own.state), 28), own);
+  const partial = fifo.restoreFifo(saleY.state, fifo.scaleDraws(saleX.draws, 0.5));
+  check("B4 edge pure: partial return (1 unit) → 1×10 − 14 = −4", near(partial.deficitCorrection, -4) && partial.state.deficitQty === 2, partial);
 }
 
 // ---------------------------------------------------------------- master integration
@@ -109,6 +134,31 @@ check("B4: replay returns the same correction, no second fill", near(replay[0].d
 const after = await db.get("valuations", "fifo_item-neg");
 check("B4: one unit left at actual cost 12", after.deficitQty === 0 && near(after.value, 12), after);
 
+// ---- B4 edge: a void / return whose units fill another sale's negative stock posts a correction.
+await db.put("inventory", { ...base, id: "item-vx", name: "Vx", sku: "VX", unit: "pcs", sellPrice: 20, quantity: 0 });
+await pos.applyStockMovement(mv("item-vx", "mv-vx-gr1", { type: "purchase_in", quantity: 2, unitCost: 10, refNumber: "GR-V1", transferId: "gr-v1", date: "2026-11-01" }), device.id);
+await pos.applyStockMovement(mv("item-vx", "mv-vx-gr2", { type: "purchase_in", quantity: 3, unitCost: 14, refNumber: "GR-V2", transferId: "gr-v2", date: "2026-11-02" }), device.id);
+const sX = await sell("item-vx", 2); // 2×10
+const sY = await sell("item-vx", 6); // 3×14 + 3 negative at 14
+check("B4 edge: Y went negative (−3)", Number((await db.get("inventory", "item-vx")).quantity) === -3 && near(sY.lines[0].costTotal, 84), sY.lines[0]);
+const vX = await pos.updateSaleStatus(device, sX.id, "voided");
+check("B4 edge: void X records correction 2×10 − 2×14 = −8", Array.isArray(vX.fifoCorrections) && vX.fifoCorrections.length === 1 && vX.fifoCorrections[0].key === "voided" && near(vX.fifoCorrections[0].amount, -8), vX.fifoCorrections);
+const stored = await db.get("pos_sales", sX.id);
+check("B4 edge: correction persisted on the sale", Array.isArray(stored.fifoCorrections) && near(stored.fifoCorrections[0].amount, -8), stored.fifoCorrections);
+const vxRow = await db.get("valuations", "fifo_item-vx");
+check("B4 edge: one negative unit left at its booked cost", vxRow.deficitQty === 1 && near(vxRow.deficitValue, 14) && Number(vxRow.qty) === -1, vxRow);
+const vY = await pos.updateSaleStatus(device, sY.id, "voided");
+check("B4 edge: voiding the negative sale afterwards undoes X's correction (+8)", Array.isArray(vY.fifoCorrections) && near(vY.fifoCorrections[0].amount, 8), vY.fifoCorrections);
+const vxBack = await db.get("valuations", "fifo_item-vx");
+check("B4 edge: layers back to 2×10 + 3×14", vxBack.deficitQty === 0 && Number(vxBack.qty) === 5 && near(vxBack.value, 62), vxBack);
+// Partial return filling another sale's negative stock.
+const sR = await sell("item-vx", 2); // 2×10
+const sN = await sell("item-vx", 4); // 3×14 + 1 negative at 14
+const ret = await pos.returnSaleLines(device, sR.id, { id: "ret-vx-1", lines: [{ lineIndex: 0, quantity: 1 }] });
+check("B4 edge: return of 1 unit records 1×10 − 14 = −4", Array.isArray(ret.sale.fifoCorrections) && ret.sale.fifoCorrections[0].key === "ret-ret-vx-1" && near(ret.sale.fifoCorrections[0].amount, -4), ret.sale.fifoCorrections);
+check("B4 edge: return doc keeps the correction", near(ret.return.fifoDeficitCorrection, -4), ret.return);
+void sN;
+
 // ---- B5: negative stock NOT allowed, stock 0 → line must still carry HPP (last known, marked).
 await db.put("pos_server_settings", { ...base, id: "default", allowNegativeStock: false });
 await db.put("inventory", { ...base, id: "item-zero", name: "Zero", sku: "ZERO", unit: "pcs", sellPrice: 20, quantity: 0 });
@@ -121,6 +171,15 @@ check("B5: estimate is marked on the line", zl.costSource === "fifo+last-known" 
 check("B5: sale flagged for review", Array.isArray(sZero.reviewReasons) && sZero.reviewReasons.includes("hpp-estimasi:item-zero"), sZero.reviewReasons);
 const zRow = await db.get("valuations", "fifo_item-zero");
 check("B5: no negative layer created when negative stock is off", Number(zRow.deficitQty) === 0 && Number(zRow.qty) === 0, zRow);
+
+// ---- Return of a line with an estimated (B5) cost: the GL reversal = FIFO restored + estimate.
+const zRet = await pos.returnSaleLines(device, sZero.id, { id: "ret-z-1", lines: [{ lineIndex: 0, quantity: 3 }] });
+const zDoc = zRet.return.lines[0];
+check("B5 return: COGS reversed at the sale cost (27)", near(zDoc.costReversed, 27), zDoc);
+check("B5 return: only the drawn unit goes back to FIFO (1×9)", near(zDoc.costFifoRestored, 9) && near(zDoc.baseQuantity, 1), zDoc);
+check("B5 return: the estimate is reversed without a layer (2×9)", near(zDoc.costEstimatedReversed, 18) && near(zDoc.costEstimatedBaseQty, 2), zDoc);
+const zBack = await db.get("valuations", "fifo_item-zero");
+check("B5 return: stock and layer back to 1×9", Number((await db.get("inventory", "item-zero")).quantity) === 1 && near(zBack.value, 9) && Number(zBack.qty) === 1, zBack);
 
 if (failures.length) {
   console.log(`costing-gaps: ${failures.length} failed`);

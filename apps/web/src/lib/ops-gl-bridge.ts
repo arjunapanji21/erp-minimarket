@@ -602,6 +602,8 @@ export function reverseTaggedJournalToGl(input: {
  * a later goods receipt fills that negative stock, the difference to its actual cost is posted as
  * a NEW journal (historical journals are never rewritten): + → Dr HPP / Cr Persediaan,
  * − → Dr Persediaan / Cr HPP. Idempotent per receipt.
+ * The same applies when a POS void / refund / return puts units back that cover another sale's
+ * negative stock (`source: "pos-return"`, ref = sale number, key = void/refund/return id).
  */
 export function postFifoDeficitCorrectionToGl(input: {
   ref: string
@@ -609,6 +611,7 @@ export function postFifoDeficitCorrectionToGl(input: {
   key?: string
   amount: number
   date?: string
+  source?: "receipt" | "pos-return"
 }): { ok: true } | { ok: false; error: string } | { ok: true; skipped: true } {
   const tag = input.key ? `[FIFO-MINUS ${input.ref} ${input.key}]` : `[FIFO-MINUS ${input.ref}]`
   const store = loadGlStore()
@@ -616,7 +619,10 @@ export function postFifoDeficitCorrectionToGl(input: {
   if (Math.abs(input.amount) < 0.005) return { ok: true, skipped: true }
   const more = input.amount > 0
   const posted = postBalanced(store, {
-    memo: `${tag} Koreksi HPP stok minus (biaya aktual penerimaan ${input.ref})`,
+    memo:
+      input.source === "pos-return"
+        ? `${tag} Koreksi HPP stok minus (biaya aktual barang kembali dari void/retur ${input.ref})`
+        : `${tag} Koreksi HPP stok minus (biaya aktual penerimaan ${input.ref})`,
     debitKey: more ? "cogs" : "inventory",
     creditKey: more ? "inventory" : "cogs",
     amount: Math.abs(input.amount),

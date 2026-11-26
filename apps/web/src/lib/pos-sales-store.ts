@@ -95,6 +95,13 @@ export type PosSaleRecord = {
   returnMode?: "lines"
   returnedQuantities?: number[]
   returnedAmount?: number
+  /** Master: review reason codes (`kode:itemId`), labelled by `reviewReasonLabel`. */
+  reviewReasons?: string[]
+  /**
+   * Master (B4 edge case): a void / refund / return whose units filled another sale's negative
+   * stock. Each entry is posted once as `[FIFO-MINUS <saleNo> <key>]`.
+   */
+  fifoCorrections?: Array<{ key: string; amount: number; date?: string }>
 }
 
 export type PosCashMovement = {

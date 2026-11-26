@@ -520,6 +520,8 @@ export type MasterPosException = {
   saleNo?: string | null
   name?: string | null
   shortBy?: number
+  /** stock-shortage: true = recorded as negative stock; false = stopped at 0, HPP estimated (B5). */
+  recordedNegative?: boolean
   variance?: number
   tolerance?: number
   message?: string
@@ -994,6 +996,20 @@ export function coercePosSale(raw: Record<string, unknown>): PosSaleRecord | nul
           returnMode: "lines" as const,
           returnedQuantities: Array.isArray(raw.returnedQuantities) ? (raw.returnedQuantities as number[]).map(Number) : [],
           returnedAmount: Number(raw.returnedAmount ?? 0),
+        }
+      : {}),
+    ...(Array.isArray(raw.reviewReasons) && raw.reviewReasons.length
+      ? { reviewReasons: (raw.reviewReasons as unknown[]).map(String) }
+      : {}),
+    ...(Array.isArray(raw.fifoCorrections) && raw.fifoCorrections.length
+      ? {
+          fifoCorrections: (raw.fifoCorrections as Array<Record<string, unknown>>)
+            .filter((c) => c && typeof c.key === "string" && Number.isFinite(Number(c.amount)))
+            .map((c) => ({
+              key: String(c.key),
+              amount: Number(c.amount),
+              ...(typeof c.date === "string" ? { date: c.date } : {}),
+            })),
         }
       : {}),
     change: Number(raw.change ?? 0),
