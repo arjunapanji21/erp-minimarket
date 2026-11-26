@@ -63,13 +63,8 @@ import {
   type CurrencyCode,
   type CurrencySettings,
 } from "@/lib/currency-settings"
-import {
-  INVENTORY_STORAGE_KEY,
-  INVENTORY_UPDATED_EVENT,
-  loadInventoryAsync,
-  loadInventoryRowsByIds,
-  type InventoryItem,
-} from "@/lib/inventory-store"
+import { resolvePickedItem, useSheetInventory } from "@/hooks/use-sheet-inventory"
+import { SheetLoadError } from "@/components/sheet-load-error"
 import { useTx } from "@/lib/i18n"
 import { LEAD_STORAGE_KEY, leadStageLabel, type Lead } from "@/lib/lead-store"
 import {
@@ -305,7 +300,6 @@ export function SalesQuotationsPage() {
   const [salesOrders, setSalesOrders] = useState<SalesOrder[]>([])
   const [convertingId, setConvertingId] = useState<string | null>(null)
   const [leads, setLeads] = useState<Lead[]>([])
-  const [inventoryItems, setInventoryItems] = useState<InventoryItem[]>([])
   const [currencySettings, setCurrencySettings] = useState<CurrencySettings>(() => loadCurrencySettings())
   const [query, setQuery] = useState("")
   const [statusFilters, setStatusFilters] = useState<string[]>([])
@@ -323,31 +317,8 @@ export function SalesQuotationsPage() {
     setCurrencySettings(loadCurrencySettings())
   }, [])
 
-  // Inventory only when create/edit sheet is open (picker already defers; array used for suggested price).
-  useEffect(() => {
-    if (!sheetOpen) {
-      setInventoryItems([])
-      return
-    }
-    let cancelled = false
-    const load = () => {
-      void loadInventoryAsync().then((items) => {
-        if (!cancelled) setInventoryItems(items)
-      })
-    }
-    load()
-    const onInventory = () => load()
-    const onStorage = (event: StorageEvent) => {
-      if (event.key === INVENTORY_STORAGE_KEY || event.key === null) load()
-    }
-    window.addEventListener(INVENTORY_UPDATED_EVENT, onInventory)
-    window.addEventListener("storage", onStorage)
-    return () => {
-      cancelled = true
-      window.removeEventListener(INVENTORY_UPDATED_EVENT, onInventory)
-      window.removeEventListener("storage", onStorage)
-    }
-  }, [sheetOpen])
+  // Inventory only while the create/edit sheet is open (suggested price); loading/error explicit.
+  const { items: inventoryItems, status: inventoryStatus, retry: retryInventory } = useSheetInventory(sheetOpen)
 
   useEffect(() => {
     const refreshCurrency = () => setCurrencySettings(loadCurrencySettings())
@@ -464,11 +435,12 @@ export function SalesQuotationsPage() {
     })
   }
 
-  function addInventoryItem(itemId: string) {
-    const item =
-      inventoryItems.find((i) => i.id === itemId) ??
-      loadInventoryRowsByIds<InventoryItem>([itemId])[0]
-    if (!item) return
+  async function addInventoryItem(itemId: string) {
+    const item = await resolvePickedItem(itemId, inventoryItems)
+    if (!item) {
+      toast.error("Data barang belum bisa dimuat. Periksa koneksi ke PC master lalu coba lagi.")
+      return
+    }
     const price = suggestedSellPrice(item)
     setForm((prev) => {
       const newLine: LineFormState = {
@@ -891,10 +863,11 @@ export function SalesQuotationsPage() {
                   onValueChange={setInventoryPicker}
                   placeholder="Cari nama / SKU…"
                 />
-                <Button type="button" variant="outline" className="shrink-0" disabled={!inventoryPicker} onClick={() => addInventoryItem(inventoryPicker)}>Tambah barang</Button>
+                <Button type="button" variant="outline" className="shrink-0" disabled={!inventoryPicker} onClick={() => void addInventoryItem(inventoryPicker)}>Tambah barang</Button>
               </div>
             ) : null}
             <p className="text-xs break-words text-muted-foreground">Harga POS dipakai bila cocok; selain itu isi harga manual.</p>
+            {inventoryStatus === "error" && !formReadOnly ? <SheetLoadError message="Data barang gagal dimuat, jadi harga POS belum bisa diisi otomatis." onRetry={retryInventory} /> : null}
 
             {form.lines.map((line, index) => (
               <div key={line.key} className="grid min-w-0 gap-2 rounded-lg border p-3">
