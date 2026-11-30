@@ -28,6 +28,7 @@ import {
   posOutboxDeadCount,
   posOutboxLatestRejection,
   posOutboxPendingCount,
+  requeuePosDeadLetters,
 } from "@/lib/pos-master-sync"
 import { isDeadLetterBacklogHigh } from "@/lib/pos-outbox-failure"
 import { OutboxFailureNotice } from "@/components/outbox-failure-notice"
@@ -281,6 +282,27 @@ export function LanRoleSettingsPanel() {
     }
   }
 
+  async function resendRejected() {
+    if (syncBusy) return
+    setSyncBusy(true)
+    try {
+      const count = await requeuePosDeadLetters({ flush: true })
+      toast.success(tx("Rejected items resent", "Item yang ditolak dikirim ulang"), {
+        description: tx(
+          `${count} item queued again. Items the master still rejects return to this list.`,
+          `${count} item masuk antrean lagi. Item yang masih ditolak master kembali ke daftar ini.`,
+        ),
+      })
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : tx("Resend failed", "Kirim ulang gagal"))
+    } finally {
+      setOutboxPending(posOutboxPendingCount())
+      setOutboxDead(posOutboxDeadCount())
+      setOutboxRejection(posOutboxLatestRejection())
+      setSyncBusy(false)
+    }
+  }
+
   async function syncNow() {
     if (role === "slave" && !paired) {
       toast.error(tx("Pair with master first", "Pasangkan ke master terlebih dahulu"))
@@ -499,12 +521,25 @@ export function LanRoleSettingsPanel() {
           </p>
         ) : null}
         {outboxRejection ? (
-          <p className="text-sm text-destructive" data-testid="lan-outbox-rejection">
-            {tx(
-              `${outboxRejection.count} item rejected by the master are not retried automatically. Latest: ${outboxRejection.error}. Fix the cause, then press Sync now to resend.`,
-              `${outboxRejection.count} item ditolak master dan tidak dikirim ulang otomatis. Terakhir: ${outboxRejection.error}. Perbaiki penyebabnya, lalu tekan Sync sekarang untuk kirim ulang.`,
-            )}
-          </p>
+          <div className="grid gap-2">
+            <p className="text-sm text-destructive" data-testid="lan-outbox-rejection">
+              {tx(
+                `${outboxRejection.count} item rejected by the master are not retried automatically. Latest: ${outboxRejection.error}. Fix the cause, then press Sync now or Resend rejected.`,
+                `${outboxRejection.count} item ditolak master dan tidak dikirim ulang otomatis. Terakhir: ${outboxRejection.error}. Perbaiki penyebabnya, lalu tekan Sync sekarang atau Kirim ulang yang ditolak.`,
+              )}
+            </p>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="w-fit"
+              disabled={syncBusy}
+              onClick={() => void resendRejected()}
+              data-testid="lan-outbox-resend-rejected"
+            >
+              {tx("Resend rejected", "Kirim ulang yang ditolak")}
+            </Button>
+          </div>
         ) : null}
         <OutboxFailureNotice />
       </div>

@@ -18,7 +18,12 @@ import { getLanStatus, LAN_RECONNECTED_EVENT, probeMaster, setLanStatus } from "
 import { lanUserSessionHeaders } from "@/lib/lan-user-session"
 import { isCashierMidSale } from "@/lib/cashier-presence"
 import { limitsSyncToCashierData } from "@/lib/sync-scope"
-import { appendDeadLetter, classifyOutboxFailure, isAutoRetryableDeadLetter } from "@/lib/pos-outbox-failure"
+import {
+  appendDeadLetter,
+  classifyOutboxFailure,
+  isAutoRetryableDeadLetter,
+  isRevivableRejectedDeadLetter,
+} from "@/lib/pos-outbox-failure"
 import { SALES_LOCAL_CAP } from "@/lib/store-sync-policy"
 import { adoptedShiftTotals, normalizeStorePolicy, type StorePolicy } from "@/lib/pos-cash-rules"
 import { remapOutboxShiftId } from "@/lib/pos-shift-recovery"
@@ -104,7 +109,11 @@ type OutboxItem = (
       /** Tutup shift saat masih ada nota yang belum sampai master. */
       ledgerIncomplete?: boolean
     }
-) & { enqueuedAt?: string }
+) & {
+  enqueuedAt?: string
+  /** Set when the item was re-queued from the dead letters (no second automatic revival). */
+  revivedAt?: string
+}
 
 type DeadLetterItem = OutboxItem & { failedAt: string; error: string; attempts: number }
 
@@ -976,6 +985,14 @@ async function autoFlushTick(): Promise<void> {
       /* lanjut flush biasa */
     }
   }
+  // 403 yang mungkin sudah diterima master (mis. kasir dipasangkan ulang): kirim ulang sekali saja.
+  if (loadDeadLetters().some(isRevivableRejectedDeadLetter) && getLanStatus() !== "offline") {
+    try {
+      await requeuePosDeadLetters({ quiet: true, flush: false, onlyRevivableRejected: true })
+    } catch {
+      /* lanjut flush biasa */
+    }
+  }
   // FIFO journals of SO delivery / stock count / adjustment waiting for the master's cost.
   if (getLanStatus() !== "offline") {
     void import("@/lib/fifo-cost-client")
@@ -1611,6 +1628,11 @@ export function posOutboxAutoRetryableDeadCount(): number {
   return loadDeadLetters().filter(isAutoRetryableDeadLetter).length
 }
 
+/** Penolakan 403 yang belum pernah dikirim ulang (akan dicoba sekali otomatis). */
+export function posOutboxRevivableRejectedCount(): number {
+  return loadDeadLetters().filter(isRevivableRejectedDeadLetter).length
+}
+
 /** Penolakan permanen terbaru untuk ditampilkan ke kasir/owner (#253 A4). */
 export function posOutboxLatestRejection(): { count: number; error: string; failedAt: string } | null {
   const rejected = loadDeadLetters().filter((entry) => !isAutoRetryableDeadLetter(entry))
@@ -1637,13 +1659,21 @@ export async function requeuePosDeadLetters(opts?: {
   flush?: boolean
   /** Jalur otomatis: lewati penolakan permanen (tetap di dead-letter untuk ditinjau). */
   onlyAutoRetryable?: boolean
+  /** Hanya penolakan 403 yang belum pernah dikirim ulang (sekali, lihat isRevivableRejectedDeadLetter). */
+  onlyRevivableRejected?: boolean
 }): Promise<number> {
   const all = loadDeadLetters()
-  const dead = opts?.onlyAutoRetryable ? all.filter(isAutoRetryableDeadLetter) : all
+  const pick = opts?.onlyAutoRetryable
+    ? isAutoRetryableDeadLetter
+    : opts?.onlyRevivableRejected
+      ? isRevivableRejectedDeadLetter
+      : null
+  const dead = pick ? all.filter(pick) : all
   if (dead.length === 0) return 0
-  const kept = opts?.onlyAutoRetryable ? all.filter((entry) => !isAutoRetryableDeadLetter(entry)) : []
+  const kept = pick ? all.filter((entry) => !pick(entry)) : []
+  const revivedAt = new Date().toISOString()
   const items: OutboxItem[] = dead.map(
-    ({ failedAt: _f, error: _e, attempts: _a, ...item }) => item as OutboxItem,
+    ({ failedAt: _f, error: _e, attempts: _a, ...item }) => ({ ...item, revivedAt }) as OutboxItem,
   )
   saveOutbox([...loadOutbox(), ...items.reverse()])
   saveDeadLetters(kept)

@@ -951,6 +951,58 @@ export class PosService {
     device.registerCode = registerCode;
   }
 
+  /**
+   * Shift ownership for slave writes (sale/cash/refund/return). A slave that was re-paired gets a
+   * new deviceId but the same register; its queued sales still point at shifts owned by the old
+   * deviceId. Those are taken over when the register matches and the old owner is gone (revoked /
+   * deleted) or was explicitly replaced by this device. An owner that is still active keeps its
+   * shift. Callers must have run `assertRegisterForDevice` for `registerCode` first.
+   */
+  private async assertShiftOwnership(
+    device: AuthedDevice,
+    shift: EntityRow,
+    registerCode: string,
+    message: string,
+  ): Promise<EntityRow> {
+    const ownerId = typeof shift.deviceId === "string" ? shift.deviceId : "";
+    if (device.role === "master" || !ownerId || ownerId === device.id) return shift;
+    const shiftRegister = String(shift.registerCode ?? "");
+    if (!registerCode || shiftRegister !== registerCode || device.registerCode !== registerCode) {
+      throw new ForbiddenException(message);
+    }
+    const ownerActive = (await this.db.listDevices()).some((d) => d.id === ownerId && !d.revoked_at);
+    const ownerMeta = await this.db.get(DEVICE_META, ownerId);
+    if (ownerActive && ownerMeta?.replacedBy !== device.id) throw new ForbiddenException(message);
+    const now = new Date().toISOString();
+    const previous = Array.isArray(shift.previousDeviceIds) ? shift.previousDeviceIds.map(String) : [];
+    const updated: EntityRow = {
+      ...shift,
+      deviceId: device.id,
+      previousDeviceIds: previous.includes(ownerId) ? previous : [...previous, ownerId],
+      takenOverAt: now,
+      version: Number(shift.version ?? 1) + 1,
+      updatedAt: now,
+    };
+    await this.save(SHIFTS, updated, "update", device.id);
+    await this.save(
+      "audit_logs",
+      {
+        ...baseFields(device.id),
+        id: `audit-shift-takeover-${randomUUID()}`,
+        at: now,
+        actor: { name: String(device.name ?? "Perangkat kasir"), email: "", role: "device" },
+        action: "shift-takeover",
+        module: "POS",
+        entity: `Shift ${String(shift.id)}`,
+        details: `Shift register ${registerCode} diambil alih perangkat ${device.id} dari perangkat lama ${ownerId} (${ownerActive ? "diganti lewat pairing ulang" : "sudah dicabut/dihapus"})`,
+        metadata: { shiftId: shift.id, registerCode, fromDeviceId: ownerId, toDeviceId: device.id, ownerActive },
+      },
+      "insert",
+      device.id,
+    );
+    return updated;
+  }
+
   /* ── Shifts ─────────────────────────────────────────────────────── */
 
   async openShift(
@@ -1099,9 +1151,7 @@ export class PosService {
       const shift = await this.db.get(SHIFTS, shiftId);
       if (!shift) throw new NotFoundException("Shift tidak ditemukan");
       if (shift.status !== "open") throw new ConflictException("Shift sudah tertutup");
-      if (device.role !== "master" && shift.deviceId && shift.deviceId !== device.id) {
-        throw new ForbiddenException("Shift milik perangkat lain");
-      }
+      await this.assertShiftOwnership(device, shift, String(device.registerCode ?? ""), "Shift milik perangkat lain");
       const settings = await this.settings();
       const digits = settings.currencyFractionDigits;
       const rounded = roundTo(amount, digits);
@@ -1451,9 +1501,7 @@ export class PosService {
     if (String(shift.registerCode ?? "") !== registerCode) {
       throw new BadRequestException("registerCode tidak cocok dengan shift");
     }
-    if (device.role !== "master" && shift.deviceId && shift.deviceId !== device.id) {
-      throw new ForbiddenException("Shift ini milik perangkat lain");
-    }
+    shift = await this.assertShiftOwnership(device, shift, registerCode, "Shift ini milik perangkat lain");
     if (shift.status === "open") return { shift, lateOffline: false };
     // Nota sudah dibayar di kasir. Shift yang keburu tertutup (close terkirim
     // lebih dulu, atau replay keesokan hari) tidak boleh 409 — itu yang
@@ -1484,7 +1532,9 @@ export class PosService {
       origin?.status === "open" &&
       device.role !== "master" &&
       sale.deviceId &&
-      sale.deviceId !== device.id
+      sale.deviceId !== device.id &&
+      // Same register after a re-pair (new deviceId) is still the origin register.
+      !(device.registerCode && String(sale.registerCode ?? "") === device.registerCode)
     ) {
       throw new ForbiddenException(
         `${label} nota ${String(sale.saleNo ?? "")} hanya di register asal (${String(sale.registerCode ?? "-")}) selama shift asal masih berjalan — bisa dari register mana pun setelah shift itu ditutup`,
@@ -2542,9 +2592,12 @@ export class PosService {
         if (!target || target.status !== "open") {
           throw new ConflictException("Shift tujuan refund tidak terbuka");
         }
-        if (device.role !== "master" && target.deviceId && target.deviceId !== device.id) {
-          throw new ForbiddenException("Shift tujuan refund milik perangkat lain");
-        }
+        await this.assertShiftOwnership(
+          device,
+          target,
+          String(device.registerCode ?? ""),
+          "Shift tujuan refund milik perangkat lain",
+        );
         refundedInShiftId = refundShiftId;
       } else if (typeof sale.shiftId === "string") {
         const own = await this.db.get(SHIFTS, sale.shiftId);
@@ -2686,9 +2739,12 @@ export class PosService {
       if (input.refundShiftId) {
         const target = await this.db.get(SHIFTS, input.refundShiftId);
         if (!target || target.status !== "open") throw new ConflictException("Shift tujuan retur tidak terbuka");
-        if (device.role !== "master" && target.deviceId && target.deviceId !== device.id) {
-          throw new ForbiddenException("Shift tujuan retur milik perangkat lain");
-        }
+        await this.assertShiftOwnership(
+          device,
+          target,
+          String(device.registerCode ?? ""),
+          "Shift tujuan retur milik perangkat lain",
+        );
         refundShiftId = input.refundShiftId;
       } else if (typeof sale.shiftId === "string") {
         const own = await this.db.get(SHIFTS, sale.shiftId);

@@ -4,6 +4,7 @@ import {
   classifyOutboxFailure,
   DEVICE_TOKEN_INVALID_CODE,
   isAutoRetryableDeadLetter,
+  isRevivableRejectedDeadLetter,
   PIN_LOCKED_CODE,
   appendDeadLetter,
   DEAD_LETTER_WARN_AT,
@@ -55,6 +56,18 @@ assert.equal(isAutoRetryableDeadLetter({ error: "HTTP 403 PIN force-close tidak 
 assert.equal(isAutoRetryableDeadLetter({ error: "Master menolak /pos/sales: HTTP 422" }), false)
 assert.equal(isAutoRetryableDeadLetter({ error: "HTTP 409 konflik" }), true, "dead letter lama non-permanen")
 assert.equal(isAutoRetryableDeadLetter({ error: "Failed to fetch" }), true)
+
+// Re-pair: a 403 rejection (shift of the old device id) is revived once; rejected again → stays dead.
+const ownership = { error: "HTTP 403 Shift ini milik perangkat lain" }
+assert.equal(isRevivableRejectedDeadLetter(ownership), true, "403 never revived → revive once")
+assert.equal(
+  isRevivableRejectedDeadLetter({ ...ownership, revivedAt: "2026-11-30T00:00:00.000Z" }),
+  false,
+  "already revived once → no infinite loop",
+)
+assert.equal(isRevivableRejectedDeadLetter({ error: "HTTP 422 Total tidak cocok" }), false, "only 403")
+assert.equal(isRevivableRejectedDeadLetter({ error: "HTTP 409 Shift sudah tertutup" }), false, "held 409 untouched")
+assert.equal(isRevivableRejectedDeadLetter({ error: "Failed to fetch" }), false)
 
 // #253 A10: dead letters are never truncated; a large backlog is flagged for the owner.
 let dead: number[] = []
