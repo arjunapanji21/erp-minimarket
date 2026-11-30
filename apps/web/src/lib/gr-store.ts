@@ -41,6 +41,12 @@ import {
 } from "@/lib/gr-purchase-tax"
 import { loadTaxSettings } from "@/lib/tax-settings"
 import { nextDocNumber, rememberDocNumbers } from "@/lib/doc-number"
+import {
+  grNetCostLines,
+  normalizeGrDiscount,
+  validateGrDiscounts,
+  type GrDiscountKind,
+} from "@/lib/gr-discount"
 
 export const GR_STORAGE_KEY = "starter.procurement.gr"
 
@@ -91,6 +97,9 @@ export type GrLine = {
    * (POS membaca sellPrice dari master).
    */
   sellPrice?: number
+  /** Diskon baris: percent (% nilai baris) atau fixed (Rp untuk seluruh baris). */
+  discountKind?: GrDiscountKind
+  discountValue?: number
 }
 
 /** #224: one purchase return (retur pembelian / nota debet) against a posted GR. */
@@ -131,6 +140,9 @@ export type GoodsReceipt = {
   purchaseTaxMode?: GrPurchaseTaxMode
   /** Tarif PPN pembelian % (dipakai bila mode ≠ none). */
   purchaseTaxPercent?: number
+  /** Diskon akhir dokumen (setelah diskon baris, sebelum PPN); dibagi pro rata ke HPP baris. */
+  discountKind?: GrDiscountKind
+  discountValue?: number
   lines: GrLine[]
   notes?: string
   /** #224: purchase returns posted against this receipt. */
@@ -431,6 +443,7 @@ function normalizeLine(
     ...(unitCost !== undefined ? { unitCost } : {}),
     ...(marginPercent !== undefined ? { marginPercent } : {}),
     ...(sellPrice !== undefined ? { sellPrice } : {}),
+    ...normalizeGrDiscount(raw.discountKind, raw.discountValue),
   }
 }
 
@@ -490,6 +503,7 @@ function normalizeReceipt(
     noBillTreatment: isGrNoBillTreatment(raw.noBillTreatment) ? raw.noBillTreatment : undefined,
     purchaseTaxMode,
     purchaseTaxPercent: purchaseTaxMode === "none" ? undefined : purchaseTaxPercent,
+    ...normalizeGrDiscount(raw.discountKind, raw.discountValue),
     lines,
     notes: raw.notes ? String(raw.notes).trim() : undefined,
     ...(Array.isArray(raw.returns) && raw.returns.length > 0
@@ -654,7 +668,11 @@ export function createGoodsReceipt(input: {
     unitCost?: number
     marginPercent?: number
     sellPrice?: number
+    discountKind?: GrDiscountKind
+    discountValue?: number
   }>
+  discountKind?: GrDiscountKind
+  discountValue?: number
   notes?: string
 }): GoodsReceipt | { error: string } {
   const number = input.number.trim()
@@ -681,6 +699,8 @@ export function createGoodsReceipt(input: {
   if (!hasReceive) {
     return { error: "Isi qty diterima pada minimal satu baris" }
   }
+  const discountError = validateGrDiscounts(input)
+  if (discountError) return { error: discountError }
 
   const invoiceAmount = Math.max(0, Number(input.invoiceAmount) || 0)
   const invoiceAmountPaid = Math.max(0, Number(input.invoiceAmountPaid) || 0)
@@ -703,6 +723,7 @@ export function createGoodsReceipt(input: {
     noBillTreatment: isGrNoBillTreatment(input.noBillTreatment) ? input.noBillTreatment : undefined,
     purchaseTaxMode,
     purchaseTaxPercent: purchaseTaxMode === "none" ? undefined : purchaseTaxPercent,
+    ...normalizeGrDiscount(input.discountKind, input.discountValue),
     lines,
     notes: input.notes?.trim() || undefined,
     updatedAt: nowIso(),
@@ -737,7 +758,11 @@ export function updateGoodsReceipt(
       unitCost?: number
       marginPercent?: number
       sellPrice?: number
+      discountKind?: GrDiscountKind
+      discountValue?: number
     }>
+    discountKind?: GrDiscountKind
+    discountValue?: number
     notes?: string
   },
 ): GrStore | { error: string } {
@@ -777,6 +802,8 @@ export function updateGoodsReceipt(
   if (!hasReceive) {
     return { error: "Isi qty diterima pada minimal satu baris" }
   }
+  const discountError = validateGrDiscounts(input)
+  if (discountError) return { error: discountError }
 
   const invoiceAmount = Math.max(0, Number(input.invoiceAmount) || 0)
   const invoiceAmountPaid = Math.max(0, Number(input.invoiceAmountPaid) || 0)
@@ -806,6 +833,9 @@ export function updateGoodsReceipt(
             purchaseTaxMode,
             purchaseTaxPercent:
               purchaseTaxMode === "none" ? undefined : purchaseTaxPercent,
+            discountKind: undefined,
+            discountValue: undefined,
+            ...normalizeGrDiscount(input.discountKind, input.discountValue),
             lines,
             notes: input.notes?.trim() || undefined,
             updatedAt: nowIso(),
@@ -837,6 +867,11 @@ export type PostGoodsReceiptResult =
     }
   | { error: string }
 
+/** Discounted unit cost (per line unit) by GR line id; see `grNetCostLines`. */
+function grNetUnitCostByLine(receipt: GoodsReceipt): Map<string, number | undefined> {
+  return new Map(grNetCostLines(receipt).map((line) => [line.id, line.unitCost]))
+}
+
 function applyStockFromReceipt(
   receipt: GoodsReceipt,
   direction: 1 | -1,
@@ -859,6 +894,8 @@ function applyStockFromReceipt(
     unitCost?: number
   }> = []
   const pkp = direction > 0 ? loadTaxSettings().pkp : false
+  // FIFO layer cost is net of the line discount and the line's share of the final discount.
+  const netCost = direction > 0 ? grNetUnitCostByLine(receipt) : null
 
   for (const line of receipt.lines) {
     if (line.receivedQty <= 0) continue
@@ -882,9 +919,10 @@ function applyStockFromReceipt(
     // FIFO layer cost of this receipt (per base unit, #222 PPN treatment). A line without a
     // price sends no cost: the master then uses the latest known purchase cost.
     const factor = factorToBase(item, line.unit)
+    const lineCost = netCost?.get(line.id) ?? line.unitCost
     const unitCost =
-      direction > 0 && line.unitCost != null && line.unitCost >= 0 && factor > 0
-        ? Math.max(0, inventoryUnitCost(line.unitCost, receipt.purchaseTaxMode, receipt.purchaseTaxPercent, pkp) / factor)
+      direction > 0 && lineCost != null && lineCost >= 0 && factor > 0
+        ? Math.max(0, inventoryUnitCost(lineCost, receipt.purchaseTaxMode, receipt.purchaseTaxPercent, pkp) / factor)
         : undefined
     movementLines.push({
       itemId: item.id,
@@ -1175,13 +1213,15 @@ export function grReturnValue(
   lines: Array<{ lineId: string; qty: number }>,
   billAmount: number,
 ): number {
-  const lineGross = receipt.lines.reduce(
+  // Discounted unit costs: a returned unit is worth what it really cost (line + final discount).
+  const netLines = grNetCostLines(receipt)
+  const lineGross = netLines.reduce(
     (sum, l) => sum + Math.max(0, l.receivedQty) * Math.max(0, Number(l.unitCost) || 0),
     0,
   )
   let returned = 0
   for (const r of lines) {
-    const line = receipt.lines.find((l) => l.id === r.lineId)
+    const line = netLines.find((l) => l.id === r.lineId)
     if (!line) continue
     returned += r.qty * Math.max(0, Number(line.unitCost) || 0)
   }
@@ -1292,13 +1332,14 @@ function receiptCostIn(
   const pkp = loadTaxSettings().pkp
   const byId = new Map(inventory.map((row) => [row.id, row]))
   const out = new Map<string, { qty: number; value: number }>()
-  for (const line of receipt.lines) {
+  for (const line of grNetCostLines(receipt)) {
     if (line.receivedQty <= 0 || !line.itemId) continue
     const item = byId.get(line.itemId)
     if (!item || line.unitCost == null || line.unitCost < 0) continue
     const factor = factorToBase(item, line.unit)
     if (!(factor > 0)) continue
     // #222: inventory cost follows the PPN treatment (non-PKP: PPN is part of cost; PKP: DPP).
+    // Discounts are already in `unitCost` (grNetCostLines).
     const costPerBase =
       inventoryUnitCost(line.unitCost, receipt.purchaseTaxMode, receipt.purchaseTaxPercent, pkp) / factor
     const qty = toBaseQuantity(item, line.receivedQty, line.unit)

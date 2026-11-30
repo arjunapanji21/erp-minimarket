@@ -1,4 +1,4 @@
-import { ConflictException, Inject, Injectable } from "@nestjs/common";
+import { BadRequestException, ConflictException, Inject, Injectable } from "@nestjs/common";
 import {
   assertMasterSensitiveWrite,
   collectionHasSecrets,
@@ -12,6 +12,7 @@ import { DATA_STORE, putAndLog, type DataStore } from "../database";
 import { withPriceHistory } from "../pos/pos-rules";
 import { PosService } from "../pos/pos.service";
 import { STOCK_MOVEMENTS } from "../inventory/stock-ledger";
+import { GOODS_RECEIPTS, validateGrDiscountRow } from "../inventory/gr-discount";
 import { clientEpochIsStale, MASTER_BEHIND_MESSAGE, masterIsBehind, STALE_EPOCH_MESSAGE } from "../system/db-epoch";
 
 /** R10: entitas + log sinkron dalam satu transaksi SQLite (tahan mati listrik). */
@@ -112,6 +113,7 @@ export class EntitiesService {
       const updated = await this.update(collection, clientId as string, rest, deviceId);
       if (updated) return updated;
     }
+    if (collection === GOODS_RECEIPTS) assertValidGrDiscounts(input);
     const entity = {
       ...stripBase(input),
       id: clientId ?? randomUUID(),
@@ -254,6 +256,7 @@ export class EntitiesService {
       originDeviceId: this.deviceOf(input, deviceId),
     };
     if (collection === "inventory") next = withPriceHistory(existing, next, next.updatedAt) as Entity;
+    if (collection === GOODS_RECEIPTS) assertValidGrDiscounts(next);
     await saveWithChange(this.db, collection, next, "update");
     return next;
   }
@@ -348,4 +351,10 @@ export class EntitiesService {
     }
     return { results };
   }
+}
+
+/** GR discounts: non-negative, ≤ 100 % / ≤ line or receipt value (rows without discounts pass). */
+function assertValidGrDiscounts(row: Record<string, unknown>): void {
+  const error = validateGrDiscountRow(row);
+  if (error) throw new BadRequestException(error);
 }

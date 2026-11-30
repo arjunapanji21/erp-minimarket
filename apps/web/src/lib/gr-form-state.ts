@@ -2,6 +2,7 @@ import { businessDate } from "@/lib/business-day"
 import type { GrInvoiceStatus, GrNoBillTreatment, GrPurchaseTaxMode, GrStatus } from "@/lib/gr-store"
 import { findVendorByIdOrName } from "@/lib/vendor-store"
 import type { PurchaseOrder } from "@/lib/po-store"
+import { isGrDiscountKind, type GrDiscountKind } from "@/lib/gr-discount"
 
 export const GR_NONE_PO = "__none__"
 export const GR_NONE_ITEM = "__none__"
@@ -23,6 +24,9 @@ export type GrLineFormState = {
   marginPercent: string
   /** Harga jual per satuan baris (string input). */
   sellPrice: string
+  /** Diskon baris: % atau Rp (untuk seluruh baris). */
+  discountKind: GrDiscountKind
+  discountValue: string
 }
 
 export type GrFormState = {
@@ -40,6 +44,9 @@ export type GrFormState = {
   /** Default none — PPN pembelian hanya di form GR. */
   purchaseTaxMode: GrPurchaseTaxMode
   purchaseTaxPercent: string
+  /** Diskon akhir (setelah diskon baris, sebelum PPN). */
+  discountKind: GrDiscountKind
+  discountValue: string
   notes: string
   lines: GrLineFormState[]
 }
@@ -58,6 +65,8 @@ export function emptyGrForm(number = ""): GrFormState {
     noBillTreatment: "cash",
     purchaseTaxMode: "none",
     purchaseTaxPercent: "11",
+    discountKind: "percent",
+    discountValue: "",
     notes: "",
     lines: [],
   }
@@ -78,6 +87,8 @@ export function toLineFormState(line: {
   unitCost?: number | string
   marginPercent?: number | string
   sellPrice?: number | string
+  discountKind?: string
+  discountValue?: number | string
 }): GrLineFormState {
   const money = (v: number | string | undefined) => {
     if (v === undefined || v === null || v === "") return ""
@@ -99,6 +110,8 @@ export function toLineFormState(line: {
     unitCost: money(line.unitCost),
     marginPercent: money(line.marginPercent),
     sellPrice: money(line.sellPrice),
+    discountKind: isGrDiscountKind(line.discountKind) ? line.discountKind : "percent",
+    discountValue: money(line.discountValue),
   }
 }
 
@@ -131,6 +144,7 @@ export const GR_LINE_NAV_COLS = [
   "margin",
   "sellPrice",
   "received",
+  "discount",
 ] as const
 
 export type GrLineNavCol = (typeof GR_LINE_NAV_COLS)[number]
