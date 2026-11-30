@@ -30,6 +30,7 @@ import {
   posOutboxPendingCount,
 } from "@/lib/pos-master-sync"
 import { isDeadLetterBacklogHigh } from "@/lib/pos-outbox-failure"
+import { OutboxFailureNotice } from "@/components/outbox-failure-notice"
 import {
   checkStoreSyncHealth,
   type StoreSyncHealth,
@@ -505,6 +506,7 @@ export function LanRoleSettingsPanel() {
             )}
           </p>
         ) : null}
+        <OutboxFailureNotice />
       </div>
 
       {role === "master" ? (

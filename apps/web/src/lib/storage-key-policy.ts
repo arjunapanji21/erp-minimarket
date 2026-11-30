@@ -14,6 +14,7 @@ export const LOCAL_DEVICE_KEYS: readonly string[] = [
   "starter.finance.fifo-journal-queue", // jurnal FIFO menunggu HPP dari master (antrean perangkat ini)
   "starter.label-print.settings", // ukuran label/kertas, kolom, geser cetak: kalibrasi printer label perangkat ini
   "starter.label-print.templates", // template desain label barcode milik perangkat ini
+  "starter.pos.outbox-failure-log", // diagnostik: alasan kiriman antrean POS perangkat ini gagal (bukan data toko)
 ]
 
 export const UNREVIEWED_BASELINE: readonly string[] = [

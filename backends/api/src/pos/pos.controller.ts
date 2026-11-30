@@ -4,6 +4,35 @@ import type { EntityRow } from "../database";
 import { assertCollectionReadable, assertCollectionWritable } from "../access/collection-policy";
 import { requestOrigin } from "../net/request-origin";
 import { PosService } from "./pos.service";
+import { describeRejection, pushRejectLog } from "./push-reject-log";
+
+/**
+ * Run an outbox endpoint and log a rejection (`pos.push_rejected`, rate-limited) before
+ * rethrowing, so a slave whose queue does not drain can be diagnosed from the master's log.
+ */
+async function trackPush<T>(request: AuthedRequest, kind: string, itemId: unknown, run: () => Promise<T>): Promise<T> {
+  try {
+    return await run();
+  } catch (error) {
+    try {
+      const device = requestDevice(request);
+      const { status, reason } = describeRejection(error);
+      pushRejectLog.report({
+        event: "pos.push_rejected",
+        deviceId: device.id,
+        deviceName: device.name,
+        registerCode: device.registerCode,
+        kind,
+        itemId: typeof itemId === "string" ? itemId : null,
+        status,
+        reason,
+      });
+    } catch {
+      /* logging must never change the response */
+    }
+    throw error;
+  }
+}
 
 /** #22: asal untuk kunci PIN; request remote wajib punya sesi login (bukan sekadar token perangkat). */
 function pinOrigin(request: AuthedRequest): { remote: boolean; ip: string } {
@@ -63,7 +92,7 @@ export class PosController {
     @Body()
     body: { id?: string; registerCode: string; cashierUsername: string; cashierName: string; openingCash: number },
   ) {
-    return this.pos.openShift(requestDevice(request), body ?? ({} as never));
+    return trackPush(request, "shift-open", body?.id, () => this.pos.openShift(requestDevice(request), body ?? ({} as never)));
   }
 
   @Post("shifts/:id/close")
@@ -81,7 +110,7 @@ export class PosController {
       forceClosePin?: string;
     },
   ) {
-    return this.pos.closeShift(requestDevice(request), id, body ?? {});
+    return trackPush(request, "shift-close", id, () => this.pos.closeShift(requestDevice(request), id, body ?? {}));
   }
 
   @Post("shifts/:id/cash-movements")
@@ -99,7 +128,9 @@ export class PosController {
       approvalId?: string;
     },
   ) {
-    return this.pos.recordCashMovement(requestDevice(request), id, body ?? {});
+    return trackPush(request, "cash-movement", body?.id, () =>
+      this.pos.recordCashMovement(requestDevice(request), id, body ?? {}),
+    );
   }
 
   @Get("shifts/:id/summary")
@@ -124,7 +155,7 @@ export class PosController {
 
   @Post("sales")
   submitSale(@Req() request: AuthedRequest, @Body() body: EntityRow) {
-    return this.pos.submitSale(requestDevice(request), body ?? {});
+    return trackPush(request, "sale", body?.saleNo ?? body?.id, () => this.pos.submitSale(requestDevice(request), body ?? {}));
   }
 
   /** Arsip laporan (migrasi): tanpa potong stok — hanya PC master. */
@@ -154,13 +185,15 @@ export class PosController {
       offlineApproval?: { approverUsername?: string; reason?: string; approvedAt?: string };
     },
   ) {
-    return this.pos.updateSaleStatus(
-      requestDevice(request),
-      id,
-      body?.status,
-      body?.approvalId,
-      body?.refundShiftId,
-      body?.offlineApproval ?? null,
+    return trackPush(request, "sale-status", id, () =>
+      this.pos.updateSaleStatus(
+        requestDevice(request),
+        id,
+        body?.status,
+        body?.approvalId,
+        body?.refundShiftId,
+        body?.offlineApproval ?? null,
+      ),
     );
   }
 
@@ -180,7 +213,7 @@ export class PosController {
       refundMethod?: string;
     },
   ) {
-    return this.pos.returnSaleLines(requestDevice(request), id, body ?? {});
+    return trackPush(request, "sale-return", id, () => this.pos.returnSaleLines(requestDevice(request), id, body ?? {}));
   }
 
   @Get("returns")

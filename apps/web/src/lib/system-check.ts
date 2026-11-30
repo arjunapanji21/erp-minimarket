@@ -13,6 +13,12 @@ import {
 import { lanUserSessionHeaders } from "@/lib/lan-user-session"
 import { posOutboxDeadCount, posOutboxPendingCount, flushPosOutbox, requeuePosDeadLetters, fetchSalesDigest, posOutboxTiming } from "@/lib/pos-master-sync"
 import { auditSaleNumbers, ledgerTotals, staleOutboxCount, type PosLedgerReport } from "@/lib/pos-ledger-audit"
+import {
+  loadOutboxFailureLog,
+  outboxFailureReportText,
+  outboxFailureSupportView,
+  summarizeOutboxFailures,
+} from "@/lib/pos-outbox-failure-log"
 import { getRegisterCode, loadPosSales } from "@/lib/pos-sales-store"
 import type { CheckStep, ProbeResult, ServerCheckResult, SystemCheckDeps } from "@/lib/system-check-core"
 
@@ -254,6 +260,8 @@ export function clientInfo(extra: Record<string, unknown> = {}): Record<string, 
     clientTime: new Date().toISOString(),
     timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
     outbox: { pending: posOutboxPendingCount(), dead: posOutboxDeadCount() },
+    // Why the queue does not drain (reasons, first blocking item, recent failures) — no payloads.
+    outboxFailures: outboxFailureSupportView(loadOutboxFailureLog()),
     screen: typeof window !== "undefined" ? `${window.innerWidth}x${window.innerHeight}` : "",
     ...extra,
   }
@@ -282,6 +290,7 @@ export async function collectPosLedgerReport(): Promise<PosLedgerReport> {
     masterCount: digest && !digest.partial ? digest.count : null,
     masterNominal: digest && !digest.partial ? digest.nominal : null,
     masterPartial: Boolean(digest?.partial),
+    failureText: timing.pending > 0 ? outboxFailureReportText(summarizeOutboxFailures(loadOutboxFailureLog())) : null,
   }
 }
 
@@ -312,7 +321,8 @@ export function buildDeps(api: SystemApi, licence: SystemCheckDeps["licence"]): 
     serverChecks: (t) => api.checks(t),
     reconcileApply: async () => ({ applied: Number((await api.reconcile(true)).applied ?? 0) }),
     outbox: () => ({ pending: posOutboxPendingCount(), dead: posOutboxDeadCount() }),
-    flushOutbox: () => flushPosOutbox(),
+    // Cek & Perbaiki is a manual run: retry held items now.
+    flushOutbox: () => flushPosOutbox({ force: true }),
     posLedger: () => collectPosLedgerReport(),
     licence,
     now: () => new Date(),

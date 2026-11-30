@@ -160,6 +160,8 @@ export type PosLedgerReport = {
   masterCount: number | null
   masterNominal: number | null
   masterPartial: boolean
+  /** Why queued items are not reaching the master (pos-outbox-failure-log), if known. */
+  failureText?: string | null
 }
 
 export type LedgerFix = { action: string; label: string; needsPin: boolean }
@@ -211,6 +213,12 @@ export function describePosLedger(report: PosLedgerReport): {
       message: `Nomor struk rapi. Tidak ada nota lokal yang belum masuk master.${partial}`,
       fix: null,
     }
+  }
+  if (report.pending > 0 || report.stalePending > 0) {
+    parts.push(
+      report.failureText ||
+        "Alasan kiriman gagal belum tercatat — tekan perbaikan di bawah untuk mencoba kirim dan mencatat alasannya",
+    )
   }
   return { status: "warn", message: `${parts.join(". ")}.`, fix }
 }
