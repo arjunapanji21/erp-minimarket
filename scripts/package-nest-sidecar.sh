@@ -44,6 +44,8 @@ cat > "$TARGET/package.json" <<'EOF'
   "version": "0.1.0",
   "type": "commonjs",
   "dependencies": {
+    "@aws-sdk/client-s3": "^3.1168.0",
+    "@aws-sdk/lib-storage": "^3.1168.0",
     "@nestjs/common": "^11.1.6",
     "@nestjs/core": "^11.1.6",
     "@nestjs/platform-express": "^11.1.6",
