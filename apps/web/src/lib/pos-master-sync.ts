@@ -22,6 +22,26 @@ import { appendDeadLetter, classifyOutboxFailure, isAutoRetryableDeadLetter } fr
 import { SALES_LOCAL_CAP } from "@/lib/store-sync-policy"
 import { adoptedShiftTotals, normalizeStorePolicy, type StorePolicy } from "@/lib/pos-cash-rules"
 import { remapOutboxShiftId } from "@/lib/pos-shift-recovery"
+import {
+  clearOutboxWaits,
+  describeOutboxFailure,
+  loadOutboxFailureLog,
+  outboxItemWaiting,
+  pruneOutboxFailureLog,
+  recordOutboxFailure,
+  recordOutboxSuccess,
+  saveOutboxFailureLog,
+  type DescribedFailure,
+  type OutboxFailureEntry,
+  type OutboxFailureHandling,
+  type OutboxFailureLog,
+} from "@/lib/pos-outbox-failure-log"
+import {
+  OutboxHoldTracker,
+  orderOutboxForReplay,
+  outboxFailureScope,
+  outboxItemLabelId,
+} from "@/lib/pos-outbox-replay"
 
 /**
  * Dorongan data POS ke NestJS+SQLite (master lokal atau master jarak jauh).
@@ -151,47 +171,6 @@ function rememberAckedSale(id: string): void {
   }
 }
 
-function shiftIdOf(item: OutboxItem): string {
-  if (item.kind === "sale") return item.sale.shiftId ?? ""
-  if (item.kind === "cash-movement") return item.movement.shiftId
-  if (item.kind === "shift-open") return item.shift.id
-  if (item.kind === "shift-close") return item.shiftId
-  return ""
-}
-
-/**
- * Tutup shift tidak boleh mendahului nota shift yang sama.
- * Kalau close terkirim dulu, master menolak sisa nota kemarin.
- */
-function orderOutboxForReplay(items: OutboxItem[]): OutboxItem[] {
-  const closes = new Map<string, Extract<OutboxItem, { kind: "shift-close" }>>()
-  const body: OutboxItem[] = []
-  for (const item of items) {
-    if (item.kind === "shift-close") {
-      closes.set(item.shiftId, item)
-      continue
-    }
-    body.push(item)
-  }
-  const result: OutboxItem[] = []
-  const inserted = new Set<string>()
-  for (let i = 0; i < body.length; i++) {
-    const item = body[i]
-    result.push(item)
-    const shiftId = shiftIdOf(item)
-    if (!shiftId || !closes.has(shiftId) || inserted.has(shiftId)) continue
-    const more = body.slice(i + 1).some((next) => shiftIdOf(next) === shiftId)
-    if (!more) {
-      result.push(closes.get(shiftId)!)
-      inserted.add(shiftId)
-    }
-  }
-  for (const [id, close] of closes) {
-    if (!inserted.has(id)) result.push(close)
-  }
-  return result
-}
-
 const REPLAY_WINDOW_MS = 14 * 24 * 60 * 60 * 1000
 /** Ack sebelum perbaikan ini bisa tercatat tanpa POST yang sampai ke master. */
 const ACK_REPAIR_KEY = "starter.pos.ack-repair-v2"
@@ -305,14 +284,36 @@ function outboxKey(item: OutboxItem): string {
   return `close:${item.shiftId}`
 }
 
+/**
+ * One outbox POST must not hang the flush forever (the `flushing` flag would stay set and the
+ * queue would never move). Every outbox endpoint is idempotent by id on the master, so a retry
+ * after a timeout cannot create a duplicate.
+ */
+const OUTBOX_POST_TIMEOUT_MS = 45_000
+
 async function post(path: string, body: unknown): Promise<void> {
   const base = apiUrl()
   if (!base) throw new Error("API master tidak tersedia")
-  const res = await fetch(`${base}${path}`, {
-    method: "POST",
-    headers: await authHeaders(),
-    body: JSON.stringify(body),
-  })
+  const ctrl = new AbortController()
+  const timer = setTimeout(() => ctrl.abort(), OUTBOX_POST_TIMEOUT_MS)
+  let res: Response
+  try {
+    res = await fetch(`${base}${path}`, {
+      method: "POST",
+      headers: await authHeaders(),
+      body: JSON.stringify(body),
+      signal: ctrl.signal,
+    })
+  } catch (error) {
+    if (ctrl.signal.aborted) {
+      const timeout = new Error(`Master tidak menjawab ${path} dalam ${OUTBOX_POST_TIMEOUT_MS / 1000} detik (timeout)`)
+      timeout.name = "TimeoutError"
+      throw timeout
+    }
+    throw error
+  } finally {
+    clearTimeout(timer)
+  }
   if (!res.ok) {
     let parsed: unknown = null
     try {
@@ -645,6 +646,24 @@ export type FlushPosOutboxOptions = {
    * Itulah penyebab utama freeze setelah "Kirim ulang dead letter".
    */
   deferPostSync?: boolean
+  /** Manual sync: retry held items now instead of waiting for their per-item retry time. */
+  force?: boolean
+}
+
+function blockerFromState(log: OutboxFailureLog, key: string, handling: OutboxFailureHandling): (OutboxFailureEntry & { key: string }) | null {
+  const state = log.items[key]
+  if (!state) return null
+  return {
+    key,
+    at: state.lastAt,
+    kind: state.kind,
+    itemId: state.itemId,
+    reason: state.reason,
+    status: state.status,
+    message: state.message,
+    attempts: state.attempts,
+    handling,
+  }
 }
 
 export async function flushPosOutbox(
@@ -664,15 +683,47 @@ export async function flushPosOutbox(
     const remaining: OutboxItem[] = []
     const remaps: Array<{ from: string; to: MasterShiftSnapshot }> = []
     let blocked = false
+    let unreachable = false
+    let hitLimit = false
     let processed = 0
+    let sent = 0
+    // Why items do not drain: per-item retry state + capped history (device-local, diagnostics).
+    let failureLog = opts?.force ? clearOutboxWaits(loadOutboxFailureLog()) : loadOutboxFailureLog()
+    let blocker: (OutboxFailureEntry & { key: string }) | null = null
+    const holds = new OutboxHoldTracker()
+    const noteFailure = (item: OutboxItem, failure: DescribedFailure, handling: OutboxFailureHandling) => {
+      const key = outboxKey(item)
+      failureLog = recordOutboxFailure(failureLog, {
+        key,
+        kind: item.kind,
+        itemId: outboxItemLabelId(item),
+        failure,
+        handling,
+        now: Date.now(),
+      }).log
+      if (!blocker && handling !== "dead") blocker = { ...failureLog.entries[0], key }
+    }
     for (let qi = 0; qi < queue.length; qi++) {
       if (processed >= maxItems) {
         remaining.push(...queue.slice(qi))
+        hitLimit = true
         break
       }
       const item = queue[qi]
       if (blocked) {
         remaining.push(item)
+        continue
+      }
+      const itemKey = outboxKey(item)
+      // Held earlier (per-item retry time) or depends on an item held in this flush: keep it in
+      // the outbox untouched and let independent items behind it continue.
+      const dependent = holds.mustWait(item)
+      if (dependent || outboxItemWaiting(failureLog, itemKey, Date.now())) {
+        remaining.push(item)
+        holds.hold(item)
+        // A close that must wait keeps the next shift behind it (see outboxFailureScope).
+        if (dependent && item.kind === "shift-close") blocked = true
+        blocker ??= blockerFromState(failureLog, itemKey, blocked ? "blocked" : "held")
         continue
       }
       try {
@@ -716,6 +767,7 @@ export async function flushPosOutbox(
             // Shift kasir lain masih terbuka di master: tahan antrean (jangan dead-letter)
             // sampai supervisor menutupnya; POS menampilkan peringatan.
             saveShiftConflict({ localShiftId: item.shift.id, activeShift: active, at: new Date().toISOString() })
+            noteFailure(item, describeOutboxFailure(error), "blocked")
             blocked = true
             remaining.push(item)
             emitOutboxChanged()
@@ -736,9 +788,13 @@ export async function flushPosOutbox(
             ...(item.ledgerIncomplete ? { ledgerIncomplete: true } : {}),
           })
         }
+        failureLog = recordOutboxSuccess(failureLog, itemKey, Date.now())
+        sent += 1
       } catch (error) {
         const failure = classifyOutboxFailure(error)
+        const described = describeOutboxFailure(error)
         if (failure === "device-revoked") {
+          noteFailure(item, { ...described, reason: "device-revoked" }, "blocked")
           // Token dicabut / invalid — jangan dead-letter; wajib pair ulang.
           clearLanDeviceCredentials()
           blocked = true
@@ -755,6 +811,7 @@ export async function flushPosOutbox(
           continue
         }
         if (failure === "pin-locked") {
+          noteFailure(item, { ...described, reason: "pin-locked" }, "blocked")
           // PIN supervisor terkunci sementara: tahan antrean, jangan unpair / dead-letter (#253 A5).
           blocked = true
           remaining.push(item)
@@ -764,15 +821,28 @@ export async function flushPosOutbox(
           continue
         }
         if (failure === "permanent") {
+          noteFailure(item, described, "dead")
           pushDeadLetter(item, errorText(error))
           // Skip item bermasalah — jangan blok seluruh antrean.
           processed += 1
           await yieldToUi()
           continue
         }
-        blocked = true
-        networkFailed = true
+        // Transient. Only a network/timeout failure means "master unreachable"; an HTTP answer
+        // (409, 5xx, closed shift …) holds this item (and its dependents) and lets the rest go,
+        // except shift open/close which must keep their place (outboxFailureScope).
+        const scope = outboxFailureScope(item.kind, described.reason)
+        noteFailure(item, described, scope)
         remaining.push(item)
+        if (scope === "held") {
+          holds.hold(item)
+        } else {
+          blocked = true
+          if (scope === "network") {
+            networkFailed = true
+            unreachable = described.reason === "network"
+          }
+        }
       }
       processed += 1
       // Lepas main thread antar item — JSON besar + fetch beruntun membekukan WebView.
@@ -788,17 +858,27 @@ export async function flushPosOutbox(
       kept.add(key)
       merged.push(item)
     }
-    saveOutbox(orderOutboxForReplay(merged))
+    const nextOutbox = orderOutboxForReplay(merged)
+    saveOutbox(nextOutbox)
+    if (queue.length > 0) {
+      failureLog = pruneOutboxFailureLog(failureLog, new Set(nextOutbox.map(outboxKey)))
+      failureLog = {
+        ...failureLog,
+        lastFlush: { at: new Date().toISOString(), sent, held: holds.held, pending: nextOutbox.length, blocker },
+      }
+      saveOutboxFailureLog(failureLog)
+    }
     for (const remap of remaps) {
       await adoptRemappedShiftLocally(remap.from, remap.to)
       emitShiftRemap(remap.from, remap.to)
       await yieldToUi()
     }
     lastFlushNetworkFailed = networkFailed
-    lastFlushHeld = blocked && !networkFailed
-    if (queue.length > 0) setLanStatus(networkFailed ? "offline" : "online")
-    // Sisanya diproses tick berikutnya agar React sempat paint.
-    if ((remaining.length > 0 || arrivedDuring.length > 0) && !blocked && !networkFailed) {
+    lastFlushMoreDue = hitLimit && !blocked && !networkFailed
+    // "Offline" only when the request did not reach the master; a rejection is shown as such.
+    if (queue.length > 0) setLanStatus(unreachable ? "offline" : "online")
+    // Sisanya diproses tick berikutnya agar React sempat paint (item tertahan menunggu jadwalnya).
+    if ((lastFlushMoreDue || arrivedDuring.length > 0) && !blocked && !networkFailed) {
       scheduleAutoFlush(0)
     }
     // SoT stok + hydrate penjualan: background — jangan await di jalur klik UI.
@@ -841,7 +921,8 @@ let autoFlushStarted = false
 let autoFlushTimer: ReturnType<typeof setTimeout> | null = null
 let autoFlushDelay = 5_000
 let lastFlushNetworkFailed = false
-let lastFlushHeld = false
+/** The last flush stopped at `maxItems` with more items due now. */
+let lastFlushMoreDue = false
 let lastReconcileAt = 0
 
 let lastRecentSalesHydrateAt = 0
@@ -916,10 +997,11 @@ async function autoFlushTick(): Promise<void> {
     autoFlushDelay = Math.min(Math.max(autoFlushDelay, 5_000) * 2, 60_000)
   } else if (remaining === 0) {
     autoFlushDelay = 5_000
-  } else if (lastFlushHeld) {
-    autoFlushDelay = 15_000
-  } else {
+  } else if (lastFlushMoreDue) {
     autoFlushDelay = 0
+  } else {
+    // Held items wait for their own retry time; poll the queue calmly.
+    autoFlushDelay = 15_000
   }
   scheduleAutoFlush(autoFlushDelay)
 }

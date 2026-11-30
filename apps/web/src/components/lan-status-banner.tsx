@@ -10,6 +10,11 @@ import {
 } from "@/lib/lan-status"
 import { getLastLiveRefreshOkAt, LIVE_REFRESH_EVENT, LIVE_STALE_AFTER_MS } from "@/lib/live-refresh"
 import { POS_OUTBOX_EVENT, posOutboxDeadCount, posOutboxPendingCount } from "@/lib/pos-master-sync"
+import {
+  loadOutboxFailureSummary,
+  outboxRejectionBannerText,
+  POS_OUTBOX_FAILURE_EVENT,
+} from "@/lib/pos-outbox-failure-log"
 
 /**
  * Banner LAN (N04 / #69):
@@ -22,6 +27,7 @@ export function LanStatusBanner() {
   const [dead, setDead] = useState(() => posOutboxDeadCount())
   const [skew, setSkew] = useState<number | null>(() => getMasterClockSkewMs())
   const [lastOk, setLastOk] = useState(() => getLastLiveRefreshOkAt())
+  const [failure, setFailure] = useState(() => loadOutboxFailureSummary())
   const [now, setNow] = useState(() => Date.now())
   const browserOnly = isBrowserServerOnly()
   useEffect(() => {
@@ -43,13 +49,16 @@ export function LanStatusBanner() {
       setPending(posOutboxPendingCount())
       setDead(posOutboxDeadCount())
       setSkew(getMasterClockSkewMs())
+      setFailure(loadOutboxFailureSummary())
     }
     window.addEventListener(LAN_STATUS_EVENT, refresh)
     window.addEventListener(POS_OUTBOX_EVENT, refresh)
+    window.addEventListener(POS_OUTBOX_FAILURE_EVENT, refresh)
     window.addEventListener(CLOCK_SKEW_EVENT, refresh)
     return () => {
       window.removeEventListener(LAN_STATUS_EVENT, refresh)
       window.removeEventListener(POS_OUTBOX_EVENT, refresh)
+      window.removeEventListener(POS_OUTBOX_FAILURE_EVENT, refresh)
       window.removeEventListener(CLOCK_SKEW_EVENT, refresh)
     }
   }, [])
@@ -66,6 +75,8 @@ export function LanStatusBanner() {
     pending > 0 ? `${pending} nota belum ke master` : "",
     dead > 0 ? `${dead} nota gagal` : "",
   ].filter(Boolean).join(" · ")
+  // Master reachable but refusing / failing to process an item: say so instead of "offline".
+  const rejection = !browserOnly && pending > 0 ? outboxRejectionBannerText(failure) : null
   const offlineText = browserOnly
     ? `Offline — master tidak terjangkau. Data tidak dapat diubah di browser. Tidak ada antrean lokal.${updatedAt ? ` Data terakhir diperbarui ${updatedAt}.` : ""}`
     : `Offline — master tidak terjangkau. Penjualan disimpan di perangkat ini dan dikirim otomatis saat terhubung kembali.${queueText ? ` ${queueText}.` : ""}${updatedAt ? ` Data terakhir diperbarui ${updatedAt}.` : ""}`
@@ -84,7 +95,9 @@ export function LanStatusBanner() {
           ? offlineText
           : status === "connecting"
             ? `Menghubungkan ke master…${queueText ? ` ${queueText}.` : ""}`
-            : queueText || `Data dari cache — terakhir diperbarui ${updatedAt}. Menunggu penyegaran dari master.`}
+            : rejection
+              ? `${queueText ? `${queueText} · ` : ""}${rejection}`
+              : queueText || `Data dari cache — terakhir diperbarui ${updatedAt}. Menunggu penyegaran dari master.`}
     </div>
   )
 }

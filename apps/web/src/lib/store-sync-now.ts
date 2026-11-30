@@ -14,6 +14,14 @@ import {
   yieldToUi,
 } from "@/lib/heavy-work"
 
+/** " Penyebab: …" when items are still waiting, so the toast says why (empty otherwise). */
+async function outboxReasonSuffix(remaining: number): Promise<string> {
+  if (remaining <= 0) return ""
+  const { loadOutboxFailureSummary, outboxFailureReportText } = await import("@/lib/pos-outbox-failure-log")
+  const text = outboxFailureReportText(loadOutboxFailureSummary())
+  return text ? ` ${text}.` : ""
+}
+
 export type UnifiedSyncResult = {
   ok: boolean
   role: "master" | "slave" | "unset"
@@ -87,7 +95,8 @@ export async function runUnifiedStoreSync(opts?: {
           percent: 15,
         })
       }
-      await flushPosOutbox({ maxItems: 25, deferPostSync: true })
+      // Manual button: held items are retried now, not at their scheduled retry time.
+      await flushPosOutbox({ maxItems: 25, deferPostSync: true, force: !quiet })
       await yieldToUi()
     }
 
@@ -97,8 +106,9 @@ export async function runUnifiedStoreSync(opts?: {
         const pull = await forceFullResyncFromMaster()
         const remaining = posOutboxPendingCount()
         const detail =
-          pull.error ??
-          `Harga & stok diperbarui · antrean tersisa ${remaining} · SKU ${pull.inventoryLocal}`
+          (pull.error ??
+            `Harga & stok diperbarui · antrean tersisa ${remaining} · SKU ${pull.inventoryLocal}`) +
+          (await outboxReasonSuffix(remaining))
         if (!quiet) {
           endHeavyWork(workId, {
             ok: pull.ok,
@@ -138,7 +148,7 @@ export async function runUnifiedStoreSync(opts?: {
           error: err,
         }
       }
-      const detail = `Batch data toko · antrean tersisa ${remaining} · SKU ${pull.inventoryLocal}. Batch berikutnya berjalan otomatis.`
+      const detail = `Batch data toko · antrean tersisa ${remaining} · SKU ${pull.inventoryLocal}. Batch berikutnya berjalan otomatis.${await outboxReasonSuffix(remaining)}`
       if (!quiet) {
         endHeavyWork(workId, { ok: true, title: "Batch sync", detail })
       }
