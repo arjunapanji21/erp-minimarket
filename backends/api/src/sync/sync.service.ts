@@ -17,6 +17,7 @@ import { DATA_STORE, inTransaction, putAndLog, type DataStore } from "../databas
 import { withPriceHistory } from "../pos/pos-rules";
 import { PosService } from "../pos/pos.service";
 import { STOCK_MOVEMENTS } from "../inventory/stock-ledger";
+import { GOODS_RECEIPTS, validateGrDiscountRow } from "../inventory/gr-discount";
 import { clientEpochIsStale, masterIsBehind } from "../system/db-epoch";
 import {
   LICENSE_WRITE_ALLOWLIST,
@@ -168,6 +169,14 @@ export class SyncService {
                 id: change.entityId,
               };
         payload.version = Number(change.version);
+        // GR discounts must stay within the line / receipt value (old rows without discounts pass).
+        if (change.entity === GOODS_RECEIPTS && change.operation !== "delete") {
+          const discountError = validateGrDiscountRow(payload);
+          if (discountError) {
+            rejected.push({ changeId: change.changeId, reason: discountError });
+            continue;
+          }
+        }
         // #19: jam klien di masa depan jauh tidak dipercaya (menggeser urutan "terbaru").
         const clientAt = Date.parse(String(change.changedAt ?? ""));
         payload.updatedAt =

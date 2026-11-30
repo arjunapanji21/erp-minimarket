@@ -98,6 +98,8 @@ import {
   type GrPurchaseTaxMode,
 } from "@/lib/gr-purchase-tax"
 import { loadTaxSettings } from "@/lib/tax-settings"
+import { computeGrDiscountTotals, grNetCostLines } from "@/lib/gr-discount"
+import { DiscountKindToggle } from "@/components/goods-receipt/gr-discount-kind-toggle"
 import {
   loadValuationStore,
   unitCostFor,
@@ -111,6 +113,14 @@ import {
   buildLabelLinesFromGr,
   type ItemBarcodeLabelLine,
 } from "@/lib/item-barcode-label"
+
+/** Empty → no discount; otherwise the raw number so the store can reject negatives. */
+function parseDiscountInput(raw: string): number | undefined {
+  const cleaned = raw.replace(/\s/g, "").replace(/,/g, ".")
+  if (!cleaned) return undefined
+  const n = Number(cleaned)
+  return Number.isFinite(n) ? n : undefined
+}
 
 function StatusBadge({ status }: { status: GoodsReceipt["status"] }) {
   const tx = useTx()
@@ -287,6 +297,9 @@ export function GoodsReceiptFormPage() {
       purchaseTaxPercent: String(
         receipt.purchaseTaxPercent ?? loadTaxSettings().ratePercent ?? 11,
       ),
+      discountKind: receipt.discountKind ?? "percent",
+      discountValue:
+        receipt.discountValue != null && receipt.discountValue > 0 ? String(receipt.discountValue) : "",
       notes: receipt.notes ?? "",
       lines: receipt.lines.map((line) => {
         const posted = already.get(line.poLineId) ?? 0
@@ -371,17 +384,30 @@ export function GoodsReceiptFormPage() {
     [form.lines],
   )
 
+  // Discounts first (line, then final), then PPN on the discounted amount — same order as posting.
+  const discountInput = useMemo(
+    () => ({
+      lines: form.lines.map((line) => ({
+        receivedQty: Number(line.receivedQty) || 0,
+        unitCost: parseMoneyInput(line.unitCost),
+        discountKind: line.discountKind,
+        discountValue: parseMoneyInput(line.discountValue),
+      })),
+      discountKind: form.discountKind,
+      discountValue: parseMoneyInput(form.discountValue),
+    }),
+    [form.lines, form.discountKind, form.discountValue],
+  )
+  const discountTotals = useMemo(() => computeGrDiscountTotals(discountInput), [discountInput])
+
   const purchaseTaxTotals = useMemo(
     () =>
       computeGrPurchaseTaxTotals({
-        lines: form.lines.map((line) => ({
-          receivedQty: Number(line.receivedQty) || 0,
-          unitCost: parseMoneyInput(line.unitCost),
-        })),
+        lines: grNetCostLines(discountInput),
         mode: form.purchaseTaxMode,
         ratePercent: Number(form.purchaseTaxPercent) || 0,
       }),
-    [form.lines, form.purchaseTaxMode, form.purchaseTaxPercent],
+    [discountInput, form.purchaseTaxMode, form.purchaseTaxPercent],
   )
 
   const poSelectOptions = useMemo(() => {
@@ -608,6 +634,7 @@ export function GoodsReceiptFormPage() {
       const unitCost = parseMoneyInput(line.unitCost)
       const marginPercent = parseMarginInput(line.marginPercent)
       const sellPrice = parseMoneyInput(line.sellPrice)
+      const discountValue = parseDiscountInput(line.discountValue)
       return {
         id: line.id,
         poLineId: line.poLineId,
@@ -620,8 +647,12 @@ export function GoodsReceiptFormPage() {
         ...(hasCost ? { unitCost } : {}),
         ...(hasMargin ? { marginPercent } : {}),
         ...(hasSell ? { sellPrice } : {}),
+        ...(discountValue !== undefined ? { discountKind: line.discountKind, discountValue } : {}),
       }
     })
+    const docDiscountValue = parseDiscountInput(form.discountValue)
+    const docDiscount =
+      docDiscountValue !== undefined ? { discountKind: form.discountKind, discountValue: docDiscountValue } : {}
     const invoiceAmount = Number(form.invoiceAmount) || 0
     const invoiceAmountPaid = Number(form.invoiceAmountPaid) || 0
     if (
@@ -663,6 +694,7 @@ export function GoodsReceiptFormPage() {
         noBillTreatment: form.noBillTreatment,
         purchaseTaxMode,
         purchaseTaxPercent,
+        ...docDiscount,
         lines,
         notes: form.notes,
       })
@@ -689,6 +721,7 @@ export function GoodsReceiptFormPage() {
       noBillTreatment: form.noBillTreatment,
       purchaseTaxMode,
       purchaseTaxPercent,
+      ...docDiscount,
       lines,
       notes: form.notes,
     })
@@ -1195,6 +1228,7 @@ export function GoodsReceiptFormPage() {
                   inventoryReady={inventoryReady}
                   isDirectReceipt={isDirectReceipt}
                   readOnly={formReadOnly}
+                  lineNets={discountTotals.lines.map((l) => l.net)}
                   onUpdateLine={updateLine}
                   onApplyItem={applyInventoryItem}
                   onAddBlankLine={isDirectReceipt && !formReadOnly ? addManualLine : undefined}
@@ -1205,12 +1239,63 @@ export function GoodsReceiptFormPage() {
               <div className="ms-auto grid w-full max-w-sm gap-1.5 rounded-lg bg-muted/40 px-4 py-3 text-sm">
                 <div className="flex justify-between gap-4">
                   <span className="text-muted-foreground">
-                    {tx("Line total (cost × qty)", "Jumlah harga modal")}
+                    {tx("Subtotal (cost × qty)", "Subtotal (harga modal × qty)")}
                   </span>
                   <span className="tabular-nums font-medium">
-                    {formatMoney(purchaseTaxTotals.lineGross, loadCurrencySettings())}
+                    {formatMoney(discountTotals.subtotal, loadCurrencySettings())}
                   </span>
                 </div>
+                {discountTotals.lineDiscountTotal > 0 ? (
+                  <div className="flex justify-between gap-4">
+                    <span className="text-muted-foreground">{tx("Line discounts", "Total diskon baris")}</span>
+                    <span className="tabular-nums">
+                      −{formatMoney(discountTotals.lineDiscountTotal, loadCurrencySettings())}
+                    </span>
+                  </div>
+                ) : null}
+                <div className="flex items-center justify-between gap-4">
+                  <Label htmlFor="gr-discount" className="font-normal text-muted-foreground">
+                    {tx("Final discount", "Diskon akhir")}
+                  </Label>
+                  <div className="flex items-center gap-1">
+                    <DiscountKindToggle
+                      value={form.discountKind}
+                      disabled={formReadOnly}
+                      onChange={(discountKind) => setForm((p) => ({ ...p, discountKind }))}
+                    />
+                    <Input
+                      id="gr-discount"
+                      type="number"
+                      min={0}
+                      max={form.discountKind === "percent" ? 100 : undefined}
+                      step="any"
+                      inputMode="decimal"
+                      value={form.discountValue}
+                      disabled={formReadOnly}
+                      placeholder="0"
+                      onChange={(e) => setForm((p) => ({ ...p, discountValue: e.target.value }))}
+                      className="h-8 w-28 text-right tabular-nums"
+                    />
+                  </div>
+                </div>
+                {discountTotals.globalDiscount > 0 ? (
+                  <div className="flex justify-between gap-4">
+                    <span className="text-muted-foreground">
+                      {tx("Final discount amount", "Nilai diskon akhir")}
+                    </span>
+                    <span className="tabular-nums">
+                      −{formatMoney(discountTotals.globalDiscount, loadCurrencySettings())}
+                    </span>
+                  </div>
+                ) : null}
+                {discountTotals.lineDiscountTotal > 0 || discountTotals.globalDiscount > 0 ? (
+                  <div className="flex justify-between gap-4">
+                    <span className="text-muted-foreground">{tx("After discounts", "Setelah diskon")}</span>
+                    <span className="tabular-nums font-medium">
+                      {formatMoney(purchaseTaxTotals.lineGross, loadCurrencySettings())}
+                    </span>
+                  </div>
+                ) : null}
                 {purchaseTaxTotals.mode !== "none" ? (
                   <>
                     <div className="flex justify-between gap-4">

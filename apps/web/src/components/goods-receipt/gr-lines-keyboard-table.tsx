@@ -8,6 +8,8 @@ import { InventoryQuickAddDialog } from "@/components/inventory-quick-add-dialog
 import { Button } from "@starter/ui/button"
 import { Input } from "@starter/ui/input"
 import { UnitCombobox } from "@/components/unit-combobox"
+import { DiscountKindToggle } from "@/components/goods-receipt/gr-discount-kind-toggle"
+import { formatMoney, loadCurrencySettings } from "@/lib/currency-settings"
 import {
   GR_LINE_NAV_COLS,
   grCellSelector,
@@ -41,6 +43,8 @@ type GrLinesKeyboardTableProps = {
   inventoryReady?: boolean
   isDirectReceipt: boolean
   readOnly?: boolean
+  /** Net value per line (after line + final discount), same order as `lines`. */
+  lineNets?: number[]
   onUpdateLine: (key: string, patch: Partial<Omit<GrLineFormState, "key">>) => void
   onApplyItem: (target: ApplyTarget, item: InventoryItem, unit?: string) => void
   onAddBlankLine?: () => void
@@ -98,6 +102,7 @@ export function GrLinesKeyboardTable({
   inventoryReady = true,
   isDirectReceipt,
   readOnly = false,
+  lineNets,
   onUpdateLine,
   onApplyItem,
   onAddBlankLine,
@@ -380,7 +385,7 @@ export function GrLinesKeyboardTable({
   }
 
   const colCount =
-    (isDirectReceipt ? 8 : 10) + (!readOnly && isDirectReceipt ? 1 : 0)
+    (isDirectReceipt ? 10 : 12) + (!readOnly && isDirectReceipt ? 1 : 0)
 
   return (
     <div className="grid gap-3">
@@ -392,7 +397,7 @@ export function GrLinesKeyboardTable({
       </p>
 
       <div className="overflow-x-auto rounded-lg border">
-        <table className="w-full min-w-[980px] border-collapse text-sm">
+        <table className="w-full min-w-[1220px] border-collapse text-sm">
           <thead>
             <tr className="border-b bg-muted/40 text-left text-xs tracking-wide text-muted-foreground uppercase">
               <th className="sticky left-0 z-10 w-10 bg-muted/40 px-2 py-2.5">#</th>
@@ -411,6 +416,8 @@ export function GrLinesKeyboardTable({
               {!isDirectReceipt ? (
                 <th className="w-24 px-2 py-2.5 text-right">{tx("Remaining", "Sisa PO")}</th>
               ) : null}
+              <th className="w-44 px-2 py-2.5 text-right">{tx("Discount", "Diskon")}</th>
+              <th className="w-32 px-2 py-2.5 text-right">{tx("Net amount", "Jumlah")}</th>
               {!readOnly && isDirectReceipt ? <th className="w-12 px-2 py-2.5" /> : null}
             </tr>
           </thead>
@@ -595,6 +602,33 @@ export function GrLinesKeyboardTable({
                       {line.remainingHint}
                     </td>
                   ) : null}
+                  <td className="px-2 py-1.5">
+                    <div className="flex items-center justify-end gap-1">
+                      <DiscountKindToggle
+                        value={line.discountKind}
+                        disabled={readOnly}
+                        onChange={(discountKind) => onUpdateLine(line.key, { discountKind })}
+                      />
+                      <Input
+                        data-gr-cell={`${row}:discount`}
+                        type="number"
+                        min={0}
+                        max={line.discountKind === "percent" ? 100 : undefined}
+                        step="any"
+                        inputMode="decimal"
+                        value={line.discountValue}
+                        disabled={readOnly}
+                        placeholder="0"
+                        aria-label={tx("Line discount", "Diskon baris")}
+                        onChange={(e) => onUpdateLine(line.key, { discountValue: e.target.value })}
+                        onKeyDown={(e) => onCellKeyDown(e, row, "discount")}
+                        className="h-8 w-24 text-right tabular-nums"
+                      />
+                    </div>
+                  </td>
+                  <td className="px-2 py-1.5 text-right tabular-nums">
+                    {formatMoney(lineNets?.[row] ?? 0, loadCurrencySettings())}
+                  </td>
                   {!readOnly && isDirectReceipt && onRemoveLine ? (
                     <td className="px-1 py-1.5">
                       <Button
@@ -716,7 +750,7 @@ export function GrLinesKeyboardTable({
                     ) : null}
                   </div>
                 </td>
-                <td colSpan={isDirectReceipt ? 6 : 8} className="px-2 py-1.5 text-xs text-muted-foreground">
+                <td colSpan={isDirectReceipt ? 8 : 10} className="px-2 py-1.5 text-xs text-muted-foreground">
                   {catalogHint ??
                     tx(
                       "Scan barcode or type name, then Enter — cost updates COGS, sell price updates Item Master / POS",

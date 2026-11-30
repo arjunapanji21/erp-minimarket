@@ -16,6 +16,7 @@ import {
 import { loadCurrencySettings, roundMoney } from "@/lib/currency-settings"
 import type { GoodsReceipt, GrInvoiceStatus, GrReturn } from "@/lib/gr-store"
 import { computeGrPurchaseTaxTotals, grCreditableVat } from "@/lib/gr-purchase-tax"
+import { grNetCostLines } from "@/lib/gr-discount"
 import { loadTaxSettings } from "@/lib/tax-settings"
 import { postCashBankMovement } from "@/lib/cash-bank-posting"
 import { loadPoStore } from "@/lib/po-store"
@@ -131,8 +132,9 @@ export function estimateGrBillAmount(receipt: GoodsReceipt): number {
 export function resolveGrInvoiceAmount(receipt: GoodsReceipt): number {
   const explicit = money(Number(receipt.invoiceAmount) || 0)
   if (explicit > 0) return explicit
+  // Line + final discounts come off before PPN (same base as the FIFO layers).
   const fromLines = computeGrPurchaseTaxTotals({
-    lines: receipt.lines,
+    lines: grNetCostLines(receipt),
     mode: receipt.purchaseTaxMode,
     ratePercent: receipt.purchaseTaxPercent,
   })
@@ -227,7 +229,7 @@ export function postGrToAccountsPayable(
 
     // #222: PKP stores book the creditable PPN as PPN Masukan instead of inventory.
     const vatAmount = grCreditableVat(
-      { lines: receipt.lines, mode: receipt.purchaseTaxMode, ratePercent: receipt.purchaseTaxPercent },
+      { lines: grNetCostLines(receipt), mode: receipt.purchaseTaxMode, ratePercent: receipt.purchaseTaxPercent },
       amount,
       loadTaxSettings().pkp,
     )
@@ -292,7 +294,7 @@ export function postGrNoBillJournal(receipt: GoodsReceipt): { ok: true; note: st
   if (amount <= 0) return { ok: true, note: "nilai barang 0, tanpa jurnal." }
   const vatAmount = treatment === "cash"
     ? grCreditableVat(
-        { lines: receipt.lines, mode: receipt.purchaseTaxMode, ratePercent: receipt.purchaseTaxPercent },
+        { lines: grNetCostLines(receipt), mode: receipt.purchaseTaxMode, ratePercent: receipt.purchaseTaxPercent },
         amount,
         loadTaxSettings().pkp,
       )
