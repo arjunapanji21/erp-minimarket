@@ -5,6 +5,8 @@ import { verifyLic1 } from "./lic1-verify";
 const ENFORCEMENT = "_license_enforcement";
 const LICENSE_STATUS = "license_status";
 const TRIAL_DAYS = 30;
+/** Soft tenggang setelah masa aktif habis (keputusan produk). */
+export const LICENSE_GRACE_DAYS = 14;
 const ACCESS_CACHE_MS = 30_000;
 // Must equal LICENSE_PRODUCT_ID in @starter/license-core (desktop + mobile clients).
 const PRODUCT_ID = "offline-app-starter";
@@ -73,6 +75,8 @@ export class LicenseEnforcementService {
 
   /** #128: hasil "full" di-cache singkat (verifikasi Ed25519 + baca DB tiap mutasi mahal). Readonly tidak di-cache agar aktivasi langsung berlaku. */
   private fullUntil = 0;
+  /** Cached "full" result, kept whole so the grace warning reason survives cache hits. */
+  private cachedFull: { mode: "full"; reason?: string } = { mode: "full" };
 
   /** Panggil bila status lisensi berubah agar keputusan berikutnya dihitung ulang. */
   invalidateAccessCache(): void {
@@ -82,9 +86,12 @@ export class LicenseEnforcementService {
   async resolveAccess(): Promise<{ mode: "full" | "readonly"; reason?: string }> {
     const publicKey = configuredPublicKey();
     if (!publicKey) return { mode: "full" };
-    if (Date.now() < this.fullUntil) return { mode: "full" };
+    if (Date.now() < this.fullUntil) return this.cachedFull;
     const access = await this.computeAccess(publicKey);
-    if (access.mode === "full") this.fullUntil = Date.now() + ACCESS_CACHE_MS;
+    if (access.mode === "full") {
+      this.cachedFull = access.reason ? { mode: "full", reason: access.reason } : { mode: "full" };
+      this.fullUntil = Date.now() + ACCESS_CACHE_MS;
+    }
     return access;
   }
 
@@ -94,8 +101,17 @@ export class LicenseEnforcementService {
     const key = typeof status?.licenseKey === "string" ? status.licenseKey : "";
     const hwid = typeof status?.hwid === "string" ? status.hwid.trim() : "";
     if (key && hwid) {
-      const verified = verifyLic1(key, { publicKeyB64Url: publicKey, hwid, product: PRODUCT_ID });
-      if (verified.valid) return { mode: "full" };
+      const verified = verifyLic1(key, {
+        publicKeyB64Url: publicKey,
+        hwid,
+        product: PRODUCT_ID,
+        graceSec: LICENSE_GRACE_DAYS * 86_400,
+      });
+      if (verified.valid) {
+        return verified.inGrace
+          ? { mode: "full", reason: "Lisensi berakhir — masa tenggang berjalan, segera perpanjang" }
+          : { mode: "full" };
+      }
     }
 
     const started = await this.ensureTrialStartedAt();

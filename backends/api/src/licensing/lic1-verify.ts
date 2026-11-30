@@ -17,7 +17,7 @@ export type Lic1Payload = {
 };
 
 export type Lic1Result =
-  | { valid: true; payload: Lic1Payload }
+  | { valid: true; payload: Lic1Payload; inGrace: boolean }
   | { valid: false; reason: string };
 
 function b64urlDecode(s: string): Buffer {
@@ -35,7 +35,7 @@ function timingSafeEqualStr(a: string, b: string): boolean {
 /** Verifikasi signature dulu, lalu product/hwid/expiry. */
 export function verifyLic1(
   key: string,
-  opts: { publicKeyB64Url: string; hwid: string; product: string; nowSec?: number },
+  opts: { publicKeyB64Url: string; hwid: string; product: string; nowSec?: number; graceSec?: number },
 ): Lic1Result {
   try {
     const trimmed = String(key ?? "").trim();
@@ -92,8 +92,13 @@ export function verifyLic1(
       return { valid: false, reason: "hwid-mismatch" };
     }
     const now = opts.nowSec ?? Math.floor(Date.now() / 1000);
-    if (payload.expiresAt < now) return { valid: false, reason: "expired" };
-    return { valid: true, payload };
+    if (payload.expiresAt < now) {
+      // Masa tenggang: dihitung dari expiresAt (tidak bergeser saat bayar terlambat).
+      const graceSec = Math.max(0, opts.graceSec ?? 0);
+      if (now <= payload.expiresAt + graceSec) return { valid: true, payload, inGrace: true };
+      return { valid: false, reason: "expired" };
+    }
+    return { valid: true, payload, inGrace: false };
   } catch {
     return { valid: false, reason: "malformed" };
   }
