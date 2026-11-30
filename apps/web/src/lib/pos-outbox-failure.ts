@@ -74,6 +74,18 @@ export function isAutoRetryableDeadLetter(entry: { error?: unknown }): boolean {
 }
 
 /**
+ * A 403 rejection can become acceptable after a master update or a fix on the master (e.g. a
+ * re-paired cashier whose queued sales still point at the shift of its old device id). Such dead
+ * letters are re-queued automatically ONCE: the requeue stamps `revivedAt`, so when the master
+ * rejects the item again it stays a dead letter until a person resends it.
+ */
+export function isRevivableRejectedDeadLetter(entry: { error?: unknown; revivedAt?: unknown }): boolean {
+  if (typeof entry.revivedAt === "string" && entry.revivedAt) return false
+  const error = new Error(String(entry.error ?? ""))
+  return classifyOutboxFailure(error) === "permanent" && /\bHTTP 403\b/.test(error.message)
+}
+
+/**
  * #253 A10: dead letters are never truncated (a dropped void/return/cash movement would never reach
  * the master). From this many entries the owner gets a visible warning to resolve the backlog.
  */
