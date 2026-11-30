@@ -36,13 +36,8 @@ import { SearchableSelect } from "@/components/searchable-select"
 import { Textarea } from "@starter/ui/textarea"
 import { CURRENCY_OPTIONS, CURRENCY_SETTINGS_EVENT, CURRENCY_SETTINGS_KEY, loadCurrencySettings, type CurrencyCode, type CurrencySettings } from "@/lib/currency-settings"
 import { useTx } from "@/lib/i18n"
-import {
-  INVENTORY_STORAGE_KEY,
-  INVENTORY_UPDATED_EVENT,
-  loadInventoryAsync,
-  loadInventoryRowsByIds,
-  type InventoryItem,
-} from "@/lib/inventory-store"
+import { resolvePickedItem, useSheetInventory } from "@/hooks/use-sheet-inventory"
+import { SheetLoadError } from "@/components/sheet-load-error"
 import { LEAD_STORAGE_KEY, type Lead } from "@/lib/lead-store"
 import { loadQuotationStore, QUOTATION_STORAGE_KEY, suggestedSellPrice, type SalesQuotation } from "@/lib/quotation-store"
 import {
@@ -137,7 +132,6 @@ export function SalesOrdersPage() {
   const [store, setStore] = useState<SalesOrderStore>({ orders: [] })
   const [leads, setLeads] = useState<Lead[]>([])
   const [quotations, setQuotations] = useState<SalesQuotation[]>([])
-  const [inventoryItems, setInventoryItems] = useState<InventoryItem[]>([])
   const [currencySettings, setCurrencySettings] = useState<CurrencySettings>(() => loadCurrencySettings())
   const [query, setQuery] = useState("")
   const [statusFilters, setStatusFilters] = useState<string[]>([])
@@ -153,31 +147,8 @@ export function SalesOrdersPage() {
     try { setQuotations(loadQuotationStore().quotations) } catch { setQuotations([]) }
   }
   useEffect(() => { setStore(loadSalesOrderStore()); refreshSources(); setCurrencySettings(loadCurrencySettings()) }, [])
-  // Inventory only when create/edit sheet is open — picker already defers; keep array for stock hints + suggested price.
-  useEffect(() => {
-    if (!sheetOpen) {
-      setInventoryItems([])
-      return
-    }
-    let cancelled = false
-    const load = () => {
-      void loadInventoryAsync().then((items) => {
-        if (!cancelled) setInventoryItems(items)
-      })
-    }
-    load()
-    const onInventory = () => load()
-    const onStorage = (e: StorageEvent) => {
-      if (e.key === INVENTORY_STORAGE_KEY || e.key === null) load()
-    }
-    window.addEventListener(INVENTORY_UPDATED_EVENT, onInventory)
-    window.addEventListener("storage", onStorage)
-    return () => {
-      cancelled = true
-      window.removeEventListener(INVENTORY_UPDATED_EVENT, onInventory)
-      window.removeEventListener("storage", onStorage)
-    }
-  }, [sheetOpen])
+  // Inventory only while the create/edit sheet is open — stock hints + suggested price (loading/error explicit).
+  const { items: inventoryItems, status: inventoryStatus, retry: retryInventory } = useSheetInventory(sheetOpen)
   useEffect(() => {
     const refreshCurrency = () => setCurrencySettings(loadCurrencySettings())
     const onStorage = (e: StorageEvent) => {
@@ -245,11 +216,12 @@ export function SalesOrdersPage() {
     })
   }
 
-  function addInventoryItem(itemId: string) {
-    const item =
-      inventoryItems.find((i) => i.id === itemId) ??
-      loadInventoryRowsByIds<InventoryItem>([itemId])[0]
-    if (!item) return
+  async function addInventoryItem(itemId: string) {
+    const item = await resolvePickedItem(itemId, inventoryItems)
+    if (!item) {
+      toast.error("Data barang belum bisa dimuat. Periksa koneksi ke PC master lalu coba lagi.")
+      return
+    }
     const price = suggestedSellPrice(item)
     setForm((prev) => {
       const nl: LineForm = { key: `line_${Math.random().toString(36).slice(2, 9)}`, itemId: item.id, sku: item.sku, description: item.name, quantity: "", unit: item.unit, unitPrice: price ? formatNominalDisplay(price) : "", discountPercent: "", deliveredQty: "0" }
@@ -457,10 +429,12 @@ export function SalesOrdersPage() {
                   onValueChange={setPicker}
                   placeholder="Cari nama / SKU…"
                 />
-                <Button type="button" variant="outline" className="shrink-0" disabled={!picker} onClick={() => addInventoryItem(picker)}>Tambah barang</Button>
+                <Button type="button" variant="outline" className="shrink-0" disabled={!picker} onClick={() => void addInventoryItem(picker)}>Tambah barang</Button>
               </div>
               <p className="truncate text-xs text-muted-foreground">Harga POS bila cocok; selain itu isi harga manual.</p>
             </> : null}
+
+            {inventoryStatus === "error" ? <SheetLoadError message="Data stok barang gagal dimuat, jadi stok per baris belum bisa dicek." onRetry={retryInventory} /> : null}
 
             {form.lines.map((line, index) => {
               const stockItem = lineStockItem({ itemId: line.itemId, sku: line.sku, description: line.description }, inventoryItems)
@@ -478,7 +452,7 @@ export function SalesOrdersPage() {
                 </div>
                 {canFulfill ? <div className="grid grid-cols-2 gap-2"><div className="grid gap-1.5"><Label className="text-xs">Delivered qty</Label><Input type="number" min={0} max={qtyNum || undefined} step="any" inputMode="decimal" value={line.deliveredQty} onChange={(e) => updateLine(line.key, { deliveredQty: e.target.value })} disabled={Boolean(editingOrder?.fulfillmentApplied)} /></div><p className="self-end truncate text-xs text-muted-foreground">Dipesan {qtyNum} {line.unit}</p></div> : null}
                 <p className={cn("truncate text-xs tabular-nums", overStock ? "text-amber-700 dark:text-amber-400" : "text-muted-foreground")} title={stockItem ? `Stok ${stockItem.quantity} ${stockItem.unit}` : undefined}>
-                  Total baris: {money(salesOrderLineTotal({ id: line.key, itemId: line.itemId, sku: line.sku, description: line.description, quantity: qtyNum, unit: line.unit, unitPrice: parseNominalInput(line.unitPrice) || 0, discountPercent: Number(line.discountPercent) || 0, deliveredQty: Number(line.deliveredQty) || 0 }), form.currency)}{stockItem ? `· Stok: ${stockItem.quantity}${overStock ? " — exceeds stock" : ""}` : "· Tidak cocok dengan stok"}
+                  Total baris: {money(salesOrderLineTotal({ id: line.key, itemId: line.itemId, sku: line.sku, description: line.description, quantity: qtyNum, unit: line.unit, unitPrice: parseNominalInput(line.unitPrice) || 0, discountPercent: Number(line.discountPercent) || 0, deliveredQty: Number(line.deliveredQty) || 0 }), form.currency)}{stockItem ? `· Stok: ${stockItem.quantity}${overStock ? " — melebihi stok" : ""}` : inventoryStatus === "loading" || inventoryStatus === "idle" ? "· Memuat stok…" : inventoryStatus === "error" ? "· Stok belum bisa dimuat" : "· Tidak cocok dengan stok"}
                 </p>
               </div>
             )})}

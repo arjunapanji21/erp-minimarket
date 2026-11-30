@@ -255,6 +255,7 @@ export class PosController {
     @Query("stock") stock?: string,
     @Query("offset") offset?: string,
     @Query("limit") limit?: string,
+    @Query("sort") sort?: string,
   ) {
     assertCollectionReadable("inventory", requestDevice(request), requestUser(request));
     const page = await this.pos.catalogPage({
@@ -264,6 +265,7 @@ export class PosController {
       stock,
       offset: offset ? Number(offset) : 0,
       limit: limit ? Number(limit) : 25,
+      sort,
     });
     response.setHeader("X-Total-Count", String(page.total));
     return page;
@@ -278,6 +280,7 @@ export class PosController {
     @Query("filter") filter?: string,
     @Query("offset") offset?: string,
     @Query("limit") limit?: string,
+    @Query("sort") sort?: string,
   ) {
     assertCollectionReadable("inventory", requestDevice(request), requestUser(request));
     assertCollectionReadable("valuations", requestDevice(request), requestUser(request));
@@ -287,6 +290,7 @@ export class PosController {
       filter,
       offset: offset ? Number(offset) : 0,
       limit: limit ? Number(limit) : 25,
+      sort,
     });
   }
 

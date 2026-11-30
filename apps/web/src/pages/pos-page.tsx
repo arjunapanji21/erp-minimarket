@@ -136,6 +136,7 @@ import { useDeferredInventorySnapshot } from "@/lib/store-snapshots"
 import { readsCatalogFromMaster, scanCatalogRemote, searchCatalogRemote } from "@/lib/inventory-remote"
 import { unitLabel } from "@/lib/unit-master-store"
 import { cn } from "@/lib/utils"
+import { describeReviewReasons } from "@/lib/review-reasons"
 import { useTx } from "@/lib/i18n"
 import {
   bestAutomaticPromo,
@@ -5165,6 +5166,13 @@ export function PosPage() {
                       Diretur {formatMoney(sale.returnedAmount, currencySettings)}
                       {isFullyReturned(sale) ? " (penuh)" : " (sebagian)"}
                     </p>
+                  ) : null}
+                  {sale.reviewReasons?.length ? (
+                    <ul className="mt-1 space-y-0.5 text-xs text-amber-700 dark:text-amber-300" data-testid="sale-review-reasons">
+                      {describeReviewReasons(sale.reviewReasons, sale.lines).map((text) => (
+                        <li key={text}>Perlu ditinjau: {text}</li>
+                      ))}
+                    </ul>
                   ) : null}
                   {sale.promoName || sale.memberName ? (
                     <p className="text-xs text-muted-foreground">

@@ -43,6 +43,7 @@ import { useTx } from "@/lib/i18n"
 import { formatPeriodRangeLabel, monthToDateRange, type PeriodRange } from "@/lib/period-range"
 import { fetchMasterShiftLedger, fetchPosSalesPage, loadCachedStorePolicy } from "@/lib/pos-master-sync"
 import { loadPosSales, type PosSaleRecord } from "@/lib/pos-sales-store"
+import { describeReviewReasons } from "@/lib/review-reasons"
 import {
   buildShiftLedgerRows,
   filterShiftLedgerRows,
@@ -554,6 +555,13 @@ export function ShiftHistoryPage() {
                               <TableCell className="ps-3">
                                 <p className="font-mono text-xs">{sale.saleNo}</p>
                                 <p className="text-[10px] text-muted-foreground">{fmtDt(sale.completedAt)}</p>
+                                {sale.reviewReasons?.length ? (
+                                  <ul className="mt-0.5 space-y-0.5 text-[10px] text-amber-700 dark:text-amber-300">
+                                    {describeReviewReasons(sale.reviewReasons, sale.lines).map((text) => (
+                                      <li key={text}>{tx("Review", "Tinjau")}: {text}</li>
+                                    ))}
+                                  </ul>
+                                ) : null}
                               </TableCell>
                               <TableCell className="text-xs">{sale.paymentMethod}</TableCell>
                               <TableCell className="pe-3 text-right tabular-nums text-sm">

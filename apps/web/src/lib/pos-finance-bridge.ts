@@ -25,6 +25,7 @@ import {
 } from "@/lib/pos-payment-accounts"
 import {
   isPosSalePostedToGl,
+  postFifoDeficitCorrectionToGl,
   postPosCashInToGl,
   postPosCashOutToGl,
   postPosCogsReversalToGl,
@@ -725,6 +726,18 @@ function reconcilePosCogs(
       rememberPostedCogsReturn(sale.saleNo, returnedCents)
       if (!("skipped" in r)) posted = true
     }
+  }
+  // B4 edge case: units put back by a void/refund/return covered another sale's negative stock.
+  for (const correction of sale.fifoCorrections ?? []) {
+    const r = postFifoDeficitCorrectionToGl({
+      ref: sale.saleNo,
+      key: correction.key,
+      amount: correction.amount,
+      date: correction.date || businessDate(sale.statusUpdatedAt || sale.updatedAt || today()) || today(),
+      source: "pos-return",
+    })
+    if (!r.ok) return { ok: false, error: r.error }
+    if (!("skipped" in r)) posted = true
   }
   return { ok: true, posted }
 }

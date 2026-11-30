@@ -71,10 +71,13 @@ import {
   type ValuationStore,
 } from "@/lib/valuation-store"
 import { isLanSlaveDevice } from "@/lib/lan-role-store"
+import { limitSortableColumns, sortingToParam, type SortableColumnLike, type TableSortEntry } from "@/lib/table-page"
 import {
   fetchValuationLinesAllRemote,
   fetchValuationReportRemote,
+  LOW_STOCK_SORT_FIELDS,
   usesRemoteCatalog,
+  VALUATION_SORT_FIELDS,
   type RemoteValuationLine,
   type RemoteValuationReport,
 } from "@/lib/inventory-remote"
@@ -283,6 +286,11 @@ export function ValuationsReportsPage() {
   const [remoteFailed, setRemoteFailed] = useState(false)
   const remoteLoaded = remoteReport !== null || remoteFailed
   const [remoteTick, setRemoteTick] = useState(0)
+  // Server-paged sort (remote only): the master sorts the full report before paging; an older master
+  // that ignores `sort` (no echo) switches sorting off instead of sorting one page.
+  const [valSorting, setValSorting] = useState<TableSortEntry[]>([])
+  const [lowSorting, setLowSorting] = useState<TableSortEntry[]>([])
+  const [remoteSortSupported, setRemoteSortSupported] = useState(true)
   const [printData, setPrintData] = useState<{ rows: ValuationRow[]; low: LowStockRow[] } | null>(null)
   const [valuation, setValuation] = useState<ValuationStore>(() => loadValuationStore())
   const [movements, setMovements] = useState<MovementStore>({ transfers: [], movements: [] })
@@ -374,6 +382,7 @@ export function ValuationsReportsPage() {
     let cancelled = false
     const low = remoteView === "low-stock"
     const pg = low ? lowPagination : valPagination
+    const sort = low ? sortingToParam(lowSorting, LOW_STOCK_SORT_FIELDS) : sortingToParam(valSorting, VALUATION_SORT_FIELDS)
     const timer = setTimeout(() => {
       void fetchValuationReportRemote({
         view: remoteView,
@@ -381,18 +390,25 @@ export function ValuationsReportsPage() {
         filter: low ? lowStatusFilters : categoryFilters,
         offset: pg.pageIndex * pg.pageSize,
         limit: pg.pageSize,
+        sort,
       }).then((r) => {
         if (cancelled) return
         if (!r) return setRemoteFailed(true)
         setRemoteFailed(false)
         setRemoteReports((prev) => ({ ...prev, [remoteView]: r }))
+        if (sort && !r.sort) {
+          setRemoteSortSupported(false)
+          setValSorting([])
+          setLowSorting([])
+          toast.message(tx("The master PC does not support column sorting yet. Update the master app to use it.", "PC master belum mendukung urut kolom. Perbarui aplikasi di PC master untuk memakainya."))
+        }
       })
     }, 250)
     return () => {
       cancelled = true
       clearTimeout(timer)
     }
-  }, [remote, remoteView, remoteTick, valQuery, categoryFilters, valPagination, lowQuery, lowStatusFilters, lowPagination])
+  }, [remote, remoteView, remoteTick, valQuery, categoryFilters, valPagination, lowQuery, lowStatusFilters, lowPagination, valSorting, lowSorting, tx])
 
   /* ── Derived data ─────────────────────────────────────────────── */
   const rows = useMemo(() => buildValuationRows(items, valuation), [items, valuation])
@@ -566,6 +582,16 @@ export function ValuationsReportsPage() {
     lowStockHelper.accessor("reorderQty", { header: ({ column }) => <ResourceColumnHeader column={column} title={tx("Suggested Reorder", "Saran reorder")} />, cell: ({ row }) => <span className="tabular-nums">{fmtQty(row.original.reorderQty)} {row.original.item.unit}</span> }),
     lowStockHelper.accessor("value", { header: ({ column }) => <ResourceColumnHeader column={column} title={tx("Value on Hand", "Nilai di tangan")} />, cell: ({ row }) => <span className="tabular-nums">{formatMoney(row.original.value)}</span> }),
   ]), [tx])
+
+  // Remote: only the columns the master sorts by stay sortable (others would sort one page).
+  const valuationTableColumns = useMemo(
+    () => (remote ? (limitSortableColumns(valuationColumns as unknown as SortableColumnLike[], VALUATION_SORT_FIELDS) as unknown as typeof valuationColumns) : valuationColumns),
+    [remote, valuationColumns],
+  )
+  const lowStockTableColumns = useMemo(
+    () => (remote ? (limitSortableColumns(lowStockColumns as unknown as SortableColumnLike[], LOW_STOCK_SORT_FIELDS) as unknown as typeof lowStockColumns) : lowStockColumns),
+    [remote, lowStockColumns],
+  )
 
   const movementColumns = useMemo(() => movementHelper.columns([
     ...resourceBaseColumns<MovementRow>(),
@@ -906,7 +932,7 @@ export function ValuationsReportsPage() {
 
                   <ResourceDataTable
                     data={valPageRows}
-                    columns={valuationColumns}
+                    columns={valuationTableColumns}
                     searchValue={valQuery}
                     onSearchChange={(v) => { setValQuery(v); setValPagination((p) => ({ ...p, pageIndex: 0 })) }}
                     searchPlaceholder={tx("Search item, SKU, category…", "Cari item, SKU, kategori…")}
@@ -914,6 +940,8 @@ export function ValuationsReportsPage() {
                     showToolbarAddButton={false}
                     manualPagination={remote}
                     paginateClientSide={!remote}
+                    sorting={remote && remoteSortSupported ? valSorting : undefined}
+                    onSortingChange={remote && remoteSortSupported ? setValSorting : undefined}
                     rowCount={valCount}
                     pagination={valPagination}
                     onPaginationChange={setValPagination}
@@ -990,7 +1018,7 @@ export function ValuationsReportsPage() {
                       </div>
                       <ResourceDataTable
                         data={lowPageRows}
-                        columns={lowStockColumns}
+                        columns={lowStockTableColumns}
                         searchValue={lowQuery}
                         onSearchChange={(v) => { setLowQuery(v); setLowPagination((p) => ({ ...p, pageIndex: 0 })) }}
                         searchPlaceholder={tx("Search item, SKU, category…", "Cari item, SKU, kategori…")}
@@ -998,6 +1026,8 @@ export function ValuationsReportsPage() {
                         showToolbarAddButton={false}
                         manualPagination={remote}
                         paginateClientSide={!remote}
+                        sorting={remote && remoteSortSupported ? lowSorting : undefined}
+                        onSortingChange={remote && remoteSortSupported ? setLowSorting : undefined}
                         rowCount={lowCount}
                         pagination={lowPagination}
                         onPaginationChange={setLowPagination}

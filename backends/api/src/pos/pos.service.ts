@@ -1,3 +1,4 @@
+import { formatListSort, parseListSort } from "../list-sort";
 import { businessDate, businessDayKey, saleDaySql } from "../business-day";
 import {
   BadRequestException,
@@ -14,7 +15,7 @@ import {
 } from "@nestjs/common";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomBytes, randomUUID, scrypt, timingSafeEqual } from "node:crypto";
-import { DATA_STORE, inTransaction, putAndLog, type DataStore, type EntityRow, type WhereClause } from "../database";
+import { CATALOG_SORT_FIELDS, DATA_STORE, inTransaction, putAndLog, type DataStore, type EntityRow, type WhereClause } from "../database";
 import type { AuthedDevice } from "../devices/device-auth.guard";
 import { isManagerUser, type AuthedUser } from "../auth/user-sessions.service";
 import { DEVICE_META, DevicesService } from "../devices/devices.service";
@@ -237,6 +238,21 @@ function withFifoCost(
   };
 }
 
+/** One B4 correction recorded on a sale: `[FIFO-MINUS <saleNo> <key>]` is posted once per key. */
+export type SaleFifoCorrection = { key: string; amount: number; date: string };
+
+/**
+ * B4 edge case: a void / refund / return whose units filled another sale's negative stock records
+ * the re-costing on the sale (`fifoCorrections`), so the master's finance reconcile posts it as a
+ * NEW journal (actual cost of the returned units − cost booked for the negative units).
+ */
+function withFifoCorrection(sale: EntityRow, key: string, amount: number, at: string): void {
+  const value = Math.round(amount * 100) / 100;
+  if (Math.abs(value) < 0.005) return;
+  const prior = Array.isArray(sale.fifoCorrections) ? (sale.fifoCorrections as SaleFifoCorrection[]) : [];
+  sale.fifoCorrections = [...prior.filter((c) => c?.key !== key), { key, amount: value, date: businessDate(at) }];
+}
+
 @Injectable()
 export class PosService {
   private readonly pinLan = new PinLockout({ maxFails: MAX_PIN_ATTEMPTS, stepsMs: LAN_PIN_STEPS_MS });
@@ -265,16 +281,20 @@ export class PosService {
   }
 
   /** Daftar berhalaman + facet untuk halaman Master Item klien server-only. */
-  catalogPage(opts: { q?: string; category?: string; status?: string; stock?: string; offset?: number; limit?: number }) {
+  async catalogPage(opts: { q?: string; category?: string; status?: string; stock?: string; offset?: number; limit?: number; sort?: string }) {
     const list = (v?: string) => (v ?? "").split(",").map((x) => x.trim()).filter(Boolean);
-    return this.db.catalogPage("inventory", {
+    const sort = parseListSort(opts.sort, CATALOG_SORT_FIELDS);
+    const page = await this.db.catalogPage("inventory", {
       q: opts.q ?? "",
       categories: list(opts.category),
       statuses: list(opts.status),
       stocks: list(opts.stock),
       offset: opts.offset ?? 0,
       limit: opts.limit ?? 25,
+      sort,
     });
+    // Echo: lets the client tell this master (sorts) from an older one (ignores `sort`).
+    return { ...page, sort: formatListSort(sort) };
   }
 
   /** Laporan valuasi dihitung di master: ringkasan penuh + satu halaman baris. */
@@ -544,14 +564,22 @@ export class PosService {
     return latestCost(await this.fifoLoad(item, qtyBefore, at));
   }
 
-  /** Put a sale's drawn units back (void / return) at their original cost. */
-  private async fifoRestore(item: EntityRow, qtyBefore: number, draws: FifoDraw[], deviceId: string): Promise<number> {
+  /**
+   * Put a sale's drawn units back (void / return) at their original cost. `deficitCorrection`:
+   * B4 edge case — the returned units filled ANOTHER sale's negative stock (see `restoreFifo`).
+   */
+  private async fifoRestore(
+    item: EntityRow,
+    qtyBefore: number,
+    draws: FifoDraw[],
+    deviceId: string,
+  ): Promise<{ value: number; deficitCorrection: number }> {
     const itemId = String(item.id ?? "");
-    if (!itemId || draws.length === 0) return 0;
+    if (!itemId || draws.length === 0) return { value: 0, deficitCorrection: 0 };
     const state = await this.fifoLoad(item, qtyBefore, new Date().toISOString());
     const res = restoreFifo(state, draws);
     await this.fifoSave(itemId, res.state, deviceId);
-    return res.value;
+    return { value: res.value, deficitCorrection: res.deficitCorrection };
   }
 
   /**
@@ -2543,10 +2571,10 @@ export class PosService {
       };
       // #180: nota, exception dan stok berubah atomik — crash di tengah tidak meninggalkan void setengah jalan.
       await inTransaction(this.db, async () => {
-        await this.save(SALES, updated, "update", device.id);
         for (const ex of review.exceptions) await this.save(EXCEPTIONS, ex, "insert", device.id);
         // Kembalikan stok sebesar yang benar-benar dipotong.
         const lines = Array.isArray(sale.lines) ? (sale.lines as SaleLine[]) : [];
+        let deficitCorrection = 0;
         for (const [index, line] of lines.entries()) {
           const back = Number(line.stockDeducted ?? line.baseQuantity ?? 0);
           if (!(back > 0)) continue;
@@ -2557,7 +2585,13 @@ export class PosService {
           const before = Number(item.quantity ?? 0) || 0;
           await this.writeStock(item, before + back, device.id);
           // FIFO: the drawn units return to their original layers at their original cost.
-          await this.fifoRestore(item, before, this.lineRestoreDraws(line, 1, back, String(sale.saleNo ?? id)), device.id);
+          const restored = await this.fifoRestore(
+            item,
+            before,
+            this.lineRestoreDraws(line, 1, back, String(sale.saleNo ?? id)),
+            device.id,
+          );
+          deficitCorrection += restored.deficitCorrection;
           await this.postPosMovement(device.id, {
             id: `pos-${id}-${status}-${index}`,
             type: "sales_return_in",
@@ -2570,6 +2604,8 @@ export class PosService {
             notes: `${status === "voided" ? "Void" : "Refund"} POS ${String(sale.saleNo ?? id)}`,
           });
         }
+        withFifoCorrection(updated, status, deficitCorrection, now);
+        await this.save(SALES, updated, "update", device.id);
       });
       return updated;
     });
@@ -2667,6 +2703,7 @@ export class PosService {
         const nextReturned = [...returned];
         const docLines: EntityRow[] = [];
         let amount = 0;
+        let deficitCorrection = 0;
         for (const [idx, qty] of qtyByLine) {
           const line = saleLines[idx];
           const sold = Number(line.quantity ?? 0) || 0;
@@ -2679,7 +2716,29 @@ export class PosService {
           const unitPrice = Number(line.unitPrice ?? 0) || 0;
           const lineAmount = unitPrice * qty * ratio;
           amount += lineAmount;
-          docLines.push({ lineIndex: idx, productId: line.productId ?? null, sku: line.sku ?? null, name: line.name ?? null, unit: line.unit ?? null, quantity: qty, baseQuantity: restore, amount: roundTo(lineAmount, digits) });
+          // Returned slice of the line, so the GL reversal (qty × unitCost) is fully explained:
+          // the FIFO draws go back to the layers; the estimated part (B5) never left a layer.
+          const fraction = sold > 0 ? qty / sold : 0;
+          const restoreDraws = this.lineRestoreDraws(line, fraction, restore, String(sale.saleNo ?? saleId));
+          const estimatedValue = Number(line.costEstimatedValue) || 0;
+          docLines.push({
+            lineIndex: idx,
+            productId: line.productId ?? null,
+            sku: line.sku ?? null,
+            name: line.name ?? null,
+            unit: line.unit ?? null,
+            quantity: qty,
+            baseQuantity: restore,
+            amount: roundTo(lineAmount, digits),
+            costReversed: roundTo((Number(line.unitCost) || 0) * qty, 2),
+            costFifoRestored: restore > 0 ? drawsValue(restoreDraws) : 0,
+            ...(estimatedValue > 0
+              ? {
+                  costEstimatedReversed: roundTo(estimatedValue * fraction, 2),
+                  costEstimatedBaseQty: roundTo((Number(line.costEstimatedBaseQty) || 0) * fraction, 6),
+                }
+              : {}),
+          });
           if (restore > 0) {
             const item = line.inventoryId
               ? await this.db.get(INVENTORY, String(line.inventoryId))
@@ -2688,12 +2747,8 @@ export class PosService {
               const beforeQty = Number(item.quantity ?? 0) || 0;
               await this.writeStock(item, beforeQty + restore, device.id);
               // FIFO: the same slice of the original draws (returned ÷ sold) goes back at its cost.
-              await this.fifoRestore(
-                item,
-                beforeQty,
-                this.lineRestoreDraws(line, sold > 0 ? qty / sold : 0, restore, String(sale.saleNo ?? saleId)),
-                device.id,
-              );
+              const restored = await this.fifoRestore(item, beforeQty, restoreDraws, device.id);
+              deficitCorrection += restored.deficitCorrection;
               await this.postPosMovement(device.id, {
                 id: `pos-${returnId}-${idx}`,
                 type: "sales_return_in",
@@ -2730,6 +2785,7 @@ export class PosService {
           cashierUsername: norm(input.cashierUsername),
           approvalId: input.approvalId ?? null,
           deviceId: device.id,
+          ...(Math.abs(roundTo(deficitCorrection, 2)) >= 0.005 ? { fifoDeficitCorrection: roundTo(deficitCorrection, 2) } : {}),
         };
         await this.save(RETURNS, doc, "insert", device.id);
         const updated: EntityRow = {
@@ -2752,6 +2808,7 @@ export class PosService {
           version: Number(sale.version ?? 1) + 1,
           updatedAt: now,
         };
+        withFifoCorrection(updated, `ret-${returnId}`, deficitCorrection, now);
         await this.save(SALES, updated, "update", device.id);
         for (const ex of review.exceptions) await this.save(EXCEPTIONS, ex, "insert", device.id);
         return { sale: updated, return: doc };

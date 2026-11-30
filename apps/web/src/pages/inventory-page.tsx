@@ -143,7 +143,9 @@ import { validateInventoryCodesUnique } from "@/lib/inventory-quick-add"
 import { blankAs } from "@/lib/form-defaults"
 import { SearchableSelect } from "@/components/searchable-select"
 import { RowDetailButton } from "@/components/row-detail-button"
+import { limitSortableColumns, sortingToParam, type SortableColumnLike, type TableSortEntry } from "@/lib/table-page"
 import {
+  CATALOG_SORT_FIELDS,
   fetchCatalogPageRemote,
   fetchRemoteStockStats,
   findCatalogCodeHolders,
@@ -353,6 +355,11 @@ export function InventoryPage() {
   // Browser server-only: daftar, total, dan facet datang per halaman dari master (tanpa hydrate 30k item).
   const [remotePage, setRemotePage] = useState<CatalogPage | null>(null)
   const [remoteError, setRemoteError] = useState(false)
+  // Server-paged sort: the master sorts the whole filtered catalog before paging (#253 B2 follow-up).
+  // An older master ignores `sort` (no echo) → sorting is switched off instead of sorting one page.
+  const [remoteSorting, setRemoteSorting] = useState<TableSortEntry[]>([])
+  const [remoteSortSupported, setRemoteSortSupported] = useState(true)
+  const remoteSortParam = remote ? sortingToParam(remoteSorting, CATALOG_SORT_FIELDS) : undefined
   const [remoteStats, setRemoteStats] = useState<{ total: number; low: number; out: number } | null>(null)
   const [refreshTick, setRefreshTick] = useState(0)
   const items = remote ? (remotePage?.items ?? EMPTY_ITEMS) : snapItems
@@ -386,11 +393,17 @@ export function InventoryPage() {
           stocks: stockFilters,
           offset: pagination.pageIndex * pagination.pageSize,
           limit: pagination.pageSize,
+          sort: remoteSortParam,
         }).then((page) => {
           if (cancelled) return
           if (page) {
             setRemotePage(page)
             setRemoteError(false)
+            if (remoteSortParam && page.sort === null) {
+              setRemoteSortSupported(false)
+              setRemoteSorting([])
+              toast.message("PC master belum mendukung urut kolom. Perbarui aplikasi di PC master untuk memakainya.")
+            }
           } else setRemoteError(true)
         })
       },
@@ -400,7 +413,7 @@ export function InventoryPage() {
       cancelled = true
       clearTimeout(timer)
     }
-  }, [remote, query, categoryFilters, statusFilters, stockFilters, pagination.pageIndex, pagination.pageSize, refreshTick])
+  }, [remote, query, categoryFilters, statusFilters, stockFilters, pagination.pageIndex, pagination.pageSize, refreshTick, remoteSortParam])
 
   useEffect(() => {
     if (!remote) return
@@ -1470,6 +1483,13 @@ export function InventoryPage() {
       ]),
     [items, rowActions, tx],
   )
+  const tableColumns = useMemo(
+    () =>
+      remote
+        ? (limitSortableColumns(columns as unknown as SortableColumnLike[], CATALOG_SORT_FIELDS) as unknown as typeof columns)
+        : columns,
+    [remote, columns],
+  )
 
   return (
     <div className="flex flex-1 flex-col gap-6 p-4 md:gap-8 md:p-6 lg:p-8">
@@ -1576,7 +1596,7 @@ export function InventoryPage() {
       ) : (
       <ResourceDataTable
         data={filtered}
-        columns={columns}
+        columns={tableColumns}
         searchValue={query}
         onSearchChange={setQuery}
         searchPlaceholder={tx(
@@ -1585,9 +1605,11 @@ export function InventoryPage() {
         )}
         initialPageSize={25}
         pageSizes={[10, 25, 50, 100]}
-        // Remote: `filtered` is one server page (sorting disabled, no server sort yet).
+        // Remote: `filtered` is one server page; the master sorts (master-sortable columns only).
         // Local: full list; the table sorts all rows, then pages.
         manualPagination={remote}
+        sorting={remote && remoteSortSupported ? remoteSorting : undefined}
+        onSortingChange={remote && remoteSortSupported ? setRemoteSorting : undefined}
         paginateClientSide={!remote}
         rowCount={remote ? (remotePage?.total ?? 0) : filtered.length}
         pagination={pagination}

@@ -1,7 +1,7 @@
 // Self-check: shared table sorts the FULL list before paging (B2) and the column chooser never
 // shows raw technical keys (B1). Jalankan: node scripts/table-sort-labels-self-check.ts
 import assert from "node:assert/strict"
-import { columnLabelFromId, pageSlice, sortTableRows } from "../src/lib/table-page.ts"
+import { columnLabelFromId, limitSortableColumns, pageSlice, sortingToParam, sortTableRows } from "../src/lib/table-page.ts"
 
 let n = 0
 const ok = (name: string, fn: () => void) => { fn(); n++; console.log("  ✓", name) }
@@ -62,5 +62,21 @@ ok("unknown camelCase/snake keys are spaced, never raw", () => {
   }
 })
 ok("single known word is translated", () => assert.equal(columnLabelFromId("unit"), "Satuan"))
+
+ok("server-paged: only master-sortable columns stay sortable", () => {
+  const allowed = { name: "name", quantity: "quantity" }
+  const cols = limitSortableColumns([{ accessorKey: "name" }, { accessorKey: "showOnPublic" }, { id: "quantity" }], allowed)
+  assert.equal(cols[0].enableSorting, undefined)
+  assert.equal(cols[1].enableSorting, false)
+  assert.equal(cols[2].enableSorting, undefined)
+})
+ok("server-paged: sort param", () => {
+  const allowed = { name: "name", qty: "quantity" }
+  assert.equal(sortingToParam([], allowed), undefined)
+  assert.equal(sortingToParam([{ id: "name", desc: false }], allowed), "name")
+  assert.equal(sortingToParam([{ id: "qty", desc: true }], allowed), "quantity:desc")
+  assert.equal(sortingToParam([{ id: "toString", desc: true }], allowed), undefined)
+  assert.equal(sortingToParam([{ id: "showOnPublic", desc: true }], allowed), undefined)
+})
 
 console.log(`table-sort-labels self-check: ${n} ok`)

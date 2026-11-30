@@ -46,6 +46,19 @@ check("filter status", lf.total === 1);
 const big = m.buildValuationReport(rows, costFor, { view: "valuation", limit: 99999 });
 check("limit dibatasi 500", big.items.length === 4);
 
+// Server sort: whole filtered list sorted BEFORE the page is cut; applied sort echoed.
+const ids = (r: { items: unknown[] }) => r.items.map((i) => (i as { id: string }).id).join(",");
+const byName = m.buildValuationReport(rows, costFor, { view: "valuation", limit: 2, sort: "name" });
+check("sort nama: halaman 1 dari seluruh data", ids(byName) === "c,a" && byName.sort === "name:asc");
+const byName2 = m.buildValuationReport(rows, costFor, { view: "valuation", limit: 2, offset: 2, sort: "name" });
+check("sort nama: halaman 2 melanjutkan urutan", ids(byName2) === "e,b");
+const byQtyDesc = m.buildValuationReport(rows, costFor, { view: "valuation", sort: "quantity:desc" });
+check("sort qty menurun", ids(byQtyDesc) === "a,b,c,e" && byQtyDesc.sort === "quantity:desc");
+const lowSort = m.buildValuationReport(rows, costFor, { view: "low-stock", sort: "shortage:desc" });
+check("sort stok rendah per kekurangan", ids(lowSort) === "b,c");
+const bad = m.buildValuationReport(rows, costFor, { view: "valuation", sort: "secret:desc" });
+check("kolom tak dikenal diabaikan (urutan bawaan)", bad.sort === null && (bad.items[0] as { id: string }).id === "a");
+
 if (failures.length) {
   console.log(`valuation-report-test: ${failures.length} gagal`);
   process.exit(1);

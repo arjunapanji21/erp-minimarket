@@ -19,6 +19,8 @@
  *   restore) fill the deficit before creating a layer. A RECEIPT that fills it reports
  *   `deficitCorrection` = actual cost of the filled units − cost already booked for them, so the
  *   caller can post a new correction journal (HPP vs Persediaan); history is never rewritten.
+ *   A void / return whose real units fill another sale's deficit reports the same correction
+ *   (see `restoreFifo`); reversing a sale's own deficit units does not.
  */
 
 export const FIFO_COLLECTION = "valuations";
@@ -52,14 +54,23 @@ export type FifoState = {
   lastCost: number;
   /** Monotonic counter for layer ordering ties. */
   seq: number;
+  /**
+   * Deficit units already covered by later units (receipt or another sale's void/return), with the
+   * actual cost they were re-costed at. Voiding the sale that went negative after that gives these
+   * units back at that cost (most recent first). Bounded (`MAX_DEFICIT_FILLS`).
+   */
+  deficitFills?: DeficitFill[];
 };
+
+export type DeficitFill = { qty: number; unitCost: number };
+const MAX_DEFICIT_FILLS = 50;
 
 const EPS = 1e-9;
 const roundQty = (n: number): number => Math.round(n * 1e6) / 1e6;
 export const roundMoney = (n: number): number => Math.round(n * 100) / 100;
 
 export function emptyFifoState(): FifoState {
-  return { layers: [], deficitQty: 0, deficitValue: 0, lastCost: 0, seq: 0 };
+  return { layers: [], deficitQty: 0, deficitValue: 0, lastCost: 0, seq: 0, deficitFills: [] };
 }
 
 function cloneState(state: FifoState): FifoState {
@@ -69,7 +80,32 @@ function cloneState(state: FifoState): FifoState {
     deficitValue: state.deficitValue,
     lastCost: state.lastCost,
     seq: state.seq,
+    deficitFills: (state.deficitFills ?? []).map((f) => ({ ...f })),
   };
+}
+
+/** Remember that `qty` deficit units are now covered at `unitCost` (newest last). */
+function rememberFill(state: FifoState, qty: number, unitCost: number): void {
+  if (!(qty > EPS)) return;
+  const fills = state.deficitFills ?? (state.deficitFills = []);
+  fills.push({ qty: roundQty(qty), unitCost: Math.max(0, unitCost) });
+  if (fills.length > MAX_DEFICIT_FILLS) fills.splice(0, fills.length - MAX_DEFICIT_FILLS);
+}
+
+/** Take up to `qty` covered deficit units back (most recent first). */
+function takeFills(state: FifoState, qty: number): DeficitFill[] {
+  const fills = state.deficitFills ?? [];
+  const out: DeficitFill[] = [];
+  let rest = qty;
+  while (rest > EPS && fills.length > 0) {
+    const last = fills[fills.length - 1]!;
+    const take = Math.min(last.qty, rest);
+    out.push({ qty: take, unitCost: last.unitCost });
+    last.qty = roundQty(last.qty - take);
+    rest = roundQty(rest - take);
+    if (last.qty <= EPS) fills.pop();
+  }
+  return out;
 }
 
 /** Booked cost of `qty` deficit units (pro rata of `deficitValue`). */
@@ -127,6 +163,12 @@ export function fifoStateFromRow(row: Record<string, unknown> | null | undefined
         : 0,
     lastCost,
     seq: Math.max(Number(row.seq) || 0, ...layers.map((l) => l.seq)),
+    deficitFills: Array.isArray(row.deficitFills)
+      ? (row.deficitFills as Array<Record<string, unknown>>)
+          .map((f) => ({ qty: Number(f?.qty), unitCost: Number(f?.unitCost) }))
+          .filter((f) => Number.isFinite(f.qty) && f.qty > EPS && Number.isFinite(f.unitCost) && f.unitCost >= 0)
+          .slice(-MAX_DEFICIT_FILLS)
+      : [],
   };
 }
 
@@ -221,6 +263,7 @@ export function receiveFifo(
     const fill = Math.min(next.deficitQty, rest);
     const booked = fillDeficit(next, fill);
     deficitCorrection = roundMoney(fill * unitCost - booked);
+    rememberFill(next, fill, unitCost);
     rest = roundQty(rest - fill);
   }
   if (rest > EPS) {
@@ -300,24 +343,66 @@ export function scaleDraws(draws: FifoDraw[], fraction: number): FifoDraw[] {
 
 /**
  * Put drawn units back at their original cost: into the same layer when it still exists,
- * otherwise re-created at its original position. A deficit draw first reduces the deficit.
+ * otherwise re-created at its original position.
+ *
+ * Negative stock (B4 edge case, same rule as a receipt):
+ * - The sale's OWN deficit draws are reversed first: they cancel the deficit units they created,
+ *   at the cost they were booked with. No correction (nothing was re-costed).
+ * - Real units coming back (layer draws) then fill any deficit left by OTHER sales. Those units
+ *   are what now covers the units sold below zero, so the deficit is re-costed at the returned
+ *   units' actual cost: `deficitCorrection` = returned cost − cost booked for the filled units
+ *   (+ → more HPP, − → less HPP), posted by the caller as a new journal like a receipt's.
  */
-export function restoreFifo(state: FifoState, draws: FifoDraw[]): { state: FifoState; value: number } {
+export function restoreFifo(
+  state: FifoState,
+  draws: FifoDraw[],
+): { state: FifoState; value: number; deficitCorrection: number } {
   let next = cloneState(state);
   let value = 0;
-  for (const draw of draws) {
+  let deficitCorrection = 0;
+  // Own deficit draws first, so this sale's real units never fill its own negative layer.
+  const ordered = [
+    ...draws.filter((d) => d.id === DEFICIT_LAYER_ID),
+    ...draws.filter((d) => d.id !== DEFICIT_LAYER_ID),
+  ];
+  for (const draw of ordered) {
     const qty = roundQty(Number(draw.qty) || 0);
     if (!(qty > EPS)) continue;
-    value += qty * Math.max(0, Number(draw.unitCost) || 0);
+    const unitCost = Math.max(0, Number(draw.unitCost) || 0);
+    value += qty * unitCost;
     let rest = qty;
     if (next.deficitQty > EPS) {
-      // A reversal (void/return) puts back exactly what was booked: no correction here.
       const fill = Math.min(next.deficitQty, rest);
-      fillDeficit(next, fill);
+      if (draw.id === DEFICIT_LAYER_ID) {
+        // Exact reversal of this sale's own negative units at their booked cost.
+        next.deficitQty = roundQty(next.deficitQty - fill);
+        next.deficitValue = next.deficitQty > EPS ? Math.max(0, roundMoney(next.deficitValue - fill * unitCost)) : 0;
+      } else {
+        const booked = fillDeficit(next, fill);
+        deficitCorrection += fill * unitCost - booked;
+        rememberFill(next, fill, unitCost);
+      }
       rest = roundQty(rest - fill);
     }
     if (rest <= EPS) continue;
     if (draw.id === DEFICIT_LAYER_ID) {
+      // This sale's negative units were covered meanwhile and re-costed at the covering cost (a
+      // correction was posted then). They come back at that cost, and the correction is undone
+      // for them: booked (this sale's reversal) − covering cost.
+      for (const fill of takeFills(next, rest)) {
+        next = receiveFifo(next, {
+          id: `return-${next.seq + 1}`,
+          qty: fill.qty,
+          unitCost: fill.unitCost,
+          at: new Date(0).toISOString(),
+          ref: "",
+          source: "",
+          origin: "return",
+        }).state;
+        deficitCorrection += fill.qty * (unitCost - fill.unitCost);
+        rest = roundQty(rest - fill.qty);
+      }
+      if (rest <= EPS) continue;
       next = receiveFifo(next, {
         id: `return-${next.seq + 1}`,
         qty: rest,
@@ -346,7 +431,7 @@ export function restoreFifo(state: FifoState, draws: FifoDraw[]): { state: FifoS
       sortLayers(next.layers);
     }
   }
-  return { state: next, value: roundMoney(value) };
+  return { state: next, value: roundMoney(value), deficitCorrection: roundMoney(deficitCorrection) };
 }
 
 /** Stored row (collection `valuations`, id `fifo_<itemId>`); qty/value are read by UI and reports. */
@@ -359,6 +444,7 @@ export function fifoRowFields(itemId: string, state: FifoState): Record<string, 
     deficitValue: state.deficitValue,
     lastCost: state.lastCost,
     seq: state.seq,
+    deficitFills: state.deficitFills ?? [],
     qty: fifoQty(state),
     value: fifoValue(state),
   };

@@ -153,3 +153,25 @@ export function columnLabelFromId(id: string, lang: "id" | "en" = "id"): string 
   const text = single || words.join(" ")
   return text.charAt(0).toUpperCase() + text.slice(1)
 }
+
+/** Server-paged table: table column id → field name the master sorts by. */
+export type ServerSortFields = Readonly<Record<string, string>>
+
+/**
+ * Server-paged tables: only the columns the master can sort by stay sortable (others would sort one
+ * page). Returns new column defs; the rest are unchanged.
+ */
+export function limitSortableColumns<T extends SortableColumnLike>(columns: readonly T[], fields: ServerSortFields): T[] {
+  return columns.map((col) => {
+    const id = columnIdOf(col)
+    return id && Object.hasOwn(fields, id) ? col : ({ ...col, enableSorting: false } as T)
+  })
+}
+
+/** `sort=` query value for the master (`field` / `field:desc`), or undefined when unsorted. */
+export function sortingToParam(sorting: readonly TableSortEntry[], fields: ServerSortFields): string | undefined {
+  const first = sorting[0]
+  const field = first && Object.hasOwn(fields, first.id) ? fields[first.id] : undefined
+  if (!first || !field) return undefined
+  return first.desc ? `${field}:desc` : field
+}
