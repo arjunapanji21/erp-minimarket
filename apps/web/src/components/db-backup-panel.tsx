@@ -15,6 +15,7 @@ import { Button } from "@starter/ui/button"
 import { Input } from "@starter/ui/input"
 import { Label } from "@starter/ui/label"
 import { OffsiteBackupSettings } from "@/components/offsite-backup-settings"
+import { CloudReplicaSettings } from "@/components/cloud-replica-settings"
 import { LegacyImportPanel } from "@/components/legacy-import-panel"
 import {
   OwnerCredentialsDialog,
@@ -437,6 +438,18 @@ export function DbBackupPanel() {
                   </ul>
                 ) : null}
               </div>
+            </PanelCard>
+          ) : null}
+
+          {isTauri() ? (
+            <PanelCard
+              title={tx("Cloud replica", "Replika cloud")}
+              description={tx(
+                "Sends store changes to the cloud copy in the background. Off by default. The token is stored encrypted on this PC and never shown again.",
+                "Mengirim perubahan data toko ke salinan cloud di latar belakang. Mati secara bawaan. Token disimpan terenkripsi di PC ini dan tidak ditampilkan lagi.",
+              )}
+            >
+              <CloudReplicaSettings />
             </PanelCard>
           ) : null}
         </>
