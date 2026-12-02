@@ -20,6 +20,20 @@ import {
 import type { EpochGrace } from "./system/db-epoch";
 import { logEvent } from "./system/logger";
 import { appVersion } from "./system/version";
+import {
+  ackReplicaLog,
+  BUMP_TXN_SQL,
+  ENTITY_PUT_LOG_SQL,
+  installReplicaLog,
+  pullReplicaLog,
+  replicaCapturesCollection,
+  replicaLogEnabled,
+  replicaResnapshot,
+  replicaStatus,
+  uninstallReplicaLog,
+  type ReplicaBatch,
+  type ReplicaStatus,
+} from "./sync/replica-log";
 
 /**
  * Lapisan penyimpanan dialek-netral (ADR-005 Fase F): satu interface,
@@ -273,6 +287,14 @@ export interface DataStore {
    * `fn` sebaiknya hanya memanggil store (tanpa I/O jaringan). Store tanpa dukungan menjalankan `fn` apa adanya.
    */
   transaction?<T>(fn: () => Promise<T>): Promise<T>;
+  /**
+   * Cloud replica change log (pilot, SQLite only, `KIT_REPLICA_LOG=true`). Separate from sync_log:
+   * includes `_` collections, legacy tables, physical deletes and password/PIN hashes (admin only).
+   */
+  replicaPull?(afterSeq: number, maxBytes?: number): Promise<ReplicaBatch>;
+  replicaAck?(seq: number): Promise<{ pruned: number; ackedSeq: number }>;
+  replicaResnapshot?(): Promise<ReplicaStatus>;
+  replicaStatus?(): Promise<ReplicaStatus | null>;
 }
 
 /** Jalankan `fn` atomik bila store mendukung (SQLite), selain itu langsung. */
@@ -421,15 +443,29 @@ export function filterRowsInMemory(rows: EntityRow[], where: WhereClause = {}, o
 // ---------------------------------------------------------------- SQLite
 
 const STATEMENT_CACHE_MAX = 300;
+/** Raw SQL that writes rows (wrapped in a transaction when the replica log is on). */
+const DML_RE = /^\s*(INSERT|UPDATE|DELETE|REPLACE|WITH)\b/i;
 
 class SqliteStore implements DataStore {
   private db: DatabaseSync;
   private readonly stmts = new Map<string, StatementSync>();
   private state: StoreHealth = { ok: true, state: "ok", detail: [], checkedAt: new Date().toISOString() };
 
-  constructor(private readonly file: string) {
+  /** Change log for the cloud replica is active (triggers installed). */
+  private replicaOn: boolean;
+
+  constructor(
+    private readonly file: string,
+    opts: { replicaLog?: boolean } = {},
+  ) {
     if (file !== ":memory:") mkdirSync(dirname(file), { recursive: true });
     this.db = new DatabaseSync(file);
+    this.replicaOn = opts.replicaLog ?? replicaLogEnabled();
+  }
+
+  close(): void {
+    this.stmts.clear();
+    this.db.close();
   }
 
   filePath(): string | null {
@@ -721,6 +757,59 @@ class SqliteStore implements DataStore {
         checkedAt,
       };
     }
+    this.initReplicaLog();
+  }
+
+  /** Fail-open: a broken change log disables the cloud replica, never the cashier. */
+  private initReplicaLog(): void {
+    if (!this.state.ok) return;
+    try {
+      if (!this.replicaOn) {
+        uninstallReplicaLog(this.db);
+        return;
+      }
+      const epoch = this.readEpochSync();
+      const result = installReplicaLog(this.db, epoch);
+      if (result.resnapshot) logEvent("info", "replica_log.resnapshot", { epoch, rows: result.backfilled });
+    } catch (error) {
+      this.replicaOn = false;
+      logEvent("error", "replica_log.install_failed", { detail: error instanceof Error ? error.message : String(error) });
+    }
+  }
+
+  private readEpochSync(): number {
+    const row = this.db.prepare("SELECT value FROM store_meta WHERE key = 'db_epoch'").get() as { value: string } | undefined;
+    const epoch = Number(row?.value ?? 0);
+    return Number.isFinite(epoch) ? epoch : 0;
+  }
+
+  private replicaReady(): void {
+    if (!this.replicaOn) throw new Error("Pencatat replika tidak aktif (KIT_REPLICA_LOG)");
+  }
+
+  async replicaPull(afterSeq: number, maxBytes?: number): Promise<ReplicaBatch> {
+    this.replicaReady();
+    await this.settled();
+    // Synchronous from here: no other request can write between the reads (one connection, WAL).
+    return pullReplicaLog(this.db, { afterSeq, maxBytes, dbEpoch: this.readEpochSync() });
+  }
+
+  async replicaAck(seq: number): Promise<{ pruned: number; ackedSeq: number }> {
+    this.replicaReady();
+    while (this.txBlocked()) await this.txDone;
+    return ackReplicaLog(this.db, seq);
+  }
+
+  async replicaResnapshot(): Promise<ReplicaStatus> {
+    this.replicaReady();
+    while (this.txBlocked()) await this.txDone;
+    return replicaResnapshot(this.db, this.readEpochSync());
+  }
+
+  async replicaStatus(): Promise<ReplicaStatus | null> {
+    if (!this.replicaOn) return null;
+    await this.settled();
+    return replicaStatus(this.db, this.readEpochSync());
   }
 
   private txDepth = 0;
@@ -752,6 +841,14 @@ class SqliteStore implements DataStore {
     if (this.txDepth > 0) return false;
     this.db.exec("BEGIN IMMEDIATE");
     this.txDepth = 1;
+    if (this.replicaOn) {
+      // New replica group id for every row this transaction writes (one business operation).
+      try {
+        this.stmt(BUMP_TXN_SQL).run();
+      } catch {
+        /* log tables missing: triggers are fail-open too */
+      }
+    }
     this.txDone = new Promise<void>((resolve) => {
       this.releaseTx = resolve;
     });
@@ -1022,9 +1119,28 @@ class SqliteStore implements DataStore {
   }
 
   async exec(sql: string, params: Array<string | number | null> = []): Promise<{ changes: number }> {
+    if (this.replicaOn && DML_RE.test(sql)) return this.writeTx(() => this.runSql(sql, params));
     await this.settled();
+    return this.runSql(sql, params);
+  }
+
+  private runSql(sql: string, params: Array<string | number | null>): { changes: number } {
     const result = params.length ? this.stmt(sql).run(...params) : this.stmt(sql).run();
     return { changes: Number(result.changes ?? 0) };
+  }
+
+  /** Single write in its own BEGIN..COMMIT (same fsync as autocommit) so it gets its own replica group. */
+  private async writeTx<T>(fn: () => T): Promise<T> {
+    while (this.txBlocked()) await this.txDone;
+    const owner = this.begin();
+    try {
+      const out = fn();
+      this.finish(owner, true);
+      return out;
+    } catch (error) {
+      this.finish(owner, false);
+      throw error;
+    }
   }
 
   async query(sql: string, params: Array<string | number | null> = []): Promise<EntityRow[]> {
@@ -1067,12 +1183,21 @@ class SqliteStore implements DataStore {
   }
 
   async put(collection: string, entity: EntityRow): Promise<void> {
+    if (this.replicaOn) return this.writeTx(() => this.putSync(collection, entity));
     while (this.txBlocked()) await this.txDone;
     this.putSync(collection, entity);
   }
 
   private putSync(collection: string, entity: EntityRow): void {
     this.revisions.set(collection, (this.revisions.get(collection) ?? 0) + 1);
+    const values: [string, string, string, number, string | null, string] = [
+      collection,
+      String(entity.id),
+      JSON.stringify(entity),
+      Number(entity.version ?? 1),
+      (entity.deletedAt as string | null) ?? null,
+      String(entity.updatedAt ?? new Date().toISOString()),
+    ];
     this.stmt(
         `INSERT INTO entities (collection, id, data, version, deleted_at, updated_at)
          VALUES (?, ?, ?, ?, ?, ?)
@@ -1080,14 +1205,18 @@ class SqliteStore implements DataStore {
            data = excluded.data, version = excluded.version,
            deleted_at = excluded.deleted_at, updated_at = excluded.updated_at`,
       )
-      .run(
-        collection,
-        String(entity.id),
-        JSON.stringify(entity),
-        Number(entity.version ?? 1),
-        (entity.deletedAt as string | null) ?? null,
-        String(entity.updatedAt ?? new Date().toISOString()),
-      );
+      .run(...values);
+    if (this.replicaOn && replicaCapturesCollection(collection)) this.logReplicaPut(values);
+  }
+
+  /** Same transaction as the write. Fail-open: a log failure disables the replica, never the sale. */
+  private logReplicaPut(values: [string, string, string, number, string | null, string]): void {
+    try {
+      this.stmt(ENTITY_PUT_LOG_SQL).run(...values);
+    } catch (error) {
+      this.replicaOn = false;
+      logEvent("error", "replica_log.write_failed", { detail: error instanceof Error ? error.message : String(error) });
+    }
   }
 
   async addDevice(id: string, name: string, tokenHash: string): Promise<void> {
@@ -1461,6 +1590,18 @@ function bindPg(sql: string, params: Array<string | number | null>): { text: str
 // ---------------------------------------------------------------- Factory
 
 export const DATA_STORE = "DATA_STORE";
+
+/**
+ * Build the app's own SQLite schema in `file` (no replica triggers) and close it. Used by the
+ * replica export so a rebuilt master database has exactly the schema the app creates.
+ */
+export async function initSqliteSchemaAt(file: string): Promise<void> {
+  const store = new SqliteStore(file, { replicaLog: false });
+  await store.init();
+  const health = store.health();
+  store.close();
+  if (!health.ok) throw new Error(`Skema SQLite gagal dibuat: ${health.detail.join("; ")}`);
+}
 
 export async function createDataStore(): Promise<DataStore> {
   const kind = (process.env.DATABASE_KIND ?? "sqlite").toLowerCase();
