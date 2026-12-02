@@ -162,6 +162,8 @@ const DENY_PREFIXES = [
   "/migration",
   "/system/factory-reset",
   "/system/replica",
+  // Cloud replica feed (contains password/PIN hashes): master PC only.
+  "/system/replica-log",
   // Restore non-darurat (POST /system/restore) sengaja TIDAK diblokir: owner boleh dari tunnel.
   // Jalur darurat tetap diblokir lewat prefix /system/emergency di atas.
   "/public/publish",

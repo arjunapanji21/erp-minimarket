@@ -13,6 +13,8 @@ import { EntitiesController } from "./entities/entities.controller";
 import { SettingsBundleController } from "./entities/settings-bundle.controller";
 import { EntitiesService } from "./entities/entities.service";
 import { SyncController } from "./sync/sync.controller";
+import { ReplicaLogController } from "./sync/replica-log.controller";
+import { ReplicaPushService } from "./sync/replica-push";
 import { SyncService } from "./sync/sync.service";
 import { PublicController } from "./public/public.controller";
 import { PosController } from "./pos/pos.controller";
@@ -78,7 +80,7 @@ class SystemController {
 }
 
 @Module({
-  controllers: [SystemController, EntitiesController, SettingsBundleController, DevicesController, SyncController, PublicController, PosController, AuthController, AdminController, SystemToolsController, SystemEmergencyController, ReplicaController, LegacyMigrationController],
+  controllers: [SystemController, EntitiesController, SettingsBundleController, DevicesController, SyncController, PublicController, PosController, AuthController, AdminController, SystemToolsController, SystemEmergencyController, ReplicaController, ReplicaLogController, LegacyMigrationController],
   providers: [
     { provide: DATA_STORE, useFactory: createDataStore },
     EntitiesService,
@@ -90,6 +92,7 @@ class SystemController {
     StockLocationsSeeder,
     SystemService,
     OffsiteBackupService,
+    ReplicaPushService,
     ReplicaService,
     LegacyMigrationService,
     LicenseEnforcementService,
