@@ -1,3 +1,4 @@
+mod cloud_replica;
 mod db_backup;
 mod desktop_prefs;
 mod html_print;
@@ -173,6 +174,9 @@ fn spawn_api_sidecar_locked(resource_dir: Option<PathBuf>) -> Option<Child> {
     for (key, value) in offsite_config::sidecar_env() {
         cmd.env(key, value);
     }
+    // Cloud replica sender (pilot, off by default): flag + URL + token unsealed from DPAPI, env only, never logged;
+    // when off every inherited KIT_REPLICA_* var is removed.
+    cloud_replica::apply_env(&mut cmd, cloud_replica::sidecar_env_changes());
     // #116: promosi replika → sidecar memasang snapshot sebelum membuka DB (penanda gugur setelah sidecar mengonfirmasi).
     for (key, value) in replica::sidecar_env() {
         cmd.env(key, value);
@@ -421,6 +425,8 @@ pub fn run() {
             replica::replica_sync,
             replica::get_replica_status,
             replica::replica_promote,
+            cloud_replica::get_cloud_replica_config,
+            cloud_replica::set_cloud_replica_config,
             tunnel::get_tunnel_status,
             tunnel::tunnel_activate,
             tunnel::tunnel_set_enabled,
