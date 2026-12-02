@@ -2,7 +2,8 @@
 //! File `<data>/cloud-replica.json`: flag + push URL in plain text; the per-store token is sealed
 //! (`tunnel_secret`: DPAPI on Windows) and never returned to the UI or written to logs — the UI only
 //! gets a "saved" marker. At sidecar spawn the settings become `KIT_REPLICA_LOG` / `KIT_REPLICA_PUSH_URL` /
-//! `KIT_REPLICA_PUSH_TOKEN`; when the flag is off nothing is set and the token is not even unsealed.
+//! `KIT_REPLICA_PUSH_TOKEN`; when the flag is off the token is not even unsealed and every inherited
+//! `KIT_REPLICA_*` var is removed from the sidecar env.
 //! Saving does NOT restart the sidecar (a cashier may be mid-sale): new values apply on the next start.
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -165,15 +166,41 @@ pub(crate) fn read_push_status(backups: &Path) -> Option<PushStatus> {
 /// Config the running sidecar was spawned with (None = not spawned by this app session).
 static APPLIED: Mutex<Option<StoredConfig>> = Mutex::new(None);
 
-/// Env for the sidecar spawn; remembers what was applied so the UI can say "applies after restart".
-pub(crate) fn sidecar_env() -> Vec<(&'static str, String)> {
-    let Ok(dir) = crate::db_backup::data_dir() else { return Vec::new() };
-    let cfg = load_from(&dir);
-    let env = to_env(&cfg);
+/// Prefix of every env var the replica change log / sender reads.
+const ENV_PREFIX: &str = "KIT_REPLICA_";
+
+/// Env changes for the sidecar spawn: `Some` = set, `None` = remove. When the settings do not turn the
+/// sender on (off, incomplete, token unreadable), every inherited `KIT_REPLICA_*` var is removed too,
+/// so a stray parent env can never switch the change log/sender on behind the settings.
+pub(crate) fn env_changes<I>(c: &StoredConfig, parent_keys: I) -> Vec<(String, Option<String>)>
+where
+    I: IntoIterator<Item = String>,
+{
+    let on = to_env(c);
+    if !on.is_empty() {
+        return on.into_iter().map(|(k, v)| (k.to_string(), Some(v))).collect();
+    }
+    parent_keys.into_iter().filter(|k| k.starts_with(ENV_PREFIX)).map(|k| (k, None)).collect()
+}
+
+/// Apply `env_changes` to the sidecar command.
+pub(crate) fn apply_env(cmd: &mut std::process::Command, changes: Vec<(String, Option<String>)>) {
+    for (key, value) in changes {
+        match value {
+            Some(v) => cmd.env(key, v),
+            None => cmd.env_remove(key),
+        };
+    }
+}
+
+/// Env changes for the sidecar spawn; remembers what was applied so the UI can say "applies after restart".
+pub(crate) fn sidecar_env_changes() -> Vec<(String, Option<String>)> {
+    let cfg = crate::db_backup::data_dir().map(|d| load_from(&d)).unwrap_or_default();
+    let changes = env_changes(&cfg, std::env::vars_os().filter_map(|(k, _)| k.into_string().ok()));
     if let Ok(mut applied) = APPLIED.lock() {
         *applied = Some(cfg);
     }
-    env
+    changes
 }
 
 fn pending_restart(current: &StoredConfig) -> bool {
@@ -245,10 +272,59 @@ mod tests {
         );
     }
 
+    fn parent_keys() -> Vec<String> {
+        ["KIT_REPLICA_LOG", "KIT_REPLICA_PUSH_URL", "KIT_REPLICA_PUSH_TOKEN", "PATH"].map(String::from).to_vec()
+    }
+
+    /// Effective sidecar env as `Command` would build it: parent env + recorded changes.
+    fn effective(cmd: &std::process::Command, parent: &[(&str, &str)]) -> std::collections::BTreeMap<String, String> {
+        let mut env: std::collections::BTreeMap<String, String> =
+            parent.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        for (k, v) in cmd.get_envs() {
+            let k = k.to_string_lossy().into_owned();
+            match v {
+                Some(v) => env.insert(k, v.to_string_lossy().into_owned()),
+                None => env.remove(&k),
+            };
+        }
+        env
+    }
+
+    const PARENT: [(&str, &str); 4] = [
+        ("KIT_REPLICA_LOG", "true"),
+        ("KIT_REPLICA_PUSH_URL", "https://inherited.example"),
+        ("KIT_REPLICA_PUSH_TOKEN", "lkrp_inherited"),
+        ("PATH", "/bin"),
+    ];
+
+    #[test]
+    fn flag_off_strips_inherited_replica_env() {
+        let off = merge(&StoredConfig::default(), input(false, Some(TOKEN))).unwrap();
+        for cfg in [StoredConfig::default(), off] {
+            let mut cmd = std::process::Command::new("node");
+            apply_env(&mut cmd, env_changes(&cfg, parent_keys()));
+            let env = effective(&cmd, &PARENT);
+            assert!(!env.keys().any(|k| k.starts_with("KIT_REPLICA_")), "{env:?}");
+            assert_eq!(env.get("PATH").map(String::as_str), Some("/bin"), "other env untouched");
+        }
+    }
+
+    #[test]
+    fn flag_on_overrides_inherited_replica_env() {
+        let cfg = merge(&StoredConfig::default(), input(true, Some(TOKEN))).unwrap();
+        let mut cmd = std::process::Command::new("node");
+        apply_env(&mut cmd, env_changes(&cfg, parent_keys()));
+        let env = effective(&cmd, &PARENT);
+        assert_eq!(env["KIT_REPLICA_LOG"], "true");
+        assert_eq!(env["KIT_REPLICA_PUSH_URL"], "https://cloud.example/api/v1/store-replica");
+        assert_eq!(env["KIT_REPLICA_PUSH_TOKEN"], TOKEN);
+    }
+
     #[test]
     fn unreadable_token_keeps_sender_off() {
         let cfg = StoredConfig { enabled: true, push_url: "https://x.example".into(), token: "dpapi1:AAAA".into() };
         assert!(to_env(&cfg).is_empty());
+        assert!(env_changes(&cfg, parent_keys()).iter().all(|(k, v)| k.starts_with("KIT_REPLICA_") && v.is_none()));
     }
 
     #[test]

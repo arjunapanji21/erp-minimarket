@@ -174,10 +174,9 @@ fn spawn_api_sidecar_locked(resource_dir: Option<PathBuf>) -> Option<Child> {
     for (key, value) in offsite_config::sidecar_env() {
         cmd.env(key, value);
     }
-    // Cloud replica sender (pilot, off by default): flag + URL + token unsealed from DPAPI, env only, never logged.
-    for (key, value) in cloud_replica::sidecar_env() {
-        cmd.env(key, value);
-    }
+    // Cloud replica sender (pilot, off by default): flag + URL + token unsealed from DPAPI, env only, never logged;
+    // when off every inherited KIT_REPLICA_* var is removed.
+    cloud_replica::apply_env(&mut cmd, cloud_replica::sidecar_env_changes());
     // #116: promosi replika → sidecar memasang snapshot sebelum membuka DB (penanda gugur setelah sidecar mengonfirmasi).
     for (key, value) in replica::sidecar_env() {
         cmd.env(key, value);

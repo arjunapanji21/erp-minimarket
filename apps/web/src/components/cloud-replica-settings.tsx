@@ -122,8 +122,8 @@ export function CloudReplicaSettings() {
       {cfg.pendingRestart ? (
         <p className="text-sm text-amber-600 dark:text-amber-400">
           {tx(
-            "Saved changes are not active yet. They apply when the app or service restarts (e.g. after closing the store).",
-            "Perubahan tersimpan belum aktif. Berlaku saat aplikasi atau layanan dijalankan ulang (mis. setelah toko tutup).",
+            "Saved changes are not active yet. They apply after the service restarts: close and reopen this app when no cashier is serving (e.g. after closing the store).",
+            "Perubahan tersimpan belum aktif. Berlaku setelah layanan dijalankan ulang: tutup lalu buka ulang aplikasi ini saat kasir tidak melayani (mis. setelah toko tutup).",
           )}
         </p>
       ) : null}
