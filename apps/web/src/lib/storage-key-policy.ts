@@ -15,6 +15,8 @@ export const LOCAL_DEVICE_KEYS: readonly string[] = [
   "starter.label-print.settings", // ukuran label/kertas, kolom, geser cetak: kalibrasi printer label perangkat ini
   "starter.label-print.templates", // template desain label barcode milik perangkat ini
   "starter.pos.outbox-failure-log", // diagnostik: alasan kiriman antrean POS perangkat ini gagal (bukan data toko)
+  "starter.pos.shift-reconcile", // status rekonsiliasi shift yang ditutup master saat data masih di perangkat ini
+  "starter.pos.shift-open-acks", // id shift yang sudah diakui terbuka oleh master (perangkat ini)
   "starter.license.last-verified", // slave: lisensi master terakhir yang terverifikasi di perangkat ini (lengket)
   "starter.license.publish-refused", // master: alasan publikasi license_status terakhir ditolak (diagnostik)
 ]

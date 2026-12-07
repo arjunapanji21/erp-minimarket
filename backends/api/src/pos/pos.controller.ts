@@ -133,6 +133,23 @@ export class PosController {
     );
   }
 
+  /** Shift reconcile: comparison report against the cashier PC's snapshot. The answer is the ack. */
+  @Post("shifts/:id/reconcile")
+  reconcileShift(@Req() request: AuthedRequest, @Param("id") id: string, @Body() body: unknown) {
+    return trackPush(request, "shift-reconcile", id, () => this.pos.reconcileShift(requestDevice(request), id, body));
+  }
+
+  /** PC master: recompute a stored reconcile report (read-only for business data). */
+  @Post("shifts/:id/reconcile/recompute")
+  recomputeShiftReconcile(@Req() request: AuthedRequest, @Param("id") id: string) {
+    return this.pos.recomputeShiftReconcile(requestDevice(request), id);
+  }
+
+  @Get("shift-reconciles")
+  listShiftReconciles(@Query("limit") limit?: string) {
+    return this.pos.listShiftReconcileReports(limit ? Number(limit) : undefined);
+  }
+
   @Get("shifts/:id/summary")
   shiftSummary(@Param("id") id: string) {
     return this.pos.shiftSummary(id);

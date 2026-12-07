@@ -22,7 +22,10 @@ import { Skeleton } from "@starter/ui/skeleton"
 import { ListRowsSkeleton } from "@/components/loading-skeletons"
 import {
   fetchMasterExceptionData,
+  fetchShiftReconcileReports,
   loadCachedStorePolicy,
+  recomputeShiftReconcileOnMaster,
+  type ShiftReconcileReportRow,
   type MasterClosedShift,
   type MasterPosException,
 } from "@/lib/pos-master-sync"
@@ -92,6 +95,25 @@ export function PosExceptionsPanel() {
       alive = false
     }
   }, [])
+  // Shift reconcile reports (read-only): per shift, expected cash from the complete data vs count.
+  const [reconcileReports, setReconcileReports] = useState<ShiftReconcileReportRow[]>([])
+  const [reportsReload, setReportsReload] = useState(0)
+  const [recomputing, setRecomputing] = useState<string | null>(null)
+  useEffect(() => {
+    let alive = true
+    void fetchShiftReconcileReports().then((rows) => {
+      if (alive) setReconcileReports((rows ?? []).filter((r) => r.status === "needs-review"))
+    })
+    return () => {
+      alive = false
+    }
+  }, [reportsReload])
+  async function recomputeReport(shiftId: string) {
+    setRecomputing(shiftId)
+    await recomputeShiftReconcileOnMaster(shiftId)
+    setRecomputing(null)
+    setReportsReload((n) => n + 1)
+  }
 
   // Recent window + today filter after idle — avoid implying full ledger work on panel open.
   useEffect(() => {
@@ -168,6 +190,18 @@ export function PosExceptionsPanel() {
     flags.push({
       level: "tinjau",
       text: `${stockShortages.length} penjualan melebihi stok sistem (${names}) — cek fisik/GR, stok tercatat minus.`,
+    })
+  }
+  for (const s of (master?.closedShifts ?? []).filter((row) => row.status === "needs-count")) {
+    flags.push({
+      level: "tinggi",
+      text: `Shift ${s.id} (${s.registerCode ?? "-"}, ${s.cashierName ?? s.cashierUsername ?? "-"}) dibuat otomatis dari nota offline — perlu hitung kas; selisih belum diketahui (bukan nol).`,
+    })
+  }
+  if (reconcileReports.length > 0) {
+    flags.push({
+      level: "tinggi",
+      text: `${reconcileReports.length} shift berbeda antara PC kasir dan master — data tidak diubah, tinjau laporan rekonsiliasi di bawah.`,
     })
   }
   for (const row of cashierRows) {
@@ -247,6 +281,49 @@ export function PosExceptionsPanel() {
           Tidak ada anomali POS yang terdeteksi hari ini.
         </p>
       )}
+
+      {reconcileReports.length > 0 ? (
+        <div className="space-y-2" data-testid="pos-shift-reconcile">
+          <h4 className="text-sm font-medium">Rekonsiliasi shift kasir vs master (hanya laporan)</h4>
+          {reconcileReports.map((row) => {
+            const r = row.report
+            return (
+              <div key={row.id} className="space-y-1 rounded-lg border border-amber-300 p-3 text-sm">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="font-medium">
+                    <Badge variant="secondary" className="mr-2">{r.state === "tutup" ? "Tutup" : "Gantung"}</Badge>
+                    {row.shiftId} · {row.registerCode ?? "-"} · {row.cashierUsername ?? "-"}
+                  </p>
+                  <Button type="button" size="sm" variant="outline" disabled={recomputing === row.shiftId} onClick={() => void recomputeReport(row.shiftId)}>
+                    Hitung ulang
+                  </Button>
+                </div>
+                <p className="text-muted-foreground">
+                  Kas diharapkan saat tutup {formatMoney(r.expectedAtClose, currency)} · data lengkap {formatMoney(r.expectedFull, currency)} ·
+                  selisih terhadap data lengkap {formatMoney(r.gapVsComplete, currency)}
+                </p>
+                <p className="text-muted-foreground">
+                  {r.countedCash === null
+                    ? "Belum ada hitungan kas (shift gantung, tutup tetap oleh kasir dengan hitung kas)."
+                    : `Hitungan kas ${formatMoney(r.countedCash, currency)} (${r.countedFrom === "slave" ? "PC kasir" : "master"}, tidak diubah) · selisih ${formatMoney(r.varianceFull ?? 0, currency)}`}
+                </p>
+                {r.causes.length > 0 ? (
+                  <ul className="list-disc pl-5">
+                    {r.causes.slice(0, 20).map((c) => (
+                      <li key={`${c.kind}-${c.id}`}>
+                        {c.label} · {formatMoney(c.cashEffect, currency)}
+                        {c.late ? " · terlambat" : ""}
+                        {c.conflict ? " · nilai berbeda di kedua sisi" : ""}
+                        {c.source === "slave-only" ? " · belum ada di master" : c.source === "master-only" ? " · hanya di master" : ""}
+                      </li>
+                    ))}
+                  </ul>
+                ) : null}
+              </div>
+            )
+          })}
+        </div>
+      ) : null}
 
       <div className="space-y-2">
         <h4 className="text-sm font-medium">Per kasir (hari ini)</h4>

@@ -418,8 +418,8 @@ export function ShiftHistoryPage() {
                       >
                         <TableCell className="ps-4">
                           <div className="flex flex-wrap items-center gap-1.5">
-                            <Badge variant={row.status === "open" ? "default" : "secondary"}>
-                              {row.status === "open" ? tx("Open", "Aktif") : tx("Closed", "Tutup")}
+                            <Badge variant={row.status === "open" ? "default" : row.status === "needs-count" ? "destructive" : "secondary"}>
+                              {row.status === "open" ? tx("Open", "Aktif") : row.status === "needs-count" ? tx("Needs count", "Perlu hitung") : tx("Closed", "Tutup")}
                             </Badge>
                             {row.forceClose ? <Badge variant="outline">{tx("Force", "Paksa")}</Badge> : null}
                             {row.registerCode ? (
@@ -463,7 +463,7 @@ export function ShiftHistoryPage() {
               <div className="grid gap-4 px-4 pb-6">
                 <div className="flex flex-wrap gap-1.5">
                   <Badge variant={selected.status === "open" ? "default" : "secondary"}>
-                    {selected.status === "open" ? tx("Open", "Aktif") : tx("Closed", "Tutup")}
+                    {selected.status === "open" ? tx("Open", "Aktif") : selected.status === "needs-count" ? tx("Needs count", "Perlu hitung") : tx("Closed", "Tutup")}
                   </Badge>
                   {selected.forceClose ? <Badge variant="destructive">{tx("Force closed", "Ditutup paksa")}</Badge> : null}
                   {selected.variance != null &&
