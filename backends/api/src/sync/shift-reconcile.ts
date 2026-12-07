@@ -1,20 +1,19 @@
 /**
- * Automatic resolution of a shift that conflicts between a slave (cashier PC) and the master.
- * Pure module: no storage, no network, no clock (callers pass `now`). The I/O side lives in
- * `PosService.reconcileShift` (master) and `apps/web/src/lib/pos-shift-reconcile.ts` (slave).
+ * Shift reconcile between a cashier PC (slave) and the master — pure module (no storage, network or
+ * clock). The I/O side lives in `pos/shift-reconcile-runner.ts` (master) and
+ * `apps/web/src/lib/pos-shift-reconcile.ts` (cashier PC).
  *
- * Owner-approved rules:
- * 1. Both sides equal (sale count, sales total, opening cash, expected/counted cash, variance and
- *    the cash movement list) → the slave marks the shift closed and synced, only after the
- *    master's answer (ack).
- * 2. Different → the side that OPENED the shift wins:
- *    a. opened on the slave  → slave values win; the master shift is updated to them.
- *    b. opened on the master → master values win; the slave follows. Slave-only sales / cash
- *       movements are never dropped and never slipped into the closed shift: they move to the
- *       register's open shift on the master, flagged "terlambat / perlu ditinjau" with the
- *       origin shift id.
- * 3. Unknown owner, or anything a rule cannot settle without deleting / overwriting data →
- *    no automatic change; a person reviews it (Pengecualian POS).
+ * Owner rules (revised):
+ * - Every receipt and cash movement stays on the shift it was rung up on (shiftId never changes).
+ * - Per shift — closed ("tutup") or hanging ("gantung": open, or closed on one side only) — the
+ *   expected cash is recomputed from the COMPLETE data of both sides:
+ *   opening cash + cash sales + cash in − cash out (late items included, flagged "terlambat"),
+ *   and compared with the cash counted at close (or the last count of a hanging shift).
+ * - A closed shift keeps its counted cash and its stored figures; the gap against the complete data
+ *   is only reported ("selisih terhadap data lengkap") with the items causing it.
+ * - Both sides equal → the cashier PC marks the shift closed and synced (after the master's ack).
+ *   Otherwise nothing is changed: the report is stored (read-only), audited, and flagged for a
+ *   supervisor on Pengecualian POS. Recomputing is idempotent.
  */
 
 export type ReconcileSaleRef = {
@@ -24,6 +23,8 @@ export type ReconcileSaleRef = {
   status: string;
   paidCash: boolean;
   completedAt: string;
+  /** Master only: when the master received it (late = after the shift was closed). */
+  receivedAt?: string;
 };
 
 export type ReconcileMovementRef = {
@@ -31,12 +32,15 @@ export type ReconcileMovementRef = {
   kind: "cash-in" | "cash-out";
   amount: number;
   at: string;
+  receivedAt?: string;
 };
 
 export type ShiftClosing = {
   closedAt: string;
   countedCash: number | null;
   variance: number | null;
+  /** Expected cash stored when the shift was closed (master: server figure). */
+  expectedCash?: number | null;
 };
 
 export type ShiftSideSnapshot = {
@@ -62,48 +66,6 @@ export type ShiftFigures = {
   variance: number | null;
 };
 
-export type ShiftOwner = "slave" | "master" | "unknown";
-
-export type OwnerEvidence = {
-  /** Manual decision recorded on the master (Pengecualian POS). */
-  ownerOverride?: "slave" | "master" | null;
-  /** Master created the shift itself from an offline receipt (the real opening was on a slave). */
-  offlineReplay: boolean;
-  /** Device that opened the shift on the master (row `originDeviceId`, else first owner). */
-  openerDeviceId: string | null;
-  /** Role of that device in the master's device registry (null = not known). */
-  openerRole: "master" | "slave" | null;
-  shiftRegisterCode: string;
-  /** Register of the slave asking for the reconcile. */
-  requesterRegisterCode: string | null;
-};
-
-export type OwnerResolution = { owner: ShiftOwner; basis: string };
-
-export type ReconcileDecision = "noop" | "in-sync" | "slave-wins" | "master-wins" | "needs-review";
-export type ReconcileStatus = "noop" | "resolved" | "awaiting-target" | "needs-review";
-
-export type ReconcileRelocation = {
-  kind: "sale" | "cash-movement";
-  id: string;
-  /** True when the item happened after the master closed the shift. */
-  afterClose: boolean;
-};
-
-export type ShiftReconcileInput = {
-  slave: ShiftSideSnapshot;
-  master: ShiftSideSnapshot & { status: string };
-  owner: OwnerResolution;
-  /** Sales the slave can hand over in full (outbox / dead letters). */
-  slavePayloadSaleIds: readonly string[];
-  /** Pending void / refund / return items of this shift on the slave. */
-  pendingCorrections: number;
-  /** Slave items the master already holds outside this shift (earlier relocation, re-pair). */
-  knownElsewhere: { sales: readonly string[]; movements: readonly string[] };
-  /** Open shift on the master that can take relocated items (same register, this device). */
-  targetShiftId: string | null;
-};
-
 export type ShiftDiffField =
   | "saleCount"
   | "salesTotal"
@@ -125,23 +87,57 @@ export type ShiftComparison = {
   conflictingMovements: string[];
 };
 
+export type ShiftState = "tutup" | "gantung" | "terbuka";
+
+export type ReportItem = {
+  kind: "sale" | "cash-movement";
+  id: string;
+  label: string;
+  /** Effect on the drawer (cash sale / cash in > 0, cash out < 0, non-cash sale = 0). */
+  cashEffect: number;
+  at: string;
+  source: "both" | "slave-only" | "master-only";
+  /** Not part of the figures the shift was closed with. */
+  late: boolean;
+  /** Same id on both sides with different values (master value used). */
+  conflict: boolean;
+};
+
+export type ShiftReconcileReport = {
+  shiftId: string;
+  registerCode: string;
+  state: ShiftState;
+  /** Where the counted cash comes from ("master" / "slave"), null = nobody counted yet. */
+  countedFrom: "master" | "slave" | null;
+  openingCash: number;
+  countedCash: number | null;
+  /** Expected cash of the data the shift was closed with (same formula as expectedFull). */
+  expectedAtClose: number;
+  /** Figures stored on the closed shift (never rewritten; shown for reference). */
+  storedExpectedCash: number | null;
+  storedVariance: number | null;
+  /** Expected cash of the complete data (late items included). */
+  expectedFull: number;
+  varianceAtClose: number | null;
+  varianceFull: number | null;
+  /** expectedFull − expectedAtClose: the gap the late items cause. */
+  gapVsComplete: number;
+  saleCountFull: number;
+  salesTotalFull: number;
+  /** Items behind the gap (late) and conflicting items. */
+  causes: ReportItem[];
+  comparison: ShiftComparison;
+};
+
+export type ReconcileDecision = "noop" | "in-sync" | "different";
+export type ReconcileStatus = "noop" | "resolved" | "needs-review";
+
 export type ShiftReconcilePlan = {
   decision: ReconcileDecision;
   status: ReconcileStatus;
-  /** Rule applied, in plain Indonesian (audit + UI). */
   rule: string;
-  owner: OwnerResolution;
-  comparison: ShiftComparison;
-  slaveFigures: ShiftFigures;
-  masterFigures: ShiftFigures;
-  /** slave-wins: header values the master adopts. */
-  masterShiftPatch: { openingCash: number; countedCash: number | null; countedFrom: "slave" | "master" } | null;
-  /** slave-wins: slave-only items written into the shift on the master. */
-  insertIntoShift: { saleIds: string[]; movementIds: string[] };
-  /** master-wins: slave-only items moved to the register's open shift. */
-  relocate: ReconcileRelocation[];
-  targetShiftId: string | null;
-  /** The slave closes its local copy of the shift with the winner's figures. */
+  report: ShiftReconcileReport;
+  /** The cashier PC closes its copy (only when both sides are equal, after the ack). */
   slaveClosesLocal: boolean;
 };
 
@@ -157,12 +153,20 @@ function sameMoney(a: number | null, b: number | null): boolean {
   return Math.abs(a - b) < MONEY_EPSILON;
 }
 
-/** Sales that count for the shift's turnover (voided / refunded ones do not). */
+/** Sales that count for the drawer (voided / refunded ones do not). */
 function counted(sale: ReconcileSaleRef): boolean {
   return sale.status === "completed";
 }
 
-/** Shift figures computed the same way for both sides, so a comparison never depends on formula drift. */
+function saleCash(sale: ReconcileSaleRef): number {
+  return counted(sale) && sale.paidCash ? money(sale.total) : 0;
+}
+
+function movementCash(m: ReconcileMovementRef): number {
+  return m.kind === "cash-out" ? -money(m.amount) : money(m.amount);
+}
+
+/** Shift figures computed the same way for both sides (no formula drift). */
 export function shiftFigures(side: ShiftSideSnapshot): ShiftFigures {
   let saleCount = 0;
   let salesTotal = 0;
@@ -171,7 +175,7 @@ export function shiftFigures(side: ShiftSideSnapshot): ShiftFigures {
     if (!counted(sale)) continue;
     saleCount += 1;
     salesTotal += money(sale.total);
-    if (sale.paidCash) cashSales += money(sale.total);
+    cashSales += saleCash(sale);
   }
   let cashIn = 0;
   let cashOut = 0;
@@ -195,19 +199,10 @@ export function shiftFigures(side: ShiftSideSnapshot): ShiftFigures {
   };
 }
 
-function saleSignature(sale: ReconcileSaleRef): string {
-  return `${sale.status}|${money(sale.total)}|${sale.paidCash ? 1 : 0}`;
-}
+const saleSignature = (s: ReconcileSaleRef) => `${s.status}|${money(s.total)}|${s.paidCash ? 1 : 0}`;
+const movementSignature = (m: ReconcileMovementRef) => `${m.kind}|${money(m.amount)}`;
 
-function movementSignature(m: ReconcileMovementRef): string {
-  return `${m.kind}|${money(m.amount)}`;
-}
-
-function diffById<T extends { id: string }>(
-  slave: readonly T[],
-  master: readonly T[],
-  signature: (row: T) => string,
-): { slaveOnly: string[]; masterOnly: string[]; conflicting: string[] } {
+function diffById<T extends { id: string }>(slave: readonly T[], master: readonly T[], signature: (row: T) => string) {
   const masterById = new Map(master.map((row) => [row.id, row]));
   const slaveIds = new Set(slave.map((row) => row.id));
   const slaveOnly: string[] = [];
@@ -221,10 +216,7 @@ function diffById<T extends { id: string }>(
   return { slaveOnly: slaveOnly.sort(), masterOnly: masterOnly.sort(), conflicting: conflicting.sort() };
 }
 
-/**
- * Rule 1 comparison. Counted cash / variance are compared only when both sides closed the shift
- * (a slave that is still open has not counted the drawer yet).
- */
+/** Equality check of rule "sama persis". Counted cash / variance only when both sides closed. */
 export function compareShiftSnapshots(slave: ShiftSideSnapshot, master: ShiftSideSnapshot): ShiftComparison {
   const a = shiftFigures(slave);
   const b = shiftFigures(master);
@@ -253,147 +245,148 @@ export function compareShiftSnapshots(slave: ShiftSideSnapshot, master: ShiftSid
   };
 }
 
-/** Who opened the shift. Anything not provable from the master's records is "unknown". */
-export function resolveShiftOwner(evidence: OwnerEvidence): OwnerResolution {
-  if (evidence.ownerOverride === "slave" || evidence.ownerOverride === "master") {
-    return { owner: evidence.ownerOverride, basis: "keputusan manual di PC master" };
-  }
-  const requester = (evidence.requesterRegisterCode ?? "").trim();
-  if (!requester || requester !== evidence.shiftRegisterCode.trim()) {
-    return { owner: "unknown", basis: "register perangkat tidak sama dengan register shift" };
-  }
-  if (evidence.offlineReplay) {
-    return { owner: "slave", basis: "shift dibuat master dari nota offline slave (dibuka di slave)" };
-  }
-  if (!evidence.openerDeviceId) return { owner: "unknown", basis: "perangkat pembuka shift tidak tercatat" };
-  if (evidence.openerRole === "master") return { owner: "master", basis: `dibuka oleh PC master (${evidence.openerDeviceId})` };
-  if (evidence.openerRole === "slave") return { owner: "slave", basis: `dibuka oleh PC kasir (${evidence.openerDeviceId})` };
-  return { owner: "unknown", basis: `peran perangkat pembuka ${evidence.openerDeviceId} tidak diketahui` };
+export function shiftState(slave: ShiftSideSnapshot, master: ShiftSideSnapshot): ShiftState {
+  if (slave.closing && master.closing) return "tutup";
+  if (!slave.closing && !master.closing) return "terbuka";
+  return "gantung";
 }
 
-function emptyPlan(
-  input: ShiftReconcileInput,
-  comparison: ShiftComparison,
-  slaveFigures: ShiftFigures,
-  masterFigures: ShiftFigures,
-): Omit<ShiftReconcilePlan, "decision" | "status" | "rule"> {
+/**
+ * Per-shift comparison against the complete data (union of both sides, master value on conflicts).
+ * The count used is the side that closed the shift (master first); "late" = not part of the data
+ * that count was made against.
+ */
+export function buildShiftReport(slave: ShiftSideSnapshot, master: ShiftSideSnapshot): ShiftReconcileReport {
+  const comparison = compareShiftSnapshots(slave, master);
+  const state = shiftState(slave, master);
+  const countSide: "master" | "slave" | null = master.closing ? "master" : slave.closing ? "slave" : null;
+  const closing = countSide === "master" ? master.closing : countSide === "slave" ? slave.closing : null;
+  const closedAt = Date.parse(closing?.closedAt ?? "");
+  const receivedLate = (receivedAt?: string) =>
+    countSide === "master" && Number.isFinite(closedAt) && Number.isFinite(Date.parse(receivedAt ?? "")) && Date.parse(receivedAt!) > closedAt;
+
+  const masterSales = new Map(master.sales.map((s) => [s.id, s]));
+  const slaveSales = new Map(slave.sales.map((s) => [s.id, s]));
+  const masterMoves = new Map(master.cashMovements.map((m) => [m.id, m]));
+  const slaveMoves = new Map(slave.cashMovements.map((m) => [m.id, m]));
+  const conflictSales = new Set(comparison.conflictingSales);
+  const conflictMoves = new Set(comparison.conflictingMovements);
+
+  const items: ReportItem[] = [];
+  for (const id of new Set([...masterSales.keys(), ...slaveSales.keys()])) {
+    const m = masterSales.get(id);
+    const s = slaveSales.get(id);
+    const row = (m ?? s)!;
+    const source = m && s ? "both" : m ? "master-only" : "slave-only";
+    // Late: missing on the counting side, or received by the master after it closed the shift.
+    const late = countSide === "master" ? !m || receivedLate(m.receivedAt) : countSide === "slave" ? !s : false;
+    items.push({
+      kind: "sale",
+      id,
+      label: `Nota ${row.saleNo || id}`,
+      cashEffect: saleCash(row),
+      at: row.completedAt,
+      source,
+      late,
+      conflict: conflictSales.has(id),
+    });
+  }
+  for (const id of new Set([...masterMoves.keys(), ...slaveMoves.keys()])) {
+    const m = masterMoves.get(id);
+    const s = slaveMoves.get(id);
+    const row = (m ?? s)!;
+    const source = m && s ? "both" : m ? "master-only" : "slave-only";
+    const late = countSide === "master" ? !m || receivedLate(m.receivedAt) : countSide === "slave" ? !s : false;
+    items.push({
+      kind: "cash-movement",
+      id,
+      label: `Kas ${row.kind === "cash-out" ? "keluar" : "masuk"} ${id}`,
+      cashEffect: movementCash(row),
+      at: row.at,
+      source,
+      late,
+      conflict: conflictMoves.has(id),
+    });
+  }
+  items.sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+
+  const openingCash = money(countSide === "slave" ? slave.openingCash : master.openingCash);
+  const full = money(items.reduce((sum, item) => sum + item.cashEffect, openingCash));
+  const computedAtClose = money(items.filter((i) => !i.late).reduce((sum, item) => sum + item.cashEffect, openingCash));
+  const stored = closing?.expectedCash;
+  const expectedAtClose = computedAtClose;
+  const countedCash = closing && closing.countedCash !== null ? money(closing.countedCash) : null;
+  let saleCountFull = 0;
+  let salesTotalFull = 0;
+  for (const id of new Set([...masterSales.keys(), ...slaveSales.keys()])) {
+    const row = (masterSales.get(id) ?? slaveSales.get(id))!;
+    if (!counted(row)) continue;
+    saleCountFull += 1;
+    salesTotalFull += money(row.total);
+  }
   return {
-    owner: input.owner,
+    shiftId: master.shiftId || slave.shiftId,
+    registerCode: master.registerCode || slave.registerCode,
+    state,
+    countedFrom: countSide,
+    openingCash,
+    countedCash,
+    expectedAtClose,
+    storedExpectedCash: stored !== null && stored !== undefined && Number.isFinite(Number(stored)) ? money(stored) : null,
+    storedVariance: closing && closing.variance !== null ? money(closing.variance) : null,
+    expectedFull: full,
+    varianceAtClose: countedCash === null ? null : money(countedCash - expectedAtClose),
+    varianceFull: countedCash === null ? null : money(countedCash - full),
+    gapVsComplete: money(full - expectedAtClose),
+    saleCountFull,
+    salesTotalFull: money(salesTotalFull),
+    causes: items.filter((i) => i.late || i.conflict),
     comparison,
-    slaveFigures,
-    masterFigures,
-    masterShiftPatch: null,
-    insertIntoShift: { saleIds: [], movementIds: [] },
-    relocate: [],
-    targetShiftId: null,
+  };
+}
+
+/**
+ * Decide for one shift. Never changes business data: equal → the cashier PC closes its copy and
+ * marks it synced; different → report + review. Deterministic (same input, same plan).
+ */
+export function planShiftReconcile(input: { slave: ShiftSideSnapshot; master: ShiftSideSnapshot }): ShiftReconcilePlan {
+  const report = buildShiftReport(input.slave, input.master);
+  if (report.state === "terbuka") {
+    return { decision: "noop", status: "noop", rule: "Shift masih terbuka di kedua sisi — tidak ada konflik", report, slaveClosesLocal: false };
+  }
+  if (report.comparison.equal) {
+    return {
+      decision: "in-sync",
+      status: "resolved",
+      rule: "Data PC kasir dan master sama persis — shift ditutup dan ditandai terkirim",
+      report,
+      slaveClosesLocal: Boolean(input.master.closing),
+    };
+  }
+  return {
+    decision: "different",
+    status: "needs-review",
+    rule:
+      report.state === "tutup"
+        ? "Shift tertutup berbeda dengan data lengkap — hitungan kas tidak diubah, selisih ditampilkan untuk ditinjau supervisor"
+        : "Shift gantung berbeda antara PC kasir dan master — tidak ditutup otomatis, selisih ditampilkan untuk ditinjau supervisor",
+    report,
     slaveClosesLocal: false,
   };
 }
 
-function review(base: Omit<ShiftReconcilePlan, "decision" | "status" | "rule">, rule: string): ShiftReconcilePlan {
-  return { ...base, decision: "needs-review", status: "needs-review", rule };
-}
-
-/**
- * Decide what to do with one conflicting shift. Deterministic: the same snapshots always give the
- * same plan, and a plan already applied gives a plan without writes (idempotent re-run).
- */
-export function planShiftReconcile(input: ShiftReconcileInput): ShiftReconcilePlan {
-  const elsewhereSales = new Set(input.knownElsewhere.sales);
-  const elsewhereMoves = new Set(input.knownElsewhere.movements);
-  // Items the master already holds in another shift (moved earlier) are not part of this shift.
-  const slave: ShiftSideSnapshot = {
-    ...input.slave,
-    sales: input.slave.sales.filter((s) => !elsewhereSales.has(s.id)),
-    cashMovements: input.slave.cashMovements.filter((m) => !elsewhereMoves.has(m.id)),
-  };
-  const comparison = compareShiftSnapshots(slave, input.master);
-  const slaveFigures = shiftFigures(slave);
-  const masterFigures = shiftFigures(input.master);
-  const base = emptyPlan(input, comparison, slaveFigures, masterFigures);
-
-  if (input.master.status === "open" || !input.master.closing) {
-    return { ...base, decision: "noop", status: "noop", rule: "Shift masih terbuka di master — tidak ada konflik" };
-  }
-  if (input.pendingCorrections > 0) {
-    return review(base, "Ada void/refund/retur tertunda untuk shift ini — tidak diselesaikan otomatis");
-  }
-  if (comparison.equal) {
-    return {
-      ...base,
-      decision: "in-sync",
-      status: "resolved",
-      rule: "Aturan 1: data slave dan master sama persis — shift slave ditutup dan ditandai terkirim",
-      slaveClosesLocal: true,
-    };
-  }
-  if (input.owner.owner === "unknown") {
-    return review(base, `Kepemilikan shift tidak jelas (${input.owner.basis}) — perlu ditinjau manusia`);
-  }
-
-  if (input.owner.owner === "slave") {
-    if (comparison.masterOnlySales.length || comparison.masterOnlyMovements.length) {
-      return review(base, "Slave menang, tetapi master punya transaksi yang tidak ada di slave — tidak dihapus otomatis");
-    }
-    if (comparison.conflictingSales.length || comparison.conflictingMovements.length) {
-      return review(base, "Slave menang, tetapi nota/kas dengan id sama berbeda nilai di kedua sisi — tidak ditimpa otomatis");
-    }
-    const payload = new Set(input.slavePayloadSaleIds);
-    const missingPayload = comparison.slaveOnlySales.filter((id) => !payload.has(id));
-    if (missingPayload.length) {
-      return review(base, `Slave menang, tetapi isi nota ${missingPayload.join(", ")} tidak tersedia di slave untuk dikirim`);
-    }
-    const countedFrom = slave.closing ? "slave" : "master";
-    const countedCash = countedFrom === "slave" ? slaveFigures.countedCash : masterFigures.countedCash;
-    return {
-      ...base,
-      decision: "slave-wins",
-      status: "resolved",
-      rule: "Aturan 2a: shift dibuka di slave — nilai slave menang, master diperbarui",
-      masterShiftPatch: { openingCash: slaveFigures.openingCash, countedCash, countedFrom },
-      insertIntoShift: { saleIds: comparison.slaveOnlySales, movementIds: comparison.slaveOnlyMovements },
-      slaveClosesLocal: true,
-    };
-  }
-
-  // owner === "master": the master shift stays; slave-only items move to the open shift.
-  const payload = new Set(input.slavePayloadSaleIds);
-  const missingPayload = comparison.slaveOnlySales.filter((id) => !payload.has(id));
-  if (missingPayload.length) {
-    return review(base, `Master menang, tetapi isi nota ${missingPayload.join(", ")} tidak tersedia di slave untuk dipindahkan`);
-  }
-  const closedAt = Date.parse(input.master.closing.closedAt);
-  const after = (at: string) => Number.isFinite(closedAt) && Date.parse(at) > closedAt;
-  const salesById = new Map(slave.sales.map((s) => [s.id, s]));
-  const movesById = new Map(slave.cashMovements.map((m) => [m.id, m]));
-  const relocate: ReconcileRelocation[] = [
-    ...comparison.slaveOnlySales.map((id) => ({ kind: "sale" as const, id, afterClose: after(salesById.get(id)?.completedAt ?? "") })),
-    ...comparison.slaveOnlyMovements.map((id) => ({ kind: "cash-movement" as const, id, afterClose: after(movesById.get(id)?.at ?? "") })),
-  ];
-  const waiting = relocate.length > 0 && !input.targetShiftId;
-  return {
-    ...base,
-    decision: "master-wins",
-    status: waiting ? "awaiting-target" : "resolved",
-    rule: waiting
-      ? "Aturan 2b: shift dibuka di master — nilai master menang; transaksi slave menunggu shift terbuka di register ini"
-      : "Aturan 2b: shift dibuka di master — nilai master menang, transaksi slave dipindah ke shift terbuka",
-    relocate,
-    targetShiftId: relocate.length ? input.targetShiftId : null,
-    slaveClosesLocal: true,
-  };
-}
-
-/** True when applying the plan writes business data on the master (not just the record/audit). */
-export function planWritesMasterData(plan: ShiftReconcilePlan): boolean {
-  if (plan.status !== "resolved") return false;
-  if (plan.insertIntoShift.saleIds.length || plan.insertIntoShift.movementIds.length) return true;
-  if (plan.relocate.length) return true;
-  if (plan.masterShiftPatch) {
-    const m = plan.masterFigures;
-    return !sameMoney(plan.masterShiftPatch.openingCash, m.openingCash) || !sameMoney(plan.masterShiftPatch.countedCash, m.countedCash);
-  }
-  return false;
+/** Stable fingerprint of a report (recompute writes nothing when it is unchanged). */
+export function reportFingerprint(report: ShiftReconcileReport): string {
+  return JSON.stringify([
+    report.state,
+    report.countedFrom,
+    report.openingCash,
+    report.countedCash,
+    report.expectedAtClose,
+    report.expectedFull,
+    report.comparison.diffs,
+    report.causes.map((c) => [c.kind, c.id, c.cashEffect, c.source, c.late, c.conflict]),
+  ]);
 }
 
 /** Compact snapshot for the audit log (both sides, figures + item ids). */

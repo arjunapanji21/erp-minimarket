@@ -22,8 +22,10 @@ import { Skeleton } from "@starter/ui/skeleton"
 import { ListRowsSkeleton } from "@/components/loading-skeletons"
 import {
   fetchMasterExceptionData,
+  fetchShiftReconcileReports,
   loadCachedStorePolicy,
-  setShiftReconcileOwnerOnMaster,
+  recomputeShiftReconcileOnMaster,
+  type ShiftReconcileReportRow,
   type MasterClosedShift,
   type MasterPosException,
 } from "@/lib/pos-master-sync"
@@ -82,9 +84,6 @@ export function PosExceptionsPanel() {
   // E16: data lintas register dari master (stok kurang, selisih kas, review penjualan).
   const [master, setMaster] = useState<{ exceptions: MasterPosException[]; closedShifts: MasterClosedShift[] } | null>(null)
   const [masterState, setMasterState] = useState<"loading" | "ok" | "offline">("loading")
-  const [reload, setReload] = useState(0)
-  const [ownerBusy, setOwnerBusy] = useState<string | null>(null)
-  const [ownerNote, setOwnerNote] = useState<string | null>(null)
   useEffect(() => {
     let alive = true
     void fetchMasterExceptionData().then((data) => {
@@ -95,26 +94,25 @@ export function PosExceptionsPanel() {
     return () => {
       alive = false
     }
-  }, [reload])
-  // Shift conflicts the automatic reconcile could not settle + items it moved (late, to review).
-  const shiftConflicts = (master?.exceptions ?? []).filter(
-    (e) => e.type === "shift-reconcile-review" && (e.status ?? "open") === "open",
-  )
-  const lateMoves = (master?.exceptions ?? []).filter(
-    (e) => (e.type === "late-after-shift-close" || e.type === "shift-reconciled") && (e.status ?? "open") === "open",
-  )
-
-  async function decideShiftOwner(shiftId: string, owner: "slave" | "master") {
-    setOwnerBusy(shiftId)
-    setOwnerNote(null)
-    const res = await setShiftReconcileOwnerOnMaster(shiftId, owner)
-    setOwnerBusy(null)
-    if (res.status === "ok") {
-      setOwnerNote(`Pemilik shift ${shiftId} disimpan. PC kasir menerapkan aturan pada sinkron berikutnya.`)
-      setReload((n) => n + 1)
-    } else {
-      setOwnerNote(res.status === "rejected" ? res.message : "Master tidak terjangkau.")
+  }, [])
+  // Shift reconcile reports (read-only): per shift, expected cash from the complete data vs count.
+  const [reconcileReports, setReconcileReports] = useState<ShiftReconcileReportRow[]>([])
+  const [reportsReload, setReportsReload] = useState(0)
+  const [recomputing, setRecomputing] = useState<string | null>(null)
+  useEffect(() => {
+    let alive = true
+    void fetchShiftReconcileReports().then((rows) => {
+      if (alive) setReconcileReports((rows ?? []).filter((r) => r.status === "needs-review"))
+    })
+    return () => {
+      alive = false
     }
+  }, [reportsReload])
+  async function recomputeReport(shiftId: string) {
+    setRecomputing(shiftId)
+    await recomputeShiftReconcileOnMaster(shiftId)
+    setRecomputing(null)
+    setReportsReload((n) => n + 1)
   }
 
   // Recent window + today filter after idle — avoid implying full ledger work on panel open.
@@ -194,13 +192,10 @@ export function PosExceptionsPanel() {
       text: `${stockShortages.length} penjualan melebihi stok sistem (${names}) — cek fisik/GR, stok tercatat minus.`,
     })
   }
-  for (const e of shiftConflicts) {
-    flags.push({ level: "tinggi", text: e.message ?? `Konflik shift ${e.shiftId ?? "-"} perlu ditinjau.` })
-  }
-  if (lateMoves.length > 0) {
+  if (reconcileReports.length > 0) {
     flags.push({
-      level: "tinjau",
-      text: `${lateMoves.length} transaksi/shift disesuaikan otomatis karena shift sudah ditutup master — periksa di daftar di bawah.`,
+      level: "tinggi",
+      text: `${reconcileReports.length} shift berbeda antara PC kasir dan master — data tidak diubah, tinjau laporan rekonsiliasi di bawah.`,
     })
   }
   for (const row of cashierRows) {
@@ -281,34 +276,46 @@ export function PosExceptionsPanel() {
         </p>
       )}
 
-      {shiftConflicts.length > 0 || lateMoves.length > 0 ? (
+      {reconcileReports.length > 0 ? (
         <div className="space-y-2" data-testid="pos-shift-reconcile">
-          <h4 className="text-sm font-medium">Konflik shift kasir vs master</h4>
-          {ownerNote ? <p className="text-muted-foreground text-sm">{ownerNote}</p> : null}
-          {shiftConflicts.map((e) => (
-            <div key={e.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-destructive/40 p-3">
-              <p className="min-w-0 text-sm">
-                <Badge variant="destructive" className="mr-2">{posExceptionLabel(e.type)}</Badge>
-                {e.message ?? e.shiftId}
-              </p>
-              {e.shiftId ? (
-                <div className="flex shrink-0 gap-1">
-                  <Button type="button" size="sm" variant="outline" disabled={ownerBusy === e.shiftId} onClick={() => void decideShiftOwner(String(e.shiftId), "slave")}>
-                    Dibuka di PC kasir
-                  </Button>
-                  <Button type="button" size="sm" variant="outline" disabled={ownerBusy === e.shiftId} onClick={() => void decideShiftOwner(String(e.shiftId), "master")}>
-                    Dibuka di PC master
+          <h4 className="text-sm font-medium">Rekonsiliasi shift kasir vs master (hanya laporan)</h4>
+          {reconcileReports.map((row) => {
+            const r = row.report
+            return (
+              <div key={row.id} className="space-y-1 rounded-lg border border-amber-300 p-3 text-sm">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="font-medium">
+                    <Badge variant="secondary" className="mr-2">{r.state === "tutup" ? "Tutup" : "Gantung"}</Badge>
+                    {row.shiftId} · {row.registerCode ?? "-"} · {row.cashierUsername ?? "-"}
+                  </p>
+                  <Button type="button" size="sm" variant="outline" disabled={recomputing === row.shiftId} onClick={() => void recomputeReport(row.shiftId)}>
+                    Hitung ulang
                   </Button>
                 </div>
-              ) : null}
-            </div>
-          ))}
-          {lateMoves.slice(0, 30).map((e) => (
-            <p key={e.id} className="rounded-lg border px-3 py-2 text-sm">
-              <Badge variant="secondary" className="mr-2">{posExceptionLabel(e.type)}</Badge>
-              {e.message ?? e.saleNo ?? e.shiftId}
-            </p>
-          ))}
+                <p className="text-muted-foreground">
+                  Kas diharapkan saat tutup {formatMoney(r.expectedAtClose, currency)} · data lengkap {formatMoney(r.expectedFull, currency)} ·
+                  selisih terhadap data lengkap {formatMoney(r.gapVsComplete, currency)}
+                </p>
+                <p className="text-muted-foreground">
+                  {r.countedCash === null
+                    ? "Belum ada hitungan kas (shift gantung, tutup tetap oleh kasir dengan hitung kas)."
+                    : `Hitungan kas ${formatMoney(r.countedCash, currency)} (${r.countedFrom === "slave" ? "PC kasir" : "master"}, tidak diubah) · selisih ${formatMoney(r.varianceFull ?? 0, currency)}`}
+                </p>
+                {r.causes.length > 0 ? (
+                  <ul className="list-disc pl-5">
+                    {r.causes.slice(0, 20).map((c) => (
+                      <li key={`${c.kind}-${c.id}`}>
+                        {c.label} · {formatMoney(c.cashEffect, currency)}
+                        {c.late ? " · terlambat" : ""}
+                        {c.conflict ? " · nilai berbeda di kedua sisi" : ""}
+                        {c.source === "slave-only" ? " · belum ada di master" : c.source === "master-only" ? " · hanya di master" : ""}
+                      </li>
+                    ))}
+                  </ul>
+                ) : null}
+              </div>
+            )
+          })}
         </div>
       ) : null}
 

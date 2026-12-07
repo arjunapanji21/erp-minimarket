@@ -41,10 +41,10 @@ import { buildValuationReport, type ValuationReportQuery } from "./valuation-rep
 import { decideIncomingNote } from "./sale-conflict";
 import {
   SHIFT_RECONCILES,
-  SHIFT_RECONCILE_REQUIRED_CODE,
-  SHIFT_RECONCILE_REQUIRED_MESSAGE,
   coerceReconcileRequest,
+  recomputeShiftReconcile,
   runShiftReconcile,
+  type ReconcilePort,
   type ShiftReconcileResult,
 } from "./shift-reconcile-runner";
 import { LAN_PIN_STEPS_MS, PIN_LOCKED_CODE, PinLockout, REMOTE_PIN_STEPS_MS, type PinOrigin } from "./pin-lockout";
@@ -125,13 +125,6 @@ export const STORE_POLICY_REVISION = 2;
 const LEGACY_SEEDED_VARIANCE_TOLERANCE = 5_000;
 /** Validasi dasar (selalu aktif): satu pergerakan kas di atas ini mustahil untuk minimarket (salah ketik). */
 export const HARD_MAX_CASH_MOVEMENT = 1_000_000_000;
-
-export type SubmitSaleOptions = {
-  /** Cashier build can run the shift reconcile (`POST /pos/sales?reconcile=1`). */
-  reconcileAware?: boolean;
-  /** Internal: sale applied by a shift reconcile run. */
-  reconcile?: { reconcileId: string; relocatedFromShiftId?: string; afterClose?: boolean };
-};
 
 /** "Rp 1.250.000" — pesan error/exception untuk pengguna (bukan angka mentah). */
 export function rupiah(value: number): string {
@@ -1153,8 +1146,6 @@ export class PosService {
       const existing = await this.db.get(CASH_MOVEMENTS, id);
       if (existing) {
         if (existing.shiftId === shiftId && existing.deviceId === device.id) return existing;
-        // Already moved by a shift reconcile (rule 2b): a resend to the old shift is a no-op.
-        if (existing.relocatedFromShiftId === shiftId && existing.deviceId === device.id) return existing;
         throw new ConflictException(`Id pergerakan kas ${id} sudah dipakai`);
       }
       const kind = String(input.kind ?? "");
@@ -1478,189 +1469,38 @@ export class PosService {
   }
 
   /**
-   * Shift reconcile guard: a receipt for a shift the master already closed must not slip into it
-   * unnoticed. Rejected (409, retried by the cashier after the reconcile) when the shift was
-   * reconciled "master wins", or when the cashier build can reconcile (`?reconcile=1`).
-   * Older cashier builds keep the late-offline acceptance below. Shifts the master created itself
-   * from an offline receipt (offlineReplay) are the slave's own and keep accepting its receipts.
-   */
-  private async assertClosedShiftAcceptsSale(shift: EntityRow, reconcileAware: boolean): Promise<void> {
-    const record = await this.db.get(SHIFT_RECONCILES, String(shift.id));
-    const masterWins = record?.decision === "master-wins";
-    if (!masterWins && (!reconcileAware || shift.offlineReplay === true)) return;
-    throw new ConflictException({
-      statusCode: 409,
-      code: SHIFT_RECONCILE_REQUIRED_CODE,
-      message: SHIFT_RECONCILE_REQUIRED_MESSAGE,
-      shiftId: shift.id,
-    });
-  }
-
-  /**
-   * Automatic shift reconcile requested by a cashier PC (owner-approved rules, see
-   * sync/shift-reconcile.ts). Runs under both POS queues and in ONE transaction: any failure rolls
-   * back every write of the run; the shift is then flagged for review instead (nothing half-done).
+   * Shift reconcile requested by a cashier PC (owner rules, sync/shift-reconcile.ts). Read-only for
+   * business data: it stores the comparison report, audits it and flags differences for review.
    */
   async reconcileShift(device: AuthedDevice, shiftId: string, body: unknown): Promise<ShiftReconcileResult> {
     const request = coerceReconcileRequest(body);
-    return this.exclusive(async () => {
-      const run = () =>
-        runShiftReconcile(
-          {
-            db: this.db,
-            device,
-            save: (collection, row, op) => this.save(collection, row, op, device.id),
-            submitSale: (sale, reconcile) => this.submitSaleLocked(device, sale, { reconcile }),
-            serverExpectedCash: (shift) => this.serverExpectedCash(shift),
-            exception: (type, detail) => this.exception(device, type, detail),
-            now: () => new Date().toISOString(),
-          },
-          shiftId,
-          request,
-        );
-      try {
-        return await inTransaction(this.db, run);
-      } catch (error) {
-        if (error instanceof NotFoundException) throw error;
-        if (error instanceof HttpException && error.getStatus() >= 500) throw error;
-        if (!(error instanceof HttpException)) throw error;
-        // A business rejection while applying (e.g. a sale the master refuses): record the shift
-        // for human review in a separate, small transaction. The failed run left no trace.
-        return inTransaction(this.db, () => this.flagShiftReconcileFailure(device, shiftId, error.message));
-      }
-    });
+    return inTransaction(this.db, () => runShiftReconcile(this.reconcilePort(device), shiftId, request));
   }
 
-  private async flagShiftReconcileFailure(
-    device: AuthedDevice,
-    shiftId: string,
-    reason: string,
-  ): Promise<ShiftReconcileResult> {
-    const now = new Date().toISOString();
-    const shift = await this.db.get(SHIFTS, shiftId);
-    const record = await this.db.get(SHIFT_RECONCILES, shiftId);
-    const rule = `Rekonsiliasi otomatis gagal diterapkan dan dibatalkan seluruhnya: ${reason.slice(0, 300)}`;
-    const runs = Number(record?.runs ?? 0) + 1;
-    await this.save(
-      SHIFT_RECONCILES,
-      {
-        ...(record ?? { createdAt: now, deletedAt: null, originDeviceId: device.id }),
-        id: shiftId,
-        shiftId,
-        registerCode: shift?.registerCode ?? null,
-        decision: "needs-review",
-        status: "needs-review",
-        rule,
-        runs,
-        version: Number(record?.version ?? 0) + 1,
-        updatedAt: now,
-      },
-      record ? "update" : "insert",
-      device.id,
-    );
-    if (!(await this.db.get(EXCEPTIONS, `exc-shift-reconcile-${shiftId}`))) {
-      await this.save(
-        EXCEPTIONS,
-        this.exception(device, "shift-reconcile-review", {
-          id: `exc-shift-reconcile-${shiftId}`,
-          shiftId,
-          registerCode: shift?.registerCode ?? null,
-          cashierUsername: shift?.cashierUsername ?? null,
-          message: `Shift ${shiftId}: ${rule}`,
-        }),
-        "insert",
-        device.id,
-      );
-    }
-    await this.save(
-      "audit_logs",
-      {
-        ...baseFields(device.id),
-        id: `audit-shift-reconcile-${shiftId}-${runs}`,
-        at: now,
-        actor: { name: String(device.name ?? "Perangkat kasir"), email: "", role: "device" },
-        action: "shift-reconcile",
-        module: "POS",
-        entity: `Shift ${shiftId}`,
-        details: rule,
-        metadata: { reconcileId: `shift-reconcile-${shiftId}`, shiftId, decision: "needs-review", status: "needs-review", rule, at: now },
-      },
-      "insert",
-      device.id,
-    );
+  /** PC master: recompute a stored report from current data (idempotent). */
+  async recomputeShiftReconcile(device: AuthedDevice, shiftId: string): Promise<ShiftReconcileResult> {
+    if (device.role !== "master") throw new ForbiddenException("Hitung ulang rekonsiliasi hanya dari PC master");
+    return inTransaction(this.db, () => recomputeShiftReconcile(this.reconcilePort(device), shiftId));
+  }
+
+  /** Stored reconcile reports (read-only), newest first. */
+  async listShiftReconcileReports(limit?: number): Promise<EntityRow[]> {
+    const rows = await this.db.all(SHIFT_RECONCILES);
+    return rows
+      .filter((row) => !row.deletedAt)
+      .sort((a, b) => String(b.computedAt ?? "").localeCompare(String(a.computedAt ?? "")))
+      .slice(0, pageLimit(limit, 200))
+      .map(({ slaveSnapshot: _snapshot, ...row }) => row);
+  }
+
+  private reconcilePort(device: AuthedDevice): ReconcilePort {
     return {
-      shiftId,
-      reconcileId: `shift-reconcile-${shiftId}`,
-      decision: "needs-review",
-      status: "needs-review",
-      rule,
-      owner: String(record?.owner ?? "unknown"),
-      ownerBasis: String(record?.ownerBasis ?? ""),
-      diffs: [],
-      targetShiftId: null,
-      relocated: [],
-      insertedSaleIds: [],
-      insertedMovementIds: [],
-      confirmedSaleIds: [],
-      confirmedMovementIds: [],
-      masterClosing: null,
-      replayed: false,
-      ackAt: now,
+      db: this.db,
+      device,
+      save: (collection, row, op) => this.save(collection, row, op, device.id),
+      exception: (type, detail) => this.exception(device, type, detail),
+      now: () => new Date().toISOString(),
     };
-  }
-
-  /**
-   * Manual owner decision for a shift flagged "kepemilikan tidak jelas" (PC master, manager session).
-   * The next reconcile from the cashier PC applies rule 2a/2b with this owner.
-   */
-  async setShiftReconcileOwner(
-    device: AuthedDevice,
-    user: AuthedUser | null,
-    shiftId: string,
-    owner: unknown,
-  ): Promise<EntityRow> {
-    if (device.role !== "master") throw new ForbiddenException("Keputusan pemilik shift hanya dari PC master");
-    if (!isManagerUser(user)) throw new ForbiddenException("Keputusan pemilik shift memerlukan login owner/admin/manager");
-    if (owner !== "slave" && owner !== "master") throw new BadRequestException("owner harus slave atau master");
-    return this.exclusiveRegister(() =>
-      inTransaction(this.db, async () => {
-        const shift = await this.db.get(SHIFTS, shiftId);
-        if (!shift) throw new NotFoundException("Shift tidak ditemukan");
-        const now = new Date().toISOString();
-        const record = await this.db.get(SHIFT_RECONCILES, shiftId);
-        const next: EntityRow = {
-          ...(record ?? { createdAt: now, deletedAt: null, originDeviceId: device.id, runs: 0 }),
-          id: shiftId,
-          shiftId,
-          registerCode: shift.registerCode ?? null,
-          ownerOverride: owner,
-          ownerOverrideBy: user?.accountId ?? null,
-          ownerOverrideAt: now,
-          // Re-plan on the next cashier request (needs-review is not a final state).
-          status: record?.status === "resolved" ? "resolved" : "pending",
-          version: Number(record?.version ?? 0) + 1,
-          updatedAt: now,
-        };
-        await this.save(SHIFT_RECONCILES, next, record ? "update" : "insert", device.id);
-        await this.save(
-          "audit_logs",
-          {
-            ...baseFields(device.id),
-            id: `audit-shift-reconcile-owner-${shiftId}-${randomUUID()}`,
-            at: now,
-            actor: { name: String(user?.accountId ?? device.name ?? "PC master"), email: "", role: String(user?.role ?? "manager") },
-            action: "shift-reconcile-owner",
-            module: "POS",
-            entity: `Shift ${shiftId}`,
-            details: `Pemilik shift ${shiftId} ditetapkan manual: ${owner === "slave" ? "dibuka di PC kasir" : "dibuka di PC master"}`,
-            metadata: { shiftId, owner, previous: record?.ownerOverride ?? null },
-          },
-          "insert",
-          device.id,
-        );
-        return next;
-      }),
-    );
   }
 
   /**
@@ -1671,7 +1511,6 @@ export class PosService {
   private async resolveShiftForSale(
     device: AuthedDevice,
     sale: EntityRow,
-    opts: SubmitSaleOptions = {},
   ): Promise<{ shift: EntityRow; lateOffline: boolean }> {
     const shiftId = typeof sale.shiftId === "string" ? sale.shiftId.trim() : "";
     const registerCode = String(sale.registerCode ?? "").trim();
@@ -1707,7 +1546,6 @@ export class PosService {
     }
     shift = await this.assertShiftOwnership(device, shift, registerCode, "Shift ini milik perangkat lain");
     if (shift.status === "open") return { shift, lateOffline: false };
-    if (!opts.reconcile) await this.assertClosedShiftAcceptsSale(shift, opts.reconcileAware === true);
     // Nota sudah dibayar di kasir. Shift yang keburu tertutup (close terkirim
     // lebih dulu, atau replay keesokan hari) tidak boleh 409 — itu yang
     // menahan satu hari penuh di slave dan membuat laporan master kosong.
@@ -1817,15 +1655,11 @@ export class PosService {
     };
   }
 
-  async submitSale(
-    device: AuthedDevice,
-    sale: EntityRow & { approvalId?: string },
-    opts: SubmitSaleOptions = {},
-  ): Promise<EntityRow> {
-    return this.exclusiveStock(() => this.submitSaleLocked(device, sale, opts));
+  async submitSale(device: AuthedDevice, sale: EntityRow & { approvalId?: string }): Promise<EntityRow> {
+    return this.exclusiveStock(() => this.submitSaleLocked(device, sale));
   }
 
-  private async submitSaleLocked(device: AuthedDevice, sale: EntityRow, opts: SubmitSaleOptions = {}): Promise<EntityRow> {
+  private async submitSaleLocked(device: AuthedDevice, sale: EntityRow): Promise<EntityRow> {
     if (!sale || !sale.registerCode || !sale.saleNo) {
       throw new BadRequestException("registerCode dan saleNo wajib");
     }
@@ -1863,7 +1697,7 @@ export class PosService {
       for (let n = 2; await isTaken(candidate); n += 1) candidate = `${duplicateOf}-D${tag}${n}`;
       sale = { ...sale, saleNo: candidate, originalSaleNo: duplicateOf };
     }
-    const resolvedShift = await this.resolveShiftForSale(device, sale, opts);
+    const resolvedShift = await this.resolveShiftForSale(device, sale);
     const shift = resolvedShift.shift;
     const settings = await this.settings();
     const digits = settings.currencyFractionDigits;
@@ -1886,23 +1720,6 @@ export class PosService {
           completedAt: String(sale.completedAt ?? ""),
           message:
             "Nota ini terjadi saat PC master mati dan baru masuk setelah shift ditutup. Penjualan tetap dicatat.",
-        }),
-      );
-    }
-    // Shift reconcile (rule 2b): moved from a shift the master already closed → late, review.
-    const relocatedFrom = opts.reconcile?.relocatedFromShiftId;
-    if (relocatedFrom) {
-      reviewReasons.push(`terlambat-dipindah-dari-shift:${relocatedFrom}`);
-      exceptions.push(
-        this.exception(device, "late-after-shift-close", {
-          id: `exc-late-${id}`,
-          saleId: id,
-          saleNo: sale.saleNo,
-          shiftId: shift.id,
-          originShiftId: relocatedFrom,
-          registerCode: sale.registerCode ?? null,
-          completedAt: String(sale.completedAt ?? ""),
-          message: `Nota ${String(sale.saleNo)} (${opts.reconcile?.afterClose ? "terjadi setelah shift ditutup di master" : "belum ada di master saat shift ditutup"}) dipindah dari shift ${relocatedFrom} ke shift ${String(shift.id)} — terlambat, perlu ditinjau`,
         }),
       );
     }

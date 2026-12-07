@@ -317,19 +317,6 @@ export function remapCashMovementsShift(from: string, to: string): PosCashMoveme
   return next
 }
 
-/** Shift reconcile (rule 2b): move specific local cash movements to the shift that now holds them. */
-export function moveCashMovementsToShift(ids: ReadonlySet<string>, to: string): number {
-  const rows = loadCashMovements()
-  let moved = 0
-  const next = rows.map((m) => {
-    if (!ids.has(m.id) || m.shiftId === to) return m
-    moved += 1
-    return { ...m, shiftId: to }
-  })
-  if (moved) writeList(POS_CASH_MOVEMENTS_KEY, next)
-  return moved
-}
-
 export function cashMovementTotals(movements: PosCashMovement[], shiftId: string): { cashIn: number; cashOut: number } {
   let cashIn = 0
   let cashOut = 0

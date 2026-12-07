@@ -133,16 +133,21 @@ export class PosController {
     );
   }
 
-  /** Automatic slave/master shift reconcile (sync/shift-reconcile.ts). The answer is the ack. */
+  /** Shift reconcile: comparison report against the cashier PC's snapshot. The answer is the ack. */
   @Post("shifts/:id/reconcile")
   reconcileShift(@Req() request: AuthedRequest, @Param("id") id: string, @Body() body: unknown) {
     return trackPush(request, "shift-reconcile", id, () => this.pos.reconcileShift(requestDevice(request), id, body));
   }
 
-  /** Manual owner for a shift the reconcile could not attribute (PC master + manager session). */
-  @Post("shifts/:id/reconcile/owner")
-  setShiftReconcileOwner(@Req() request: AuthedRequest, @Param("id") id: string, @Body() body: { owner?: unknown }) {
-    return this.pos.setShiftReconcileOwner(requestDevice(request), requestUser(request), id, body?.owner);
+  /** PC master: recompute a stored reconcile report (read-only for business data). */
+  @Post("shifts/:id/reconcile/recompute")
+  recomputeShiftReconcile(@Req() request: AuthedRequest, @Param("id") id: string) {
+    return this.pos.recomputeShiftReconcile(requestDevice(request), id);
+  }
+
+  @Get("shift-reconciles")
+  listShiftReconciles(@Query("limit") limit?: string) {
+    return this.pos.listShiftReconcileReports(limit ? Number(limit) : undefined);
   }
 
   @Get("shifts/:id/summary")
@@ -166,12 +171,8 @@ export class PosController {
   }
 
   @Post("sales")
-  submitSale(@Req() request: AuthedRequest, @Body() body: EntityRow, @Query("reconcile") reconcile?: string) {
-    // Query flag, not a header: a new cashier build talking to an older master must not fail CORS.
-    const reconcileAware = reconcile === "1";
-    return trackPush(request, "sale", body?.saleNo ?? body?.id, () =>
-      this.pos.submitSale(requestDevice(request), body ?? {}, { reconcileAware }),
-    );
+  submitSale(@Req() request: AuthedRequest, @Body() body: EntityRow) {
+    return trackPush(request, "sale", body?.saleNo ?? body?.id, () => this.pos.submitSale(requestDevice(request), body ?? {}));
   }
 
   /** Arsip laporan (migrasi): tanpa potong stok — hanya PC master. */

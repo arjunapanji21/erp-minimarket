@@ -1452,9 +1452,9 @@ export function PosPage() {
       refresh()
       if (!detail) return
       if (detail.status === "needs-review") {
-        toast.warning(`Shift ${detail.shiftId} berbeda dengan master dan menunggu ditinjau supervisor. Transaksinya tetap tersimpan.`)
-      } else if (detail.status === "resolved" || detail.status === "awaiting-target") {
-        toast.message(`Shift ${detail.shiftId} sudah ditutup di master dan disesuaikan otomatis. ${detail.rule}.`)
+        toast.warning(`Shift ${detail.shiftId} berbeda dengan master. Data tidak diubah; supervisor meninjau laporan rekonsiliasi.`)
+      } else if (detail.status === "resolved") {
+        toast.message(`Shift ${detail.shiftId} sama dengan master — ditandai tertutup dan terkirim.`)
       }
     }
     window.addEventListener(POS_OUTBOX_EVENT, refresh)
