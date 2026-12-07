@@ -6,10 +6,22 @@
  * Slave tidak lagi punya trial 30 hari sendiri.
  */
 import { isLanSlaveDevice } from "@/lib/lan-role-store"
+import { isLicenseConfigured, LICENSE_PRODUCT_ID, LICENSE_PUBLIC_KEY_B64URL } from "./config"
 import { TRIAL_STARTED_KEY } from "./entitlements-keys"
+import {
+  checkMasterLicensePublish,
+  parseVerifiedLicenseRecord,
+  resolveStickyLicense,
+  type StickyResult,
+  type VerifiedLicenseRecord,
+} from "./license-trust"
 
 export const MASTER_LICENSE_STATUS_KEY = "starter.license.master-status"
 const LICENSE_KEY_STORAGE = "starter.license.key"
+/** Slave: last master licence verified on this device (see license-trust.ts, B). */
+export const LAST_VERIFIED_LICENSE_KEY = "starter.license.last-verified"
+/** Master: last refused publish (diagnostics for the operator / support bundle). */
+export const PUBLISH_REFUSED_KEY = "starter.license.publish-refused"
 
 export type MasterLicenseStatus = {
   hwid: string
@@ -36,16 +48,92 @@ export function readMasterLicenseStatus(): MasterLicenseStatus | null {
   }
 }
 
+let warnedFallback = ""
+
+export function readLastVerifiedLicense(): VerifiedLicenseRecord | null {
+  try {
+    const raw = localStorage.getItem(LAST_VERIFIED_LICENSE_KEY)
+    return raw ? parseVerifiedLicenseRecord(JSON.parse(raw)) : null
+  } catch {
+    return null
+  }
+}
+
+/** True once this slave has verified a master licence (trial no longer applies here). */
+export function hasEverVerifiedMasterLicense(): boolean {
+  return readLastVerifiedLicense() !== null
+}
+
+/**
+ * Slave: licence to trust right now — the published master row when it verifies, otherwise the
+ * last verified one kept on this device (re-verified each call). Persists a newer signed status.
+ */
+export function resolveSlaveMasterLicense(now = Math.floor(Date.now() / 1000)): StickyResult {
+  if (!isLicenseConfigured()) return { valid: false, reason: "not-found" }
+  const master = readMasterLicenseStatus()
+  const resolution = resolveStickyLicense({
+    incoming: master ? { licenseKey: master.licenseKey, hwid: master.hwid } : null,
+    stored: readLastVerifiedLicense(),
+    ctx: { publicKey: LICENSE_PUBLIC_KEY_B64URL, product: LICENSE_PRODUCT_ID, now },
+  })
+  if (resolution.persist) {
+    try {
+      localStorage.setItem(LAST_VERIFIED_LICENSE_KEY, JSON.stringify(resolution.persist))
+    } catch {
+      /* storage penuh/terkunci — dicoba lagi di evaluasi berikutnya */
+    }
+  }
+  const fallbackMark = master ? `${master.hwid}|${master.publishedAt}` : ""
+  if (resolution.result.valid && resolution.result.source === "stored" && master && warnedFallback !== fallbackMark) {
+    warnedFallback = fallbackMark
+    console.warn(
+      "[licensing] Status lisensi dari master tidak lolos verifikasi; kasir memakai lisensi terverifikasi terakhir.",
+    )
+  }
+  return resolution.result
+}
+
+function isTauriRuntime(): boolean {
+  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window
+}
+
 /** Master: terbitkan HWID + kunci + awal masa diam agar slave mengikuti. */
 export async function publishMasterLicenseStatus(): Promise<void> {
   if (isLanSlaveDevice()) return
   try {
     const { getDeviceHwid } = await import("./device")
     const device = await getDeviceHwid()
+    const licenseKey = localStorage.getItem(LICENSE_KEY_STORAGE)
+    // A: never publish a fallback HWID or a key that is not signed for this machine.
+    const check = checkMasterLicensePublish({
+      device,
+      licenseKey,
+      tauri: isTauriRuntime(),
+      ctx: isLicenseConfigured()
+        ? { publicKey: LICENSE_PUBLIC_KEY_B64URL, product: LICENSE_PRODUCT_ID }
+        : null,
+    })
+    if (!check.ok) {
+      console.warn(`[licensing] Publikasi license_status ditolak (${check.reason}): ${check.message}`)
+      try {
+        localStorage.setItem(
+          PUBLISH_REFUSED_KEY,
+          JSON.stringify({ at: new Date().toISOString(), reason: check.reason, message: check.message }),
+        )
+      } catch {
+        /* ignore */
+      }
+      return
+    }
+    try {
+      localStorage.removeItem(PUBLISH_REFUSED_KEY)
+    } catch {
+      /* ignore */
+    }
     const trialRaw = Number(localStorage.getItem(TRIAL_STARTED_KEY))
     const next: MasterLicenseStatus = {
       hwid: device.hwid,
-      licenseKey: localStorage.getItem(LICENSE_KEY_STORAGE),
+      licenseKey,
       trialStartedAt: Number.isFinite(trialRaw) && trialRaw > 0 ? trialRaw : null,
       publishedAt: new Date().toISOString(),
     }

@@ -154,6 +154,23 @@ Untuk proyek Tauri/Expo **terpisah**: salin `packages/license-core`, folder
 | `clock-rollback` | Jam mundur > 5 menit dari `lastSeenAt` tersimpan | Betulkan jam sistem |
 | `not-found` (UI) | Belum ada key tersimpan | Aktivasi pertama kali |
 
+## Penjaga publikasi & lisensi lengket di slave (insiden 6 Des 2026)
+
+- **Master (UI)** tidak mempublikasikan `license_status` bila HWID berasal dari ID cadangan
+  (`get_machine_id` gagal/timeout di aplikasi desktop) atau kunci LIC1 tidak bertanda tangan sah
+  untuk produk + HWID PC ini. Pembacaan `MachineGuid` dicoba 3× (4/8/12 detik) sebelum menyerah.
+- **Sidecar** menolak tulis `license_status` (REST & `/sync/push`) yang kuncinya rusak, beda HWID,
+  beda produk, atau salah tanda tangan; juga menolak baris tanpa kunci / hapus baris selama
+  lisensi tersimpan masih berlaku. Baris lama tetap dipakai; log `license.publish_rejected` di
+  `kit-api.jsonl` (tanpa kunci, hanya prefiks HWID).
+- **Slave** menyimpan lisensi master terakhir yang terverifikasi (`starter.license.last-verified`).
+  Setelah itu masa uji tidak berlaku lagi di slave; baris rusak/hilang atau master tak terjangkau
+  tidak menjatuhkan kasir ke masa uji. Kunci tersimpan diverifikasi ulang tiap evaluasi (tanda
+  tangan, produk, HWID, masa berlaku — termasuk lifetime). Pencabutan hanya lewat kunci bertanda
+  tangan yang lebih baru (`issuedAt` ≥ yang tersimpan), mis. kunci kedaluwarsa.
+- **Antrean POS**: HTTP 402 (master mode baca karena lisensi) menahan antrean, tidak lagi
+  menjadikan nota "dead letter"; dead letter 402 lama dikirim ulang otomatis.
+
 ## Caveat per platform
 
 - **Windows** MachineGuid berubah bila Windows diinstal ulang. **Linux** `/etc/machine-id`

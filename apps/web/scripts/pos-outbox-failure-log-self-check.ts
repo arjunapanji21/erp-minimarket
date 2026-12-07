@@ -292,4 +292,12 @@ ok("paket support: ringkasan tanpa payload nota/rahasia", () => {
   assert.ok(!/forceClosePin|countedCash|lines/.test(view))
 })
 
+ok("402 licence read-only blocks the queue instead of failing items one by one", () => {
+  const d = describeOutboxFailure(new Error("HTTP 402 Masa uji habis — aktifkan lisensi di Pengaturan untuk menulis data lagi"))
+  assert.equal(d.reason, "license-readonly")
+  assert.equal(d.status, 402)
+  assert.equal(outboxFailureScope("sale", d.reason), "blocked")
+  assert.equal(outboxFailureScope("cash-movement", d.reason), "blocked")
+})
+
 console.log(`pos-outbox-failure-log self-check: ${n} lulus`)

@@ -20,9 +20,11 @@ import { STOCK_MOVEMENTS } from "../inventory/stock-ledger";
 import { GOODS_RECEIPTS, validateGrDiscountRow } from "../inventory/gr-discount";
 import { clientEpochIsStale, masterIsBehind } from "../system/db-epoch";
 import {
+  LICENSE_STATUS,
   LICENSE_WRITE_ALLOWLIST,
   LicenseEnforcementService,
 } from "../licensing/license-enforcement.service";
+import { licenseStatusWriteRejection } from "../licensing/license-status-guard";
 
 type SyncChange = {
   changeId: string;
@@ -174,6 +176,19 @@ export class SyncService {
           const discountError = validateGrDiscountRow(payload);
           if (discountError) {
             rejected.push({ changeId: change.changeId, reason: discountError });
+            continue;
+          }
+        }
+        // A: a license_status row that would break a working licence never lands (6 Dec 2026).
+        if (change.entity === LICENSE_STATUS) {
+          const refused = licenseStatusWriteRejection(
+            existing,
+            change.operation === "delete" ? null : payload,
+            deviceId,
+            "sync",
+          );
+          if (refused) {
+            rejected.push({ changeId: change.changeId, reason: refused.message });
             continue;
           }
         }
