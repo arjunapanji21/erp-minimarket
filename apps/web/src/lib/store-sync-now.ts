@@ -33,6 +33,11 @@ export type UnifiedSyncResult = {
 
 let syncRunning = false
 
+/** "Sync sekarang" is running (read by the update installer). */
+export function isUnifiedStoreSyncRunning(): boolean {
+  return syncRunning
+}
+
 /**
  * Sync sekarang (satu tombol). Aman dipanggil berulang — bentrok digabung.
  */

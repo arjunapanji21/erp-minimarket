@@ -1,4 +1,4 @@
-// Pembaruan aplikasi: penahan shift/antrean + bentuk latest.json publik.
+// Pembaruan aplikasi: penahan (keranjang/simpan/sinkron) + bentuk latest.json publik.
 import assert from "node:assert/strict"
 import fs from "node:fs"
 import path from "node:path"
@@ -15,30 +15,39 @@ const eq = (actual: unknown, expected: unknown) => {
   pass++
 }
 
-const openShift = appUpdateInstallBlock({ shiftOpen: true, pendingOutbox: 0 })
-assert.equal(openShift.ok, false)
-assert.match(openShift.ok ? "" : openShift.reason, /Shift kasir masih terbuka/)
+const safe = { cartItems: 0, saleSaving: false, syncRunning: false, shiftOpen: false, pendingOutbox: 0 }
+const block = (over: Partial<typeof safe>) => appUpdateInstallBlock({ ...safe, ...over })
+
+// Keputusan pemilik: shift terbuka + nota di antrean TIDAK menahan; hanya jadi peringatan.
+eq(block({}).ok, true)
+const shiftAndQueue = block({ shiftOpen: true, pendingOutbox: 2 })
+eq(shiftAndQueue.ok, true)
+assert.match((shiftAndQueue.warnings ?? []).join(" "), /Shift kasir masih terbuka/)
+assert.match((shiftAndQueue.warnings ?? []).join(" "), /2 nota masih menunggu/)
+pass += 2
+eq(block({ pendingOutbox: -3 }).ok, true)
+
+// Yang menahan: keranjang terisi, transaksi sedang disimpan, sinkron berjalan.
+const cart = block({ cartItems: 1, shiftOpen: true })
+eq(cart.ok, false)
+assert.match(cart.ok ? "" : cart.reason, /Keranjang kasir masih berisi/)
+pass++
+const saving = block({ saleSaving: true })
+eq(saving.ok, false)
+assert.match(saving.ok ? "" : saving.reason, /Transaksi sedang disimpan/)
+pass++
+const syncing = block({ syncRunning: true, pendingOutbox: 5 })
+eq(syncing.ok, false)
+assert.match(syncing.ok ? "" : syncing.reason, /Sinkronisasi sedang berjalan/)
+assert.match((syncing.warnings ?? []).join(" "), /5 nota/)
+pass += 2
+const all = block({ cartItems: 2, saleSaving: true, syncRunning: true })
+assert.ok(!all.ok && /Keranjang/.test(all.reason) && /disimpan/.test(all.reason) && /Sinkronisasi/.test(all.reason) && /kondisi aman/.test(all.reason))
 pass++
 
-const pending = appUpdateInstallBlock({ shiftOpen: false, pendingOutbox: 2 })
-assert.equal(pending.ok, false)
-assert.match(pending.ok ? "" : pending.reason, /2 nota masih menunggu/)
-pass++
-
-const both = appUpdateInstallBlock({ shiftOpen: true, pendingOutbox: 1 })
-assert.equal(both.ok, false)
-if (!both.ok) {
-  assert.match(both.reason, /Shift kasir/)
-  assert.match(both.reason, /1 nota/)
-  pass++
-}
-
-eq(appUpdateInstallBlock({ shiftOpen: false, pendingOutbox: 0 }).ok, true)
-eq(appUpdateInstallBlock({ shiftOpen: false, pendingOutbox: -3 }).ok, true)
-
-// #27: penahan dicek ulang SETELAH unduhan; installer tidak jalan bila shift dibuka saat mengunduh.
+// #27: penahan dicek ulang SETELAH unduhan; installer tidak jalan bila transaksi dimulai saat mengunduh.
 {
-  let shiftOpen = false
+  let cartItems = 0
   const calls: string[] = []
   let release: () => void = () => {}
   const gate = new Promise<void>((r) => (release = r))
@@ -46,16 +55,16 @@ eq(appUpdateInstallBlock({ shiftOpen: false, pendingOutbox: -3 }).ok, true)
     download: async () => { calls.push("download"); await gate },
     install: async () => { calls.push("install") },
   }
-  const run = downloadThenInstall(update, () => appUpdateInstallBlock({ shiftOpen, pendingOutbox: 0 }))
-  shiftOpen = true // kasir membuka shift selama unduhan tertahan
+  const run = downloadThenInstall(update, () => block({ cartItems }))
+  cartItems = 1 // kasir mulai mengisi keranjang selama unduhan tertahan
   release()
   const blockedAfter = await run
   assert.equal(blockedAfter.ok, false)
   assert.deepEqual(calls, ["download"])
   pass += 2
-  shiftOpen = false
+  cartItems = 0
   calls.length = 0
-  const okRun = await downloadThenInstall({ download: async () => { calls.push("download") }, install: async () => { calls.push("install") } }, () => appUpdateInstallBlock({ shiftOpen, pendingOutbox: 0 }))
+  const okRun = await downloadThenInstall({ download: async () => { calls.push("download") }, install: async () => { calls.push("install") } }, () => block({ cartItems, shiftOpen: true, pendingOutbox: 3 }))
   assert.equal(okRun.ok, true)
   assert.deepEqual(calls, ["download", "install"])
   pass += 2

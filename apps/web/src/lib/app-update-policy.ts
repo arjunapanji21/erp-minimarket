@@ -1,36 +1,49 @@
 /**
  * Syarat pasang pembaruan. Murni — tanpa Tauri, jaringan, atau localStorage.
- * Shift terbuka atau nota di antrean menahan pemasangan agar penjualan tidak putus.
+ * Keputusan pemilik: pembaruan BOLEH dipasang saat shift masih terbuka dan saat ada nota di
+ * antrean (keduanya tersimpan di perangkat dan bertahan saat pemasangan). Yang menahan hanya
+ * pekerjaan yang sedang berjalan: keranjang/pembayaran terisi, transaksi sedang disimpan, atau
+ * sinkronisasi sedang berjalan — pemasangan tidak boleh memotong transaksi.
  */
 
 export type UpdateInstallBlock =
-  | { ok: true }
-  | { ok: false; reason: string }
+  | { ok: true; warnings?: string[] }
+  | { ok: false; reason: string; warnings?: string[] }
 
-export function appUpdateInstallBlock(input: {
+export type UpdateInstallState = {
+  /** Item di keranjang POS (tersimpan) atau keranjang/dialog bayar yang sedang aktif. */
+  cartItems: number
+  /** Transaksi sedang disimpan (tombol bayar baru ditekan). */
+  saleSaving: boolean
+  /** Sinkronisasi (kirim antrean / Sync sekarang) sedang berjalan. */
+  syncRunning: boolean
+  /** Hanya peringatan. */
   shiftOpen: boolean
+  /** Hanya peringatan. */
   pendingOutbox: number
-}): UpdateInstallBlock {
-  const reasons: string[] = []
+}
+
+function count(value: number): number {
+  return Number.isFinite(value) ? Math.max(0, Math.floor(value)) : 0
+}
+
+export function appUpdateInstallBlock(input: UpdateInstallState): UpdateInstallBlock {
+  const warnings: string[] = []
   if (input.shiftOpen) {
-    reasons.push(
-      "Shift kasir masih terbuka. Tutup shift di POS sebelum memasang pembaruan.",
-    )
+    warnings.push("Shift kasir masih terbuka — tetap aman; shift dilanjutkan setelah aplikasi terbuka lagi.")
   }
-  const pending = Number.isFinite(input.pendingOutbox)
-    ? Math.max(0, Math.floor(input.pendingOutbox))
-    : 0
+  const pending = count(input.pendingOutbox)
   if (pending > 0) {
-    const nota =
-      pending === 1
-        ? "1 nota masih menunggu dikirim"
-        : `${pending} nota masih menunggu dikirim`
-    reasons.push(
-      `${nota}. Kirim dulu lewat Sync sebelum memasang pembaruan.`,
+    warnings.push(
+      `${pending} nota masih menunggu dikirim — tersimpan di perangkat dan dikirim otomatis setelah pembaruan.`,
     )
   }
-  if (reasons.length === 0) return { ok: true }
-  return { ok: false, reason: reasons.join(" ") }
+  const reasons: string[] = []
+  if (count(input.cartItems) > 0) reasons.push("Keranjang kasir masih berisi. Selesaikan atau simpan transaksi dulu.")
+  if (input.saleSaving) reasons.push("Transaksi sedang disimpan. Tunggu sampai selesai.")
+  if (input.syncRunning) reasons.push("Sinkronisasi sedang berjalan. Tunggu sampai selesai.")
+  if (reasons.length === 0) return { ok: true, warnings }
+  return { ok: false, reason: `${reasons.join(" ")} Pembaruan bisa dipasang setelah kondisi aman.`, warnings }
 }
 
 export type DownloadableUpdate = {
@@ -39,7 +52,7 @@ export type DownloadableUpdate = {
 }
 
 /**
- * Unduh dulu, CEK ULANG penahan (shift/outbox bisa berubah selama unduhan), baru pasang (#27).
+ * Unduh dulu, CEK ULANG penahan (keranjang/simpan/sinkron bisa mulai selama unduhan), baru pasang (#27).
  * Bila penahan aktif setelah unduhan, installer tidak dijalankan dan sidecar tidak dimatikan.
  */
 export async function downloadThenInstall(

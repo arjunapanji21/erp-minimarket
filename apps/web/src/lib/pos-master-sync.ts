@@ -623,6 +623,11 @@ async function fetchShiftSummary(snap: MasterShiftSnapshot): Promise<MasterShift
 
 let flushing = false
 
+/** The POS outbox is being sent / a shift reconcile is running (read by the update installer). */
+export function isPosOutboxFlushing(): boolean {
+  return flushing
+}
+
 /** Dorong outbox ke master. Mengembalikan sisa antrean (0 = semua terkirim). */
 /** Exception POS dari master (stok kurang, selisih kas, review penjualan) — E16. */
 export type MasterPosException = {

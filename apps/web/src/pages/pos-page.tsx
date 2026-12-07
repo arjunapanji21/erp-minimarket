@@ -26,7 +26,7 @@ import { toast } from "sonner"
 import { buildZReport, collectShiftSalesForZReport } from "@/lib/pos-z-report"
 import { createWedgeBuffer, isTypingTarget } from "@/lib/pos-scanner-wedge"
 import { cartWatchKey, diffCartAgainstCatalog, type CartWatchSnapshot } from "@/lib/pos-cart-watch"
-import { setCashierPresence } from "@/lib/cashier-presence"
+import { setCashierPresence, setSaleSaving } from "@/lib/cashier-presence"
 import {
   AmountInput,
   formatNominalDisplay,
@@ -3693,12 +3693,14 @@ export function PosPage() {
   async function completeSale() {
     if (completingSaleRef.current) return
     completingSaleRef.current = true
+    setSaleSaving(true)
     try {
       await completeSaleOnce()
     } finally {
       // Tahan sebentar agar render berikut (keranjang kosong, dialog tutup) sempat berlaku.
       setTimeout(() => {
         completingSaleRef.current = false
+        setSaleSaving(false)
       }, 1200)
     }
   }
