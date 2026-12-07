@@ -23,6 +23,7 @@ const REASON_LABELS: Record<string, string> = {
   "poin-tidak-terverifikasi": "Penukaran poin belum terverifikasi master",
   "diskon-manual-tanpa-approval-master": "Diskon manual tanpa persetujuan master",
   "migration-archive": "Arsip migrasi",
+  "terlambat-dipindah-dari-shift": "Terlambat: dipindah dari shift yang sudah ditutup master",
 }
 
 const EXCEPTION_LABELS: Record<string, string> = {
@@ -42,6 +43,9 @@ const EXCEPTION_LABELS: Record<string, string> = {
   "promo-quota-exceeded": "Kuota promo terlampaui",
   "points-unverified": "Poin belum terverifikasi",
   "manual-discount-unverified": "Diskon manual tanpa persetujuan",
+  "late-after-shift-close": "Terlambat, dipindah shift",
+  "shift-reconcile-review": "Konflik shift perlu ditinjau",
+  "shift-reconciled": "Shift disesuaikan otomatis",
 }
 
 function humanise(code: string): string {
@@ -83,7 +87,7 @@ export function describeReviewReasons(reasons: readonly string[] | undefined, li
       out.push(label)
       continue
     }
-    if (code === "nomor-struk-ganda") {
+    if (code === "nomor-struk-ganda" || code === "terlambat-dipindah-dari-shift") {
       out.push(`${label} · ${detail}`)
       continue
     }

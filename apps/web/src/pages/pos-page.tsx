@@ -200,6 +200,7 @@ import {
   fetchMasterOpenShift,
   loadShiftConflict,
   POS_SHIFT_REMAP_EVENT,
+  POS_SHIFT_RECONCILED_EVENT,
   shiftRecordFromMaster,
   type ShiftConflict,
 } from "@/lib/pos-master-sync"
@@ -1444,12 +1445,26 @@ export function PosPage() {
       setMovements(loadCashMovements())
       refresh()
     }
+    // Shift closed on the master was reconciled automatically (the master's answer is the ack).
+    const onReconciled = (event: Event) => {
+      const detail = (event as CustomEvent<{ shiftId: string; status: string; rule: string }>).detail
+      setMovements(loadCashMovements())
+      refresh()
+      if (!detail) return
+      if (detail.status === "needs-review") {
+        toast.warning(`Shift ${detail.shiftId} berbeda dengan master dan menunggu ditinjau supervisor. Transaksinya tetap tersimpan.`)
+      } else if (detail.status === "resolved" || detail.status === "awaiting-target") {
+        toast.message(`Shift ${detail.shiftId} sudah ditutup di master dan disesuaikan otomatis. ${detail.rule}.`)
+      }
+    }
     window.addEventListener(POS_OUTBOX_EVENT, refresh)
     window.addEventListener(POS_SHIFT_REMAP_EVENT, onRemap)
+    window.addEventListener(POS_SHIFT_RECONCILED_EVENT, onReconciled)
     window.addEventListener("storage", refresh)
     return () => {
       window.removeEventListener(POS_OUTBOX_EVENT, refresh)
       window.removeEventListener(POS_SHIFT_REMAP_EVENT, onRemap)
+      window.removeEventListener(POS_SHIFT_RECONCILED_EVENT, onReconciled)
       window.removeEventListener("storage", refresh)
     }
   }, [])

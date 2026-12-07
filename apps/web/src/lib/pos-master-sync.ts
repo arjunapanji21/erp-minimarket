@@ -1,11 +1,21 @@
 import {
+  getRegisterCode,
   loadCashMovements,
   loadPosSales,
   mergePosSalesFromMaster,
+  moveCashMovementsToShift,
   remapCashMovementsShift,
+  savePosSales,
   type PosSaleRecord,
 } from "@/lib/pos-sales-store"
-import { peekActiveShift, saveActiveShift, type PosShiftRecord } from "@/lib/pos-security-store"
+import {
+  appendShiftHistory,
+  loadShiftHistory,
+  peekActiveShift,
+  saveActiveShift,
+  upsertShiftHistory,
+  type PosShiftRecord,
+} from "@/lib/pos-security-store"
 import {
   clearLanDeviceCredentials,
   ensureLanDeviceToken,
@@ -47,6 +57,20 @@ import {
   outboxFailureScope,
   outboxItemLabelId,
 } from "@/lib/pos-outbox-replay"
+import {
+  applyShiftReconcileToOutbox,
+  buildShiftReconcileRequest,
+  localClosingFromResult,
+  markShiftReconcilePending,
+  nextShiftReconcileState,
+  pruneShiftReconcileStates,
+  reconcileShiftIdOf,
+  shiftReconcileDue,
+  shiftReconcileHolds,
+  shiftReconcileTrigger,
+  type ShiftReconcileResponse,
+  type ShiftReconcileStates,
+} from "@/lib/pos-shift-reconcile"
 
 /**
  * Dorongan data POS ke NestJS+SQLite (master lokal atau master jarak jauh).
@@ -300,7 +324,7 @@ function outboxKey(item: OutboxItem): string {
  */
 const OUTBOX_POST_TIMEOUT_MS = 45_000
 
-async function post(path: string, body: unknown): Promise<void> {
+async function post(path: string, body: unknown): Promise<unknown> {
   const base = apiUrl()
   if (!base) throw new Error("API master tidak tersedia")
   const ctrl = new AbortController()
@@ -339,6 +363,11 @@ async function post(path: string, body: unknown): Promise<void> {
       res.status,
       parsed,
     )
+  }
+  try {
+    return await res.json()
+  } catch {
+    return null
   }
 }
 
@@ -407,6 +436,28 @@ function saveShiftConflict(value: ShiftConflict | null): void {
   try {
     if (value) localStorage.setItem(POS_SHIFT_CONFLICT_KEY, JSON.stringify(value))
     else localStorage.removeItem(POS_SHIFT_CONFLICT_KEY)
+  } catch {
+    /* ignore */
+  }
+}
+
+/* ── Shift reconcile (shift closed on the master while this PC still had data for it) ── */
+
+export const POS_SHIFT_RECONCILE_KEY = "starter.pos.shift-reconcile"
+export const POS_SHIFT_RECONCILED_EVENT = "starter:pos-shift-reconciled"
+
+export function loadShiftReconcileStates(): ShiftReconcileStates {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(POS_SHIFT_RECONCILE_KEY) ?? "{}") as unknown
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as ShiftReconcileStates) : {}
+  } catch {
+    return {}
+  }
+}
+
+function saveShiftReconcileStates(states: ShiftReconcileStates): void {
+  try {
+    localStorage.setItem(POS_SHIFT_RECONCILE_KEY, JSON.stringify(pruneShiftReconcileStates(states, Date.now())))
   } catch {
     /* ignore */
   }
@@ -700,6 +751,8 @@ export async function flushPosOutbox(
     let failureLog = opts?.force ? clearOutboxWaits(loadOutboxFailureLog()) : loadOutboxFailureLog()
     let blocker: (OutboxFailureEntry & { key: string }) | null = null
     const holds = new OutboxHoldTracker()
+    let reconcileStates = loadShiftReconcileStates()
+    let reconcileDue = false
     const noteFailure = (item: OutboxItem, failure: DescribedFailure, handling: OutboxFailureHandling) => {
       const key = outboxKey(item)
       failureLog = recordOutboxFailure(failureLog, {
@@ -724,6 +777,15 @@ export async function flushPosOutbox(
         continue
       }
       const itemKey = outboxKey(item)
+      // Shift closed on the master and not reconciled yet: the item waits (never dropped, never
+      // slipped into the closed shift). The reconcile run decides where it goes.
+      if (shiftReconcileHolds(reconcileStates, item)) {
+        // A held close does not stop the queue: the next shift must still reach the master (it is
+        // where rule 2b moves late items to).
+        remaining.push(item)
+        holds.hold(item)
+        continue
+      }
       // Held earlier (per-item retry time) or depends on an item held in this flush: keep it in
       // the outbox untouched and let independent items behind it continue.
       const dependent = holds.mustWait(item)
@@ -737,7 +799,9 @@ export async function flushPosOutbox(
       }
       try {
         if (item.kind === "sale") {
-          await post("/pos/sales", item.sale)
+          // `reconcile=1`: this build can reconcile, so the master refuses (409) a receipt for a
+          // shift it already closed instead of slipping it in.
+          await post("/pos/sales?reconcile=1", item.sale)
           rememberAckedSale(item.sale.id)
           inventoryTouched = true
         } else if (item.kind === "sale-status") {
@@ -840,6 +904,19 @@ export async function flushPosOutbox(
         // Transient. Only a network/timeout failure means "master unreachable"; an HTTP answer
         // (409, 5xx, closed shift …) holds this item (and its dependents) and lets the rest go,
         // except shift open/close which must keep their place (outboxFailureScope).
+        const trigger = shiftReconcileTrigger(item.kind, {
+          status: described.status,
+          message: errorText(error),
+          code: error instanceof MasterHttpError ? ((error.body as { code?: unknown } | null)?.code as string | null) ?? null : null,
+        })
+        if (trigger) {
+          reconcileStates = markShiftReconcilePending(reconcileStates, reconcileShiftIdOf(item), {
+            holdItems: trigger.holdItems,
+            reason: described.message,
+            now: new Date().toISOString(),
+          })
+          reconcileDue = true
+        }
         const scope = outboxFailureScope(item.kind, described.reason)
         noteFailure(item, described, scope)
         remaining.push(item)
@@ -869,6 +946,10 @@ export async function flushPosOutbox(
     }
     const nextOutbox = orderOutboxForReplay(merged)
     saveOutbox(nextOutbox)
+    if (reconcileDue) {
+      saveShiftReconcileStates(reconcileStates)
+      scheduleBackgroundTask("pos-shift-reconcile", () => runDueShiftReconciles())
+    }
     if (queue.length > 0) {
       failureLog = pruneOutboxFailureLog(failureLog, new Set(nextOutbox.map(outboxKey)))
       failureLog = {
@@ -924,6 +1005,193 @@ export async function flushPosOutbox(
   } finally {
     flushing = false
   }
+}
+
+let lastReconcileScanAt = 0
+const RECONCILE_SCAN_MS = 5 * 60_000
+
+/** Local copy of a shift (open or closed on this PC), or null when this PC has none. */
+function localShiftForReconcile(shiftId: string) {
+  const active = peekActiveShift()
+  if (active?.id === shiftId) {
+    return { shift: { id: active.id, openingCash: active.openingCash, openedAt: active.openedAt, closing: null }, active }
+  }
+  const entry = loadShiftHistory().find((row) => row.id === shiftId)
+  if (!entry) return null
+  return {
+    shift: {
+      id: entry.id,
+      openingCash: entry.openingCash,
+      openedAt: entry.openedAt,
+      closing: { closedAt: entry.closedAt, countedCash: entry.countedCash, variance: entry.variance },
+    },
+    active: null,
+  }
+}
+
+/** Apply the master's answer (ack) on this PC: outbox, local sales / cash, local shift, state. */
+function applyShiftReconcileLocally(shiftId: string, result: ShiftReconcileResponse): void {
+  const now = new Date().toISOString()
+  const out = applyShiftReconcileToOutbox(loadOutbox(), result)
+  if (out.delivered.length) saveOutbox(out.items)
+  const dead = applyShiftReconcileToOutbox(loadDeadLetters(), result)
+  if (dead.delivered.length) saveDeadLetters(dead.items)
+  for (const item of [...out.delivered, ...dead.delivered]) {
+    if (item.kind === "sale") rememberAckedSale(item.sale.id)
+  }
+  // Rule 2b: receipts / cash moved to the open shift on the master follow it locally too.
+  const movedSales = new Map(result.relocated.filter((r) => r.kind === "sale").map((r) => [r.id, r.targetShiftId]))
+  if (movedSales.size) {
+    const sales = loadPosSales()
+    let cashMoved = 0
+    let countMoved = 0
+    const next = sales.map((sale) => {
+      const to = movedSales.get(sale.id)
+      if (!to || sale.shiftId === to) return sale
+      if (sale.status === "completed") {
+        countMoved += 1
+        if ((sale.paymentMethod || "cash") === "cash") cashMoved += Number(sale.total) || 0
+      }
+      return { ...sale, shiftId: to }
+    })
+    savePosSales(next)
+    const active = peekActiveShift()
+    if (active && active.id === result.targetShiftId && (cashMoved || countMoved)) {
+      saveActiveShift({
+        ...active,
+        transactionCount: (Number(active.transactionCount) || 0) + countMoved,
+        cashSalesTotal: (Number(active.cashSalesTotal) || 0) + cashMoved,
+      })
+    }
+  }
+  for (const target of new Set(result.relocated.filter((r) => r.kind === "cash-movement").map((r) => r.targetShiftId))) {
+    moveCashMovementsToShift(
+      new Set(result.relocated.filter((r) => r.kind === "cash-movement" && r.targetShiftId === target).map((r) => r.id)),
+      target,
+    )
+  }
+  // The slave follows the decided figures: its copy of the shift is closed (only after the ack).
+  const closing = localClosingFromResult(result)
+  if (closing) {
+    const active = peekActiveShift()
+    if (active?.id === shiftId) {
+      appendShiftHistory({ ...active, ...closing })
+      saveActiveShift(null)
+    } else {
+      const entry = loadShiftHistory().find((row) => row.id === shiftId)
+      if (entry) upsertShiftHistory([{ ...entry, ...closing }])
+    }
+  }
+  saveShiftReconcileStates(nextShiftReconcileState(loadShiftReconcileStates(), shiftId, result, now))
+  emitOutboxChanged()
+  try {
+    window.dispatchEvent(
+      new CustomEvent(POS_SHIFT_RECONCILED_EVENT, {
+        detail: { shiftId, decision: result.decision, status: result.status, rule: result.rule, targetShiftId: result.targetShiftId },
+      }),
+    )
+  } catch {
+    /* ignore */
+  }
+}
+
+/** One reconcile round trip. Returns false when it could not run now (retried later). */
+async function reconcileShiftWithMaster(shiftId: string): Promise<boolean> {
+  const local = localShiftForReconcile(shiftId)
+  if (!local) return false
+  const body = buildShiftReconcileRequest({
+    shift: local.shift,
+    registerCode: getRegisterCode(),
+    localSales: loadPosSales(),
+    localMovements: loadCashMovements(),
+    outbox: [...loadOutbox(), ...loadDeadLetters()],
+  })
+  let raw: unknown
+  try {
+    raw = await post(`/pos/shifts/${encodeURIComponent(shiftId)}/reconcile`, body)
+  } catch (error) {
+    const states = loadShiftReconcileStates()
+    const prev = states[shiftId]
+    if (error instanceof MasterHttpError && error.status === 404) {
+      // Older master (no endpoint) or the master does not know this shift yet: nothing to hold.
+      const unsupported = /Cannot POST/i.test(error.message)
+      if (prev) {
+        saveShiftReconcileStates({
+          ...states,
+          [shiftId]: { ...prev, status: unsupported ? "unsupported" : prev.status, holdItems: unsupported ? false : prev.holdItems, lastRunAt: new Date().toISOString() },
+        })
+      }
+      return false
+    }
+    if (prev) saveShiftReconcileStates({ ...states, [shiftId]: { ...prev, lastRunAt: new Date().toISOString() } })
+    throw error
+  }
+  const result = raw as ShiftReconcileResponse | null
+  if (!result || typeof result !== "object" || typeof result.status !== "string") return false
+  applyShiftReconcileLocally(shiftId, result)
+  return true
+}
+
+/**
+ * Background job: reconcile shifts flagged by a 409 and, every few minutes, detect shifts this PC
+ * still holds (open locally / queued items) that the master already closed. Never runs during a
+ * sale or a flush, so the cashier is not interrupted and new transactions are not blocked.
+ */
+async function runDueShiftReconciles(): Promise<void> {
+  if (!posMasterEnabled() || flushing || isCashierMidSale()) return
+  const nowMs = Date.now()
+  const candidates = new Set(shiftReconcileDue(loadShiftReconcileStates(), nowMs))
+  if (isLanSlaveDevice() && nowMs - lastReconcileScanAt > RECONCILE_SCAN_MS) {
+    lastReconcileScanAt = nowMs
+    const local = new Set<string>()
+    const active = peekActiveShift()
+    if (active && !active.virtual) local.add(active.id)
+    for (const item of loadOutbox()) {
+      const id = reconcileShiftIdOf(item)
+      if (id) local.add(id)
+    }
+    if (local.size) {
+      const open = await fetchOpenShiftIds()
+      if (open) for (const id of local) if (!open.has(id)) candidates.add(id)
+    }
+  }
+  if (candidates.size === 0) return
+  flushing = true
+  try {
+    for (const shiftId of [...candidates].slice(0, 3)) {
+      if (isCashierMidSale()) break
+      try {
+        await reconcileShiftWithMaster(shiftId)
+      } catch {
+        break // master unreachable / refused: retried on a later tick
+      }
+    }
+  } finally {
+    flushing = false
+  }
+}
+
+/**
+ * PC master, manager session: decide who opened a shift the reconcile could not attribute. The
+ * cashier PC applies rule 2a/2b on its next reconcile run.
+ */
+export async function setShiftReconcileOwnerOnMaster(
+  shiftId: string,
+  owner: "slave" | "master",
+): Promise<{ status: "ok" } | { status: "rejected"; message: string } | { status: "unreachable" }> {
+  try {
+    await post(`/pos/shifts/${encodeURIComponent(shiftId)}/reconcile/owner`, { owner })
+    return { status: "ok" }
+  } catch (error) {
+    if (error instanceof MasterHttpError) return { status: "rejected", message: error.message }
+    return { status: "unreachable" }
+  }
+}
+
+/** Manual trigger (diagnostics / "Sync sekarang"). */
+export async function runShiftReconcileNow(): Promise<void> {
+  lastReconcileScanAt = 0
+  await runDueShiftReconciles()
 }
 
 let autoFlushStarted = false
@@ -998,6 +1266,15 @@ async function autoFlushTick(): Promise<void> {
     void import("@/lib/fifo-cost-client")
       .then((m) => (m.pendingFifoJournalCount() > 0 ? m.flushFifoJournals() : null))
       .catch(() => undefined)
+  }
+  // Shift closed on the master while this PC still holds data for it (e.g. K2 open 18 h on the
+  // cashier PC, closed on the master): detect and reconcile in the background.
+  if (getLanStatus() !== "offline") {
+    try {
+      await runDueShiftReconciles()
+    } catch {
+      /* retried next tick */
+    }
   }
   const pending = loadOutbox().length
   if (pending === 0) {
