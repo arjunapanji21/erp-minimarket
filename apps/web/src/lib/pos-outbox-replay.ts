@@ -91,7 +91,13 @@ export function outboxFailureScope(
   reason: OutboxFailureReason,
 ): Exclude<OutboxFailureHandling, "dead"> {
   if (reason === "network" || reason === "timeout") return "network"
-  if (reason === "gateway" || reason === "device-revoked" || reason === "pin-locked" || reason === "shift-conflict") {
+  if (
+    reason === "gateway" ||
+    reason === "device-revoked" ||
+    reason === "pin-locked" ||
+    reason === "shift-conflict" ||
+    reason === "license-readonly"
+  ) {
     return "blocked"
   }
   if (kind === "shift-open") return "blocked"

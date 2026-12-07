@@ -15,7 +15,7 @@ import {
   LICENSE_PUBLIC_KEY_B64URL,
 } from './config'
 import { getDeviceHwid, type DeviceHwid } from './device'
-import { publishMasterLicenseStatus, readMasterLicenseStatus } from './master-license'
+import { publishMasterLicenseStatus, resolveSlaveMasterLicense } from './master-license'
 import { isLanSlaveDevice } from '@/lib/lan-role-store'
 import { webLicenseStorage } from './storage'
 
@@ -68,13 +68,16 @@ export function useLicense(): UseLicense {
       )
     }
 
-    // Slave: pakai kunci + HWID master yang diterbitkan lewat LAN (B08).
+    // Slave: pakai kunci + HWID master (B08). Lengket: baris master yang rusak/hilang tidak
+    // menjatuhkan kasir ke masa uji; lisensi terverifikasi terakhir dipakai (diverifikasi ulang).
     let verifyHwid = device.hwid
     if (isLanSlaveDevice()) {
-      const master = readMasterLicenseStatus()
-      if (master?.licenseKey) {
-        storedKey = master.licenseKey
-        verifyHwid = master.hwid
+      const sticky = resolveSlaveMasterLicense()
+      if (sticky.valid) {
+        storedKey = sticky.licenseKey
+        verifyHwid = sticky.hwid
+      } else if (sticky.reason !== 'not-found') {
+        return { phase: 'unlicensed', device, reason: sticky.reason }
       }
     }
 

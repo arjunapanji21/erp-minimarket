@@ -33,6 +33,7 @@ export type OutboxFailureReason =
   | "device-revoked"
   | "pin-locked"
   | "shift-conflict"
+  | "license-readonly"
 
 /** What the flush loop does with the failing item. */
 export type OutboxFailureHandling = "network" | "blocked" | "held" | "dead"
@@ -110,6 +111,7 @@ export function describeOutboxFailure(error: unknown): DescribedFailure {
   else if (code === "REGISTER_SHIFT_OPEN") reason = "shift-conflict"
   else if (status === null) reason = name === "AbortError" || name === "TimeoutError" || TIMEOUT_RE.test(message) ? "timeout" : "network"
   else if (status === 401) reason = /\bPIN\b/i.test(message) ? "rejected" : "device-revoked"
+  else if (status === 402) reason = "license-readonly"
   else if (SHIFT_CLOSED_RE.test(message)) reason = "shift-closed"
   else if (status === 408) reason = "request-timeout"
   else if (status === 409) reason = "conflict"
@@ -343,6 +345,8 @@ export function outboxReasonLabel(reason: OutboxFailureReason, status: number | 
       return "PIN supervisor terkunci sementara di master"
     case "shift-conflict":
       return "Register ini masih punya shift terbuka milik kasir lain di master"
+    case "license-readonly":
+      return `Master sedang mode baca saja karena status lisensi${http}`
   }
 }
 
@@ -370,6 +374,8 @@ export function outboxReasonAdvice(reason: OutboxFailureReason): string {
       return "Tunggu beberapa menit sampai kunci PIN supervisor terbuka, lalu tekan Sync sekarang."
     case "shift-conflict":
       return "Tutup shift kasir lain yang masih terbuka di PC master, lalu tekan Sync sekarang."
+    case "license-readonly":
+      return "Antrean ditahan, tidak dibuang. Buka Pengaturan → Lisensi di PC master; setelah lisensi aktif, kiriman lanjut otomatis."
   }
 }
 

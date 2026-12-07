@@ -78,4 +78,10 @@ assert.equal(dead[2499], 0, "oldest kept")
 assert.equal(isDeadLetterBacklogHigh(DEAD_LETTER_WARN_AT - 1), false)
 assert.equal(isDeadLetterBacklogHigh(DEAD_LETTER_WARN_AT), true)
 
+// 402 = master read-only for its licence: wait in the queue, never a dead letter (6 Dec 2026).
+const lic402 = "HTTP 402 Masa uji habis — aktifkan lisensi di Pengaturan untuk menulis data lagi"
+assert.equal(classifyOutboxFailure(new HttpErr(402, "Masa uji habis")), "transient")
+assert.equal(classifyOutboxFailure(new Error(lic402)), "transient")
+assert.equal(isAutoRetryableDeadLetter({ error: lic402 }), true, "old 402 dead letters are re-queued")
+
 console.log("pos-outbox-failure: ok")

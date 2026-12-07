@@ -3,19 +3,19 @@ import { DATA_STORE, type DataStore, type EntityRow } from "../database";
 import { verifyLic1 } from "./lic1-verify";
 
 const ENFORCEMENT = "_license_enforcement";
-const LICENSE_STATUS = "license_status";
+export const LICENSE_STATUS = "license_status";
 const TRIAL_DAYS = 30;
 /** Soft tenggang setelah masa aktif habis (keputusan produk). */
 export const LICENSE_GRACE_DAYS = 14;
 const ACCESS_CACHE_MS = 30_000;
 // Must equal LICENSE_PRODUCT_ID in @starter/license-core (desktop + mobile clients).
-const PRODUCT_ID = "offline-app-starter";
+export const PRODUCT_ID = "offline-app-starter";
 const PLACEHOLDERS = new Set(["", "BELUM_DIKONFIGURASI", "PLACEHOLDER", "TODO"]);
 
 /** Koleksi yang tetap boleh ditulis saat mode baca (aktivasi lisensi). */
 export const LICENSE_WRITE_ALLOWLIST = new Set([LICENSE_STATUS]);
 
-function configuredPublicKey(): string | null {
+export function configuredPublicKey(): string | null {
   const key = String(process.env.KIT_LICENSE_PUBLIC_KEY_B64URL ?? "").trim();
   if (!key || PLACEHOLDERS.has(key.toUpperCase())) return null;
   if (!/^[A-Za-z0-9_-]{43}$/.test(key)) return null;

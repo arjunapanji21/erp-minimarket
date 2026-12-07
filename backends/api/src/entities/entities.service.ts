@@ -14,6 +14,8 @@ import { PosService } from "../pos/pos.service";
 import { STOCK_MOVEMENTS } from "../inventory/stock-ledger";
 import { GOODS_RECEIPTS, validateGrDiscountRow } from "../inventory/gr-discount";
 import { clientEpochIsStale, MASTER_BEHIND_MESSAGE, masterIsBehind, STALE_EPOCH_MESSAGE } from "../system/db-epoch";
+import { LICENSE_STATUS } from "../licensing/license-enforcement.service";
+import { assertLicenseStatusWrite } from "../licensing/license-status-guard";
 
 /** R10: entitas + log sinkron dalam satu transaksi SQLite (tahan mati listrik). */
 async function saveWithChange(
@@ -127,6 +129,7 @@ export class EntitiesService {
       deletedAt: null,
       originDeviceId: this.deviceOf(input, deviceId),
     } as Entity;
+    if (collection === LICENSE_STATUS) assertLicenseStatusWrite(prior, entity, deviceId);
     // Mutasi stok: apply idempoten lewat _stock_ledger. Selalu coba apply untuk
     // stock_movements agar retry setelah put sukses / apply gagal tetap menuntaskan efek (#23).
     const isNewRow = !(await this.db.get(collection, entity.id));
@@ -257,6 +260,7 @@ export class EntitiesService {
     };
     if (collection === "inventory") next = withPriceHistory(existing, next, next.updatedAt) as Entity;
     if (collection === GOODS_RECEIPTS) assertValidGrDiscounts(next);
+    if (collection === LICENSE_STATUS) assertLicenseStatusWrite(existing, next, deviceId);
     await saveWithChange(this.db, collection, next, "update");
     return next;
   }
@@ -271,6 +275,7 @@ export class EntitiesService {
       deletedAt: new Date().toISOString(),
       originDeviceId: this.deviceOf({}, deviceId),
     };
+    if (collection === LICENSE_STATUS) assertLicenseStatusWrite(existing, null, deviceId);
     await saveWithChange(this.db, collection, next, "delete");
     return next;
   }

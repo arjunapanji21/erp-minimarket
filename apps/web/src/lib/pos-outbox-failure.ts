@@ -58,6 +58,9 @@ export function classifyOutboxFailure(error: unknown): OutboxFailureKind {
     return "device-revoked"
   }
   if (status === 429) return PIN_LOCKED_RE.test(message) ? "pin-locked" : "transient"
+  // 402 = master is read-only because of its licence state; it clears once the licence is fixed,
+  // so the item must wait in the queue, never become a dead letter (6 Dec 2026 incident).
+  if (status === 402) return "transient"
   // 409 = conflict that can clear after another shift/receipt lands.
   if (status === 408 || status === 409) return "transient"
   if (status >= 400 && status < 500) return "permanent"

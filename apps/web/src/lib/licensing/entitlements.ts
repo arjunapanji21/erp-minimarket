@@ -17,7 +17,11 @@ import {
 } from "./config"
 
 import { TRIAL_STARTED_KEY } from "./entitlements-keys"
-import { readMasterLicenseStatus } from "./master-license"
+import {
+  hasEverVerifiedMasterLicense,
+  readMasterLicenseStatus,
+  resolveSlaveMasterLicense,
+} from "./master-license"
 
 export { TRIAL_STARTED_KEY }
 export const TRIAL_DAYS = 30
@@ -106,17 +110,16 @@ export function readVerifiedLicense(hwid: string | null): {
   payload: LicensePayload | null
   status: LicenseStatus | null
 } {
-  // Slave: verifikasi kunci master terhadap HWID master (B08).
+  if (!isLicenseConfigured()) return { payload: null, status: null }
+  // Slave: kunci master terhadap HWID master (B08), lengket ke lisensi terverifikasi terakhir.
   if (isLanSlaveDevice()) {
-    const master = readMasterLicenseStatus()
-    if (master?.licenseKey) {
-      hwid = master.hwid
-    }
+    const sticky = resolveSlaveMasterLicense()
+    if (sticky.valid) return { payload: sticky.payload, status: getLicenseStatus(sticky.payload) }
+    // Pernah valid / status bertanda tangan dari master → jangan pakai kunci lain.
+    if (sticky.reason !== "not-found") return { payload: null, status: null }
   }
-  if (!isLicenseConfigured() || !hwid) return { payload: null, status: null }
-  const key = isLanSlaveDevice()
-    ? (readMasterLicenseStatus()?.licenseKey ?? readStoredLicenseKey())
-    : readStoredLicenseKey()
+  if (!hwid) return { payload: null, status: null }
+  const key = readStoredLicenseKey()
   if (!key) return { payload: null, status: null }
   const result = verifyLicense(key, {
     publicKey: LICENSE_PUBLIC_KEY_B64URL,
@@ -153,10 +156,13 @@ export function resolveEntitlements(input: {
 
   const slave = isLanSlaveDevice()
   const master = slave ? readMasterLicenseStatus() : null
+  // B: begitu slave pernah memverifikasi lisensi master, masa uji tidak berlaku lagi di sini —
+  // hanya lisensi bertanda tangan (valid / dicabut / kedaluwarsa) yang menentukan.
+  const trialRetired = slave && hasEverVerifiedMasterLicense()
   // Slave mengikuti masa diam master; sebelum pernah sync, pakai jendela lokal.
   const started = master?.trialStartedAt ?? getTrialStartedAt() ?? ensureTrialStarted()
   const trialEnds = started + TRIAL_DAYS * 86_400
-  const trialDaysRemaining = hasValidLicense
+  const trialDaysRemaining = hasValidLicense || trialRetired
     ? null
     : Math.max(0, Math.ceil((trialEnds - nowSec()) / 86_400))
 
@@ -167,7 +173,7 @@ export function resolveEntitlements(input: {
   let mode: LicenseAccessMode = "full"
   if (isLicenseConfigured()) {
     if (hasValidLicense) mode = "full"
-    else if (nowSec() < trialEnds) mode = "full"
+    else if (!trialRetired && nowSec() < trialEnds) mode = "full"
     else mode = "readonly"
   }
 
