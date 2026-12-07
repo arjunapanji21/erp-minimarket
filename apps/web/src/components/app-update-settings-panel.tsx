@@ -10,11 +10,26 @@ import {
   type AppUpdateSnapshot,
 } from "@/lib/app-update"
 import { appUpdateInstallBlock, type UpdateInstallBlock } from "@/lib/app-update-policy"
-import { POS_OUTBOX_EVENT, posOutboxPendingCount } from "@/lib/pos-master-sync"
+import { isCashierMidSale, isSaleSaving, subscribeCashierPresence } from "@/lib/cashier-presence"
+import { isPosOutboxFlushing, POS_OUTBOX_EVENT, posOutboxPendingCount } from "@/lib/pos-master-sync"
 import { peekActiveShift, POS_SHIFT_EVENT } from "@/lib/pos-security-store"
+import { isUnifiedStoreSyncRunning } from "@/lib/store-sync-now"
+
+/** Items in the POS cart saved on this device (the POS page keeps it across screens). */
+function storedCartItems(): number {
+  try {
+    const parsed = JSON.parse(localStorage.getItem("starter.pos-cart") ?? "[]") as unknown
+    return Array.isArray(parsed) ? parsed.length : 0
+  } catch {
+    return 0
+  }
+}
 
 function readBlock(): UpdateInstallBlock {
   return appUpdateInstallBlock({
+    cartItems: Math.max(storedCartItems(), isCashierMidSale() ? 1 : 0),
+    saleSaving: isSaleSaving(),
+    syncRunning: isPosOutboxFlushing() || isUnifiedStoreSyncRunning(),
     shiftOpen: peekActiveShift() != null,
     pendingOutbox: posOutboxPendingCount(),
   })
@@ -27,9 +42,14 @@ function useInstallBlock(): UpdateInstallBlock {
     refresh()
     window.addEventListener(POS_SHIFT_EVENT, refresh)
     window.addEventListener(POS_OUTBOX_EVENT, refresh)
+    const unsubscribe = subscribeCashierPresence(refresh)
+    // Sync has no event: poll calmly while this panel is open.
+    const timer = window.setInterval(refresh, 2_000)
     return () => {
       window.removeEventListener(POS_SHIFT_EVENT, refresh)
       window.removeEventListener(POS_OUTBOX_EVENT, refresh)
+      unsubscribe()
+      window.clearInterval(timer)
     }
   }, [])
   return block
@@ -143,6 +163,11 @@ export function AppUpdateSettingsPanel() {
             </pre>
           </div>
 
+          {block.warnings?.length ? (
+            <p className="text-muted-foreground text-sm" data-testid="app-update-warnings">
+              {block.warnings.join(" ")}
+            </p>
+          ) : null}
           {block.ok ? null : (
             <p className="text-sm text-amber-800 dark:text-amber-200" data-testid="app-update-block">
               {block.reason}

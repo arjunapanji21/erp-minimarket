@@ -38,3 +38,22 @@ export function resetCashierPresenceForTests(): void {
   presence = { onPos: false, midSale: false }
   listeners.clear()
 }
+
+/** A sale is being saved right now (pay pressed). Read by the update installer. */
+let saleSaving = false
+
+export function setSaleSaving(value: boolean): void {
+  if (saleSaving === value) return
+  saleSaving = value
+  for (const listener of listeners) {
+    try {
+      listener()
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
+export function isSaleSaving(): boolean {
+  return saleSaving
+}
