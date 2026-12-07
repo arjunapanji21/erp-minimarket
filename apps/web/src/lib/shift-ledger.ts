@@ -13,7 +13,8 @@ import type { MasterClosedShift } from "@/lib/pos-master-sync"
 
 export type ShiftLedgerRow = {
   id: string
-  status: "open" | "closed"
+  /** needs-count = created by the master from an offline receipt, never counted (not "closed"). */
+  status: "open" | "closed" | "needs-count"
   registerCode: string
   cashierUsername: string
   cashierName: string
@@ -92,7 +93,11 @@ function fromLocalHistory(entry: ShiftHistoryEntry): ShiftLedgerRow {
   }
 }
 
-function fromMaster(raw: MasterClosedShift, status: "open" | "closed"): ShiftLedgerRow {
+function fromMaster(raw: MasterClosedShift, status: ShiftLedgerRow["status"]): ShiftLedgerRow {
+  if (status === "needs-count") {
+    // Never counted: no close time, no count, no variance (never a silent zero).
+    return { ...fromMaster(raw, "open"), status, closedAt: null, countedCash: null, variance: null, closedBy: null }
+  }
   const moves = localMovementsFor(raw.id)
   const sales = localSalesStats(raw.id)
   const cashSales = num(raw.serverCashSales, sales.cashSales)
@@ -189,7 +194,7 @@ export function buildShiftLedgerRows(input: {
 
   for (const raw of input.masterClosed ?? []) {
     if (!raw?.id) continue
-    const next = fromMaster(raw, "closed")
+    const next = fromMaster(raw, raw.status === "needs-count" ? "needs-count" : "closed")
     const prev = byId.get(raw.id)
     byId.set(raw.id, prev ? mergeRow(next, prev) : next)
   }

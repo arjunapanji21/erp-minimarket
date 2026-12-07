@@ -1,9 +1,10 @@
 /**
  * Nota yang menunjuk shiftId yang tidak ada di pos_shifts.
- * Perbaikan hanya menambah shift tertutup penanda — qty, uang, dan shiftId nota tidak diubah.
+ * Perbaikan hanya menambah shift penanda "perlu hitung" — qty, uang, dan shiftId nota tidak diubah.
  */
 import { randomUUID } from "node:crypto";
 import { putAndLog, type DataStore, type EntityRow } from "../database";
+import { SHIFT_NEEDS_COUNT } from "../pos/shift-status";
 
 const ORIGIN = "system-orphan-shift";
 
@@ -92,13 +93,13 @@ export async function applyOrphanShiftRepair(db: DataStore): Promise<{ shiftsCre
       cashierUsername: seed.cashierUsername,
       cashierName: seed.cashierName,
       openingCash: 0,
-      status: "closed",
+      // Never counted: not "closed" (that would read as counted with a zero variance).
+      status: SHIFT_NEEDS_COUNT,
+      needsCount: true,
       openedAt,
-      closedAt: now,
-      closedByDeviceId: seed.deviceId,
-      closedByUsername: seed.cashierUsername,
+      closedAt: null,
       offlineReplay: true,
-      note: "Dibuat otomatis dari nota yang menunjuk shift yang belum ada di master",
+      note: "Dibuat otomatis dari nota yang menunjuk shift yang belum ada di master; perlu hitung kas",
     };
     await putAndLog(db, "pos_shifts", row, {
       changeId: randomUUID(),

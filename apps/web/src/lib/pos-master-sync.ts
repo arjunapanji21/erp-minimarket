@@ -34,7 +34,7 @@ import {
 } from "@/lib/pos-outbox-failure"
 import { SALES_LOCAL_CAP } from "@/lib/store-sync-policy"
 import { adoptedShiftTotals, normalizeStorePolicy, type StorePolicy } from "@/lib/pos-cash-rules"
-import { remapOutboxShiftId } from "@/lib/pos-shift-recovery"
+import { queueShiftOpenFirst, remapOutboxShiftId } from "@/lib/pos-shift-recovery"
 import {
   clearOutboxWaits,
   describeOutboxFailure,
@@ -114,7 +114,10 @@ type OutboxItem = (
       kind: "cash-movement"
       movement: { id: string; shiftId: string; kind: "cash-in" | "cash-out"; amount: number; reason: string; actorUsername: string; at: string; approvalId?: string }
     }
-  | { kind: "shift-open"; shift: { id: string; registerCode: string; cashierUsername: string; cashierName: string; openingCash: number } }
+  | {
+      kind: "shift-open"
+      shift: { id: string; registerCode: string; cashierUsername: string; cashierName: string; openingCash: number; openedAt?: string }
+    }
   | {
       kind: "shift-close"
       shiftId: string
@@ -129,6 +132,8 @@ type OutboxItem = (
       varianceOfflineApproval?: OfflineApproval
       /** Tutup shift saat masih ada nota yang belum sampai master. */
       ledgerIncomplete?: boolean
+      /** Real close time on this PC (the master keeps it when the close arrives late). */
+      closedAt?: string
     }
 ) & {
   enqueuedAt?: string
@@ -436,6 +441,61 @@ function saveShiftConflict(value: ShiftConflict | null): void {
   } catch {
     /* ignore */
   }
+}
+
+/* ── Shift opened on this PC must reach the master as OPEN at the first sync ── */
+
+export const POS_SHIFT_OPEN_ACKS_KEY = "starter.pos.shift-open-acks"
+
+function loadShiftOpenAcks(): string[] {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(POS_SHIFT_OPEN_ACKS_KEY) ?? "[]") as unknown
+    return Array.isArray(parsed) ? parsed.map(String) : []
+  } catch {
+    return []
+  }
+}
+
+function rememberShiftOpenAck(id: string): void {
+  try {
+    const ids = loadShiftOpenAcks().filter((x) => x !== id)
+    localStorage.setItem(POS_SHIFT_OPEN_ACKS_KEY, JSON.stringify([id, ...ids].slice(0, 50)))
+  } catch {
+    /* ignore */
+  }
+}
+
+/**
+ * The active shift of this PC was never acknowledged as open by the master (opened offline, or its
+ * open item was lost): queue its open BEFORE its first receipt / cash / close, so the master sees a
+ * hanging shift (and never has to invent one from a receipt). Skipped when the master already lists
+ * it as open, or cannot be reached.
+ */
+async function ensureActiveShiftAnnounced(): Promise<void> {
+  if (!isLanSlaveDevice()) return
+  const active = peekActiveShift()
+  if (!active?.id || loadShiftOpenAcks().includes(active.id)) return
+  const queue = loadOutbox()
+  if (queue.some((item) => item.kind === "shift-open" && item.shift.id === active.id)) return
+  const open = await fetchOpenShiftIds()
+  if (!open) return
+  if (open.has(active.id)) {
+    rememberShiftOpenAck(active.id)
+    return
+  }
+  const next = queueShiftOpenFirst(loadOutbox(), {
+    kind: "shift-open",
+    shift: {
+      id: active.id,
+      registerCode: getRegisterCode(),
+      cashierUsername: active.cashierUsername,
+      cashierName: active.cashierName,
+      openingCash: active.openingCash,
+      openedAt: active.openedAt,
+    },
+    enqueuedAt: new Date().toISOString(),
+  })
+  saveOutbox(next)
 }
 
 /* ── Shift reconcile (shift closed on the master while this PC still had data for it) ── */
@@ -806,9 +866,18 @@ export async function flushPosOutbox(
         } else if (item.kind === "shift-open") {
           try {
             await post("/pos/shifts/open", item.shift)
+            rememberShiftOpenAck(item.shift.id)
             const conflict = loadShiftConflict()
             if (conflict?.localShiftId === item.shift.id) saveShiftConflict(null)
           } catch (error) {
+            // The master already has this shift (opened / auto-created elsewhere): nothing to send.
+            if (error instanceof MasterHttpError && error.status === 409 && /sudah ada di master/i.test(error.message)) {
+              rememberShiftOpenAck(item.shift.id)
+              failureLog = recordOutboxSuccess(failureLog, itemKey, Date.now())
+              processed += 1
+              await yieldToUi()
+              continue
+            }
             const active = registerShiftConflict(error)
             if (!active) throw error
             if (sameUser(active.cashierUsername, item.shift.cashierUsername)) {
@@ -845,6 +914,7 @@ export async function flushPosOutbox(
             ...(item.varianceApprovalId ? { varianceApprovalId: item.varianceApprovalId } : {}),
             ...(item.varianceOfflineApproval ? { varianceOfflineApproval: item.varianceOfflineApproval } : {}),
             ...(item.ledgerIncomplete ? { ledgerIncomplete: true } : {}),
+            ...(item.closedAt ? { closedAt: item.closedAt } : {}),
           })
         }
         failureLog = recordOutboxSuccess(failureLog, itemKey, Date.now())
@@ -1246,6 +1316,13 @@ async function autoFlushTick(): Promise<void> {
   if (getLanStatus() !== "offline") {
     try {
       await runDueShiftReconciles()
+    } catch {
+      /* retried next tick */
+    }
+  }
+  if (getLanStatus() !== "offline") {
+    try {
+      await ensureActiveShiftAnnounced()
     } catch {
       /* retried next tick */
     }
@@ -1863,7 +1940,7 @@ export function pushShiftCloseToMaster(input: {
   varianceOfflineApproval?: OfflineApproval
   ledgerIncomplete?: boolean
 }): void {
-  enqueue({ kind: "shift-close", ...input })
+  enqueue({ kind: "shift-close", closedAt: new Date().toISOString(), ...input })
 }
 
 export function posOutboxPendingCount(): number {

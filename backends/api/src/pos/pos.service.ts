@@ -39,6 +39,7 @@ import {
 } from "../inventory/fifo";
 import { buildValuationReport, type ValuationReportQuery } from "./valuation-report";
 import { decideIncomingNote } from "./sale-conflict";
+import { SHIFT_NEEDS_COUNT, clientEventTime, isUncountedAutoShift, presentShift } from "./shift-status";
 import {
   SHIFT_RECONCILES,
   coerceReconcileRequest,
@@ -135,7 +136,8 @@ export function rupiah(value: number): string {
 
 /** Refund dibayar tunai? Dokumen lama tanpa refundMethod mengikuti metode bayar nota. */
 /** Field shift yang aman dikirim ke perangkat lain. */
-export function publicShift(row: EntityRow): Record<string, unknown> {
+export function publicShift(raw: EntityRow): Record<string, unknown> {
+  const row = presentShift(raw);
   return {
     id: row.id,
     registerCode: row.registerCode,
@@ -1021,6 +1023,8 @@ export class PosService {
       cashierUsername: string;
       cashierName: string;
       openingCash: number;
+      /** Real open time on the cashier PC (shift opened offline, sent later). */
+      openedAt?: string;
     },
   ): Promise<EntityRow> {
     const registerCode = String(input.registerCode ?? "").trim();
@@ -1031,8 +1035,28 @@ export class PosService {
       throw new BadRequestException("Modal awal tidak valid");
     }
     return this.exclusiveRegister(async () => {
+      const clientOpenedAt = clientEventTime(input.openedAt, Date.now());
       if (input.id) {
         const same = await this.db.get(SHIFTS, input.id);
+        // A shift the master auto-created from this cashier's offline receipt: the real open
+        // arrives now → take the cashier's opening cash / time (and open it if the register is free).
+        if (same && same.deviceId === device.id && same.registerCode === registerCode && isUncountedAutoShift(same)) {
+          const [other] = await this.db.find(SHIFTS, { registerCode, status: "open" }, { limit: 1 });
+          const now = new Date().toISOString();
+          const upgraded: EntityRow = {
+            ...same,
+            openingCash,
+            openedAt: clientOpenedAt ?? same.openedAt,
+            cashierUsername: norm(input.cashierUsername) || same.cashierUsername,
+            cashierName: input.cashierName || same.cashierName,
+            ...(other ? {} : { status: "open", closedAt: null, closedByDeviceId: null, closedByUsername: null, needsCount: false }),
+            openReceivedAt: now,
+            version: Number(same.version ?? 1) + 1,
+            updatedAt: now,
+          };
+          await this.save(SHIFTS, upgraded, "update", device.id);
+          return upgraded;
+        }
         // Idempoten untuk retry outbox.
         if (same && same.deviceId === device.id && same.registerCode === registerCode) return same;
         if (same) throw new ConflictException(`Shift ${input.id} sudah ada di master`);
@@ -1058,7 +1082,8 @@ export class PosService {
         cashierName: input.cashierName,
         openingCash,
         status: "open",
-        openedAt: new Date().toISOString(),
+        openedAt: clientOpenedAt ?? new Date().toISOString(),
+        ...(clientOpenedAt ? { openReceivedAt: new Date().toISOString() } : {}),
       };
       await this.save(SHIFTS, shift, "insert", device.id);
       return shift;
@@ -1145,8 +1170,32 @@ export class PosService {
       if (!id) throw new BadRequestException("id pergerakan kas wajib");
       const existing = await this.db.get(CASH_MOVEMENTS, id);
       if (existing) {
-        if (existing.shiftId === shiftId && existing.deviceId === device.id) return existing;
-        throw new ConflictException(`Id pergerakan kas ${id} sudah dipakai`);
+        // Dedup by id: the same movement sent again writes nothing.
+        const same =
+          (existing.shiftId === shiftId || existing.localShiftId === shiftId) &&
+          existing.deviceId === device.id &&
+          String(existing.kind) === String(input.kind ?? "") &&
+          Math.abs((Number(existing.amount) || 0) - (Number(input.amount) || 0)) < 0.005;
+        if (same) return existing;
+        // Same id, different content: never overwrite; record the conflict once for review.
+        const excId = `exc-conflict-cash-${id}`;
+        if (!(await this.db.get(EXCEPTIONS, excId))) {
+          await this.save(
+            EXCEPTIONS,
+            this.exception(device, "late-item-conflict", {
+              id: excId,
+              movementId: id,
+              shiftId: existing.shiftId ?? null,
+              incomingShiftId: shiftId,
+              existing: { shiftId: existing.shiftId, kind: existing.kind, amount: existing.amount, deviceId: existing.deviceId },
+              incoming: { shiftId, kind: input.kind ?? null, amount: input.amount ?? null, deviceId: device.id },
+              message: `Kas ${id} dikirim lagi dengan isi berbeda — data master tidak ditimpa, perlu ditinjau`,
+            }),
+            "insert",
+            device.id,
+          );
+        }
+        throw new ConflictException(`Id pergerakan kas ${id} sudah dipakai dengan isi berbeda`);
       }
       const kind = String(input.kind ?? "");
       if (kind !== "cash-in" && kind !== "cash-out") {
@@ -1156,9 +1205,16 @@ export class PosService {
       if (!Number.isFinite(amount) || amount <= 0) throw new BadRequestException("Nominal tidak valid");
       const reason = String(input.reason ?? "").trim();
       if (!reason) throw new BadRequestException("Alasan wajib diisi");
-      const shift = await this.db.get(SHIFTS, shiftId);
+      const { shift, linkedFrom } = await this.resolveLocalShift(device, shiftId, {
+        registerCode: device.registerCode ?? null,
+        cashierUsername: input.actorUsername,
+        at: input.at,
+      });
       if (!shift) throw new NotFoundException("Shift tidak ditemukan");
-      if (shift.status !== "open") throw new ConflictException("Shift sudah tertutup");
+      const masterShiftId = String(shift.id);
+      // Late cash movement (shift already closed / auto-created): accepted on ITS OWN shift, flagged;
+      // the shift row (count, stored figures) is not touched.
+      const late = shift.status !== "open";
       await this.assertShiftOwnership(device, shift, String(device.registerCode ?? ""), "Shift milik perangkat lain");
       const settings = await this.settings();
       const digits = settings.currencyFractionDigits;
@@ -1195,7 +1251,7 @@ export class PosService {
       }
       const movement: EntityRow = {
         id,
-        shiftId,
+        shiftId: masterShiftId,
         registerCode: shift.registerCode ?? null,
         kind,
         amount: rounded,
@@ -1204,6 +1260,11 @@ export class PosService {
         approverUsername,
         // Mode longgar: kas keluar melebihi perkiraan isi laci dicatat sebagai tanda tinjau.
         ...(overDrawer ? { overDrawer: true } : {}),
+        ...(late
+          ? { late: true, lateAfterShiftClose: true, originShiftId: masterShiftId, shiftClosedAt: shift.closedAt ?? null, reviewRequired: true }
+          : {}),
+        // Cashier-PC shift id that is the same shift as this master shift (linked, not duplicated).
+        ...(linkedFrom ? { late: true, localShiftId: linkedFrom, originShiftId: masterShiftId, reviewRequired: true } : {}),
         actorUsername: norm(input.actorUsername) || String(shift.cashierUsername ?? ""),
         at: typeof input.at === "string" ? input.at : new Date().toISOString(),
         deviceId: device.id,
@@ -1213,6 +1274,20 @@ export class PosService {
         deletedAt: null,
       };
       await this.save(CASH_MOVEMENTS, movement, "insert", device.id);
+      if (late) {
+        await this.save(
+          EXCEPTIONS,
+          this.exception(device, "late-cash-movement", {
+            id: `exc-late-cash-${id}`,
+            movementId: id,
+            shiftId: masterShiftId,
+            registerCode: shift.registerCode ?? null,
+            message: `Kas ${kind === "cash-in" ? "masuk" : "keluar"} ${id} (${rupiah(rounded)}) diterima terlambat setelah shift ${masterShiftId} ditutup — tetap di shift asal, hitungan kas shift tidak diubah`,
+          }),
+          "insert",
+          device.id,
+        );
+      }
       return movement;
     });
   }
@@ -1233,12 +1308,17 @@ export class PosService {
       varianceOfflineApproval?: { approverUsername?: unknown; reason?: unknown; approvedAt?: unknown } | null;
       /** Nota shift belum seluruhnya sampai saat tutup (pengecualian antrean). */
       ledgerIncomplete?: boolean;
+      /** Real close time on the cashier PC (close sent later from the outbox). */
+      closedAt?: string;
     },
   ): Promise<EntityRow> {
     return this.exclusive(async () => {
-      const shift = await this.db.get(SHIFTS, id);
+      // A cashier-PC shift id linked to a master shift closes that shift (same physical drawer).
+      const { shift } = await this.resolveLocalShift(device, id, { registerCode: device.registerCode ?? null });
       if (!shift) throw new NotFoundException("Shift tidak ditemukan");
-      if (shift.status !== "open") {
+      id = String(shift.id);
+      // An auto-created shift (from an offline receipt) was never counted: the cashier's close counts it.
+      if (shift.status !== "open" && !isUncountedAutoShift(shift)) {
         // Idempoten untuk retry outbox dari perangkat yang sama.
         if (shift.closedByDeviceId === device.id) return shift;
         throw new ConflictException("Shift sudah tertutup");
@@ -1329,10 +1409,15 @@ export class PosService {
         }
       }
       const now = new Date().toISOString();
+      // A close that waited in the outbox keeps the cashier's real close time (not the sync time).
+      const clientClosedAt = clientEventTime(input.closedAt, Date.now(), shift.openedAt);
+      const delayed = clientClosedAt !== null && Date.now() - Date.parse(clientClosedAt) > OFFLINE_GRACE_MS;
       const closed: EntityRow = {
         ...shift,
         status: "closed",
-        closedAt: now,
+        closedAt: delayed ? clientClosedAt : now,
+        serverClosedAt: now,
+        needsCount: false,
         countedCash: counted,
         // Angka kas resmi dihitung server; versi klien disimpan terpisah untuk audit.
         expectedCash: server.expectedCash,
@@ -1407,12 +1492,27 @@ export class PosService {
     const where: WhereClause = {};
     if (filter.status) where.status = filter.status;
     if (filter.registerCode) where.registerCode = filter.registerCode;
-    return this.db.find(SHIFTS, where, {
-      includeDeleted: true,
-      order: "desc",
-      limit: pageLimit(filter.limit, 200),
-      offset: filter.offset,
-    });
+    const opts = { includeDeleted: true, order: "desc" as const, limit: pageLimit(filter.limit, 200), offset: filter.offset };
+    const rows = await this.db.find(SHIFTS, where, opts);
+    // Uncounted auto shifts are listed with the closed ones (history) but read as "needs-count".
+    if (filter.status === "closed" && !filter.offset) {
+      const pending = await this.db.find(SHIFTS, { ...where, status: SHIFT_NEEDS_COUNT }, { ...opts, offset: undefined });
+      rows.push(...pending);
+    }
+    const presented = rows.map(presentShift);
+    // An uncounted auto shift next to an open shift of the same cashier + register is most likely
+    // the same shift recorded twice (e.g. after a failed close): flag it for review, never merge data.
+    if (presented.some((row) => row.status === SHIFT_NEEDS_COUNT)) {
+      const open = await this.db.find(SHIFTS, { status: "open" });
+      for (const row of presented) {
+        if (row.status !== SHIFT_NEEDS_COUNT) continue;
+        const twin = open.find(
+          (o) => o.id !== row.id && o.registerCode === row.registerCode && norm(o.cashierUsername) === norm(row.cashierUsername),
+        );
+        if (twin) row.possibleDuplicateOf = twin.id;
+      }
+    }
+    return presented;
   }
 
   /* ── Sales ──────────────────────────────────────────────────────── */
@@ -1503,6 +1603,83 @@ export class PosService {
     };
   }
 
+  /** Open / not-final auto shifts of a register (small set), optionally all registers. */
+  private async liveShifts(registerCode: string | null): Promise<EntityRow[]> {
+    const where: WhereClause = registerCode ? { registerCode } : {};
+    const rows = [
+      ...(await this.db.find(SHIFTS, { ...where, status: "open" })),
+      ...(await this.db.find(SHIFTS, { ...where, status: SHIFT_NEEDS_COUNT })),
+      ...(await this.db.find(SHIFTS, { ...where, status: "closed", offlineReplay: true })).filter(isUncountedAutoShift),
+    ];
+    return rows.filter((row) => !row.deletedAt);
+  }
+
+  /** Master shift that already stands for this cashier-PC shift id (linked earlier). */
+  private async findLinkedShift(registerCode: string | null, localShiftId: string): Promise<EntityRow | null> {
+    const rows = await this.liveShifts(registerCode);
+    return rows.find((row) => Array.isArray(row.aliasShiftIds) && row.aliasShiftIds.map(String).includes(localShiftId)) ?? null;
+  }
+
+  /**
+   * The shift this cashier already has on this register for the same period: an OPEN shift opened
+   * before the receipt, else a not-final auto shift of the same business day. Only shifts this
+   * device may write to (own shift, or any shift for the PC master).
+   */
+  private async findSameCashierShift(
+    device: AuthedDevice,
+    registerCode: string,
+    cashierUsername: string,
+    atIso: string,
+    excludeId?: string,
+  ): Promise<EntityRow | null> {
+    const cashier = norm(cashierUsername);
+    if (!cashier) return null;
+    const at = Date.parse(atIso);
+    const rows = (await this.liveShifts(registerCode)).filter(
+      (row) =>
+        String(row.id) !== excludeId &&
+        norm(row.cashierUsername) === cashier &&
+        (device.role === "master" || row.deviceId === device.id),
+    );
+    const open = rows
+      .filter((row) => row.status === "open" && (!Number.isFinite(at) || Date.parse(String(row.openedAt ?? "")) <= at + 10 * 60_000))
+      .sort((a, b) => String(b.openedAt ?? "").localeCompare(String(a.openedAt ?? "")));
+    if (open[0]) return open[0];
+    const day = businessDate(Number.isFinite(at) ? new Date(at).toISOString() : new Date().toISOString());
+    return rows.find((row) => row.status !== "open" && businessDate(String(row.openedAt ?? "")) === day) ?? null;
+  }
+
+  /** Remember that a cashier-PC shift id is the same shift as `target` (no second record). */
+  private async linkShiftAlias(device: AuthedDevice, target: EntityRow, localShiftId: string): Promise<EntityRow> {
+    const aliases = Array.isArray(target.aliasShiftIds) ? target.aliasShiftIds.map(String) : [];
+    if (aliases.includes(localShiftId)) return target;
+    const now = new Date().toISOString();
+    const updated: EntityRow = { ...target, aliasShiftIds: [...aliases, localShiftId], version: Number(target.version ?? 1) + 1, updatedAt: now };
+    await this.save(SHIFTS, updated, "update", device.id);
+    return updated;
+  }
+
+  /** Shift id from a cashier PC → the master shift (direct, linked alias, or same cashier + register). */
+  private async resolveLocalShift(
+    device: AuthedDevice,
+    shiftId: string,
+    hint: { registerCode: string | null; cashierUsername?: unknown; at?: unknown },
+  ): Promise<{ shift: EntityRow | null; linkedFrom: string | null }> {
+    const direct = await this.db.get(SHIFTS, shiftId);
+    if (direct && !direct.deletedAt) return { shift: direct, linkedFrom: null };
+    const linked = await this.findLinkedShift(hint.registerCode, shiftId);
+    if (linked) return { shift: linked, linkedFrom: shiftId };
+    if (!hint.registerCode) return { shift: null, linkedFrom: null };
+    const same = await this.findSameCashierShift(
+      device,
+      hint.registerCode,
+      String(hint.cashierUsername ?? ""),
+      typeof hint.at === "string" ? hint.at : new Date().toISOString(),
+    );
+    if (!same) return { shift: null, linkedFrom: null };
+    return { shift: await this.linkShiftAlias(device, same, shiftId), linkedFrom: shiftId };
+  }
+
   /**
    * Shift untuk nota, termasuk replay offline (master mati seharian).
    * Nota yang sudah dibayar tidak ditolak hanya karena shift sudah ditutup
@@ -1511,45 +1688,65 @@ export class PosService {
   private async resolveShiftForSale(
     device: AuthedDevice,
     sale: EntityRow,
-  ): Promise<{ shift: EntityRow; lateOffline: boolean }> {
+  ): Promise<{ shift: EntityRow; lateOffline: boolean; autoShift?: boolean; linkedFrom?: string | null }> {
     const shiftId = typeof sale.shiftId === "string" ? sale.shiftId.trim() : "";
     const registerCode = String(sale.registerCode ?? "").trim();
     if (!shiftId) throw new BadRequestException("Penjualan wajib terikat shift (shiftId)");
     if (!registerCode) throw new BadRequestException("registerCode wajib");
     await this.assertRegisterForDevice(device, registerCode);
     const completedAt = Date.parse(String(sale.completedAt ?? ""));
-    let shift = await this.db.get(SHIFTS, shiftId);
-    if (!shift || shift.deletedAt) {
+    // A cashier-PC shift id the master does not know may be the SAME shift as one the master already
+    // has (e.g. a close that failed, then the PC started a new local shift): link, never duplicate.
+    const resolved = await this.resolveLocalShift(device, shiftId, {
+      registerCode,
+      cashierUsername: sale.cashierUsername,
+      at: sale.completedAt,
+    });
+    let shift = resolved.shift;
+    let linkedFrom = resolved.linkedFrom;
+    // An uncounted auto shift (possible duplicate) gives way to the cashier's open shift.
+    if (shift && !linkedFrom && isUncountedAutoShift(shift)) {
+      const open = await this.findSameCashierShift(device, registerCode, String(sale.cashierUsername ?? ""), String(sale.completedAt ?? ""), String(shift.id));
+      if (open && open.status === "open") {
+        shift = await this.linkShiftAlias(device, open, shiftId);
+        linkedFrom = shiftId;
+      }
+    }
+    if (!shift) {
+      // One shift per cashier shift id (= register + cashier + period on the cashier PC); a resend
+      // finds it by id. Not closed and not counted: it waits for the cashier's open / close.
       const openedAt = Number.isFinite(completedAt) ? new Date(completedAt).toISOString() : new Date().toISOString();
-      const now = new Date().toISOString();
+      const cashierDevice = device.role === "master" && typeof sale.deviceId === "string" && sale.deviceId ? sale.deviceId : device.id;
       shift = {
-        ...baseFields(device.id),
+        ...baseFields(cashierDevice),
         id: shiftId,
         registerCode,
-        deviceId: device.id,
+        deviceId: cashierDevice,
         cashierUsername: norm(sale.cashierUsername) || "kasir",
         cashierName: String(sale.cashierName ?? sale.cashierUsername ?? "Kasir"),
         openingCash: 0,
-        status: "closed",
+        status: SHIFT_NEEDS_COUNT,
+        needsCount: true,
         openedAt,
-        closedAt: now,
-        closedByDeviceId: device.id,
-        closedByUsername: norm(sale.cashierUsername) || "kasir",
+        closedAt: null,
         offlineReplay: true,
-        note: "Dibuat otomatis dari nota offline — shift belum ada di master saat sinkron",
+        createdFromSaleId: typeof sale.id === "string" ? sale.id : null,
+        note: "Dibuat otomatis dari nota offline — shift belum ada di master saat sinkron; perlu hitung kas",
       };
       await this.save(SHIFTS, shift, "insert", device.id);
-      return { shift, lateOffline: true };
+      return { shift, lateOffline: false, autoShift: true };
     }
     if (String(shift.registerCode ?? "") !== registerCode) {
       throw new BadRequestException("registerCode tidak cocok dengan shift");
     }
     shift = await this.assertShiftOwnership(device, shift, registerCode, "Shift ini milik perangkat lain");
-    if (shift.status === "open") return { shift, lateOffline: false };
+    if (shift.status === "open") return { shift, lateOffline: false, linkedFrom };
+    // Auto-created, not counted yet: not a closed shift.
+    if (isUncountedAutoShift(shift)) return { shift, lateOffline: false, linkedFrom };
     // Nota sudah dibayar di kasir. Shift yang keburu tertutup (close terkirim
     // lebih dulu, atau replay keesokan hari) tidak boleh 409 — itu yang
     // menahan satu hari penuh di slave dan membuat laporan master kosong.
-    return { shift, lateOffline: true };
+    return { shift, lateOffline: true, linkedFrom };
   }
 
   /**
@@ -1677,7 +1874,33 @@ export class PosService {
         )[0] ?? null);
     // Id atau struk yang sama sudah di master → jangan timpa (konflik). Nota baru tetap masuk.
     const decision = decideIncomingNote(existingById, existingByNo, sale);
-    if (decision === "keep-existing") return (existingById ?? existingByNo) as EntityRow;
+    if (decision === "keep-existing") {
+      const kept = (existingById ?? existingByNo) as EntityRow;
+      // Dedup by id: same receipt → nothing written. Different content → keep the master's row
+      // and record the conflict once for review (never overwrite).
+      const differs =
+        existingById &&
+        (![String(existingById.shiftId ?? ""), String(existingById.localShiftId ?? "")].includes(String(sale.shiftId ?? "")) ||
+          Math.abs((Number(existingById.total) || 0) - (Number(sale.total) || 0)) >= 0.005);
+      if (differs && !(await this.db.get(EXCEPTIONS, `exc-conflict-sale-${id}`))) {
+        await this.save(
+          EXCEPTIONS,
+          this.exception(device, "late-item-conflict", {
+            id: `exc-conflict-sale-${id}`,
+            saleId: id,
+            saleNo: existingById.saleNo ?? sale.saleNo ?? null,
+            shiftId: existingById.shiftId ?? null,
+            incomingShiftId: sale.shiftId ?? null,
+            existing: { shiftId: existingById.shiftId, total: existingById.total },
+            incoming: { shiftId: sale.shiftId ?? null, total: sale.total ?? null, deviceId: device.id },
+            message: `Nota ${String(existingById.saleNo ?? id)} dikirim lagi dengan isi berbeda — data master tidak ditimpa, perlu ditinjau`,
+          }),
+          "insert",
+          device.id,
+        );
+      }
+      return kept;
+    }
     const status = (sale.status as string) || "completed";
     if (status !== "completed") {
       throw new BadRequestException(
@@ -1709,6 +1932,35 @@ export class PosService {
     const delayed = Number.isFinite(completedAt) && now - completedAt > OFFLINE_GRACE_MS;
     const reviewReasons: string[] = [];
     const exceptions: EntityRow[] = [];
+    if (resolvedShift.linkedFrom) {
+      // Offline receipt of a cashier-PC shift that is the same as this master shift: late + reference.
+      reviewReasons.push(`nota-ditautkan-ke-shift-terbuka:${resolvedShift.linkedFrom}`);
+      const excId = `exc-linked-${resolvedShift.linkedFrom}`;
+      if (!(await this.db.get(EXCEPTIONS, excId))) {
+        exceptions.push(
+          this.exception(device, "offline-sale-linked", {
+            id: excId,
+            saleId: id,
+            saleNo: sale.saleNo,
+            shiftId: shift.id,
+            localShiftId: resolvedShift.linkedFrom,
+            registerCode: sale.registerCode ?? null,
+            message: `Nota offline dari shift kasir ${resolvedShift.linkedFrom} ditautkan ke shift ${String(shift.id)} (kasir + register + periode sama) — tidak dibuat shift baru`,
+          }),
+        );
+      }
+    }
+    if (resolvedShift.autoShift) {
+      exceptions.push(
+        this.exception(device, "auto-shift-needs-count", {
+          id: `exc-auto-shift-${String(shift.id)}`,
+          shiftId: shift.id,
+          registerCode: sale.registerCode ?? null,
+          cashierUsername: shift.cashierUsername ?? null,
+          message: `Shift ${String(shift.id)} dibuat otomatis dari nota offline (kas awal belum diketahui) — perlu hitung kas, bukan dianggap tutup`,
+        }),
+      );
+    }
     if (resolvedShift.lateOffline) {
       reviewReasons.push("nota-offline-shift-sudah-tutup");
       exceptions.push(
@@ -2154,6 +2406,11 @@ export class PosService {
         serverReceivedAt: new Date().toISOString(),
         reviewRequired: reviewReasons.length > 0,
         reviewReasons,
+        // Late receipt: stays on its own shift, flagged with the origin shift.
+        ...(resolvedShift.lateOffline
+          ? { late: true, lateAfterShiftClose: true, originShiftId: shift.id, shiftClosedAt: shift.closedAt ?? null }
+          : {}),
+        ...(resolvedShift.linkedFrom ? { late: true, localShiftId: resolvedShift.linkedFrom, originShiftId: shift.id } : {}),
       };
       delete (stored as Record<string, unknown>).approvalId;
       await this.save(SALES, stored, "insert", device.id);

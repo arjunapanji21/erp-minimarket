@@ -192,6 +192,12 @@ export function PosExceptionsPanel() {
       text: `${stockShortages.length} penjualan melebihi stok sistem (${names}) — cek fisik/GR, stok tercatat minus.`,
     })
   }
+  for (const s of (master?.closedShifts ?? []).filter((row) => row.status === "needs-count")) {
+    flags.push({
+      level: "tinggi",
+      text: `Shift ${s.id} (${s.registerCode ?? "-"}, ${s.cashierName ?? s.cashierUsername ?? "-"}) dibuat otomatis dari nota offline — perlu hitung kas; selisih belum diketahui (bukan nol).`,
+    })
+  }
   if (reconcileReports.length > 0) {
     flags.push({
       level: "tinggi",

@@ -34,3 +34,21 @@ export function remapOutboxShiftId<T extends ShiftBoundItem>(items: T[], from: s
   }
   return changed
 }
+
+/**
+ * Put a shift's open in the queue before its first item (receipt / cash / correction / close) when
+ * it is missing. Idempotent: an open already queued leaves the queue unchanged.
+ */
+export function queueShiftOpenFirst<T extends ShiftBoundItem>(items: readonly T[], open: T & { kind: "shift-open" }): T[] {
+  const id = open.shift.id
+  if (items.some((item) => item.kind === "shift-open" && item.shift.id === id)) return [...items]
+  const boundTo = (item: ShiftBoundItem): boolean =>
+    (item.kind === "sale" && item.sale.shiftId === id) ||
+    (item.kind === "cash-movement" && item.movement.shiftId === id) ||
+    (item.kind === "shift-close" && item.shiftId === id) ||
+    (item.kind === "sale-status" && item.refundShiftId === id) ||
+    (item.kind === "sale-return" && item.payload.refundShiftId === id)
+  const at = items.findIndex((item) => boundTo(item))
+  if (at < 0) return [...items, open]
+  return [...items.slice(0, at), open, ...items.slice(at)]
+}

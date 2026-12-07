@@ -16,6 +16,7 @@ import {
   type ReconcileOutboxItem,
   type ShiftReconcileResponse,
 } from "../src/lib/pos-shift-reconcile.ts"
+import { queueShiftOpenFirst } from "../src/lib/pos-shift-recovery.ts"
 
 let n = 0
 const ok = (name: string, fn: () => void) => {
@@ -106,6 +107,20 @@ ok("noop clears state; prune drops old resolved only", () => {
   const old = nextShiftReconcileState({}, S, result({ ackAt: "2026-11-01T00:00:00.000Z" }), "2026-11-01T00:00:00.000Z")
   assert.deepEqual(pruneShiftReconcileStates(old, Date.parse(NOW)), {})
   assert.ok(pruneShiftReconcileStates(states, Date.parse(NOW))[S])
+})
+
+ok("offline-opened shift: open queued before its first item, once", () => {
+  type Item = Parameters<typeof queueShiftOpenFirst>[0][number]
+  const open = { kind: "shift-open" as const, shift: { id: "SH-OFF" } }
+  const items: Item[] = [
+    { kind: "sale", sale: { shiftId: "SH-PREV" } },
+    { kind: "sale", sale: { shiftId: "SH-OFF" } },
+    { kind: "cash-movement", movement: { shiftId: "SH-OFF" } },
+  ]
+  const once = queueShiftOpenFirst(items, open)
+  assert.deepEqual(once.map((i) => i.kind), ["sale", "shift-open", "sale", "cash-movement"])
+  assert.deepEqual(queueShiftOpenFirst(once, open), once, "idempotent")
+  assert.deepEqual(queueShiftOpenFirst([], open).map((i) => i.kind), ["shift-open"], "no items yet → sent as open anyway")
 })
 
 console.log(`pos-shift-reconcile self-check: ${n} lulus`)

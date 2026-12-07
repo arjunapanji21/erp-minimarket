@@ -2123,6 +2123,7 @@ export function PosPage() {
       cashierUsername: opened.cashierUsername,
       cashierName: opened.cashierName,
       openingCash: opened.openingCash,
+      openedAt: opened.openedAt,
     })
     recordAudit({
       action: "create",
@@ -2213,6 +2214,7 @@ export function PosPage() {
       cashierUsername: opened.cashierUsername,
       cashierName: opened.cashierName,
       openingCash: opened.openingCash,
+      openedAt: opened.openedAt,
     })
     recordAudit({
       action: "create",

@@ -18,6 +18,7 @@ import {
   type ShiftReconcileReport,
   type ShiftSideSnapshot,
 } from "../sync/shift-reconcile";
+import { isUncountedAutoShift } from "./shift-status";
 
 export const SHIFT_RECONCILES = "_shift_reconciles";
 
@@ -124,8 +125,9 @@ export async function masterSnapshot(db: DataStore, shift: EntityRow): Promise<S
   const id = str(shift.id);
   const sales = await db.find(SALES, { shiftId: id }, { includeDeleted: false });
   const moves = await db.find(CASH_MOVEMENTS, { shiftId: id });
+  // An auto-created shift that nobody counted is hanging, not closed.
   const closing: ShiftClosing | null =
-    shift.status !== "open"
+    shift.status !== "open" && !isUncountedAutoShift(shift)
       ? {
           closedAt: str(shift.closedAt),
           countedCash: nullableNum(shift.countedCash),
@@ -169,7 +171,7 @@ export type ShiftReconcileResult = {
 };
 
 function closingOf(shift: EntityRow): ShiftReconcileResult["masterClosing"] {
-  if (shift.status === "open") return null;
+  if (shift.status === "open" || isUncountedAutoShift(shift)) return null;
   return {
     closedAt: str(shift.closedAt),
     closedByUsername: str(shift.closedByUsername),
