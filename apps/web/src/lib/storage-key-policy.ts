@@ -19,6 +19,7 @@ export const LOCAL_DEVICE_KEYS: readonly string[] = [
   "starter.pos.shift-open-acks", // id shift yang sudah diakui terbuka oleh master (perangkat ini)
   "starter.license.last-verified", // slave: lisensi master terakhir yang terverifikasi di perangkat ini (lengket)
   "starter.license.publish-refused", // master: alasan publikasi license_status terakhir ditolak (diagnostik)
+  "starter.sync.master-request-seen", // id permintaan "Sinkronkan sekarang" master terakhir yang sudah dijalankan perangkat ini
 ]
 
 export const UNREVIEWED_BASELINE: readonly string[] = [

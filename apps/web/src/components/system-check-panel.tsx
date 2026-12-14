@@ -194,6 +194,11 @@ export function SystemCheckPanel({
         notify(
           `HPP ${out.hppFilled} · baris jual ${out.saleLinesFilled} (${out.salesTouched} nota) · shift ${out.shiftsFixed.length}`,
         )
+      } else if (fix.action === "repair-return-drawer") {
+        const out = await api.repairReturnDrawer()
+        notify(
+          `Retur ditautkan ke laci ${out.linked} (shift berjalan ${out.toOpenShift}, penyesuaian shift tertutup ${out.adjustments}) · belum bisa ditentukan ${out.unresolved} · tanggal retur lama dicatat ${out.returnDatesLinked ?? 0}`,
+        )
       } else if (fix.action === "repair-sync-batch") {
         const { repairOversizedCollectionSync } = await import("@/lib/repair-sync-batch")
         const out = await repairOversizedCollectionSync()

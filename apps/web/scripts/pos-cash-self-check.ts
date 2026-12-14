@@ -27,6 +27,10 @@ ok("retur nota kartu: tunai hanya bila dipilih tunai", () => {
   assert.equal(refundIsCash("card", "original"), false)
   assert.equal(refundIsCash("qris", "cash"), true)
 })
+ok("tukar barang: lewat laci seperti tunai (nota pengganti tunai menerima nilainya)", () => {
+  assert.equal(refundIsCash("cash", "exchange"), true)
+  assert.equal(refundIsCash("qris", "exchange"), true)
+})
 const STRICT = normalizeStorePolicy({ cashOutApprovalThreshold: 500_000, cashMovementMax: 10_000_000, blockCashOutOverDrawer: true, cashVarianceTolerance: 5_000, voidStrictOrigin: true, requireApprovalVoidRefund: true })
 ok("default longgar: semua ambang kosong, stok minus boleh (r8)", () => {
   assert.deepEqual(normalizeStorePolicy(null), DEFAULT_STORE_POLICY)

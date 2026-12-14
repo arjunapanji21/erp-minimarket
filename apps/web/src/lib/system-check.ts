@@ -192,6 +192,17 @@ export class SystemApi {
       shiftsFixed: string[]
     }>("POST", "/repair-costing", {})
   }
+  repairReturnDrawer() {
+    return this.request<{
+      linked: number
+      toOpenShift: number
+      adjustments: number
+      unresolved: number
+      unresolvedReported: number
+      shiftsAffected: string[]
+      returnDatesLinked?: number
+    }>("POST", "/repair-return-drawer", {})
+  }
   settings() {
     return this.request<{ extraBackupDir: string | null }>("GET", "/settings")
   }

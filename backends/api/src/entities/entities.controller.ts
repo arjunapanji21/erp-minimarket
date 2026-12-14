@@ -13,6 +13,7 @@ import {
   Res,
   UseGuards,
 } from "@nestjs/common";
+import { withRecordedBy } from "../access/write-attribution";
 import {
   assertCollectionReadable,
   assertCollectionDeletable,
@@ -75,11 +76,32 @@ export class EntitiesController {
       // Slave tidak boleh batch-mutate log append-only lewat shortcut ini.
       assertCollectionWritable(name, device, user, "insert");
     }
+    // A create for an id that already exists overwrites it (replay merge) → needs update rights
+    // (same rule as POST :name), e.g. a cashier may add new items but not edit existing ones.
+    const existingIds = new Set<string>();
+    for (const op of raw) {
+      if (op.kind !== "create") continue;
+      const id = typeof op.body?.id === "string" ? op.body.id.trim() : "";
+      if (id && (await this.entities.getById(name, id))) existingIds.add(id);
+    }
+    // Append-only logs are exempt: re-sending an existing row there is an idempotent no-op.
+    if (existingIds.size > 0 && !isAppendOnlyForSlave(name)) {
+      assertCollectionWritable(name, device, user, "update");
+      await this.entities.assertSensitiveWrite(name, device, user, "update");
+    }
+    // A create/update that sets deletedAt is a delete (same rule as PUT and /sync/push).
+    if (raw.some((op) => (op.kind === "create" || op.kind === "update") && isSoftDeletePayload(op.body))) {
+      assertCollectionDeletable(name, device, user);
+      await this.entities.assertSensitiveWrite(name, device, user, "delete");
+    }
     const ops = raw
       .map((op) => {
         const kind = String(op.kind ?? "");
         if (kind !== "create" && kind !== "update" && kind !== "remove") return null;
-        return { kind, id: op.id, body: op.body } as {
+        const opId = typeof op.body?.id === "string" ? op.body.id.trim() : "";
+        // Who / which PC recorded a new stock or purchasing row (master stamp, not the client's).
+        const body = kind === "remove" ? op.body : withRecordedBy(name, op.body, kind === "create" && !existingIds.has(opId), device, user);
+        return { kind, id: op.id, body } as {
           kind: "create" | "update" | "remove";
           id?: string;
           body?: Record<string, unknown>;
@@ -112,7 +134,8 @@ export class EntitiesController {
     const op = existing ? "update" : "insert";
     assertCollectionWritable(name, device, user, op);
     await this.entities.assertSensitiveWrite(name, device, user, op);
-    return this.entities.create(name, body, device.id);
+    if (isSoftDeletePayload(body)) assertCollectionDeletable(name, device, user);
+    return this.entities.create(name, withRecordedBy(name, body, !existing, device, user), device.id);
   }
 
   /**
@@ -220,7 +243,7 @@ export class EntitiesController {
     assertCollectionWritable(name, device, user, "update");
     await this.entities.assertSensitiveWrite(name, device, user, "update");
     if (isSoftDeletePayload(body)) assertCollectionDeletable(name, device, user);
-    const result = await this.entities.update(name, id, body, device.id);
+    const result = await this.entities.update(name, id, withRecordedBy(name, body, false, device, user), device.id);
     if (!result) throw new NotFoundException("Entity not found");
     return result;
   }

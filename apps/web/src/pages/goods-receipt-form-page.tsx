@@ -11,6 +11,7 @@ import {
   XCircleIcon,
 } from "lucide-react"
 import { toast } from "sonner"
+import { purchasePostingBlockedReason } from "@/lib/collection-write-policy"
 import { FormSkeleton } from "@/components/loading-skeletons"
 import { GrLinesKeyboardTable } from "@/components/goods-receipt/gr-lines-keyboard-table"
 import { PurchaseReturnDialog } from "@/components/goods-receipt/purchase-return-dialog"
@@ -617,6 +618,11 @@ export function GoodsReceiptFormPage() {
   }
 
   function persistDraft(): string | null {
+    const blocked = purchasePostingBlockedReason()
+    if (blocked) {
+      toast.error(blocked)
+      return null
+    }
     if (formReadOnly) {
       toast.error(tx("This receipt cannot be edited", "Penerimaan ini tidak bisa diedit"))
       return null

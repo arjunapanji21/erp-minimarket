@@ -466,8 +466,8 @@ export function LanRoleSettingsPanel() {
                   "Satu tombol: kirim penjualan lokal ke master dan unduh data toko. Auto-sync juga berjalan di latar belakang.",
                 )
               : tx(
-                  "One button: send pending POS queue and publish store data so cashier PCs stay up to date. Auto-sync also runs in the background.",
-                  "Satu tombol: kirim antrean POS dan publikasikan data toko agar PC kasir tetap mutakhir. Auto-sync juga berjalan di latar belakang.",
+                  "One button: send pending POS queue, publish store data, and make every connected cashier PC sync too (offline PCs follow when they reconnect). Auto-sync also runs in the background.",
+                  "Satu tombol: kirim antrean POS, publikasikan data toko, dan minta semua PC kasir yang terhubung ikut sinkron (PC yang offline menyusul saat tersambung lagi). Auto-sync juga berjalan di latar belakang.",
                 )}
           </p>
         </div>

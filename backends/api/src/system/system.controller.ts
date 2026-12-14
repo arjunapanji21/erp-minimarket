@@ -89,6 +89,13 @@ export class SystemController {
     return this.system.costingApply(this.system.resolveToken(token));
   }
 
+  /** One-click: retur/refund tunai lama tanpa laci → shift yang terbuka saat retur (idempoten). */
+  @Post("repair-return-drawer")
+  @HttpCode(200)
+  repairReturnDrawer(@Headers("x-system-token") token: string) {
+    return this.system.repairReturnDrawer(this.system.resolveToken(token));
+  }
+
   @Post("report")
   @HttpCode(200)
   report(@Headers("x-system-token") token: string, @Body() body: { report?: unknown }) {
@@ -286,6 +293,13 @@ export class SystemEmergencyController {
   repairCosting(@Req() req: unknown, @Headers("x-system-token") token: string) {
     assertLoopback(req);
     return this.system.costingApply(this.system.resolveToken(token));
+  }
+
+  @Post("repair-return-drawer")
+  @HttpCode(200)
+  repairReturnDrawer(@Req() req: unknown, @Headers("x-system-token") token: string) {
+    assertLoopback(req);
+    return this.system.repairReturnDrawer(this.system.resolveToken(token));
   }
 
   @Get("settings")

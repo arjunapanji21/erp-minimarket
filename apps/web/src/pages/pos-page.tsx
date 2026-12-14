@@ -1228,6 +1228,8 @@ export function PosPage() {
   const [pendingAction, setPendingAction] = React.useState<PendingPosAction | null>(null)
   const [cashLimits, setCashLimits] = React.useState(() => loadCachedCashLimits())
   const [returnRefundMethod, setReturnRefundMethod] = React.useState<RefundMethod>("original")
+  /** Tukar barang: retur yang nilainya menjadi potongan nota pengganti berikutnya. */
+  const [pendingExchange, setPendingExchange] = React.useState<{ returnId: string; saleNo: string; amount: number } | null>(null)
   React.useEffect(() => {
     let alive = true
     void refreshCashLimits().then((limits) => {
@@ -2042,10 +2044,13 @@ export function PosPage() {
     ? pointsEarnedFor(total, memberTier(selectedMember), loyaltyConfig)
     : 0
   const isCashPayment = paymentOption?.kind === "cash"
-  const tenderedValue = parseAmountInput(tendered, currencySettings)
+  // Tukar barang: nilai retur ikut membayar nota ini; pelanggan cukup membayar selisih (tunai).
+  const exchangeCredit = pendingExchange ? Math.max(0, pendingExchange.amount) : 0
+  const parsedTendered = parseAmountInput(tendered, currencySettings)
+  const tenderedValue = tendered.trim() === "" && exchangeCredit > 0 ? 0 : parsedTendered
   const tenderedFilled =
-    tendered.trim() !== "" && Number.isFinite(tenderedValue)
-  const change = tenderedFilled ? tenderedValue - total : 0
+    (tendered.trim() !== "" || exchangeCredit > 0) && Number.isFinite(tenderedValue)
+  const change = tenderedFilled ? tenderedValue + exchangeCredit - total : 0
   const requiresReference = !isCashPayment
   const referenceFilled = paymentReference.trim() !== ""
   const discountPending =
@@ -2055,7 +2060,8 @@ export function PosPage() {
     cartDetails.length > 0 &&
     !discountPending &&
     tenderedFilled &&
-    (isCashPayment ? tenderedValue >= total : referenceFilled)
+    (exchangeCredit > 0 && !isCashPayment ? false : true) &&
+    (isCashPayment ? tenderedValue + exchangeCredit >= total : referenceFilled)
   const quickTenders = nearestTenderAmounts(total, currencySettings)
   const activeHeldBills = heldBills.filter((b) => b.status === "held")
   const cashierName = shift?.cashierName ?? (sessionUser.name.trim() || "—")
@@ -2721,8 +2727,8 @@ export function PosPage() {
   }
 
   async function changeSaleStatus(sale: PosSaleRecord, status: "refunded" | "voided") {
-    if (status === "voided" && !shift) {
-      toast.error("Buka shift dulu — uang void keluar dari laci shift aktif.")
+    if (!shift && (status === "voided" || sale.paymentMethod === "cash")) {
+      toast.error(`Buka shift dulu — uang ${status === "voided" ? "void" : "refund"} keluar dari laci shift aktif.`)
       return
     }
     if (!(await saleActionAllowed(sale, status === "voided" ? "void" : "refund"))) return
@@ -2734,7 +2740,8 @@ export function PosPage() {
       // Void (uang belum keluar dari laci berbeda) boleh offline; refund tetap wajib master.
       offlineAllowed: status === "voided",
       execute: (ctx) => {
-        setSales(patchPosSale(sale.id, { status }))
+        // Refund date = the day omzet drops (the receipt's own day is not rewritten).
+        setSales(patchPosSale(sale.id, { status, statusUpdatedAt: new Date().toISOString() }))
         // Uang refund keluar dari laci shift yang sedang aktif, termasuk untuk
         // penjualan shift sebelumnya (B24).
         if (sale.paymentMethod === "cash" && shift) {
@@ -2837,6 +2844,11 @@ export function PosPage() {
       toast.error("Alasan retur wajib diisi")
       return
     }
+    // Cash refunds leave the active shift's drawer; without one the money is booked nowhere.
+    if (!shift && refundIsCash(sale.paymentMethod, returnRefundMethod)) {
+      toast.error("Buka shift dulu — uang retur tunai keluar dari laci shift aktif.")
+      return
+    }
     const returnId = `RET-${Date.now().toString(36).toUpperCase()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`
     guardAction({
       kind: "refundSale",
@@ -2850,17 +2862,35 @@ export function PosPage() {
           returnedQuantities: plan.returnedQuantities,
           returnedAmount: plan.returnedAmount,
           status: plan.fully ? "refunded" : sale.status,
+          // Omzet drops on the return day; the master sends the same event back on hydrate.
+          returnEvents: [
+            ...(sale.returnEvents ?? []),
+            {
+              id: returnId,
+              at: new Date().toISOString(),
+              amount: plan.amount,
+              lines: plan.lines.map((l) => ({
+                lineIndex: l.lineIndex,
+                quantity: l.quantity,
+                amount: l.amount,
+                cost: l.quantity * (Number(sale.lines[l.lineIndex]?.unitCost) || 0),
+              })),
+            },
+          ],
         }
         setSales(patchPosSale(sale.id, () => updatedSale))
         setOlderSales((prev) => prev.map((s) => (s.id === sale.id ? updatedSale : s)))
         // Uang retur tunai keluar dari laci shift aktif (B24/E12); non-tunai bisa kembali ke kartu/QR.
-        const refundMethod: RefundMethod = refundIsCash(sale.paymentMethod, returnRefundMethod) ? "cash" : "original"
-        if (refundMethod === "cash" && shift) {
+        const refundMethod: RefundMethod =
+          returnRefundMethod === "exchange" ? "exchange" : refundIsCash(sale.paymentMethod, returnRefundMethod) ? "cash" : "original"
+        // Tukar barang lewat laci seperti tunai: nota pengganti tunai menerima nilai ini kembali.
+        if ((refundMethod === "cash" || refundMethod === "exchange") && shift) {
           setShift((prev) => (prev ? { ...prev, cashRefundTotal: (prev.cashRefundTotal ?? 0) + plan.amount } : prev))
         }
         const refundAccountId =
-          sale.paymentAccountId ||
-          (refundMethod === "cash" ? ensurePosDrawerAccount().id : null)
+          refundMethod === "exchange"
+            ? ensurePosDrawerAccount().id
+            : sale.paymentAccountId || (refundMethod === "cash" ? ensurePosDrawerAccount().id : null)
         if (refundAccountId && plan.amount > 0) {
           const refundLedger = postPosRefundToLedger({
             accountId: refundAccountId,
@@ -2924,7 +2954,14 @@ export function PosPage() {
           details: `Retur ${plan.lines.map((l) => `${l.quantity} ${l.unit ?? ""} ${l.name}`).join(", ")} = ${plan.amount}${plan.fully ? " (nota diretur penuh)" : ""}. Stok dipulihkan ${restored} baris. Alasan: ${returnReason.trim()}${ctx.approverUsername ? ` · Disetujui ${ctx.approverUsername}` : ""}.`,
           metadata: { saleNo: sale.saleNo, returnId, amount: plan.amount, lines: plan.lines, approver: ctx.approverUsername, approvalSource: ctx.approvalSource },
         })
-        toast.success(`Retur ${sale.saleNo}: ${formatMoney(plan.amount, currencySettings)}`)
+        if (refundMethod === "exchange") {
+          setPendingExchange({ returnId, saleNo: sale.saleNo, amount: plan.amount })
+          toast.success(
+            `Tukar barang ${sale.saleNo}: potongan ${formatMoney(plan.amount, currencySettings)} untuk nota pengganti. Scan barang pengganti, pelanggan bayar selisihnya.`,
+          )
+        } else {
+          toast.success(`Retur ${sale.saleNo}: ${formatMoney(plan.amount, currencySettings)}`)
+        }
         setReturnTarget(null)
       },
     })
@@ -3723,7 +3760,11 @@ export function PosPage() {
       toast.error(tx("Enter the amount tendered before completing the sale.", "Isi nominal uang diterima sebelum menyelesaikan penjualan."))
       return
     }
-    if (isCashPayment && tenderedValue < total) {
+    if (exchangeCredit > 0 && !isCashPayment) {
+      toast.error("Tukar barang: selisih dibayar tunai dari laci. Pilih metode tunai, atau batalkan tukar barang.")
+      return
+    }
+    if (isCashPayment && tenderedValue + exchangeCredit < total) {
       toast.error(tx("Cash tendered must cover the total.", "Uang tunai harus mencukupi total."))
       return
     }
@@ -3773,8 +3814,12 @@ export function PosPage() {
       total,
       paymentMethod,
       paymentAccountId: paymentOption.accountId,
-      tendered: tenderedValue,
+      // Tukar barang: tendered = uang tunai + nilai retur (master memeriksa tendered >= total).
+      tendered: tenderedValue + exchangeCredit,
       change: isCashPayment ? Math.max(0, change) : 0,
+      ...(pendingExchange
+        ? { exchangeReturnId: pendingExchange.returnId, exchangeFromSaleNo: pendingExchange.saleNo, exchangeCredit }
+        : {}),
       paymentReference: referenceFilled ? paymentReference.trim() : null,
       status: "completed",
       promoId: activePromo?.eligible ? activePromo.promo.id : null,
@@ -3875,6 +3920,7 @@ export function PosPage() {
     setApprovedDiscountPercent(0)
     setDiscountApproval(null)
     resetPromoMember()
+    setPendingExchange(null)
     setCheckoutOpen(false)
     setTendered("")
     setPaymentReference("")
@@ -4746,6 +4792,34 @@ export function PosPage() {
               </div>
             </div>
 
+            {pendingExchange ? (
+              <div className="grid gap-1 rounded-lg border border-primary/40 bg-primary/5 p-2 text-sm" data-testid="pos-exchange-credit">
+                <div className="flex items-center justify-between gap-2">
+                  <span>
+                    Tukar barang dari {pendingExchange.saleNo}: potongan {formatMoney(exchangeCredit, currencySettings)}
+                  </span>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => {
+                      setPendingExchange(null)
+                      toast.message(
+                        `Tukar barang dibatalkan — nilai retur ${formatMoney(exchangeCredit, currencySettings)} dibayarkan tunai dari laci.`,
+                      )
+                    }}
+                  >
+                    Batalkan
+                  </Button>
+                </div>
+                <span className="text-xs text-muted-foreground">
+                  {total >= exchangeCredit
+                    ? `Selisih dibayar tunai: ${formatMoney(total - exchangeCredit, currencySettings)}`
+                    : `Nota pengganti lebih murah: kembalikan ${formatMoney(exchangeCredit - total, currencySettings)} dari laci`}
+                </span>
+              </div>
+            ) : null}
+
             <div className="grid gap-2">
               <Label htmlFor="tendered">
                 {isCashPayment
@@ -5251,7 +5325,36 @@ export function PosPage() {
                 : "Pilih cara pengembalian uang di bawah."}
             </DialogDescription>
           </DialogHeader>
-          {returnTarget && returnTarget.paymentMethod !== "cash" ? (
+          {returnTarget ? (
+            <div className="grid gap-1.5 rounded-lg border p-2" data-testid="pos-return-exchange">
+              <Label>Jenis retur</Label>
+              <div className="flex flex-wrap gap-1.5">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={returnRefundMethod !== "exchange" ? "default" : "outline"}
+                  onClick={() => setReturnRefundMethod(returnTarget.paymentMethod === "cash" ? "cash" : "original")}
+                >
+                  Kembalikan uang
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={returnRefundMethod === "exchange" ? "default" : "outline"}
+                  onClick={() => setReturnRefundMethod("exchange")}
+                >
+                  Tukar barang
+                </Button>
+              </div>
+              {returnRefundMethod === "exchange" ? (
+                <p className="text-xs text-muted-foreground">
+                  Uang tidak dikembalikan: nilai retur menjadi potongan nota pengganti, pelanggan membayar selisihnya tunai.
+                  Di laporan tampil sebagai satu transaksi tukar barang.
+                </p>
+              ) : null}
+            </div>
+          ) : null}
+          {returnTarget && returnTarget.paymentMethod !== "cash" && returnRefundMethod !== "exchange" ? (
             <div className="grid gap-1.5 rounded-lg border p-2" data-testid="pos-return-refund-method">
               <Label>Pengembalian uang (nota {returnTarget.paymentMethod})</Label>
               <div className="flex flex-wrap gap-1.5">

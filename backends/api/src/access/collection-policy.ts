@@ -79,6 +79,30 @@ const SLAVE_CASHIER_WRITABLE = new Set([
 ]);
 
 /**
+ * Cashier PC (slave) rules for stock and purchasing:
+ * - Purchases (PO/GR) need an owner/admin/manager login, also on a cashier PC; a kasir login is
+ *   refused with PURCHASE_MANAGER_REQUIRED. A manager's GR is processed in full (item cost/price,
+ *   new vendor, AP, GL) because those writes are manager writes anyway.
+ * - Stock movements (adjustments): any login verified by the master (kasir included); the master
+ *   stamps who and which PC (access/write-attribution.ts). No session = refused, so nobody is
+ *   anonymous. Deletes stay owner/admin/manager only.
+ * - Items: a kasir login may add NEW items; editing existing items (price) stays manager-only.
+ */
+const PURCHASE_COLLECTIONS = new Set(["goods_receipts", "purchase_orders"]);
+const SLAVE_STOCK_WRITABLE = new Set(["stock_movements"]);
+const SLAVE_POSTING_INSERT_ONLY = new Set(["inventory"]);
+
+export const PURCHASE_MANAGER_REQUIRED =
+  "Pembelian (PO/GR) dari PC kasir hanya bisa diposting oleh login Admin, Pemilik, atau Manager — login kasir tidak bisa";
+export const STOCK_LOGIN_REQUIRED =
+  "Mutasi stok dari PC kasir wajib login yang terverifikasi master (agar tercatat siapa yang mencatat) — login ulang saat master terhubung";
+
+/** Kasir login on a slave may post to this collection (stock movements, new items). */
+export function isSlavePostingCollection(name: string): boolean {
+  return SLAVE_STOCK_WRITABLE.has(name) || SLAVE_POSTING_INSERT_ONLY.has(name);
+}
+
+/**
  * #18 — ALLOW-LIST baca untuk perangkat kasir (slave) tanpa sesi owner/admin/manager.
  * Koleksi baru = tertutup sampai didaftarkan di sini. Daftar kasir mengikuti
  * CASHIER_LIVE_COLLECTIONS di web (`store-sync-policy.ts`) + koleksi operasional yang
@@ -216,6 +240,13 @@ export function assertCollectionWritable(
   // P1 #15: di PC master, koleksi sensitif tetap butuh sesi manager — dicek async
   // di assertMasterSensitiveWrite (bootstrap auth_accounts kosong dikecualikan).
   if (device.role === "master") return;
+  if (isManagerUser(user)) return;
+  if (PURCHASE_COLLECTIONS.has(name)) throw new ForbiddenException(PURCHASE_MANAGER_REQUIRED);
+  if (SLAVE_STOCK_WRITABLE.has(name) && operation !== "delete") {
+    if (!user) throw new ForbiddenException(STOCK_LOGIN_REQUIRED);
+    return;
+  }
+  if (SLAVE_POSTING_INSERT_ONLY.has(name) && operation === "insert") return;
   if (!SLAVE_CASHIER_WRITABLE.has(name) && !isManagerUser(user)) {
     throw new ForbiddenException(
       `Data ${name} hanya bisa diubah oleh owner/admin/manager (login ulang di perangkat ini atau gunakan PC master)`,

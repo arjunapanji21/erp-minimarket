@@ -197,6 +197,7 @@ async function main() {
     const s2 = await call("POST", "/devices/pair", null, { code: code2.body.code, name: "Kasir 2" });
     const slave1 = s1.body.token as string;
     const slave2 = s2.body.token as string;
+    const slave1Id = s1.body.deviceId as string;
     const reg1 = s1.body.registerCode as string;
     const reg2 = s2.body.registerCode as string;
     check("register slave unik dari master", reg1 && reg2 && reg1 !== reg2 && reg1 !== "K1", { reg1, reg2 });
@@ -449,8 +450,27 @@ async function main() {
         changes: [{ changeId: `c-promo-${label}`, entity: "promos", entityId: "p-sync", operation: "insert", payload: { value: 99 }, version: 1, originDeviceId: "x", changedAt: new Date().toISOString() }],
       }, BASE, sess);
       check(`token kasir (${label}) tidak bisa menulis promo lewat sync → ditolak`, promoSync.body?.rejected?.length === 1 && promoSync.body.acceptedChangeIds.length === 0, promoSync.body);
-      const stockSync = await call("POST", "/collections/stock_movements", slave1, { id: `mov-kasir-${label}`, _kind: "movement", type: "adjustment", itemId: "mie", quantity: 50 }, BASE, sess);
-      check(`token kasir (${label}) tidak bisa menyesuaikan stok → 403`, stockSync.status === 403, stockSync);
+      // Stock adjustment from a cashier PC: any login verified by the master, stamped who + which PC.
+      const stockSync = await call("POST", "/collections/stock_movements", slave1, { id: `mov-kasir-${label}`, _kind: "movement", type: "adjustment", itemId: "mie", quantity: 50, recordedBy: { accountId: "palsu" } }, BASE, sess);
+      if (sess) {
+        check(`token kasir (${label}) bisa menyesuaikan stok → 201, tercatat login & PC`, stockSync.status === 201 && stockSync.body?.originDeviceId === slave1Id && stockSync.body?.recordedBy?.deviceId === slave1Id && typeof stockSync.body?.recordedBy?.accountId === "string" && stockSync.body.recordedBy.accountId !== "palsu" && stockSync.body.recordedBy.role === "cashier", stockSync);
+        const undo = await call("POST", "/collections/stock_movements", slave1, { id: `mov-kasir-${label}-undo`, _kind: "movement", type: "adjustment", itemId: "mie", quantity: -50 }, BASE, sess);
+        check(`token kasir (${label}) mutasi stok koreksi → 201`, undo.status === 201, undo);
+      } else {
+        check(`token kasir (${label}) tanpa login tidak bisa menyesuaikan stok → 403 (harus tercatat siapa)`, stockSync.status === 403 && /wajib login/.test(String(stockSync.body?.message ?? "")), stockSync);
+      }
+      const movDel = await call("DELETE", `/collections/stock_movements/mov-kasir-${label}`, slave1, undefined, BASE, sess);
+      check(`token kasir (${label}) tidak bisa menghapus mutasi stok → 403`, movDel.status === 403, movDel);
+      const gr = await call("POST", "/collections/goods_receipts", slave1, { id: `gr-kasir-${label}`, number: `GR-K-${label}`, status: "posted", lines: [] }, BASE, sess);
+      check(`token kasir (${label}) tidak bisa memposting GR → 403 dengan pesan jelas`, gr.status === 403 && /Admin, Pemilik, atau Manager/.test(String(gr.body?.message ?? "")), gr);
+      const po = await call("POST", "/collections/purchase_orders/batch", slave1, { ops: [{ kind: "create", body: { id: `po-kasir-${label}`, number: `PO-K-${label}` } }] }, BASE, sess);
+      check(`token kasir (${label}) tidak bisa membuat PO → 403`, po.status === 403, po);
+      const vendor = await call("POST", "/collections/vendors", slave1, { id: `ven-kasir-${label}`, name: "Pemasok X" }, BASE, sess);
+      check(`token kasir (${label}) tidak bisa menambah pemasok → 403`, vendor.status === 403, vendor);
+      const newItem = await call("POST", "/collections/inventory/batch", slave1, { ops: [{ kind: "create", body: { id: `item-kasir-${label}`, sku: `KS-${label}`, name: "Barang baru", unit: "pcs", sellPrice: 1000 } }] }, BASE, sess);
+      check(`token kasir (${label}) bisa menambah item baru → 201`, newItem.status === 201 && newItem.body?.results?.[0]?.ok === true, newItem);
+      const overwrite = await call("POST", "/collections/inventory/batch", slave1, { ops: [{ kind: "create", body: { id: "mie", sku: "MIE", name: "Mie Rebus", unit: "pcs", sellPrice: 1 } }] }, BASE, sess);
+      check(`token kasir (${label}) tidak bisa menimpa harga item lama lewat create → 403`, overwrite.status === 403, overwrite);
       const users = await call("GET", "/collections/auth_accounts", slave1, undefined, BASE, sess);
       check(`token kasir (${label}) tidak bisa membaca daftar user → 403`, users.status === 403, users);
       const oneUser = await call("GET", "/collections/auth_accounts/acc-owner", slave1, undefined, BASE, sess);
@@ -495,6 +515,19 @@ async function main() {
     const mgrPrice = await call("PUT", "/collections/inventory/teh", slave1, { sellPrice: 5500 }, BASE, ownerSession1);
     check("owner/manager login di slave tetap bisa ubah harga", mgrPrice.status === 200 && mgrPrice.body.sellPrice === 5500, mgrPrice);
     await call("PUT", "/collections/inventory/teh", master, { sellPrice: 5000 });
+    // Purchasing on a cashier PC by owner/admin/manager: GR, PO, vendor, AP and GL all accepted.
+    for (const [col, body] of [
+      ["goods_receipts", { id: "gr-mgr-slave", number: "GR-M-1", status: "posted", lines: [] }],
+      ["purchase_orders", { id: "po-mgr-slave", number: "PO-M-1" }],
+      ["vendors", { id: "ven-mgr-slave", name: "Pemasok Baru" }],
+      ["ap", { id: "ap-mgr-slave", _kind: "bill", amount: 1000 }],
+      ["gl", { id: "gl-mgr-slave", memo: "GR-M-1" }],
+    ] as const) {
+      const res = await call("POST", `/collections/${col}`, slave1, body, BASE, ownerSession1);
+      check(`owner/manager login di slave bisa memposting ${col}`, res.status === 201, res);
+    }
+    const grStamp = await call("GET", "/collections/goods_receipts/gr-mgr-slave", master);
+    check("GR dari slave tercatat login & PC pembuatnya", grStamp.body?.recordedBy?.deviceId === slave1Id && typeof grStamp.body?.recordedBy?.accountId === "string", grStamp.body);
     const mgrAudit = await call("GET", "/collections/audit_logs", slave1, undefined, BASE, ownerSession1);
     check("owner/manager login di slave bisa membaca audit log", mgrAudit.status === 200 && Array.isArray(mgrAudit.body), mgrAudit.status);
     const stolen = await call("PUT", "/collections/inventory/teh", slave2, { sellPrice: 1 }, BASE, ownerSession1);

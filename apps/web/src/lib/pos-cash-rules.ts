@@ -62,10 +62,16 @@ export function varianceNeedsApproval(variance: number | null, policy: Pick<Stor
   return Math.abs(variance) > policy.cashVarianceTolerance
 }
 
-export type RefundMethod = "cash" | "original"
+/** "exchange" = tukar barang: nilai retur menjadi potongan nota pengganti (lewat laci, bukan EDC/QR). */
+export type RefundMethod = "cash" | "original" | "exchange"
 
-/** Uang retur/refund keluar dari laci? Nota tunai selalu tunai; non-tunai mengikuti pilihan. */
+/**
+ * Uang retur/refund keluar dari laci? Nota tunai selalu tunai; non-tunai mengikuti pilihan.
+ * Tukar barang diselesaikan lewat laci: nota pengganti tunai menerima nilai retur, sehingga laci
+ * hanya bergerak sebesar selisih (cermin isCashRefund master).
+ */
 export function refundIsCash(paymentMethod: string | undefined, refundMethod?: RefundMethod | null): boolean {
+  if (refundMethod === "exchange") return true
   if ((paymentMethod ?? "cash") === "cash") return true
   return refundMethod === "cash"
 }

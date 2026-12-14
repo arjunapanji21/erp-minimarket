@@ -13,6 +13,7 @@ import {
   XCircleIcon,
 } from "lucide-react"
 import { toast } from "sonner"
+import { purchasePostingBlockedReason } from "@/lib/collection-write-policy"
 import {
   AmountInput,
   formatNominalDisplay,
@@ -336,6 +337,11 @@ export function PurchaseOrderFormPage() {
 
   function onSave(event: FormEvent) {
     event.preventDefault()
+    const blocked = purchasePostingBlockedReason()
+    if (blocked) {
+      toast.error(blocked)
+      return
+    }
     if (formReadOnly) {
       toast.error("PO ini tidak bisa diubah")
       return

@@ -141,7 +141,11 @@ export async function reconcileDbEpochFromMaster(): Promise<{ ok: boolean; dropp
       cache: "no-store",
     })
     if (!res.ok) return { ok: false, dropped: false, epoch: null }
-    const body = (await res.json()) as { epoch?: unknown }
+    const body = (await res.json()) as { epoch?: unknown; syncRequest?: unknown }
+    if (body.syncRequest) {
+      // Master pressed "Sinkronkan sekarang": this cashier PC syncs too (master-sync-request.ts).
+      void import("@/lib/master-sync-request").then((m) => m.noteMasterSyncRequest(body.syncRequest))
+    }
     const master = Number(body.epoch)
     if (!Number.isFinite(master) || master < 1) {
       openSnapshotPush()

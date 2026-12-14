@@ -1,3 +1,4 @@
+import { purchasePostingBlockedReason } from "@/lib/collection-write-policy"
 import { isSeedBlank } from "@/lib/seed-profile"
 import {
   adjustInventoryQuantity,
@@ -1037,6 +1038,9 @@ export function postGoodsReceipt(
     numberHasJournal?: (number: string) => boolean
   } = {},
 ): PostGoodsReceiptResult {
+  // Cashier PC: only an owner/admin/manager login posts purchases (master refuses a kasir login).
+  const blocked = purchasePostingBlockedReason()
+  if (blocked) return { error: blocked }
   const existing = store.receipts.find((item) => item.id === id)
   if (!existing) return { error: "Penerimaan barang tidak ditemukan" }
   if (existing.status !== "draft") {

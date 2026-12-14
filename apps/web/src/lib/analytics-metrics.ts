@@ -10,21 +10,48 @@ import {
   toDateKey,
   type PeriodRange,
 } from "@/lib/period-range"
+import { countsAsGrossSale, saleReturnEvents } from "@/lib/pos-returns"
 import { loadPosSales, type PosSaleRecord } from "@/lib/pos-sales-store"
 import type { SalesReportDigest } from "@/lib/pos-master-sync"
 
 /** @deprecated Gunakan PeriodRange; tetap diekspor agar import lama tidak putus. */
 export type AnalyticsRange = PeriodRange
 
+/** Receipts counted gross on their sale day (completed or refunded later; voids excluded). */
 function completedSalesInRange(
   range: PeriodRange,
   sales: PosSaleRecord[] = loadPosSales(),
 ): PosSaleRecord[] {
   const normalized = normalizePeriodRange(range)
   return sales.filter((sale) => {
-    if (sale.status !== "completed") return false
+    if (!countsAsGrossSale(sale)) return false
     return isWithinPeriod(sale.completedAt, normalized)
   })
+}
+
+/**
+ * Returns / refunds recorded within the range (any receipt day): omzet, HPP and qty drop on the
+ * return day, same as the master report-digest (backends/api/src/pos/return-day.ts).
+ */
+export function returnsInRange(
+  range: PeriodRange,
+  sales: PosSaleRecord[] = loadPosSales(),
+): Array<{ sale: PosSaleRecord; at: string; amount: number; quantity: number; cost: number }> {
+  const normalized = normalizePeriodRange(range)
+  const out: Array<{ sale: PosSaleRecord; at: string; amount: number; quantity: number; cost: number }> = []
+  for (const sale of sales) {
+    for (const event of saleReturnEvents(sale)) {
+      if (!isWithinPeriod(event.at, normalized)) continue
+      out.push({
+        sale,
+        at: event.at,
+        amount: event.amount,
+        quantity: event.lines.reduce((s, l) => s + l.quantity, 0),
+        cost: event.lines.reduce((s, l) => s + (Number(l.cost) || 0), 0),
+      })
+    }
+  }
+  return out
 }
 
 export type ChannelRow = {
@@ -54,7 +81,7 @@ export type AnalyticsSummary = {
   memberTx: number
 }
 
-/** Omzet bersih satu nota: total dikurangi retur sebagian (refund/void tidak masuk karena bukan "completed"). */
+/** Nota dikurangi retur sebagian — nilai per nota (bukan omzet harian; lihat `returnsInRange`). */
 export function netSaleTotal(row: { total?: unknown; returnedAmount?: unknown }): number {
   return Math.max(0, (Number(row.total) || 0) - (Number(row.returnedAmount) || 0))
 }
@@ -79,11 +106,18 @@ export function buildAnalyticsSummary(
   let itemsSold = 0
   let memberTx = 0
   for (const row of sales) {
-    revenue += netSaleTotal(row)
+    revenue += Number(row.total) || 0
     cogs += saleCogs(row)
     itemsSold += Number(row.itemCount) || 0
     if (row.memberId) memberTx += 1
   }
+  for (const ret of returnsInRange(range, salesSource)) {
+    revenue -= ret.amount
+    cogs -= ret.cost
+    itemsSold -= ret.quantity
+  }
+  cogs = Math.max(0, cogs)
+  itemsSold = Math.max(0, itemsSold)
   return {
     transactions: sales.length,
     revenue,
@@ -124,8 +158,13 @@ export function buildPaymentChannels(
     const prev = byMethod.get(key) ?? { count: 0, total: 0 }
     byMethod.set(key, {
       count: prev.count + 1,
-      total: prev.total + netSaleTotal(sale),
+      total: prev.total + (Number(sale.total) || 0),
     })
+  }
+  for (const ret of returnsInRange(range, salesSource)) {
+    const key = (ret.sale.paymentMethod || "other").trim() || "other"
+    const prev = byMethod.get(key) ?? { count: 0, total: 0 }
+    byMethod.set(key, { count: prev.count, total: prev.total - ret.amount })
   }
   const rows: ChannelRow[] = []
   let i = 0
@@ -159,8 +198,13 @@ export function buildDailySeries(
     const key = toDateKey(new Date(sale.completedAt))
     const bucket = byDay.get(key)
     if (!bucket) continue
-    bucket.revenue += netSaleTotal(sale)
+    bucket.revenue += Number(sale.total) || 0
     bucket.tx += 1
+  }
+  // Returns drop omzet on the day they happen (not on the receipt's day).
+  for (const ret of returnsInRange(normalized, salesSource)) {
+    const bucket = byDay.get(toDateKey(new Date(ret.at)))
+    if (bucket) bucket.revenue -= ret.amount
   }
   return [...byDay.entries()].map(([date, v]) => ({
     date,

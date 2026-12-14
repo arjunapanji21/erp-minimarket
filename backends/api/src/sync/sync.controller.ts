@@ -1,5 +1,5 @@
-import { Body, Controller, Get, Post, Query, Req, UseGuards } from "@nestjs/common";
-import { DeviceAuthGuard, requestDevice, requestUser, type AuthedRequest } from "../devices/device-auth.guard";
+import { Body, Controller, Get, HttpCode, Post, Query, Req, UseGuards } from "@nestjs/common";
+import { DeviceAuthGuard, assertMasterDevice, requestDevice, requestUser, type AuthedRequest } from "../devices/device-auth.guard";
 import { SyncService } from "./sync.service";
 import { describeRejection, pushRejectLog } from "../pos/push-reject-log";
 
@@ -60,5 +60,13 @@ export class SyncController {
   @Get("cursor")
   cursor() {
     return this.sync.cursor();
+  }
+
+  /** Master "Sinkronkan sekarang": cashier PCs see the request on their next /sync/cursor poll. */
+  @Post("request")
+  @HttpCode(200)
+  request(@Req() request: AuthedRequest) {
+    assertMasterDevice(request, "Meminta sinkron semua PC kasir");
+    return this.sync.requestSlaveSync(requestDevice(request), requestUser(request));
   }
 }

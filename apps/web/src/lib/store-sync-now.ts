@@ -44,6 +44,8 @@ export function isUnifiedStoreSyncRunning(): boolean {
 export async function runUnifiedStoreSync(opts?: {
   /** true = tanpa toast berat berlebihan (auto background). */
   quiet?: boolean
+  /** Retry held outbox items now even when quiet (sync requested by the master's button). */
+  forceOutbox?: boolean
 }): Promise<UnifiedSyncResult> {
   if (syncRunning) {
     return {
@@ -101,7 +103,7 @@ export async function runUnifiedStoreSync(opts?: {
         })
       }
       // Manual button: held items are retried now, not at their scheduled retry time.
-      await flushPosOutbox({ maxItems: 25, deferPostSync: true, force: !quiet })
+      await flushPosOutbox({ maxItems: 25, deferPostSync: true, force: !quiet || opts?.forceOutbox === true })
       await yieldToUi()
     }
 
@@ -241,8 +243,14 @@ export async function runUnifiedStoreSync(opts?: {
     } catch {
       /* best-effort */
     }
+    // Manual button: every cashier PC syncs too (they see the request on their next poll).
+    let slavesAsked = false
+    if (!quiet) {
+      const { requestSlaveSync } = await import("@/lib/master-sync-request")
+      slavesAsked = await requestSlaveSync()
+    }
     const remaining = posOutboxPendingCount()
-    const detail = `Master sync OK · ${pub.collectionsQueued} koleksi · arsip ${pub.archiveOk} · antrean ${remaining}`
+    const detail = `Master sync OK · ${pub.collectionsQueued} koleksi · arsip ${pub.archiveOk} · antrean ${remaining}${slavesAsked ? " · PC kasir diminta sinkron" : ""}`
     if (!quiet) {
       endHeavyWork(workId, { ok: true, title: "Sync selesai", detail })
     }
