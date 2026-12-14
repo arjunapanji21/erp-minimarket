@@ -6,6 +6,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 VERSION="${NODE_VERSION:-22.14.0}"
 PLATFORM="${NODE_PLATFORM:-win-x64}"
 TARGET="$ROOT/apps/web/src-tauri/resources/node"
+source "$(dirname "$0")/lib/extract-zip.sh"
 TMP="$(mktemp -d)"
 cleanup() { rm -rf "$TMP"; }
 trap cleanup EXIT
@@ -19,14 +20,7 @@ case "$PLATFORM" in
     URL="${BASE}/${FILE}"
     echo "==> Unduh $URL"
     curl -fsSL "$URL" -o "$TMP/$FILE"
-    # Runner Windows (Git Bash) sering tanpa `unzip`: coba unzip, lalu tar (bsdtar Windows), lalu PowerShell.
-    if command -v unzip >/dev/null 2>&1; then
-      unzip -q "$TMP/$FILE" -d "$TMP"
-    elif tar -xf "$TMP/$FILE" -C "$TMP" 2>/dev/null; then
-      :
-    else
-      powershell.exe -NoProfile -Command "Expand-Archive -LiteralPath '$(cygpath -w "$TMP/$FILE")' -DestinationPath '$(cygpath -w "$TMP")' -Force"
-    fi
+    extract_zip "$TMP/$FILE" "$TMP"
     rm -rf "$TARGET"
     mkdir -p "$TARGET"
     # Struktur zip: node-v…/node.exe
