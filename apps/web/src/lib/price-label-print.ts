@@ -3,12 +3,11 @@ import {
   type InventoryItem,
 } from "@/lib/inventory-store"
 
-/** Layout keys aligned with erp-master price-tags. */
-export type PriceLabelLayout =
-  | "label_small"
-  | "label_wide"
-  | "label_display_a4"
-  | "price_list"
+/**
+ * A4 document layouts only. Sticker/shelf labels (roll or sheet) are printed
+ * through the shared barcode label dialog (item-barcode-label-dialog).
+ */
+export type PriceLabelLayout = "label_display_a4" | "price_list"
 
 export const PRICE_LABEL_LAYOUTS: {
   value: PriceLabelLayout
@@ -16,18 +15,6 @@ export const PRICE_LABEL_LAYOUTS: {
   labelEn: string
   hintId: string
 }[] = [
-  {
-    value: "label_small",
-    labelId: "Label Rak (4×3 cm)",
-    labelEn: "Shelf label (4×3 cm)",
-    hintId: "Stiker rak kecil — nama + harga (max 2 satuan)",
-  },
-  {
-    value: "label_wide",
-    labelId: "Label Rak 2 Kolom (9×3 cm)",
-    labelEn: "Wide shelf label 2-col (9×3 cm)",
-    hintId: "Lebar 2 kolom + barcode per satuan",
-  },
   {
     value: "label_display_a4",
     labelId: "Label Promo (A4)",
@@ -110,7 +97,5 @@ export function formatPrintDateTime(date = new Date()): string {
 }
 
 export function maxUomsForLayout(layout: PriceLabelLayout): number {
-  if (layout === "label_display_a4") return 3
-  if (layout === "price_list") return 2
-  return 2
+  return layout === "label_display_a4" ? 3 : 2
 }

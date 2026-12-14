@@ -84,6 +84,14 @@ import {
   SelectValue,
 } from "@starter/ui/select"
 import { SearchableSelect } from "@/components/searchable-select"
+import { filterSalesByReceiptQuery } from "@/lib/pos-sales-search"
+import { DiscountKindToggle } from "@/components/goods-receipt/gr-discount-kind-toggle"
+import {
+  clampDiscountValue,
+  discountAmountFor,
+  parseDiscountInput,
+  type DiscountInputMode,
+} from "@/lib/discount-input"
 import {
   Sheet,
   SheetContent,
@@ -1276,6 +1284,31 @@ export function PosPage() {
   const [returnQty, setReturnQty] = React.useState<Record<number, string>>({})
   const [returnReason, setReturnReason] = React.useState("")
   const historySales = React.useMemo(() => mergeById(sales, olderSales), [sales, olderSales])
+  const [historyQuery, setHistoryQuery] = React.useState("")
+  const filteredHistorySales = React.useMemo(
+    () => filterSalesByReceiptQuery(historySales, historyQuery),
+    [historySales, historyQuery],
+  )
+  // Nota lama di luar ledger lokal: cari ke master (q) setelah jeda ketik, gabungkan ke daftar.
+  React.useEffect(() => {
+    const q = historyQuery.trim()
+    if (!historyOpen) {
+      if (historyQuery) setHistoryQuery("")
+      return
+    }
+    if (q.length < 2) return
+    let cancelled = false
+    const timer = window.setTimeout(() => {
+      void fetchPosSalesPage({ limit: 50, offset: 0, q }).then((page) => {
+        if (cancelled || !page) return
+        setOlderSales((prev) => mergeById(prev, page.rows))
+      })
+    }, 350)
+    return () => {
+      cancelled = true
+      window.clearTimeout(timer)
+    }
+  }, [historyOpen, historyQuery])
   const loadMoreHistory = React.useCallback(async () => {
     if (historyShown < historySales.length) {
       setHistoryShown((n) => n + 20)
@@ -1321,7 +1354,10 @@ export function PosPage() {
   const [quickMemberName, setQuickMemberName] = React.useState("")
   const [quickMemberPhone, setQuickMemberPhone] = React.useState("")
   const [discountInput, setDiscountInput] = React.useState("")
-  const [approvedDiscountPercent, setApprovedDiscountPercent] = React.useState(0)
+  /** Mode input diskon manual: nominal (Rp) default, atau persen (%) dari subtotal. */
+  const [discountMode, setDiscountMode] = React.useState<DiscountInputMode>("fixed")
+  const [approvedDiscountValue, setApprovedDiscountValue] = React.useState(0)
+  const [approvedDiscountMode, setApprovedDiscountMode] = React.useState<DiscountInputMode>("fixed")
   /** Bukti approval diskon manual untuk validasi master (B15). */
   const [discountApproval, setDiscountApproval] = React.useState<PosApprovalMarker | null>(null)
   const [overrideLine, setOverrideLine] = React.useState<{
@@ -2023,8 +2059,18 @@ export function PosPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [activePromo, cartDetails],
   )
+  // Basis diskon manual = subtotal keranjang; hasil selalu nominal dan tidak melebihi subtotal.
   const manualDiscountAmount =
-    approvedDiscountPercent > 0 ? (subtotal * approvedDiscountPercent) / 100 : 0
+    approvedDiscountValue > 0
+      ? discountAmountFor(subtotal, approvedDiscountMode, approvedDiscountValue)
+      : 0
+  const manualDiscountLabel =
+    approvedDiscountMode === "percent" ? `Diskon ${approvedDiscountValue}%` : "Diskon"
+  const discountPreviewAmount = discountAmountFor(
+    subtotal,
+    discountMode,
+    parseDiscountInput(discountInput) ?? 0,
+  )
   const discountAmount = promoDiscount > 0 ? promoDiscount : manualDiscountAmount
   // Penukaran poin member: potongan setelah promo/diskon manual.
   const redeemPointsRequested = Math.max(0, Math.floor(Number(redeemPointsInput) || 0))
@@ -2055,7 +2101,8 @@ export function PosPage() {
   const referenceFilled = paymentReference.trim() !== ""
   const discountPending =
     promoDiscount === 0 &&
-    (Number(discountInput) || 0) !== approvedDiscountPercent
+    ((Number(discountInput) || 0) !== approvedDiscountValue ||
+      (approvedDiscountValue > 0 && discountMode !== approvedDiscountMode))
   const canCompleteSale =
     cartDetails.length > 0 &&
     !discountPending &&
@@ -2447,13 +2494,17 @@ export function PosPage() {
   }
 
   function applyDiscount() {
-    const percent = Number(discountInput)
-    if (!Number.isFinite(percent) || percent < 0 || percent > 100) {
-      toast.error("Diskon harus antara 0–100%.")
+    const typed = parseDiscountInput(discountInput)
+    if (typed === null || (discountMode === "percent" && typed > 100)) {
+      toast.error(
+        discountMode === "percent"
+          ? "Diskon harus antara 0–100%."
+          : "Diskon nominal tidak boleh negatif.",
+      )
       return
     }
-    if (percent === 0) {
-      setApprovedDiscountPercent(0)
+    if (typed === 0) {
+      setApprovedDiscountValue(0)
       setDiscountApproval(null)
       return
     }
@@ -2464,15 +2515,25 @@ export function PosPage() {
       )
       return
     }
-    const amount = (subtotal * percent) / 100
+    // Nominal yang melebihi subtotal dipotong ke subtotal.
+    const value = clampDiscountValue(subtotal, discountMode, typed)
+    const mode = discountMode
+    const amount = discountAmountFor(subtotal, mode, value)
+    if (amount <= 0) {
+      toast.error("Diskon tidak dapat diterapkan: keranjang kosong.")
+      return
+    }
+    if (value !== typed) setDiscountInput(String(value))
+    const discountLabel = mode === "percent" ? `${value}%` : formatMoney(amount, currencySettings)
     const discountTarget = shift?.id ?? "cart-aktif"
     guardAction({
       kind: "manualDiscount",
       targetId: discountTarget,
-      title: `Diskon manual ${percent}%`,
+      title: `Diskon manual ${discountLabel}`,
       amount,
       execute: (ctx) => {
-        setApprovedDiscountPercent(percent)
+        setApprovedDiscountValue(value)
+        setApprovedDiscountMode(mode)
         setDiscountApproval({
           approvalId: ctx.approvalId ?? null,
           approverUsername: ctx.approverUsername,
@@ -2483,10 +2544,10 @@ export function PosPage() {
           action: "update",
           module: "Point of Sale",
           entity: "Diskon cart POS",
-          details: `Diskon ${percent}% (${amount}) diterapkan. Alasan: ${ctx.reason || "-"}${ctx.approverUsername ? ` · Disetujui ${ctx.approverUsername}` : ""}.`,
-          metadata: { percent, amount, approver: ctx.approverUsername, approvalSource: ctx.approvalSource },
+          details: `Diskon ${discountLabel} (${amount}) diterapkan. Alasan: ${ctx.reason || "-"}${ctx.approverUsername ? ` · Disetujui ${ctx.approverUsername}` : ""}.`,
+          metadata: { mode, value, percent: mode === "percent" ? value : null, amount, approver: ctx.approverUsername, approvalSource: ctx.approvalSource },
         })
-        toast.success(`Diskon ${percent}% diterapkan`)
+        toast.success(`Diskon ${discountLabel} diterapkan`)
       },
     })
   }
@@ -2531,7 +2592,7 @@ export function PosPage() {
   }
 
   function setAppliedDiscountReset() {
-    setApprovedDiscountPercent(0)
+    setApprovedDiscountValue(0)
     setDiscountApproval(null)
     setDiscountInput("")
   }
@@ -3917,7 +3978,7 @@ export function PosPage() {
     })
     setCart([])
     setDiscountInput("")
-    setApprovedDiscountPercent(0)
+    setApprovedDiscountValue(0)
     setDiscountApproval(null)
     resetPromoMember()
     setPendingExchange(null)
@@ -4092,7 +4153,7 @@ export function PosPage() {
             </div>
           ) : discountAmount > 0 ? (
             <div className="flex justify-between">
-              <span className="text-muted-foreground">Diskon {approvedDiscountPercent}%</span>
+              <span className="text-muted-foreground">{manualDiscountLabel}</span>
               <span className="tabular-nums">−{formatMoney(discountAmount, currencySettings)}</span>
             </div>
           ) : null}
@@ -4130,7 +4191,7 @@ export function PosPage() {
                   Promo {activePromo.promo.code || activePromo.promo.name}
                 </Badge>
               ) : discountAmount > 0 ? (
-                <Badge variant="outline">Diskon {approvedDiscountPercent}%</Badge>
+                <Badge variant="outline">{manualDiscountLabel}</Badge>
               ) : null}
             </div>
           ) : (
@@ -4720,25 +4781,39 @@ export function PosPage() {
 
             <div className="flex items-end gap-2">
               <div className="grid flex-1 gap-1">
-                <Label htmlFor="pos-discount">Diskon manual (%)</Label>
-                <Input
-                  id="pos-discount"
-                  type="number"
-                  min={0}
-                  max={100}
-                  value={discountInput}
-                  onChange={(e) => setDiscountInput(e.target.value)}
-                  placeholder="0"
-                  disabled={promoDiscount > 0}
-                />
+                <Label htmlFor="pos-discount">
+                  Diskon manual ({discountMode === "percent" ? "%" : "Rp"})
+                </Label>
+                <div className="flex items-center gap-2">
+                  <Input
+                    id="pos-discount"
+                    type="number"
+                    min={0}
+                    max={discountMode === "percent" ? 100 : undefined}
+                    value={discountInput}
+                    onChange={(e) => setDiscountInput(e.target.value)}
+                    placeholder="0"
+                    disabled={promoDiscount > 0}
+                  />
+                  <DiscountKindToggle
+                    value={discountMode}
+                    onChange={setDiscountMode}
+                    disabled={promoDiscount > 0}
+                  />
+                </div>
               </div>
               <Button type="button" variant="outline" disabled={cartDetails.length === 0 || promoDiscount > 0} onClick={applyDiscount}>
                 Terapkan
               </Button>
             </div>
+            {promoDiscount === 0 && discountMode === "percent" && discountPreviewAmount > 0 ? (
+              <p className="text-xs text-muted-foreground tabular-nums">
+                Setara −{formatMoney(discountPreviewAmount, currencySettings)}
+              </p>
+            ) : null}
             {promoDiscount === 0 && discountAmount > 0 ? (
               <p className="text-xs text-muted-foreground tabular-nums">
-                Diskon {approvedDiscountPercent}%: −{formatMoney(discountAmount, currencySettings)}
+                {manualDiscountLabel}: −{formatMoney(discountAmount, currencySettings)}
               </p>
             ) : discountPending ? (
               <p className="text-xs text-amber-600 dark:text-amber-400">
@@ -4888,7 +4963,7 @@ export function PosPage() {
                 </div>
               ) : discountAmount > 0 ? (
                 <div className="text-muted-foreground mb-1 flex justify-between text-xs">
-                  <span>Diskon {approvedDiscountPercent}%</span>
+                  <span>{manualDiscountLabel}</span>
                   <span className="tabular-nums">−{formatMoney(discountAmount, currencySettings)}</span>
                 </div>
               ) : null}
@@ -5239,10 +5314,24 @@ export function PosPage() {
             <DialogTitle>Riwayat Penjualan POS</DialogTitle>
             <DialogDescription>Penjualan terbaru (ledger lokal), nota lama dimuat dari master. Gunakan Cetak Ulang untuk salinan struk.</DialogDescription>
           </DialogHeader>
+          <div className="relative">
+            <SearchIcon className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
+            <Input
+              type="search"
+              value={historyQuery}
+              onChange={(e) => setHistoryQuery(e.target.value)}
+              placeholder="Cari nomor struk"
+              aria-label="Cari nomor struk"
+              className="pl-8"
+              data-testid="pos-history-search"
+            />
+          </div>
           <div className="grid max-h-[60vh] gap-2 overflow-y-auto">
-            {sales.length === 0 ? (
+            {sales.length === 0 && olderSales.length === 0 ? (
               <p className="rounded-lg border border-dashed px-3 py-6 text-center text-sm text-muted-foreground">Belum ada penjualan tercatat.</p>
-            ) : historySales.slice(0, historyShown).map((sale) => (
+            ) : filteredHistorySales.length === 0 ? (
+              <p className="rounded-lg border border-dashed px-3 py-6 text-center text-sm text-muted-foreground">Tidak ada nota yang cocok dengan “{historyQuery.trim()}”.</p>
+            ) : filteredHistorySales.slice(0, historyQuery.trim() ? undefined : historyShown).map((sale) => (
               <div key={sale.id} className="flex flex-wrap items-center justify-between gap-3 rounded-lg border p-3">
                 <div className="min-w-0 flex-1 basis-48">
                   <p className="truncate text-sm font-medium">
@@ -5302,13 +5391,19 @@ export function PosPage() {
               </div>
             ))}
           </div>
-          <LoadMoreFromMaster
-            shown={Math.min(historyShown, historySales.length)}
-            total={salesTotal}
-            loading={historyLoading}
-            error={historyError}
-            onLoadMore={() => void loadMoreHistory()}
-          />
+          {historyQuery.trim() ? (
+            <p className="text-xs text-muted-foreground">
+              {filteredHistorySales.length.toLocaleString("id-ID")} nota cocok · hapus kata kunci untuk memuat riwayat lama per halaman.
+            </p>
+          ) : (
+            <LoadMoreFromMaster
+              shown={Math.min(historyShown, historySales.length)}
+              total={salesTotal}
+              loading={historyLoading}
+              error={historyError}
+              onLoadMore={() => void loadMoreHistory()}
+            />
+          )}
         </DialogContent>
         ) : null}
       </Dialog>

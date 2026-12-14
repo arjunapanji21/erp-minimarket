@@ -86,3 +86,35 @@ export async function probeMaster(timeoutMs = 1500): Promise<boolean> {
     clearTimeout(timer)
   }
 }
+
+/** Wait before probe attempt `attempt` (0-based): every 2 s for ~1 min, then every 15 s. */
+export function localApiProbeDelayMs(attempt: number): number {
+  return attempt < 30 ? 2_000 : 15_000
+}
+
+/**
+ * Master PC: its own API starts together with the app and can need several seconds after a
+ * cold boot, longer than the boot probe waits. Nothing else re-probes on the master, so it used
+ * to stay "offline" for the whole session: no live refresh, no epoch check, and changes were
+ * never sent to the local database. Keep probing until it answers; the switch to "online" fires
+ * LAN_RECONNECTED_EVENT (epoch check → pending changes are sent, live refresh resumes).
+ */
+export async function probeUntilOnline(
+  opts: {
+    probe?: () => Promise<boolean>
+    sleep?: (ms: number) => Promise<void>
+    isOnline?: () => boolean
+    maxAttempts?: number
+  } = {},
+): Promise<boolean> {
+  const probe = opts.probe ?? (() => probeMaster(2_000))
+  const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)))
+  const isOnline = opts.isOnline ?? (() => current === "online")
+  const max = opts.maxAttempts ?? Number.POSITIVE_INFINITY
+  for (let attempt = 0; attempt < max; attempt++) {
+    await sleep(localApiProbeDelayMs(attempt))
+    if (isOnline()) return true
+    if (await probe()) return true
+  }
+  return false
+}

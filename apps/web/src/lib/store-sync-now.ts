@@ -108,6 +108,13 @@ export async function runUnifiedStoreSync(opts?: {
     }
 
     if (role === "slave" || isLanSlaveDevice()) {
+      // Push first: rows saved on this PC (items, GR, stock) that the master has not confirmed.
+      try {
+        const { resumePendingCollectionSyncs } = await import("@/lib/business-collections")
+        await resumePendingCollectionSyncs({ force: !quiet })
+      } catch (error) {
+        console.warn("[sync] kirim ulang antrean data gagal:", error)
+      }
       if (limitsSyncToCashierData()) {
         const { forceFullResyncFromMaster } = await import("@/lib/live-refresh")
         const pull = await forceFullResyncFromMaster()

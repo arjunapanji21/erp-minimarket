@@ -65,6 +65,8 @@ export const CLIENT_SLAVE_CASHIER_WRITABLE = new Set([
 export const CLIENT_SLAVE_POSTING_WRITABLE = new Set(["stock_movements"])
 export const CLIENT_SLAVE_POSTING_INSERT_ONLY = new Set(["inventory"])
 const CLIENT_PURCHASE_COLLECTIONS = new Set(["goods_receipts", "purchase_orders"])
+/** Mirror of the master's MASTER_DELETE_ONLY: deletes only from the master PC, whatever the login. */
+const CLIENT_MASTER_DELETE_ONLY = new Set(["inventory"])
 
 export const PURCHASE_MANAGER_REQUIRED =
   "Pembelian (PO/GR) dari PC kasir hanya bisa diposting oleh login Admin, Pemilik, atau Manager — login kasir tidak bisa."
@@ -122,10 +124,14 @@ export function opAllowedForScope(
 ): boolean {
   if (scope === "none") return false
   if (scope === "insert-only") return op.kind === "create"
-  if (!ctx.slave || ctx.manager || !isSlavePostingCollection(ctx.collection)) return true
-  if (op.kind === "remove") return false
   const deletedAt = op.patch?.deletedAt
-  return !(op.kind === "update" && deletedAt !== undefined && deletedAt !== null && deletedAt !== "")
+  const isDelete =
+    op.kind === "remove" || (op.kind === "update" && deletedAt !== undefined && deletedAt !== null && deletedAt !== "")
+  // The master refuses these deletes from any cashier PC login, and it refuses the WHOLE batch,
+  // so one held delete would also stop new items in the same batch from arriving.
+  if (ctx.slave && isDelete && CLIENT_MASTER_DELETE_ONLY.has(ctx.collection)) return false
+  if (!ctx.slave || ctx.manager || !isSlavePostingCollection(ctx.collection)) return true
+  return !isDelete
 }
 
 /** Apakah perangkat/sesi ini boleh push koleksi ke Nest? */
