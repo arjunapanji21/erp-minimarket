@@ -19,7 +19,14 @@ case "$PLATFORM" in
     URL="${BASE}/${FILE}"
     echo "==> Unduh $URL"
     curl -fsSL "$URL" -o "$TMP/$FILE"
-    unzip -q "$TMP/$FILE" -d "$TMP"
+    # Runner Windows (Git Bash) sering tanpa `unzip`: coba unzip, lalu tar (bsdtar Windows), lalu PowerShell.
+    if command -v unzip >/dev/null 2>&1; then
+      unzip -q "$TMP/$FILE" -d "$TMP"
+    elif tar -xf "$TMP/$FILE" -C "$TMP" 2>/dev/null; then
+      :
+    else
+      powershell.exe -NoProfile -Command "Expand-Archive -LiteralPath '$(cygpath -w "$TMP/$FILE")' -DestinationPath '$(cygpath -w "$TMP")' -Force"
+    fi
     rm -rf "$TARGET"
     mkdir -p "$TARGET"
     # Struktur zip: node-v…/node.exe
