@@ -219,6 +219,90 @@ export function mergePendingLocalRows<T extends Record<string, unknown>>(input: 
   return pending.length ? [...pending, ...input.serverRows] : input.serverRows
 }
 
+function sameAsBase(row: Record<string, unknown>, known: FieldHashes): boolean {
+  const hashes = fieldHashes(row)
+  const keys = Object.keys(hashes)
+  if (keys.length !== Object.keys(known).length) return false
+  return keys.every((key) => known[key] === hashes[key])
+}
+
+export type HydrateMergeResult<T> = {
+  rows: T[]
+  /** Rows where this device's unsent change was kept (new, edited, or deleted locally). */
+  pending: number
+}
+
+/**
+ * Hydrate merge that keeps every change this device has not sent yet (3-way, per field).
+ *
+ * `mergePendingLocalRows` only keeps rows the server has never seen: an edit or delete of an
+ * existing row that did not reach the server (app closed, PC turned off, API not up yet) was
+ * replaced by the old server copy on the next full hydrate. Here, per row known in `base`:
+ * - fields changed locally (local ≠ base) keep the local value, other fields follow the server;
+ * - a row deleted locally stays deleted while the server copy is unchanged since `base`
+ *   (changed elsewhere since → the server copy comes back); not for append-only logs, whose
+ *   local copy is trimmed on purpose, nor when the local copy is empty (lost cache);
+ * - rows new on this device (not on the server, not in `base`) are kept, as before.
+ * The next sync (planned against the new base = server) sends exactly these changes.
+ */
+export function mergeHydrateRows<T extends Record<string, unknown>>(input: {
+  collection: string
+  serverRows: T[]
+  localRows: T[]
+  base: BaseSnapshot | null
+  appendOnly?: AppendOnlyPolicy
+}): HydrateMergeResult<T> {
+  if (!input.base) return { rows: input.serverRows, pending: 0 }
+  const base = input.base
+  const serverOwned = new Set(serverOwnedFields(input.collection))
+  const localById = new Map<string, T>()
+  for (const row of input.localRows) {
+    const id = typeof row?.id === "string" ? row.id : ""
+    if (id && !localById.has(id)) localById.set(id, row)
+  }
+  // Empty local copy = cache lost (epoch drop, failed write), not "everything deleted".
+  const keepDeletes = !input.appendOnly && localById.size > 0
+  const serverIds = new Set<string>()
+  const merged: T[] = []
+  let pending = 0
+  for (const server of input.serverRows) {
+    const id = typeof server?.id === "string" ? server.id : ""
+    if (id) serverIds.add(id)
+    const known = id ? base[id] : undefined
+    if (!known) {
+      merged.push(server)
+      continue
+    }
+    const local = localById.get(id)
+    if (!local) {
+      if (keepDeletes && sameAsBase(server, known)) {
+        pending++
+        continue
+      }
+      merged.push(server)
+      continue
+    }
+    let next: Record<string, unknown> | null = null
+    for (const [key, value] of Object.entries(local)) {
+      if (BASE_META_KEYS.has(key) || serverOwned.has(key)) continue
+      const changed = known[key] === undefined ? !(key in server) : known[key] !== hashValue(value)
+      if (!changed) continue
+      next ??= { ...server }
+      next[key] = value
+    }
+    if (next) pending++
+    merged.push((next as T | null) ?? server)
+  }
+  const added = input.localRows.filter((row) => {
+    const id = typeof row?.id === "string" ? row.id : ""
+    return id !== "" && !serverIds.has(id) && !base[id]
+  })
+  return {
+    rows: added.length ? [...added, ...merged] : merged,
+    pending: pending + added.length,
+  }
+}
+
 export type RemoteChange = {
   entityId: string
   operation: string

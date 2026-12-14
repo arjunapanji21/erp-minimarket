@@ -74,6 +74,9 @@ const EXTRA_SNAPSHOT_KEYS = new Set([
   "starter.pos.sales",
   "starter.pos.cash-movements",
   "starter.pos.shift-history",
+  // Pending-row ledger (collection-sync-ledger.ts): ids from before a restore must not be re-sent
+  // (a pending delete would remove the row from the restored database).
+  "starter.bridge.pending-ledger",
 ])
 
 /**

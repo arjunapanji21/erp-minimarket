@@ -1,6 +1,6 @@
 /**
  * Minimal Code 128B → SVG path (no external barcode dependency).
- * Used for shelf price labels (label_wide).
+ * Used by the barcode label sticker and label templates.
  */
 
 const CODE128_PATTERNS: string[] = [

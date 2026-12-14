@@ -40,11 +40,23 @@ import {
   isSlavePostingCollection,
   mayPushCollectionToMaster,
   opAllowedForScope,
+  PURCHASE_MANAGER_REQUIRED,
 } from "@/lib/collection-write-policy"
 import { hasManagerLanSession } from "@/lib/lan-user-session"
 import { markSyncFailing, markSyncHealthy } from "@/lib/sync-queue-status"
+import { sendOpsInBatches, type SyncOpFailure } from "@/lib/collection-batch-send"
+import {
+  ledgerAdd,
+  ledgerConfirm,
+  ledgerDrop,
+  ledgerFail,
+  ledgerSettleFull,
+  updateCollectionSyncLedger,
+  type LedgerIds,
+} from "@/lib/collection-sync-ledger"
 import { isStaleEpochMessage } from "@/lib/db-epoch"
 import { snapshotsMayPush } from "@/lib/db-epoch-client"
+import { onSnapshotGate, snapshotsMayDefer } from "@/lib/snapshot-push-gate"
 import {
   inventoryUsesRowStorage,
   loadInventoryRows,
@@ -528,13 +540,22 @@ async function executeOpsSequential(
   }
 }
 
+function syncOpId(op: SyncOp): string {
+  return op.kind === "create" ? op.row.id : op.id
+}
+
+/**
+ * Sends ops in batches (see collection-batch-send.ts). A row the master refuses does not hold
+ * back the others: accepted rows are recorded in `base`, refused rows are returned with the
+ * master's reason and planned again on the next sync. Network / epoch errors still abort.
+ */
 async function executeOps(
   name: string,
   repo: CollectionRepo,
   ops: SyncOp[],
   base: BaseSnapshot,
   opts?: { onProgress?: (done: number, total: number) => void },
-): Promise<void> {
+): Promise<SyncOpFailure[]> {
   const applyBatch =
     "applyBatch" in repo && typeof (repo as { applyBatch?: unknown }).applyBatch === "function"
       ? (
@@ -546,50 +567,34 @@ async function executeOps(
         ).applyBatch.bind(repo)
       : null
 
-  const batches = chunkSyncOpsByPayloadSize(ops)
   let done = 0
+  return sendOpsInBatches(chunkSyncOpsByPayloadSize(ops), {
+    send: async (batch) => {
+      if (!applyBatch) return null
+      const batchResult = await applyBatch(batch.map(toBatchPayload))
+      // Server lama tanpa endpoint batch → fallback (null).
+      return batchResult === null ? null : unwrapResult(batchResult, `batch ${name}`)
+    },
+    sendSequential: (batch) => executeOpsSequential(name, repo, batch, base),
+    onAccepted: (op) => applyOpToBase(base, op),
+    idOf: syncOpId,
+    isCreate: (op) => op.kind === "create",
+    // 413: belah dua (atau fallback 1-per-1) — master lama dengan limit 100kb.
+    isTooLarge: isPayloadTooLargeError,
+    isForbidden: (error) =>
+      isForbiddenSyncError(error) && !isStaleEpochMessage(error instanceof Error ? error.message : String(error)),
+    isLoginWide: isLoginWideRefusal,
+    afterBatch: async (sent) => {
+      done += sent
+      opts?.onProgress?.(done, ops.length)
+      await yieldToUi()
+    },
+  })
+}
 
-  const runBatch = async (batch: SyncOp[]): Promise<void> => {
-    if (!applyBatch) {
-      await executeOpsSequential(name, repo, batch, base)
-      return
-    }
-    const payload = batch.map(toBatchPayload)
-    try {
-      const batchResult = await applyBatch(payload)
-      if (batchResult === null) {
-        // Server lama tanpa endpoint batch → fallback.
-        await executeOpsSequential(name, repo, batch, base)
-        return
-      }
-      const outcome = unwrapResult(batchResult, `batch ${name}`)
-      const failed = outcome.results.find((row) => !row.ok)
-      if (failed) {
-        throw new Error(`batch ${name}: ${failed.error ?? "op gagal"}`)
-      }
-      for (const op of batch) applyOpToBase(base, op)
-    } catch (error) {
-      // 413: belah dua (atau fallback 1-per-1) — master lama dengan limit 100kb.
-      if (isPayloadTooLargeError(error) && batch.length > 1) {
-        const mid = Math.ceil(batch.length / 2)
-        await runBatch(batch.slice(0, mid))
-        await runBatch(batch.slice(mid))
-        return
-      }
-      if (isPayloadTooLargeError(error) && batch.length === 1) {
-        await executeOpsSequential(name, repo, batch, base)
-        return
-      }
-      throw error
-    }
-  }
-
-  for (const batch of batches) {
-    await runBatch(batch)
-    done += batch.length
-    opts?.onProgress?.(done, ops.length)
-    await yieldToUi()
-  }
+/** Refusals that apply to every row of this login (purchases / stock without a verified login). */
+function isLoginWideRefusal(message: string): boolean {
+  return /Pembelian \(PO\/GR\)/.test(message) || /wajib login/i.test(message)
 }
 
 /** Jalur lama (belum ada basis): bandingkan dengan daftar server (berhalaman). */
@@ -671,6 +676,22 @@ export type CollectionSyncOutcome = "ok" | "failed" | "skipped"
  * - batch `COLLECTION_SYNC_BATCH_SIZE`, diserialkan per koleksi
  * - slave kasir: koleksi di luar allow-list E14 di-skip (hindari toast 403)
  */
+const HELD_FOR_MANAGER =
+  "Menunggu login Admin, Pemilik, atau Manager di PC ini — perubahan ini tidak bisa dikirim dengan login kasir."
+
+/** Durable pending ledger: only cashier PCs (the master writes to its own local server). */
+function trackLedger(fn: Parameters<typeof updateCollectionSyncLedger>[0]): void {
+  if (!isLanSlaveDevice()) return
+  updateCollectionSyncLedger(fn)
+}
+
+function opIdsOf(ops: readonly SyncOp[]): LedgerIds {
+  return {
+    upsertIds: ops.filter((op) => op.kind !== "remove").map(syncOpId),
+    deletedIds: ops.filter((op) => op.kind === "remove").map(syncOpId),
+  }
+}
+
 /** Purchase rows on a cashier PC without an owner/admin/manager login: held, retried later. */
 function isHeldPurchase(name: string): boolean {
   return isLanSlaveDevice() && isPurchaseCollection(name)
@@ -681,7 +702,9 @@ export async function syncCollectionSnapshot(
   rows: SyncRow[],
   options: SyncOptions = {},
 ): Promise<CollectionSyncOutcome> {
-  if (!mayPushCollectionToMaster(name)) return isHeldPurchase(name) ? "failed" : "skipped"
+  // Held purchases (cashier login) are still planned locally so the ledger lists exactly which
+  // rows wait for a manager login; nothing is sent (scope "none" holds every op).
+  if (!mayPushCollectionToMaster(name) && !isHeldPurchase(name)) return "skipped"
 
   const heavy =
     rows.length >= 400
@@ -768,14 +791,40 @@ export async function syncCollectionSnapshot(
       plannedBase = planned.base
       await yieldToUi()
     }
+    // Slave: every planned row is on the durable ledger until the master confirms it.
+    trackLedger((l) => ledgerAdd(l, name, opIdsOf(ops), Date.now()))
     // Cashier login: purchasing ops it may send (deletes / item edits stay manager-only and are
     // planned again on a later sync, not discarded).
     const scope = collectionPushScope(name)
     const ctx = { slave: isLanSlaveDevice(), manager: hasManagerLanSession(), collection: name }
-    ops = ops.filter((op) => opAllowedForScope(op.kind === "update" ? { kind: op.kind, patch: op.patch } : { kind: op.kind }, scope, ctx))
+    const held: SyncOp[] = []
+    ops = ops.filter((op) => {
+      const allowed = opAllowedForScope(op.kind === "update" ? { kind: op.kind, patch: op.patch } : { kind: op.kind }, scope, ctx)
+      if (!allowed) held.push(op)
+      return allowed
+    })
+    // Held edits stay listed (with why); held deletes are not this PC's data to report.
+    const heldUpserts = held.filter((op) => op.kind !== "remove").map(syncOpId)
+    const settle = (failures: SyncOpFailure[]) =>
+      trackLedger((l) => {
+        const keep = [...heldUpserts, ...failures.map((f) => f.id)]
+        const keepSet = new Set(keep)
+        let next = useDirtyPlan
+          ? ledgerConfirm(l, name, [...dirtyUpserts, ...dirtyDeletes, ...ops.map(syncOpId)].filter((id) => !keepSet.has(id)))
+          : ledgerSettleFull(l, name, keep)
+        // Held deletes are not tracked: drop them if an earlier plan put them on the ledger.
+        next = ledgerConfirm(next, name, held.filter((op) => op.kind === "remove").map(syncOpId))
+        if (heldUpserts.length > 0) {
+          next = ledgerFail(next, name, isPurchaseCollection(name) ? PURCHASE_MANAGER_REQUIRED : HELD_FOR_MANAGER, Date.now())
+        }
+        if (failures.length > 0) next = ledgerFail(next, name, failures[0]!.error, Date.now(), failures)
+        return next
+      })
     if (ops.length === 0 && base) {
+      settle([])
       if (heavy) endHeavyWork(heavy)
-      return "ok"
+      // Purchases waiting for a manager login keep retrying (and stay on the banner).
+      return scope === "none" && heldUpserts.length > 0 ? "failed" : "ok"
     }
     if (heavy) {
       updateHeavyWork(heavy, {
@@ -784,8 +833,9 @@ export async function syncCollectionSnapshot(
       })
     }
     const nextBase: BaseSnapshot = { ...plannedBase }
+    let failures: SyncOpFailure[] = []
     try {
-      await executeOps(name, repo, ops, nextBase, {
+      failures = await executeOps(name, repo, ops, nextBase, {
         onProgress: (done, total) => {
           if (!heavy || total <= 0) return
           updateHeavyWork(heavy, {
@@ -797,6 +847,12 @@ export async function syncCollectionSnapshot(
     } finally {
       // Simpan kemajuan parsial juga agar op sukses tidak diulang.
       saveBase(name, nextBase)
+    }
+    settle(failures)
+    if (failures.length > 0) {
+      // Accepted rows are in; refused rows stay queued and listed with the master's reason.
+      const more = failures.length > 1 ? ` (+${failures.length - 1} baris lain)` : ""
+      throw new Error(`batch ${name}: ${failures[0]!.error}${more}`)
     }
     if (heavy) {
       endHeavyWork(heavy, {
@@ -819,11 +875,14 @@ export async function syncCollectionSnapshot(
     // 413 sudah dipecah di executeOps; bila tetap gagal → one-click "Perbaiki sync GRN".
     const message = error instanceof Error ? error.message : String(error)
     if (isStaleEpochMessage(message)) {
+      // Master database was restored: by design the old local snapshot is not pushed again.
+      trackLedger((l) => ledgerDrop(l, name))
       forgetPendingSync(name)
       const { reconcileDbEpochFromMaster } = await import("@/lib/db-epoch-client")
       await reconcileDbEpochFromMaster()
       return "skipped"
     }
+    trackLedger((l) => ledgerFail(l, name, message, Date.now()))
     // Stock / purchasing from a cashier PC is never dropped: keep it queued and retry (no master
     // login yet, manager session expired, or a master not updated yet).
     if (isForbiddenSyncError(error) && isLanSlaveDevice() && (isSlavePostingCollection(name) || isPurchaseCollection(name))) {
@@ -848,6 +907,11 @@ const syncPending = new Map<string, { rows: SyncRow[]; options: SyncOptions }>()
 const syncLatest = new Map<string, { rows: SyncRow[]; options: SyncOptions }>()
 const syncRetry = new Map<string, ReturnType<typeof setTimeout>>()
 
+/** A send for this collection is running, waiting, or scheduled to retry in this session. */
+export function isCollectionSyncQueued(name: string): boolean {
+  return syncRunning.has(name) || syncPending.has(name) || syncRetry.has(name)
+}
+
 function forgetPendingSync(name: string): void {
   markSyncHealthy(name)
   syncPending.delete(name)
@@ -855,9 +919,28 @@ function forgetPendingSync(name: string): void {
   collectionDirty.delete(name)
 }
 
+/**
+ * Saved before the master's epoch was checked (boot; on the master PC the API may still be
+ * starting). Sent when the gate first opens; dropped on restore/import (gate blocked).
+ * Used to be dropped silently: edits made right after a cold boot never reached Nest and the
+ * next full hydrate put the old values back.
+ */
+const deferredSyncs = new Map<string, { rows: SyncRow[]; appendOnly?: AppendOnlyPolicy }>()
+
+onSnapshotGate((event) => {
+  const held = [...deferredSyncs.entries()]
+  deferredSyncs.clear()
+  if (event !== "release") return
+  // Full plan against the base (no dirty hint): covers every change held, not only the last one.
+  for (const [name, next] of held) void scheduleCollectionSync(name, next.rows, { appendOnly: next.appendOnly })
+})
+
 export function scheduleCollectionSync(name: string, rows: SyncRow[], options: SyncOptions = {}): Promise<void> {
   // Epoch master lebih baru (baru dipulihkan): jangan dorong snapshot lama.
-  if (!snapshotsMayPush()) return Promise.resolve()
+  if (!snapshotsMayPush()) {
+    if (snapshotsMayDefer()) deferredSyncs.set(name, { rows, appendOnly: options.appendOnly })
+    return Promise.resolve()
+  }
   // E14: jangan antre push yang pasti ditolak (mis. gl dari kasir slave). Purchases made on this
   // PC stay queued until an owner/admin/manager is logged in again (never dropped).
   if (!mayPushCollectionToMaster(name) && !isHeldPurchase(name)) {
@@ -872,7 +955,12 @@ export function scheduleCollectionSync(name: string, rows: SyncRow[], options: S
     }
     return Promise.resolve()
   }
-  if (options.dirty) markCollectionDirty(name, options.dirty)
+  if (options.dirty) {
+    markCollectionDirty(name, options.dirty)
+    // Survives closing the app: re-sent by resumePendingCollectionSyncs on the next tick/boot.
+    const dirty = options.dirty
+    trackLedger((l) => ledgerAdd(l, name, dirty, Date.now()))
+  }
   syncPending.set(name, { rows, options })
   syncLatest.set(name, { rows, options })
   const timer = syncRetry.get(name)

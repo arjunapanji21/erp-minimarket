@@ -43,5 +43,13 @@ ok("tulisan lain yang dilindungi tidak berubah", () => {
 ok("manager di slave: hapus tetap dikirim seperti sebelumnya", () => {
   assert.equal(opAllowedForScope({ kind: "remove" }, "all", { ...manager, collection: "stock_movements" }), true)
 })
+ok("hapus item dari PC kasir (login apa pun) ditahan — master menolak seluruh batch", () => {
+  const ctx = { ...manager, collection: "inventory" }
+  assert.equal(opAllowedForScope({ kind: "remove" }, "all", ctx), false)
+  assert.equal(opAllowedForScope({ kind: "update", patch: { deletedAt: "2026-12-14T00:00:00Z" } }, "all", ctx), false)
+  assert.equal(opAllowedForScope({ kind: "create" }, "all", ctx), true, "item baru tetap dikirim")
+  assert.equal(opAllowedForScope({ kind: "update", patch: { sellPrice: 2 } }, "all", ctx), true)
+  assert.equal(opAllowedForScope({ kind: "remove" }, "all", { slave: false, manager: false, collection: "inventory" }), true, "master")
+})
 
 console.log(`collection-write-policy self-check: ${n} lulus`)

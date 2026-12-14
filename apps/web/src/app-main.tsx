@@ -15,7 +15,7 @@ import {
   syncBrowserDeviceSession,
 } from '@/lib/lan-role-store'
 import { isSetupCompleted } from '@/lib/setup-store'
-import { probeMaster, setLanStatus } from '@/lib/lan-status'
+import { probeMaster, probeUntilOnline, setLanStatus } from '@/lib/lan-status'
 
 purgeDemoStorageIfNeeded()
 // Klien server-only: katalog dibaca langsung dari master; buang sisa himpunan kerja sesi lalu.
@@ -86,6 +86,9 @@ async function boot() {
         hydrate = live.refreshLiveCollections().then(() => undefined)
       }
       await Promise.race([hydrate, sleep(hasLocalCache() ? 2500 : 6000)])
+    } else if (!slave) {
+      // Master: own API still starting (cold boot) — keep probing; "online" triggers the sync.
+      void probeUntilOnline()
     }
   }
 

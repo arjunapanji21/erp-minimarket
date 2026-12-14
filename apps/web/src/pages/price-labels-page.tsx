@@ -10,6 +10,7 @@ import {
   XIcon,
 } from "lucide-react"
 import { toast } from "sonner"
+import { ItemBarcodeLabelDialog } from "@/components/item-barcode-labels/item-barcode-label-dialog"
 import { PriceLabelPrintRoot } from "@/components/price-labels/price-label-print-root"
 import { ShellMainContent } from "@/components/shell-main-content"
 import { WindowedList } from "@/components/windowed-list"
@@ -36,6 +37,10 @@ import { useDeferredInventorySnapshot } from "@/lib/store-snapshots"
 import { pageSlice } from "@/lib/table-page"
 import { getActiveOutletId, loadOutlets } from "@/lib/outlets-store"
 import {
+  buildLabelLineFromItem,
+  type ItemBarcodeLabelLine,
+} from "@/lib/item-barcode-label"
+import {
   PRICE_LABEL_LAYOUTS,
   buildPriceLabelProduct,
   type PriceLabelLayout,
@@ -52,6 +57,9 @@ function resolveOutletName(): string {
   return company.name
 }
 
+/** `sticker` = shared barcode label dialog (same as Goods Receipt); others = A4 documents. */
+type PrintMode = "sticker" | PriceLabelLayout
+
 /** Cap “select all” so empty/broad filters don’t mark tens of thousands of ids. */
 const SELECT_ALL_PAGE_SIZE = 100
 
@@ -63,14 +71,14 @@ export function PriceLabelsPage() {
   const [categoryFilter, setCategoryFilter] = useState("all")
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set())
   const [cache, setCache] = useState<Map<string, PriceLabelProduct>>(new Map())
-  const [layout, setLayout] = useState<PriceLabelLayout>("label_small")
+  const [printMode, setPrintMode] = useState<PrintMode>("sticker")
   const [outletName, setOutletName] = useState(() => resolveOutletName())
-  const [logoUrl, setLogoUrl] = useState(() => loadCompanyInfo().logoUrl)
   const [printReady, setPrintReady] = useState(false)
+  const [labelDialogOpen, setLabelDialogOpen] = useState(false)
+  const [labelLines, setLabelLines] = useState<ItemBarcodeLabelLine[]>([])
 
   useEffect(() => {
     setOutletName(resolveOutletName())
-    setLogoUrl(loadCompanyInfo().logoUrl)
   }, [])
 
   const searchIndex = useMemo(() => buildInventorySearchIndex(items), [items])
@@ -177,8 +185,26 @@ export function PriceLabelsPage() {
       toast.error(tx("Select at least one product", "Pilih minimal 1 produk"))
       return
     }
+    if (printMode === "sticker") {
+      const itemById = new Map(items.map((i) => [i.id, i]))
+      const lines: ItemBarcodeLabelLine[] = []
+      for (const product of selectedProducts) {
+        const item = itemById.get(product.id)
+        if (!item) continue
+        for (const uom of product.uoms) {
+          const line = buildLabelLineFromItem(item, { unit: uom.uom, copies: 1 })
+          if (line) lines.push(line)
+        }
+      }
+      if (lines.length === 0) {
+        toast.error(tx("No printable barcode for the selection", "Tidak ada barcode yang bisa dicetak"))
+        return
+      }
+      setLabelLines(lines)
+      setLabelDialogOpen(true)
+      return
+    }
     setOutletName(resolveOutletName())
-    setLogoUrl(loadCompanyInfo().logoUrl)
     flushSync(() => setPrintReady(true))
     toast.info(tx("Opening print dialog…", "Membuka dialog cetak…"))
     const result = await printPrintRootAfterPaint({
@@ -216,8 +242,8 @@ export function PriceLabelsPage() {
               </h2>
               <p className="text-sm text-muted-foreground">
                 {tx(
-                  "Select products, choose a shelf-label layout, then print for gondola / rack tags.",
-                  "Pilih produk, pilih layout label rak, lalu cetak untuk gondola / rak.",
+                  "Select products, choose print type, then print sticker labels or A4 documents.",
+                  "Pilih produk, pilih jenis cetak, lalu cetak label stiker atau dokumen A4.",
                 )}
               </p>
             </div>
@@ -364,22 +390,25 @@ export function PriceLabelsPage() {
                 </div>
                 <CardDescription>
                   {tx(
-                    "Layout matches the ERP Price Tag feature (shelf / promo / list).",
-                    "Layout mengikuti fitur Cetak Price Tag ERP (rak / promo / daftar).",
+                    "Sticker labels use the same barcode label printing as Goods Receipt.",
+                    "Label stiker memakai fitur cetak label barcode yang sama dengan Penerimaan Barang.",
                   )}
                 </CardDescription>
               </CardHeader>
               <CardContent className="grid gap-4">
                 <div className="grid gap-2">
-                  <Label>{tx("Label layout", "Layout label")}</Label>
+                  <Label>{tx("Print type", "Jenis cetak")}</Label>
                   <Select
-                    value={layout}
-                    onValueChange={(v) => setLayout(v as PriceLabelLayout)}
+                    value={printMode}
+                    onValueChange={(v) => setPrintMode(v as PrintMode)}
                   >
                     <SelectTrigger>
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
+                      <SelectItem value="sticker">
+                        {tx("Sticker label (barcode printer)", "Label stiker (printer label)")}
+                      </SelectItem>
                       {PRICE_LABEL_LAYOUTS.map((opt) => (
                         <SelectItem key={opt.value} value={opt.value}>
                           {tx(opt.labelEn, opt.labelId)}
@@ -388,7 +417,12 @@ export function PriceLabelsPage() {
                     </SelectContent>
                   </Select>
                   <p className="text-xs text-muted-foreground">
-                    {PRICE_LABEL_LAYOUTS.find((o) => o.value === layout)?.hintId}
+                    {printMode === "sticker"
+                      ? tx(
+                          "Name, barcode and price per unit; size, columns and design are set in the print dialog.",
+                          "Nama, barcode, dan harga per satuan; ukuran, kolom, dan desain diatur di dialog cetak.",
+                        )
+                      : PRICE_LABEL_LAYOUTS.find((o) => o.value === printMode)?.hintId}
                   </p>
                 </div>
 
@@ -398,10 +432,15 @@ export function PriceLabelsPage() {
                     {outletName}
                   </p>
                   <p className="mt-1">
-                    {tx(
-                      "Print uses the browser dialog (A4). Cut labels after printing.",
-                      "Cetak A4 lewat dialog print sistem (desktop) / browser (web). Potong label setelah dicetak.",
-                    )}
+                    {printMode === "sticker"
+                      ? tx(
+                          "Opens the barcode label dialog (OS print dialog).",
+                          "Membuka dialog label barcode (dialog print sistem).",
+                        )
+                      : tx(
+                          "Print uses the browser dialog (A4).",
+                          "Cetak A4 lewat dialog print sistem (desktop) / browser (web).",
+                        )}
                   </p>
                 </div>
 
@@ -462,14 +501,24 @@ export function PriceLabelsPage() {
         </div>
       </ShellMainContent>
 
-      {printReady && selectedProducts.length > 0 ? (
+      {printReady && selectedProducts.length > 0 && printMode !== "sticker" ? (
         <PriceLabelPrintRoot
-          layout={layout}
+          layout={printMode}
           products={selectedProducts}
           outletName={outletName}
-          logoUrl={logoUrl}
         />
       ) : null}
+
+      <ItemBarcodeLabelDialog
+        open={labelDialogOpen}
+        onOpenChange={setLabelDialogOpen}
+        lines={labelLines}
+        title={tx("Print price labels", "Cetak label harga")}
+        description={tx(
+          "Default qty = 1 per unit. Set 0 to skip a line. Uses the OS print dialog (Blueprint BP-TR110).",
+          "Qty default = 1 per satuan. Isi 0 untuk melewati baris. Memakai dialog print OS (Blueprint BP-TR110).",
+        )}
+      />
     </div>
   )
 }

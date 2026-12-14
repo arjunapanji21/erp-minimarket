@@ -17,11 +17,12 @@ import {
 import { isIncompleteHydrateFetch } from "@/lib/store-sync-policy"
 import {
   applyRemoteChanges,
+  mergeHydrateRows,
   mergePendingLocalRows,
   type AppendOnlyPolicy,
   type RemoteChange,
 } from "@/lib/collection-sync-plan"
-import { mayPushCollectionToMaster } from "@/lib/collection-write-policy"
+import { isPurchaseCollection, mayPushCollectionToMaster } from "@/lib/collection-write-policy"
 import { isBrowserServerOnly, isLanSlaveDevice } from "@/lib/lan-role-store"
 import { limitsSyncToCashierData } from "@/lib/sync-scope"
 import { isCashierLiveCollection } from "@/lib/store-sync-policy"
@@ -1061,13 +1062,26 @@ async function hydrateBusinessCollectionInner(
     void refreshInventoryStockStatsAsync()
     // continue to rememberServerBase / flush / event below (skip writeLocalCacheReliable)
   } else {
-    const rows = keepPending
-      ? mergePendingLocalRows({
+    const localRows = keepPending
+      ? defaultToRows(binding, readLocalCache<unknown>(binding.storageKey, null))
+      : []
+    // Master = SoT: its own edits/deletes not yet sent to Nest (API still starting after a cold
+    // boot, PC turned off before the send) must survive a full hydrate, not fall back to Nest.
+    const keepLocalEdits = keepPending && !isLanSlaveDevice() && !binding.hydrateLimit
+    const merge = keepLocalEdits
+      ? mergeHydrateRows({
+          collection: binding.collection,
           serverRows: fetched,
-          localRows: defaultToRows(binding, readLocalCache<unknown>(binding.storageKey, null)),
+          localRows,
           base: previousBase,
+          appendOnly: binding.appendOnly,
         })
-      : fetched
+      : null
+    const rows = merge
+      ? merge.rows
+      : keepPending
+        ? mergePendingLocalRows({ serverRows: fetched, localRows, base: previousBase })
+        : fetched
     // DB Nest baru/kosong: jangan hapus katalog lokal yang sudah ada (belum di-push).
     if (rows.length === 0 && localCacheNonEmpty(binding.storageKey)) {
       console.warn(
@@ -1089,7 +1103,7 @@ async function hydrateBusinessCollectionInner(
       )
       return finishHydrate("failed", rows.length)
     }
-    if (keepPending && rows.length !== fetched.length) {
+    if (keepPending && (rows.length !== fetched.length || (merge?.pending ?? 0) > 0)) {
       scheduleCollectionSync(
         binding.collection,
         rows as Array<Record<string, unknown> & { id: string }>,
@@ -1556,7 +1570,57 @@ export function syncStorageKeyToNest(
 ): void {
   const binding = bindingByStorageKey(storageKey)
   if (!binding) return
-  // E14: slave kasir tidak push gl/keuangan/stok/dll (403 di master).
-  if (!mayPushCollectionToMaster(binding.collection)) return
+  // E14: slave kasir tidak push gl/keuangan/stok/dll (403 di master). Purchases saved on a cashier
+  // PC are queued anyway and wait for a manager login (scheduleCollectionSync holds them).
+  const heldPurchase = isLanSlaveDevice() && isPurchaseCollection(binding.collection)
+  if (!mayPushCollectionToMaster(binding.collection) && !heldPurchase) return
   scheduleBindingSync(binding, cached, dirty)
+}
+
+/**
+ * Slave: re-send rows on the durable ledger that this session is not already sending
+ * (app was closed / reloaded before the master confirmed them). `force` = also restart
+ * collections waiting for their automatic retry. Returns the collections queued.
+ */
+export async function resumePendingCollectionSyncs(opts: { force?: boolean } = {}): Promise<string[]> {
+  if (!isLanSlaveDevice()) return []
+  const { loadCollectionSyncLedger, ledgerHint } = await import("@/lib/collection-sync-ledger")
+  const { isCollectionSyncQueued } = await import("@/lib/collection-bridge")
+  const queued: string[] = []
+  for (const [collection, entry] of Object.entries(loadCollectionSyncLedger())) {
+    const binding = ALL_COLLECTION_BINDINGS.find((b) => b.collection === collection)
+    if (!binding) continue
+    if (isCollectionSyncQueued(collection) && !opts.force) continue
+    const rows = defaultToRows(binding, readLocalCache<unknown>(binding.storageKey, null))
+    if (rows.length === 0) continue
+    void scheduleCollectionSync(collection, rows, {
+      appendOnly: binding.appendOnly,
+      dirty: ledgerHint(entry) ?? undefined,
+    })
+    queued.push(collection)
+    const { yieldToUi } = await import("@/lib/heavy-work")
+    await yieldToUi()
+  }
+  return queued
+}
+
+/** Short labels (name / number / SKU) of local rows, for the "not yet at the master" list. */
+export function describeLocalRows(collection: string, ids: readonly string[]): string[] {
+  if (ids.length === 0) return []
+  const labelOf = (row: Record<string, unknown> | undefined, id: string): string => {
+    if (!row) return id.slice(0, 8)
+    for (const key of ["name", "number", "refNumber", "title", "sku", "code"]) {
+      const value = row[key]
+      if (typeof value === "string" && value.trim()) return value.trim()
+    }
+    return id.slice(0, 8)
+  }
+  if (collection === "inventory") {
+    const byId = new Map(loadInventoryRowsByIds<Record<string, unknown> & { id: string }>([...ids]).map((r) => [r.id, r]))
+    return ids.map((id) => labelOf(byId.get(id), id))
+  }
+  const binding = ALL_COLLECTION_BINDINGS.find((b) => b.collection === collection)
+  if (!binding) return ids.map((id) => id.slice(0, 8))
+  const byId = new Map(defaultToRows(binding, readLocalCache<unknown>(binding.storageKey, null)).map((r) => [r.id, r]))
+  return ids.map((id) => labelOf(byId.get(id), id))
 }

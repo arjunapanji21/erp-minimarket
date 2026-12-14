@@ -394,6 +394,7 @@ export function ShiftHistoryPage() {
                     <TableHead>{tx("Cashier", "Kasir")}</TableHead>
                     <TableHead>{tx("Opened", "Dibuka")}</TableHead>
                     <TableHead>{tx("Closed", "Ditutup")}</TableHead>
+                    <TableHead className="text-right">{tx("Expenses", "Pengeluaran")}</TableHead>
                     <TableHead className="text-right">{tx("Expected", "Ekspektasi")}</TableHead>
                     <TableHead className="text-right">{tx("Counted", "Hitungan")}</TableHead>
                     <TableHead className="pe-4 text-right">{tx("Variance", "Selisih")}</TableHead>
@@ -401,10 +402,10 @@ export function ShiftHistoryPage() {
                 </TableHeader>
                 <TableBody>
                   {filtered.length === 0 && firstLoad ? (
-                    <TableRowsSkeleton columns={7} />
+                    <TableRowsSkeleton columns={8} />
                   ) : filtered.length === 0 ? (
                     <TableRow>
-                      <TableCell colSpan={7} className="py-10 text-center text-sm text-muted-foreground">
+                      <TableCell colSpan={8} className="py-10 text-center text-sm text-muted-foreground">
                         {tx("No shifts match these filters.", "Tidak ada shift yang cocok dengan filter.")}
                       </TableCell>
                     </TableRow>
@@ -433,6 +434,7 @@ export function ShiftHistoryPage() {
                         </TableCell>
                         <TableCell className="text-sm text-muted-foreground">{fmtDt(row.openedAt)}</TableCell>
                         <TableCell className="text-sm text-muted-foreground">{fmtDt(row.closedAt)}</TableCell>
+                        <TableCell className="text-right tabular-nums">{formatMoney(row.cashOut)}</TableCell>
                         <TableCell className="text-right tabular-nums">
                           {row.expectedCash != null ? formatMoney(row.expectedCash) : "—"}
                         </TableCell>

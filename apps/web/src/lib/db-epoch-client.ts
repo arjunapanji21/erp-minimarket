@@ -13,20 +13,9 @@ import {
   shouldDropForEpoch,
 } from "@/lib/db-epoch"
 import { lanUserSessionHeaders } from "@/lib/lan-user-session"
+import { blockSnapshotPush, openSnapshotPush } from "@/lib/snapshot-push-gate"
 
-let pushGate: "blocked" | "open" = "blocked"
-
-export function snapshotsMayPush(): boolean {
-  return pushGate === "open"
-}
-
-export function blockSnapshotPush(): void {
-  pushGate = "blocked"
-}
-
-export function openSnapshotPush(): void {
-  pushGate = "open"
-}
+export { blockSnapshotPush, openSnapshotPush, snapshotsMayPush } from "@/lib/snapshot-push-gate"
 
 export function readStoredDbEpoch(): number | null {
   try {
