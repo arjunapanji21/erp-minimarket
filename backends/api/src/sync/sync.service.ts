@@ -25,6 +25,8 @@ import {
   LicenseEnforcementService,
 } from "../licensing/license-enforcement.service";
 import { licenseStatusWriteRejection } from "../licensing/license-status-guard";
+import { withRecordedBy } from "../access/write-attribution";
+import { latestSyncRequest, recordSyncRequest, type SyncRequest } from "./sync-request";
 
 type SyncChange = {
   changeId: string;
@@ -156,7 +158,8 @@ export class SyncService {
         }
         // Merge (B20): payload parsial tidak menghapus field lain; inventory.quantity
         // hanya diubah lewat POS/penyesuaian stok di master.
-        const incoming: Record<string, unknown> = { ...(change.payload ?? {}) };
+        // Who / which PC recorded a new stock or purchasing row (master stamp, not the client's).
+        const incoming: Record<string, unknown> = withRecordedBy(entityName, { ...(change.payload ?? {}) }, !existing, device, user);
         if (change.entity === "inventory" && existing) delete incoming.quantity;
         delete incoming.priceHistory;
         const now = new Date().toISOString();
@@ -277,6 +280,16 @@ export class SyncService {
 
   /** Cursor terbaru — perangkat baru mulai dari sini setelah hydrate penuh. */
   async cursor() {
-    return { cursor: String(await this.db.latestCursor()), epoch: this.db.dbEpoch ? await this.db.dbEpoch() : 0 };
+    return {
+      cursor: String(await this.db.latestCursor()),
+      epoch: this.db.dbEpoch ? await this.db.dbEpoch() : 0,
+      // Latest "Sinkronkan sekarang" from the master: cashier PCs sync when they see a new id.
+      syncRequest: await latestSyncRequest(this.db),
+    };
+  }
+
+  /** Master "Sinkronkan sekarang": ask every cashier PC to flush its outbox and pull. */
+  async requestSlaveSync(device: AuthedDevice, user: AuthedUser | null): Promise<SyncRequest> {
+    return recordSyncRequest(this.db, { deviceId: device.id, accountId: user?.accountId ?? null });
   }
 }

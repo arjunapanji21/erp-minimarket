@@ -1,6 +1,6 @@
 // Self-check B24: retur per baris (cermin aturan master). Jalankan: node scripts/pos-returns-self-check.ts
 import assert from "node:assert/strict"
-import { isFullyReturned, memberReturnEffect, planSaleReturn, remainingReturnable, type ReturnableSale } from "../src/lib/pos-returns.ts"
+import { countsAsGrossSale, isFullyReturned, memberReturnEffect, saleReturnEvents, planSaleReturn, remainingReturnable, type ReturnableSale } from "../src/lib/pos-returns.ts"
 
 let n = 0
 const ok = (name: string, fn: () => void) => { fn(); n++; console.log("  ✓", name) }
@@ -80,6 +80,45 @@ ok("retur sebagian member: poin diperoleh dibalik proporsional, kumulatif tanpa 
 ok("retur kecil: poin tidak dibalik melebihi yang wajar (dibulatkan ke bawah)", () => {
   const r = memberReturnEffect({ total: 100000, pointsEarned: 10, amount: 5000, fully: false })
   assert.equal(r.pointsEarned, 0)
+})
+
+ok("laporan: retur tercatat di tanggal retur, nota asal tetap utuh", () => {
+  const sale = {
+    id: "s1", status: "completed", completedAt: "2026-12-01T03:00:00.000Z", total: 24000, returnMode: "lines",
+    returnedQuantities: [1, 0], returnedAmount: 3500,
+    returnEvents: [{ id: "RET-1", at: "2026-12-03T04:00:00.000Z", amount: 3500, lines: [{ lineIndex: 0, quantity: 1, amount: 3500, cost: 2000 }] }],
+    lines: [{ quantity: 4, lineTotal: 14000, unitCost: 2000 }, { quantity: 2, lineTotal: 10000 }],
+  }
+  assert.equal(countsAsGrossSale(sale), true)
+  const events = saleReturnEvents(sale)
+  assert.equal(events.length, 1)
+  assert.equal(events[0].at, "2026-12-03T04:00:00.000Z")
+  assert.equal(events[0].amount, 3500)
+})
+ok("laporan: retur lama tanpa event memakai sisa returnedAmount (tanggal ledger refund)", () => {
+  const legacy = {
+    id: "s2", status: "completed", completedAt: "2026-12-01T03:00:00.000Z", updatedAt: "2026-12-02T05:00:00.000Z", total: 24000,
+    returnMode: "lines", returnedQuantities: [2, 0], returnedAmount: 7000,
+    lines: [{ quantity: 4, lineTotal: 14000, unitCost: 2000 }, { quantity: 2, lineTotal: 10000 }],
+  }
+  const [ev] = saleReturnEvents(legacy)
+  assert.equal(ev.at, "2026-12-02T05:00:00.000Z")
+  assert.equal(ev.amount, 7000)
+  assert.deepEqual(ev.lines, [{ lineIndex: 0, quantity: 2, amount: 7000, cost: 4000 }])
+})
+ok("laporan: refund penuh = satu retur di tanggal refund; void tidak dihitung sama sekali", () => {
+  const refunded = {
+    id: "s3", status: "refunded", completedAt: "2026-12-01T03:00:00.000Z", statusUpdatedAt: "2026-12-04T01:00:00.000Z", total: 15000,
+    lines: [{ quantity: 1, lineTotal: 10000, unitCost: 6000 }, { quantity: 1, lineTotal: 5000 }],
+  }
+  assert.equal(countsAsGrossSale(refunded), true)
+  const [ev] = saleReturnEvents(refunded)
+  assert.equal(ev.at, "2026-12-04T01:00:00.000Z")
+  assert.equal(ev.amount, 15000)
+  assert.equal(ev.lines.reduce((s, l) => s + (l.cost ?? 0), 0), 6000)
+  const voided = { ...refunded, status: "voided" }
+  assert.equal(countsAsGrossSale(voided), false)
+  assert.deepEqual(saleReturnEvents(voided), [])
 })
 
 console.log(`pos-returns self-check: ${n} lulus`)

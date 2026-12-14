@@ -11,6 +11,7 @@ import {
   type CashBankAccount,
 } from "@/lib/cash-bank-store"
 import { isLanSlaveDevice } from "@/lib/lan-role-store"
+import { hasManagerLanSession } from "@/lib/lan-user-session"
 import { ensurePosDrawerAccount } from "@/lib/pos-finance-bridge"
 
 export type CashBankKind = "cash" | "bank"
@@ -37,7 +38,9 @@ export function postCashBankMovement(input: {
   memo: string
   date?: string
 }): { ok: true; skipped?: string } | { ok: false; error: string } {
-  if (isLanSlaveDevice()) return { ok: true, skipped: "slave" }
+  // Cashier PC: only an owner/admin/manager login books cash/bank (e.g. a paid GR); its Kas & Bank
+  // rows reach the master like the GR's AP and GL. A kasir login never posts money here.
+  if (isLanSlaveDevice() && !hasManagerLanSession()) return { ok: true, skipped: "slave" }
   const amount = Math.abs(Number(input.amount) || 0)
   if (amount <= 0) return { ok: true, skipped: "zero" }
   if (hasCashBankMovement(input.ref)) return { ok: true, skipped: "already posted" }

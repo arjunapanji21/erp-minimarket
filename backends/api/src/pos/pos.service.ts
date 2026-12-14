@@ -48,6 +48,8 @@ import {
   type ReconcilePort,
   type ShiftReconcileResult,
 } from "./shift-reconcile-runner";
+import { isCashRefund, pickDrawerShift } from "./refund-drawer";
+import { applyReturnDeductions, collectReturnDeductions } from "./return-day";
 import { LAN_PIN_STEPS_MS, PIN_LOCKED_CODE, PinLockout, REMOTE_PIN_STEPS_MS, type PinOrigin } from "./pin-lockout";
 import {
   ALL_POS_ROLES,
@@ -134,7 +136,6 @@ export function rupiah(value: number): string {
   return `${n < 0 ? "-" : ""}Rp ${abs}`;
 }
 
-/** Refund dibayar tunai? Dokumen lama tanpa refundMethod mengikuti metode bayar nota. */
 /** Field shift yang aman dikirim ke perangkat lain. */
 export function publicShift(raw: EntityRow): Record<string, unknown> {
   const row = presentShift(raw);
@@ -148,12 +149,6 @@ export function publicShift(raw: EntityRow): Record<string, unknown> {
     openedAt: row.openedAt,
     status: row.status,
   };
-}
-
-function isCashRefund(refundMethod: unknown, paidCash: boolean): boolean {
-  if (refundMethod === "cash") return true;
-  if (refundMethod === "original") return paidCash;
-  return paidCash;
 }
 
 /** Ambang kebijakan opsional: null/""/tidak valid = belum diatur (aturan nonaktif). */
@@ -1783,6 +1778,64 @@ export class PosService {
     return origin ?? null;
   }
 
+  /**
+   * Drawer (shift) that pays a refund / void / line return: the shift open on the paying PC at
+   * return time. The money already left the cashier's drawer, so a correction that reaches the
+   * master late is never rejected because of its drawer (that dead-lettered it, leaving omzet and
+   * expected cash unchanged): it stays on the requested shift even if that shift was closed
+   * meanwhile (`late`, stored shift figures untouched), or falls back to the shift open on this PC.
+   */
+  private async resolveRefundDrawer(
+    device: AuthedDevice,
+    sale: EntityRow,
+    requestedShiftId: string | undefined,
+    label: string,
+  ): Promise<{ shiftId: string | null; late: boolean; requestedShiftId: string | null }> {
+    const requested = typeof requestedShiftId === "string" && requestedShiftId.trim() ? requestedShiftId.trim() : null;
+    if (requested) {
+      // Same shift matching as receipts: direct id, or a cashier-PC id already linked to a master shift.
+      const { shift: target } = await this.resolveLocalShift(device, requested, { registerCode: device.registerCode ?? null });
+      if (target) {
+        await this.assertShiftOwnership(device, target, String(device.registerCode ?? ""), `Shift tujuan ${label} milik perangkat lain`);
+        const late = target.status !== "open" && !isUncountedAutoShift(target);
+        return { shiftId: String(target.id), late, requestedShiftId: requested };
+      }
+    } else if (typeof sale.shiftId === "string") {
+      const own = await this.db.get(SHIFTS, sale.shiftId);
+      if (own?.status === "open") return { shiftId: sale.shiftId, late: false, requestedShiftId: null };
+    }
+    // Requested shift unknown to the master, or no drawer sent: the shift open on this PC now.
+    const open = await this.db.find(SHIFTS, { status: "open" });
+    const { shift } = pickDrawerShift(open, {
+      deviceId: device.id,
+      at: new Date().toISOString(),
+      registerCode: device.registerCode ?? null,
+    });
+    return { shiftId: shift ? String(shift.id) : null, late: false, requestedShiftId: requested };
+  }
+
+  /** Cash refund on a closed drawer or on no drawer: shown on Pengecualian POS (shift figures untouched). */
+  private refundDrawerException(
+    device: AuthedDevice,
+    input: { id: string; saleId: string; saleNo: unknown; amount: number; label: string; returnId?: string },
+    drawer: { shiftId: string | null; late: boolean; requestedShiftId: string | null },
+  ): EntityRow {
+    const target = drawer.shiftId ?? drawer.requestedShiftId;
+    const message = drawer.shiftId
+      ? `${input.label} tunai ${rupiah(input.amount)} nota ${String(input.saleNo ?? input.saleId)} diterima setelah shift ${drawer.shiftId} ditutup — dicatat di shift itu, hitungan kas tersimpan tidak diubah; perkiraan kas shift seharusnya berkurang ${rupiah(input.amount)}`
+      : `${input.label} tunai ${rupiah(input.amount)} nota ${String(input.saleNo ?? input.saleId)} tanpa shift terbuka${target ? ` (shift ${target} tidak dikenal master)` : ""} — uang keluar laci belum tercatat di shift mana pun`;
+    return this.exception(device, drawer.shiftId ? "refund-late-drawer" : "refund-no-drawer", {
+      id: input.id,
+      saleId: input.saleId,
+      saleNo: input.saleNo ?? null,
+      ...(input.returnId ? { returnId: input.returnId } : {}),
+      shiftId: drawer.shiftId,
+      requestedShiftId: drawer.requestedShiftId,
+      amount: input.amount,
+      message,
+    });
+  }
+
   private async resolveActionApproval(
     device: AuthedDevice,
     input: {
@@ -2886,22 +2939,19 @@ export class PosService {
         forbiddenMessage: "Void/refund dari perangkat kasir wajib approval supervisor yang diverifikasi master",
       });
       // Refund dari shift lain dicatat ke laci shift aktif (B24).
-      let refundedInShiftId: string | null = null;
-      if (refundShiftId) {
-        const target = await this.db.get(SHIFTS, refundShiftId);
-        if (!target || target.status !== "open") {
-          throw new ConflictException("Shift tujuan refund tidak terbuka");
-        }
-        await this.assertShiftOwnership(
-          device,
-          target,
-          String(device.registerCode ?? ""),
-          "Shift tujuan refund milik perangkat lain",
+      const drawer = await this.resolveRefundDrawer(device, sale, refundShiftId, "refund");
+      const refundedInShiftId = drawer.shiftId;
+      const paidCash = String(sale.paymentMethod ?? "cash") === "cash";
+      // Own-shift void of a cash sale nets to zero in that drawer; any other cash refund leaves a drawer.
+      const cashOut = isCashRefund(sale.refundMethod, paidCash) && !(paidCash && refundedInShiftId === sale.shiftId);
+      if (cashOut && (drawer.late || !drawer.shiftId)) {
+        review.exceptions.push(
+          this.refundDrawerException(
+            device,
+            { id: `exc-refund-drawer-${id}`, saleId: id, saleNo: sale.saleNo, amount: Number(sale.total ?? 0) || 0, label: status === "voided" ? "Void" : "Refund" },
+            drawer,
+          ),
         );
-        refundedInShiftId = refundShiftId;
-      } else if (typeof sale.shiftId === "string") {
-        const own = await this.db.get(SHIFTS, sale.shiftId);
-        if (own?.status === "open") refundedInShiftId = sale.shiftId;
       }
       const now = new Date().toISOString();
       const updated: EntityRow = {
@@ -3034,22 +3084,9 @@ export class PosService {
         required: policy.requireApprovalVoidRefund,
         forbiddenMessage: "Retur dari perangkat kasir wajib approval supervisor yang diverifikasi master",
       });
-      // Laci yang membayar: shift tujuan (aktif) atau shift asal bila masih terbuka.
-      let refundShiftId: string | null = null;
-      if (input.refundShiftId) {
-        const target = await this.db.get(SHIFTS, input.refundShiftId);
-        if (!target || target.status !== "open") throw new ConflictException("Shift tujuan retur tidak terbuka");
-        await this.assertShiftOwnership(
-          device,
-          target,
-          String(device.registerCode ?? ""),
-          "Shift tujuan retur milik perangkat lain",
-        );
-        refundShiftId = input.refundShiftId;
-      } else if (typeof sale.shiftId === "string") {
-        const own = await this.db.get(SHIFTS, sale.shiftId);
-        if (own?.status === "open") refundShiftId = sale.shiftId;
-      }
+      // Laci yang membayar: shift yang terbuka di PC pembayar saat retur (lihat resolveRefundDrawer).
+      const drawer = await this.resolveRefundDrawer(device, sale, input.refundShiftId, "retur");
+      const refundShiftId = drawer.shiftId;
       const digits = (await this.settings()).currencyFractionDigits;
       const subtotal = Number(sale.subtotal ?? 0) || 0;
       const total = Number(sale.total ?? 0) || 0;
@@ -3133,8 +3170,13 @@ export class PosService {
           shiftId: refundShiftId,
           paymentMethod: String(sale.paymentMethod ?? "cash"),
           // Nota tunai selalu dikembalikan tunai; nota non-tunai default ke metode asal.
+          // "exchange" = tukar barang: the amount is credited to the new receipt (see isCashRefund).
           refundMethod:
-            String(sale.paymentMethod ?? "cash") === "cash" || input.refundMethod === "cash" ? "cash" : "original",
+            input.refundMethod === "exchange"
+              ? "exchange"
+              : String(sale.paymentMethod ?? "cash") === "cash" || input.refundMethod === "cash"
+                ? "cash"
+                : "original",
           lines: docLines,
           amount,
           reason: String(input.reason ?? ""),
@@ -3143,13 +3185,42 @@ export class PosService {
           deviceId: device.id,
           ...(Math.abs(roundTo(deficitCorrection, 2)) >= 0.005 ? { fifoDeficitCorrection: roundTo(deficitCorrection, 2) } : {}),
         };
+        if (drawer.late) doc.lateAfterShiftClose = true;
+        if (drawer.requestedShiftId && drawer.requestedShiftId !== refundShiftId) doc.requestedShiftId = drawer.requestedShiftId;
         await this.save(RETURNS, doc, "insert", device.id);
+        if ((doc.refundMethod === "cash" || doc.refundMethod === "exchange") && amount > 0 && (drawer.late || !refundShiftId)) {
+          review.exceptions.push(
+            this.refundDrawerException(
+              device,
+              { id: `exc-refund-drawer-${returnId}`, saleId, saleNo: sale.saleNo, amount, label: "Retur", returnId },
+              drawer,
+            ),
+          );
+        }
         const updated: EntityRow = {
           ...sale,
           returnMode: "lines",
           returnedQuantities: nextReturned,
           returnedAmount: roundTo(prevAmount + amount, digits),
           returnIds: [...(Array.isArray(sale.returnIds) ? (sale.returnIds as string[]) : []), returnId],
+          // Dated return log for reports on cashier/master PCs: omzet drops on the return day,
+          // the receipt's own day is not rewritten (return-day.ts).
+          returnEvents: [
+            ...(Array.isArray(sale.returnEvents) ? (sale.returnEvents as EntityRow[]) : []),
+            {
+              id: returnId,
+              at: doc.createdAt,
+              amount,
+              shiftId: refundShiftId,
+              refundMethod: doc.refundMethod,
+              lines: docLines.map((l) => ({
+                lineIndex: l.lineIndex,
+                quantity: l.quantity,
+                amount: l.amount,
+                cost: l.costReversed,
+              })),
+            },
+          ],
           status: fully ? "refunded" : "completed",
           ...(fully ? { statusUpdatedAt: now, statusUpdatedByDeviceId: device.id, refundedInShiftId: refundShiftId } : {}),
           ...(review.reviewReasons.length
@@ -3246,6 +3317,8 @@ export class PosService {
 
   /**
    * Agregat laporan penjualan (Phase 4): omzet/hari + metode bayar tanpa unduh nota penuh.
+   * Omzet bersih per hari = nota hari itu (selesai/di-refund belakangan; void tidak) dikurangi
+   * retur/refund yang dicatat hari itu (lihat return-day.ts). Nota lama tidak ditulis ulang.
    */
   async salesReportDigest(input: {
     from?: string;
@@ -3270,10 +3343,7 @@ export class PosService {
           `SELECT
              ${saleDaySql("data")} AS day,
              COUNT(*) AS transactions,
-             COALESCE(SUM(
-               COALESCE(CAST(json_extract(data, '$.total') AS REAL), 0)
-               - COALESCE(CAST(json_extract(data, '$.returnedAmount') AS REAL), 0)
-             ), 0) AS revenue,
+             COALESCE(SUM(COALESCE(CAST(json_extract(data, '$.total') AS REAL), 0)), 0) AS revenue,
              COALESCE(SUM(
                CASE
                  WHEN NULLIF(TRIM(COALESCE(json_extract(data, '$.memberId'), '')), '') IS NOT NULL
@@ -3283,7 +3353,7 @@ export class PosService {
            FROM entities
            WHERE collection = ?
              AND deleted_at IS NULL
-             AND COALESCE(json_extract(data, '$.status'), 'completed') = 'completed'
+             AND COALESCE(json_extract(data, '$.status'), 'completed') <> 'voided'
              AND ${saleDaySql("data")} >= ?
              AND ${saleDaySql("data")} <= ?
            GROUP BY day
@@ -3294,14 +3364,11 @@ export class PosService {
           `SELECT
              COALESCE(json_extract(data, '$.paymentMethod'), '—') AS paymentMethod,
              COUNT(*) AS transactions,
-             COALESCE(SUM(
-               COALESCE(CAST(json_extract(data, '$.total') AS REAL), 0)
-               - COALESCE(CAST(json_extract(data, '$.returnedAmount') AS REAL), 0)
-             ), 0) AS revenue
+             COALESCE(SUM(COALESCE(CAST(json_extract(data, '$.total') AS REAL), 0)), 0) AS revenue
            FROM entities
            WHERE collection = ?
              AND deleted_at IS NULL
-             AND COALESCE(json_extract(data, '$.status'), 'completed') = 'completed'
+             AND COALESCE(json_extract(data, '$.status'), 'completed') <> 'voided'
              AND ${saleDaySql("data")} >= ?
              AND ${saleDaySql("data")} <= ?
            GROUP BY paymentMethod
@@ -3330,40 +3397,44 @@ export class PosService {
            FROM entities e, json_each(json_extract(e.data, '$.lines')) AS j
            WHERE e.collection = ?
              AND e.deleted_at IS NULL
-             AND COALESCE(json_extract(e.data, '$.status'), 'completed') = 'completed'
+             AND COALESCE(json_extract(e.data, '$.status'), 'completed') <> 'voided'
              AND ${saleDaySql("e.data")} >= ?
              AND ${saleDaySql("e.data")} <= ?`,
           [SALES, from, to],
         );
-        const byDay = dayRows
+        const grossByDay = dayRows
           .filter((r) => typeof r.day === "string" && (r.day as string).length === 10)
           .map((r) => ({
             day: String(r.day),
             transactions: Number(r.transactions) || 0,
             revenue: Number(r.revenue) || 0,
           }));
-        const byPayment = payRows.map((r) => ({
+        const grossByPayment = payRows.map((r) => ({
           paymentMethod: String(r.paymentMethod ?? "—"),
           transactions: Number(r.transactions) || 0,
           revenue: Number(r.revenue) || 0,
         }));
-        const transactions = byDay.reduce((s, r) => s + r.transactions, 0);
-        const revenue = byDay.reduce((s, r) => s + r.revenue, 0);
+        const transactions = grossByDay.reduce((s, r) => s + r.transactions, 0);
         const memberTx = dayRows.reduce((s, r) => s + (Number(r.memberTx) || 0), 0);
-        const cogs = Math.max(0, Number(lineAgg[0]?.cogs) || 0);
-        const itemsSold = Math.max(0, Number(lineAgg[0]?.itemsSold) || 0);
+        const grossCogs = Math.max(0, Number(lineAgg[0]?.cogs) || 0);
+        const grossItems = Math.max(0, Number(lineAgg[0]?.itemsSold) || 0);
         // Nota lama tanpa unitCost → cogs SQL 0; lanjut scan + valuasi.
-        if (cogs > 0 || transactions === 0) {
+        if (grossCogs > 0 || transactions === 0) {
+          const returns = await collectReturnDeductions(this.db, from, to);
+          const net = applyReturnDeductions(
+            { byDay: grossByDay, byPayment: grossByPayment, cogs: grossCogs, itemsSold: grossItems },
+            returns.items,
+          );
           return {
             transactions,
-            revenue,
-            cogs,
-            itemsSold,
+            revenue: net.byDay.reduce((s, r) => s + r.revenue, 0),
+            cogs: Math.max(0, net.cogs),
+            itemsSold: Math.max(0, net.itemsSold),
             memberTx: Math.max(0, memberTx),
-            byDay,
-            byPayment,
+            byDay: net.byDay,
+            byPayment: net.byPayment,
             source: "sql",
-            partial: false,
+            partial: returns.partial,
           };
         }
       } catch {
@@ -3395,11 +3466,11 @@ export class PosService {
       if (rows.length === 0) break;
       for (const row of rows) {
         scanned += 1;
-        if (String(row.status ?? "completed") !== "completed") continue;
+        if (String(row.status ?? "completed") === "voided") continue;
         const day = businessDayKey(row.completedAt ?? row.businessDate ?? "");
         if (day.length !== 10 || day < from || day > to) continue;
-        const revenue =
-          Math.max(0, (Number(row.total) || 0) - (Number(row.returnedAmount) || 0));
+        // Gross on the sale day; returns/refunds are deducted on their own day below.
+        const revenue = Number(row.total) || 0;
         const dayAcc = byDayMap.get(day) ?? { transactions: 0, revenue: 0 };
         dayAcc.transactions += 1;
         dayAcc.revenue += revenue;
@@ -3440,22 +3511,26 @@ export class PosService {
       }
       if (rows.length < page) break;
     }
-    const byDay = [...byDayMap.entries()]
-      .sort(([a], [b]) => a.localeCompare(b))
-      .map(([day, v]) => ({ day, ...v }));
-    const byPayment = [...byPayMap.entries()]
-      .map(([paymentMethod, v]) => ({ paymentMethod, ...v }))
-      .sort((a, b) => b.revenue - a.revenue);
+    const returns = await collectReturnDeductions(this.db, from, to);
+    const net = applyReturnDeductions(
+      {
+        byDay: [...byDayMap.entries()].map(([day, v]) => ({ day, ...v })),
+        byPayment: [...byPayMap.entries()].map(([paymentMethod, v]) => ({ paymentMethod, ...v })),
+        cogs,
+        itemsSold,
+      },
+      returns.items,
+    );
     return {
-      transactions: byDay.reduce((s, r) => s + r.transactions, 0),
-      revenue: byDay.reduce((s, r) => s + r.revenue, 0),
-      cogs: Math.max(0, cogs),
-      itemsSold: Math.max(0, itemsSold),
+      transactions: net.byDay.reduce((s, r) => s + r.transactions, 0),
+      revenue: net.byDay.reduce((s, r) => s + r.revenue, 0),
+      cogs: Math.max(0, net.cogs),
+      itemsSold: Math.max(0, net.itemsSold),
       memberTx: Math.max(0, memberTx),
-      byDay,
-      byPayment,
+      byDay: net.byDay,
+      byPayment: net.byPayment,
       source: "scan",
-      partial,
+      partial: partial || returns.partial,
     };
   }
 

@@ -107,7 +107,7 @@ type OutboxItem = (
         approvalId?: string
         refundShiftId?: string
         cashierUsername?: string
-        refundMethod?: "cash" | "original"
+        refundMethod?: "cash" | "original" | "exchange"
       }
     }
   | {
@@ -1405,6 +1405,22 @@ export function startPosAutoFlush(): void {
   scheduleAutoFlush(0)
 }
 
+function coerceReturnEvents(raw: unknown[]): NonNullable<PosSaleRecord["returnEvents"]> {
+  return raw
+    .filter((e): e is Record<string, unknown> => Boolean(e) && typeof e === "object" && typeof (e as { at?: unknown }).at === "string")
+    .map((e) => ({
+      id: String(e.id ?? ""),
+      at: String(e.at),
+      amount: Number(e.amount ?? 0) || 0,
+      lines: (Array.isArray(e.lines) ? (e.lines as Array<Record<string, unknown>>) : []).map((l) => ({
+        lineIndex: Number(l.lineIndex),
+        quantity: Number(l.quantity ?? 0) || 0,
+        amount: Number(l.amount ?? 0) || 0,
+        ...(Number.isFinite(Number(l.cost)) ? { cost: Number(l.cost) } : {}),
+      })),
+    }))
+}
+
 export function coercePosSale(raw: Record<string, unknown>): PosSaleRecord | null {
   if (!raw || typeof raw.id !== "string" || typeof raw.saleNo !== "string") return null
   return {
@@ -1428,6 +1444,14 @@ export function coercePosSale(raw: Record<string, unknown>): PosSaleRecord | nul
           returnMode: "lines" as const,
           returnedQuantities: Array.isArray(raw.returnedQuantities) ? (raw.returnedQuantities as number[]).map(Number) : [],
           returnedAmount: Number(raw.returnedAmount ?? 0),
+          ...(Array.isArray(raw.returnEvents) ? { returnEvents: coerceReturnEvents(raw.returnEvents) } : {}),
+        }
+      : {}),
+    ...(typeof raw.exchangeReturnId === "string" && raw.exchangeReturnId
+      ? {
+          exchangeReturnId: raw.exchangeReturnId,
+          exchangeFromSaleNo: typeof raw.exchangeFromSaleNo === "string" ? raw.exchangeFromSaleNo : null,
+          exchangeCredit: Number(raw.exchangeCredit ?? 0) || 0,
         }
       : {}),
     ...(Array.isArray(raw.reviewReasons) && raw.reviewReasons.length

@@ -59,6 +59,85 @@ export function remainingReturnable(sale: ReturnableSale, lineIndex: number): nu
   return Math.max(0, sold - done)
 }
 
+/** One dated return of a receipt (master `pos_returns` document, copied onto the sale). */
+export type SaleReturnEvent = {
+  id: string
+  at: string
+  amount: number
+  lines: Array<{ lineIndex: number; quantity: number; amount: number; cost?: number }>
+}
+
+export type DatedReturnSale = {
+  id: string
+  status?: string
+  completedAt?: string
+  statusUpdatedAt?: string | null
+  updatedAt?: string
+  total?: number
+  returnMode?: string
+  returnedQuantities?: number[]
+  returnedAmount?: number
+  returnEvents?: SaleReturnEvent[]
+  lines: ReadonlyArray<{ quantity: number; lineTotal?: number; unitCost?: number }>
+}
+
+/**
+ * Receipt counts as gross omzet on its own day: completed or refunded later (the refund is a
+ * separate deduction on its own day). Only a void cancels the receipt itself.
+ */
+export function countsAsGrossSale(sale: { status?: string }): boolean {
+  return sale.status !== "voided"
+}
+
+/**
+ * Returns of a receipt, each dated at return time (mirror of master return-day.ts):
+ * - line returns from `returnEvents` (written by the master / this PC at return time);
+ * - legacy line returns without events: one event for the rest, dated like the refund ledger
+ *   (`updatedAt`);
+ * - a whole-receipt refund (status refunded, no line returns): one event at `statusUpdatedAt`.
+ */
+export function saleReturnEvents(sale: DatedReturnSale): SaleReturnEvent[] {
+  if (sale.status === "voided") return []
+  const num = (v: unknown) => (Number.isFinite(Number(v)) ? Number(v) : 0)
+  const fallbackAt = sale.updatedAt || sale.completedAt || ""
+  if (sale.status === "refunded" && sale.returnMode !== "lines") {
+    return [
+      {
+        id: `refund-${sale.id}`,
+        at: sale.statusUpdatedAt || fallbackAt,
+        amount: Math.max(0, num(sale.total) - num(sale.returnedAmount)),
+        lines: sale.lines.map((line, lineIndex) => {
+          const quantity = Math.max(0, num(line.quantity))
+          return { lineIndex, quantity, amount: num(line.lineTotal), cost: quantity * Math.max(0, num(line.unitCost)) }
+        }),
+      },
+    ]
+  }
+  if (sale.returnMode !== "lines") return []
+  const events = (sale.returnEvents ?? []).filter((e) => e && typeof e.at === "string")
+  const covered = events.reduce((s, e) => s + num(e.amount), 0)
+  const rest = num(sale.returnedAmount) - covered
+  if (rest <= 0.005) return events
+  // Legacy returns recorded before dated events: the part not covered by an event.
+  const legacyLines: SaleReturnEvent["lines"] = []
+  sale.lines.forEach((line, lineIndex) => {
+    const inEvents = events.reduce(
+      (s, e) => s + e.lines.filter((l) => l.lineIndex === lineIndex).reduce((a, l) => a + num(l.quantity), 0),
+      0,
+    )
+    const quantity = Math.max(0, num(sale.returnedQuantities?.[lineIndex]) - inEvents)
+    const sold = num(line.quantity)
+    if (!(quantity > 0) || !(sold > 0)) return
+    legacyLines.push({
+      lineIndex,
+      quantity,
+      amount: (num(line.lineTotal) * quantity) / sold,
+      cost: quantity * Math.max(0, num(line.unitCost)),
+    })
+  })
+  return [...events, { id: `legacy-${sale.id}`, at: fallbackAt, amount: rest, lines: legacyLines }]
+}
+
 export function isFullyReturned(sale: ReturnableSale): boolean {
   return sale.lines.every((_, i) => remainingReturnable(sale, i) <= 1e-9)
 }

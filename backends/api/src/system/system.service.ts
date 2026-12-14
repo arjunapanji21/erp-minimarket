@@ -16,7 +16,7 @@ import { DatabaseSync } from "node:sqlite";
 import { businessDate } from "../business-day";
 import { DATA_STORE, putAndLog, storeHealthy, type DataStore, type EntityRow } from "../database";
 import { normalizeRole } from "../auth/user-sessions.service";
-import { PosService } from "../pos/pos.service";
+import { PosService, rupiah } from "../pos/pos.service";
 import { STOCK_LEDGER, STOCK_MOVEMENTS } from "../inventory/stock-ledger";
 import {
   backupsDirOf,
@@ -38,6 +38,8 @@ import { appVersion } from "./version";
 import { buildZip, type ZipEntry } from "./zip";
 import { applyCostingRepair, planCostingRepair } from "./costing-repair";
 import { applyOrphanShiftRepair, findOrphanSales } from "./orphan-shifts";
+import { applyReturnDrawerRepair, planReturnDrawerRepair } from "./return-drawer-repair";
+import { applyReturnEventBackfill, planReturnEventBackfill } from "./return-event-backfill";
 
 /** Di bawah batas body 25mb; satu dokumen di atas ini tidak muat dikirim utuh. */
 const SYNC_DOC_WARN_BYTES = 20 * 1024 * 1024;
@@ -769,6 +771,27 @@ export class SystemService implements OnModuleInit, OnModuleDestroy {
     return out;
   }
 
+  /**
+   * Retur/refund tunai lama tanpa laci: tautkan ke shift yang terbuka saat retur. Shift tertutup
+   * tidak diubah (catatan penyesuaian di Pengecualian POS). Idempoten.
+   */
+  async repairReturnDrawer(actor: { username: string; role: string }) {
+    if (!storeHealthy(this.db)) {
+      throw new ServiceUnavailableException("Database tidak sehat — perbaiki/pulihkan dulu");
+    }
+    const drawer = await applyReturnDrawerRepair(this.db);
+    // Legacy returns onto their receipts at their stored return date (local reports = master).
+    const events = await applyReturnEventBackfill(this.db);
+    const out = { ...drawer, returnDatesLinked: events.returns };
+    await this.audit(
+      actor,
+      "system-return-drawer",
+      `Retur tunai ditautkan ke laci ${out.linked} (shift terbuka ${out.toOpenShift}, penyesuaian shift tertutup ${out.adjustments}), belum bisa ditentukan ${out.unresolved}; ${events.returns} retur lama dicatat di tanggal returnya pada ${events.sales} nota; angka shift tertutup dan tanggal nota tidak diubah`,
+      out,
+    );
+    return out;
+  }
+
   /** Satu shift tertutup penanda per shiftId yang hilang. Nota tidak diubah. */
   async repairOrphanShifts(actor: { username: string; role: string }) {
     if (!storeHealthy(this.db)) {
@@ -1031,6 +1054,48 @@ export class SystemService implements OnModuleInit, OnModuleDestroy {
               title: "HPP & laba kotor",
               status: "ok",
               message: "HPP master dan unitCost nota tampak lengkap; tidak ada shift −modal palsu.",
+            },
+      );
+
+      // 8b) Retur/refund tunai yang belum mengurangi laci shift mana pun (data sebelum perbaikan).
+      const drawer = await planReturnDrawerRepair(this.db);
+      const returnDates = await planReturnEventBackfill(this.db);
+      const drawerPending =
+        drawer.toOpenShift + drawer.toClosedShift + (drawer.unresolved - drawer.unresolvedReported) + returnDates.returns;
+      results.push(
+        drawerPending > 0
+          ? {
+              id: "return_drawer",
+              title: "Retur & kas laci",
+              status: "warn",
+              message:
+                [
+                  drawer.candidates
+                    ? `${drawer.candidates} retur/refund tunai (${rupiah(drawer.amount)}) belum mengurangi perkiraan kas laci mana pun`
+                    : null,
+                  drawer.toOpenShift ? `${drawer.toOpenShift} bisa ditautkan ke shift yang masih berjalan` : null,
+                  drawer.toClosedShift
+                    ? `${drawer.toClosedShift} milik shift yang sudah ditutup (dicatat sebagai penyesuaian untuk ditinjau, angka shift tidak diubah)`
+                    : null,
+                  drawer.unresolved - drawer.unresolvedReported
+                    ? `${drawer.unresolved - drawer.unresolvedReported} tidak bisa ditentukan shift-nya (masuk Pengecualian POS)`
+                    : null,
+                  returnDates.returns
+                    ? `${returnDates.returns} retur lama pada ${returnDates.sales} nota belum tercatat tanggal returnya di nota (laporan PC kasir bisa beda dengan master)`
+                    : null,
+                ]
+                  .filter(Boolean)
+                  .join("; ") + ".",
+              fix: { action: "repair-return-drawer", label: "Tautkan retur ke laci shift & tanggal retur", needsPin: false },
+              data: { ...drawer, returnDates, items: drawer.items.slice(0, 50) },
+            }
+          : {
+              id: "return_drawer",
+              title: "Retur & kas laci",
+              status: "ok",
+              message: drawer.unresolved
+                ? `${drawer.unresolved} retur/refund tunai tanpa shift sudah tercatat di Pengecualian POS untuk ditinjau.`
+                : "Semua retur/refund tunai sudah mengurangi laci shift yang membayar.",
             },
       );
 

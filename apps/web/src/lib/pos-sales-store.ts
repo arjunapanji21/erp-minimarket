@@ -1,5 +1,6 @@
 import { businessDate } from "@/lib/business-day"
 import { SALES_LOCAL_CAP } from "@/lib/store-sync-policy"
+import type { SaleReturnEvent } from "@/lib/pos-returns"
 /**
  * Ledger penjualan POS (starter lokal): setiap penjualan selesai menjadi
  * record persisten dengan nomor nota, shift, kasir, baris, dan pembayaran —
@@ -95,6 +96,15 @@ export type PosSaleRecord = {
   returnMode?: "lines"
   returnedQuantities?: number[]
   returnedAmount?: number
+  /**
+   * Tukar barang: this receipt replaces returned goods; `exchangeCredit` (the return amount) paid
+   * part of it, so `tendered` = cash + credit. Reports show the pair as ONE transaction.
+   */
+  exchangeReturnId?: string | null
+  exchangeFromSaleNo?: string | null
+  exchangeCredit?: number
+  /** Dated returns (omzet drops on the return day, see pos-returns `saleReturnEvents`). */
+  returnEvents?: SaleReturnEvent[]
   /** Master: review reason codes (`kode:itemId`), labelled by `reviewReasonLabel`. */
   reviewReasons?: string[]
   /**

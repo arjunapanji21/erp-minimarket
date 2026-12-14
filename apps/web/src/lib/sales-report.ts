@@ -14,6 +14,7 @@ import {
   masterCategoryLabel,
 } from "@/lib/category-master-store"
 import { isWithinPeriod, type PeriodRange } from "@/lib/period-range"
+import { countsAsGrossSale, saleReturnEvents, type SaleReturnEvent } from "@/lib/pos-returns"
 import { loadPosSales, type PosSaleRecord } from "@/lib/pos-sales-store"
 import {
   loadSalesOrderStore,
@@ -103,6 +104,43 @@ function saleBusinessDate(sale: PosSaleRecord): string {
   return businessDate(sale.completedAt) || sale.completedAt?.slice(0, 10) || ""
 }
 
+/** Return rows of a receipt: one negative transaction per return, on the return's business day. */
+export const POS_RETURN_STATUS = "returned"
+
+function returnBusinessDate(event: SaleReturnEvent): string {
+  return businessDate(event.at) || event.at.slice(0, 10)
+}
+
+/** Payment label of a tukar-barang row (return + replacement receipt shown as one transaction). */
+export const POS_EXCHANGE_PAYMENT = "tukar barang"
+
+/**
+ * Tukar barang: the replacement receipt row absorbs its return (net = selisih) and the return
+ * gets no row of its own. Returns the returns to fold, keyed by return id.
+ */
+function exchangeFolds(sales: readonly PosSaleRecord[]): Map<string, { amount: number; quantity: number }> {
+  const wanted = new Map<string, number>()
+  for (const sale of sales) {
+    if (sale.exchangeReturnId) wanted.set(sale.exchangeReturnId, Number(sale.exchangeCredit) || 0)
+  }
+  const folds = new Map<string, { amount: number; quantity: number }>()
+  if (wanted.size === 0) return folds
+  for (const sale of sales) {
+    for (const event of saleReturnEvents(sale)) {
+      if (!wanted.has(event.id)) continue
+      folds.set(event.id, { amount: event.amount, quantity: event.lines.reduce((s, l) => s + l.quantity, 0) })
+    }
+  }
+  // Original receipt not on this PC: fold the credit recorded on the replacement receipt.
+  for (const [id, credit] of wanted) if (!folds.has(id)) folds.set(id, { amount: credit, quantity: 0 })
+  return folds
+}
+
+/** Rows that count in omzet totals (voids are listed only; returns are negative rows). */
+function countsInTotals(status: string): boolean {
+  return status !== "voided"
+}
+
 function inRange(dateIso: string, period: PeriodRange | null): boolean {
   if (!period) return true
   return isWithinPeriod(dateIso, period)
@@ -114,7 +152,10 @@ export type SalesReportFilters = {
   cashier?: string
   paymentMethod?: string
   search?: string
-  /** Sertakan voided/refunded POS (default: false). */
+  /**
+   * Sertakan nota void (default: false; ditampilkan saja, tidak dihitung omzet). Nota yang
+   * di-refund/diretur selalu dihitung kotor di hari jualnya; returnya baris negatif di hari retur.
+   */
   includeVoided?: boolean
   /**
    * Ledger POS yang sudah di-preload (idle). Jika diisi, builder tidak memanggil
@@ -161,37 +202,66 @@ export function buildSalesTransactions(filters: SalesReportFilters): SalesTxnRow
   const rows: SalesTxnRow[] = []
 
   if (filters.source !== "so") {
-    for (const sale of resolveSales(filters)) {
-      const date = saleBusinessDate(sale)
-      if (!inRange(date, filters.period)) continue
-      const isVoid = sale.status === "voided" || sale.status === "refunded"
-      if (isVoid && !filters.includeVoided) continue
+    const allSales = resolveSales(filters)
+    const folds = exchangeFolds(allSales)
+    for (const sale of allSales) {
       if (cashierNeedle) {
         const hay = `${sale.cashierUsername} ${sale.cashierName}`.toLowerCase()
         if (!hay.includes(cashierNeedle)) continue
       }
-      if (payNeedle && !sale.paymentMethod.toLowerCase().includes(payNeedle)) continue
+      const fold = sale.exchangeReturnId ? folds.get(sale.exchangeReturnId) : undefined
+      const shownPayment = fold ? POS_EXCHANGE_PAYMENT : sale.paymentMethod
+      if (payNeedle && !shownPayment.toLowerCase().includes(payNeedle)) continue
       const customer =
         sale.memberName?.trim() ||
         sale.memberCode?.trim() ||
         (sale.memberId ? "Member" : "Umum")
-      const row: SalesTxnRow = {
-        id: `pos:${sale.id}`,
-        kind: "pos",
-        date,
-        number: sale.saleNo,
-        customer,
-        cashier: sale.cashierName || sale.cashierUsername || "—",
-        paymentMethod: sale.paymentMethod || "—",
-        status: sale.status,
-        itemCount: sale.itemCount || sale.lines.reduce((s, l) => s + (l.quantity || 0), 0),
-        subtotal: sale.subtotal,
-        discount: sale.discount,
-        tax: sale.tax,
-        total: sale.total,
+      const cashier = sale.cashierName || sale.cashierUsername || "—"
+      const date = saleBusinessDate(sale)
+      // Gross receipt on its sale day (same as master report-digest); a void is listed only.
+      if (inRange(date, filters.period) && (countsAsGrossSale(sale) || filters.includeVoided)) {
+        const itemCount = sale.itemCount || sale.lines.reduce((s, l) => s + (l.quantity || 0), 0)
+        // Tukar barang: one transaction = replacement receipt minus the returned goods (selisih).
+        const row: SalesTxnRow = {
+          id: `pos:${sale.id}`,
+          kind: "pos",
+          date,
+          number: fold ? `${sale.saleNo} · tukar ${sale.exchangeFromSaleNo ?? ""}`.trim() : sale.saleNo,
+          customer,
+          cashier,
+          paymentMethod: shownPayment || "—",
+          status: sale.status,
+          itemCount: itemCount - (fold?.quantity ?? 0),
+          subtotal: sale.subtotal - (fold?.amount ?? 0),
+          discount: sale.discount,
+          tax: sale.tax,
+          total: sale.total - (fold?.amount ?? 0),
+        }
+        if (matchesSearch(row, search)) rows.push(row)
       }
-      if (!matchesSearch(row, search)) continue
-      rows.push(row)
+      // Each return / refund is its own negative transaction on the day it happened.
+      for (const event of saleReturnEvents(sale)) {
+        // Folded into its tukar-barang replacement receipt (one transaction).
+        if (folds.has(event.id)) continue
+        const returnDate = returnBusinessDate(event)
+        if (!inRange(returnDate, filters.period)) continue
+        const row: SalesTxnRow = {
+          id: `ret:${sale.id}:${event.id}`,
+          kind: "pos",
+          date: returnDate,
+          number: `${sale.saleNo} · retur`,
+          customer,
+          cashier,
+          paymentMethod: sale.paymentMethod || "—",
+          status: POS_RETURN_STATUS,
+          itemCount: -event.lines.reduce((s, l) => s + l.quantity, 0),
+          subtotal: -event.amount,
+          discount: 0,
+          tax: 0,
+          total: -event.amount,
+        }
+        if (matchesSearch(row, search)) rows.push(row)
+      }
     }
   }
 
@@ -253,22 +323,34 @@ export function buildSalesByProduct(filters: SalesReportFilters): SalesProductRo
 
   if (filters.source !== "so") {
     for (const sale of resolveSales(filters)) {
-      const date = saleBusinessDate(sale)
-      if (!inRange(date, filters.period)) continue
-      if ((sale.status === "voided" || sale.status === "refunded") && !filters.includeVoided) continue
       if (cashierNeedle) {
         const hay = `${sale.cashierUsername} ${sale.cashierName}`.toLowerCase()
         if (!hay.includes(cashierNeedle)) continue
       }
       if (payNeedle && !sale.paymentMethod.toLowerCase().includes(payNeedle)) continue
-      for (const line of sale.lines) {
+      const rowFor = (line: (typeof sale.lines)[number]) => {
         const sku = (line.sku || "").trim() || "—"
         const name = line.name.trim() || sku
-        const key = line.productId || `${sku}::${name}`
-        const row = touch(key, sku, name)
-        row.qty += Number(line.quantity) || 0
-        row.amount += Number(line.lineTotal) || 0
-        row.txns.add(sale.id)
+        return touch(line.productId || `${sku}::${name}`, sku, name)
+      }
+      if (inRange(saleBusinessDate(sale), filters.period) && countsAsGrossSale(sale)) {
+        for (const line of sale.lines) {
+          const row = rowFor(line)
+          row.qty += Number(line.quantity) || 0
+          row.amount += Number(line.lineTotal) || 0
+          row.txns.add(sale.id)
+        }
+      }
+      // Returned units leave the product's omzet on the return day.
+      for (const event of saleReturnEvents(sale)) {
+        if (!inRange(returnBusinessDate(event), filters.period)) continue
+        for (const l of event.lines) {
+          const line = sale.lines[l.lineIndex]
+          if (!line) continue
+          const row = rowFor(line)
+          row.qty -= l.quantity
+          row.amount -= l.amount
+        }
       }
     }
   }
@@ -341,20 +423,28 @@ export function buildSalesByCategory(filters: SalesReportFilters): SalesCategory
 
   if (filters.source !== "so") {
     for (const sale of resolveSales(filters)) {
-      const date = saleBusinessDate(sale)
-      if (!inRange(date, filters.period)) continue
-      if ((sale.status === "voided" || sale.status === "refunded") && !filters.includeVoided) continue
       if (cashierNeedle) {
         const hay = `${sale.cashierUsername} ${sale.cashierName}`.toLowerCase()
         if (!hay.includes(cashierNeedle)) continue
       }
       if (payNeedle && !sale.paymentMethod.toLowerCase().includes(payNeedle)) continue
-      for (const line of sale.lines) {
-        const categoryCode = resolveLineCategory(line, byProduct)
-        const row = touch(categoryCode)
-        row.qty += Number(line.quantity) || 0
-        row.amount += Number(line.lineTotal) || 0
-        row.txns.add(sale.id)
+      if (inRange(saleBusinessDate(sale), filters.period) && countsAsGrossSale(sale)) {
+        for (const line of sale.lines) {
+          const row = touch(resolveLineCategory(line, byProduct))
+          row.qty += Number(line.quantity) || 0
+          row.amount += Number(line.lineTotal) || 0
+          row.txns.add(sale.id)
+        }
+      }
+      for (const event of saleReturnEvents(sale)) {
+        if (!inRange(returnBusinessDate(event), filters.period)) continue
+        for (const l of event.lines) {
+          const line = sale.lines[l.lineIndex]
+          if (!line) continue
+          const row = touch(resolveLineCategory(line, byProduct))
+          row.qty -= l.quantity
+          row.amount -= l.amount
+        }
       }
     }
   }
@@ -417,7 +507,8 @@ export function buildSalesByCashier(txns: SalesTxnRow[]): SalesCashierRow[] {
   const map = new Map<string, SalesCashierRow>()
   for (const txn of txns) {
     if (txn.kind !== "pos") continue
-    if (txn.status === "voided" || txn.status === "refunded") continue
+    if (!countsInTotals(txn.status)) continue
+    const isReturn = txn.status === POS_RETURN_STATUS
     const key = txn.cashier || "—"
     const row =
       map.get(key) ??
@@ -429,7 +520,7 @@ export function buildSalesByCashier(txns: SalesTxnRow[]): SalesCashierRow[] {
         total: 0,
         discount: 0,
       } satisfies SalesCashierRow)
-    row.txnCount += 1
+    if (!isReturn) row.txnCount += 1
     row.itemCount += txn.itemCount
     row.total += txn.total
     row.discount += txn.discount
@@ -442,7 +533,7 @@ export function buildSalesByPayment(txns: SalesTxnRow[]): SalesPaymentRow[] {
   const map = new Map<string, SalesPaymentRow>()
   for (const txn of txns) {
     if (txn.kind !== "pos") continue
-    if (txn.status === "voided" || txn.status === "refunded") continue
+    if (!countsInTotals(txn.status)) continue
     const key = txn.paymentMethod || "—"
     const row =
       map.get(key) ??
@@ -452,7 +543,7 @@ export function buildSalesByPayment(txns: SalesTxnRow[]): SalesPaymentRow[] {
         txnCount: 0,
         total: 0,
       } satisfies SalesPaymentRow)
-    row.txnCount += 1
+    if (txn.status !== POS_RETURN_STATUS) row.txnCount += 1
     row.total += txn.total
     map.set(key, row)
   }
@@ -470,13 +561,16 @@ export function summarizeSalesReport(txns: SalesTxnRow[]): SalesReportSummary {
   let total = 0
   let voidedCount = 0
   for (const txn of txns) {
-    if (txn.status === "voided" || txn.status === "refunded") {
+    if (!countsInTotals(txn.status)) {
       voidedCount += 1
       continue
     }
-    txnCount += 1
-    if (txn.kind === "pos") posCount += 1
-    else soCount += 1
+    // Return rows reduce the totals of their day but are not new transactions (as on the master).
+    if (txn.status !== POS_RETURN_STATUS) {
+      txnCount += 1
+      if (txn.kind === "pos") posCount += 1
+      else soCount += 1
+    }
     itemCount += txn.itemCount
     subtotal += txn.subtotal
     discount += txn.discount

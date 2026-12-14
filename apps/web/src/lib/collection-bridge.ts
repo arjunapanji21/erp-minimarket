@@ -34,9 +34,14 @@ import {
   yieldToUi,
 } from "@/lib/heavy-work"
 import {
+  collectionPushScope,
   isForbiddenSyncError,
+  isPurchaseCollection,
+  isSlavePostingCollection,
   mayPushCollectionToMaster,
+  opAllowedForScope,
 } from "@/lib/collection-write-policy"
+import { hasManagerLanSession } from "@/lib/lan-user-session"
 import { markSyncFailing, markSyncHealthy } from "@/lib/sync-queue-status"
 import { isStaleEpochMessage } from "@/lib/db-epoch"
 import { snapshotsMayPush } from "@/lib/db-epoch-client"
@@ -596,18 +601,25 @@ async function planAgainstServer(
 ): Promise<{ ops: SyncOp[]; base: BaseSnapshot }> {
   const includeSecrets = name === "auth_accounts" && !isLanSlaveDevice()
   const existing: CollectionEntity[] = []
-  for (let offset = 0; ; offset += HYDRATE_PAGE_SIZE) {
-    const page = await repo.list({
-      includeDeleted: true,
-      includeSecrets,
-      limit: HYDRATE_PAGE_SIZE,
-      offset,
-      order: "asc",
-    })
-    if (!Array.isArray(page) || page.length === 0) break
-    existing.push(...page)
-    if (page.length < HYDRATE_PAGE_SIZE) break
-    await yieldToUi()
+  try {
+    for (let offset = 0; ; offset += HYDRATE_PAGE_SIZE) {
+      const page = await repo.list({
+        includeDeleted: true,
+        includeSecrets,
+        limit: HYDRATE_PAGE_SIZE,
+        offset,
+        order: "asc",
+      })
+      if (!Array.isArray(page) || page.length === 0) break
+      existing.push(...page)
+      if (page.length < HYDRATE_PAGE_SIZE) break
+      await yieldToUi()
+    }
+  } catch (error) {
+    // A cashier login may post purchases but not read the master's list back: send this PC's
+    // rows as creates (the master treats a create of a known id as an idempotent replay).
+    if (!(isLanSlaveDevice() && isSlavePostingCollection(name) && isForbiddenSyncError(error))) throw error
+    existing.length = 0
   }
   const byId = new Map(existing.map((row) => [row.id, row]))
   const ops: SyncOp[] = []
@@ -659,12 +671,17 @@ export type CollectionSyncOutcome = "ok" | "failed" | "skipped"
  * - batch `COLLECTION_SYNC_BATCH_SIZE`, diserialkan per koleksi
  * - slave kasir: koleksi di luar allow-list E14 di-skip (hindari toast 403)
  */
+/** Purchase rows on a cashier PC without an owner/admin/manager login: held, retried later. */
+function isHeldPurchase(name: string): boolean {
+  return isLanSlaveDevice() && isPurchaseCollection(name)
+}
+
 export async function syncCollectionSnapshot(
   name: string,
   rows: SyncRow[],
   options: SyncOptions = {},
 ): Promise<CollectionSyncOutcome> {
-  if (!mayPushCollectionToMaster(name)) return "skipped"
+  if (!mayPushCollectionToMaster(name)) return isHeldPurchase(name) ? "failed" : "skipped"
 
   const heavy =
     rows.length >= 400
@@ -751,6 +768,11 @@ export async function syncCollectionSnapshot(
       plannedBase = planned.base
       await yieldToUi()
     }
+    // Cashier login: purchasing ops it may send (deletes / item edits stay manager-only and are
+    // planned again on a later sync, not discarded).
+    const scope = collectionPushScope(name)
+    const ctx = { slave: isLanSlaveDevice(), manager: hasManagerLanSession(), collection: name }
+    ops = ops.filter((op) => opAllowedForScope(op.kind === "update" ? { kind: op.kind, patch: op.patch } : { kind: op.kind }, scope, ctx))
     if (ops.length === 0 && base) {
       if (heavy) endHeavyWork(heavy)
       return "ok"
@@ -802,6 +824,12 @@ export async function syncCollectionSnapshot(
       await reconcileDbEpochFromMaster()
       return "skipped"
     }
+    // Stock / purchasing from a cashier PC is never dropped: keep it queued and retry (no master
+    // login yet, manager session expired, or a master not updated yet).
+    if (isForbiddenSyncError(error) && isLanSlaveDevice() && (isSlavePostingCollection(name) || isPurchaseCollection(name))) {
+      restoreCollectionDirty(name, dirtyHint)
+      return "failed"
+    }
     if (isForbiddenSyncError(error) || isPayloadTooLargeError(error)) {
       // Kebijakan/payload: jangan retry dirty yang sama tanpa perubahan.
       return "skipped"
@@ -830,8 +858,9 @@ function forgetPendingSync(name: string): void {
 export function scheduleCollectionSync(name: string, rows: SyncRow[], options: SyncOptions = {}): Promise<void> {
   // Epoch master lebih baru (baru dipulihkan): jangan dorong snapshot lama.
   if (!snapshotsMayPush()) return Promise.resolve()
-  // E14: jangan antre push yang pasti ditolak (mis. gl dari kasir slave).
-  if (!mayPushCollectionToMaster(name)) {
+  // E14: jangan antre push yang pasti ditolak (mis. gl dari kasir slave). Purchases made on this
+  // PC stay queued until an owner/admin/manager is logged in again (never dropped).
+  if (!mayPushCollectionToMaster(name) && !isHeldPurchase(name)) {
     syncPending.delete(name)
     syncLatest.delete(name)
     collectionDirty.delete(name)
