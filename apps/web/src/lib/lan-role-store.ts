@@ -479,6 +479,8 @@ export type BrowserRegisterInfo = {
   createdAt: string
   claimedAt: string | null
   claimedByDeviceId: string | null
+  /** Pending claim past its expiry (older masters omit this field). */
+  expired?: boolean
 }
 
 export type BrowserRegisterIssue = {
@@ -515,6 +517,25 @@ export async function listBrowserRegisters(): Promise<BrowserRegisterInfo[]> {
   return (await res.json()) as BrowserRegisterInfo[]
 }
 
+/** Master (owner/admin/manager): delete one claim code — revoked and removed from the list. */
+export async function deleteBrowserRegister(id: string): Promise<void> {
+  const res = await masterDeviceRequest(`/devices/browser-registers/${encodeURIComponent(id)}`, {
+    method: "DELETE",
+  })
+  if (!res.ok) {
+    throw new Error(await readErrorMessage(res, `Gagal menghapus kode klaim (HTTP ${res.status})`))
+  }
+}
+
+/** Master (owner/admin/manager): remove claim codes that are used, expired or revoked. */
+export async function cleanupBrowserRegisters(): Promise<{ removed: number }> {
+  const res = await masterDeviceRequest("/devices/browser-registers/cleanup", { method: "POST", body: "{}" })
+  if (!res.ok) {
+    throw new Error(await readErrorMessage(res, `Gagal membersihkan kode klaim (HTTP ${res.status})`))
+  }
+  return (await res.json()) as { removed: number }
+}
+
 /** Browser: tukar klaim menjadi token perangkat + register tetap (nama dari label master). */
 export async function pairBrowserDevice(input: {
   claimCode: string
@@ -545,6 +566,11 @@ export async function pairBrowserDevice(input: {
     registerCode: string
     clientKind: "browser"
   }
+  persistBrowserPairing(data)
+  return data
+}
+
+function persistBrowserPairing(data: { deviceId: string; token: string; registerCode?: string | null }): void {
   persistLanDeviceCredentials(data.deviceId, data.token)
   try {
     localStorage.setItem(LAN_SERVER_ROLE_KEY, "slave")
@@ -558,7 +584,52 @@ export async function pairBrowserDevice(input: {
   } catch {
     /* ignore */
   }
-  return data
+}
+
+export type BrowserDeviceSessionResult = "restored" | "refreshed" | "none"
+
+let browserSessionSync: Promise<BrowserDeviceSessionResult> | null = null
+
+/**
+ * #79 Safari: the master mirrors the browser device token in a first-party HttpOnly
+ * cookie. Safari ITP wipes localStorage after 7 days without a visit, but keeps that
+ * cookie, so the token is restored here instead of asking for a new claim code.
+ * With a token present the call only renews the cookie (also migrates older pairings).
+ * Never clears local credentials; runs once per page load.
+ */
+export function syncBrowserDeviceSession(): Promise<BrowserDeviceSessionResult> {
+  if (!isBrowserServerOnly()) return Promise.resolve("none")
+  browserSessionSync ??= (async (): Promise<BrowserDeviceSessionResult> => {
+    const base = resolveLanApiBaseUrl()
+    if (!base) return "none"
+    const existing = loadLanDeviceToken()
+    try {
+      const { getSafeFetch } = await import("@starter/client-sdk")
+      const res = await getSafeFetch()(`${base}/devices/browser-session`, {
+        method: "POST",
+        credentials: "same-origin",
+        headers: {
+          "content-type": "application/json",
+          ...(existing ? { "x-device-token": existing } : {}),
+        },
+        body: "{}",
+      })
+      if (!res.ok) return "none"
+      const data = (await res.json()) as {
+        deviceId?: string
+        token?: string
+        registerCode?: string | null
+      }
+      if (typeof data.token === "string" && data.token && typeof data.deviceId === "string") {
+        persistBrowserPairing({ deviceId: data.deviceId, token: data.token, registerCode: data.registerCode })
+        return "restored"
+      }
+      return "refreshed"
+    } catch {
+      return "none"
+    }
+  })()
+  return browserSessionSync
 }
 
 /** True bila klien browser belum punya token perangkat. */

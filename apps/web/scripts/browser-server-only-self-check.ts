@@ -41,6 +41,39 @@ ok("pair page + routes + registers card", () => {
   assert.match(read("src/components/manager-credentials-dialog.tsx"), /Password \/ PIN/)
 })
 
+ok("#79 Safari: device cookie restore before pairing", () => {
+  const lan = read("src/lib/lan-role-store.ts")
+  assert.match(lan, /export function syncBrowserDeviceSession/)
+  assert.match(lan, /\/devices\/browser-session/)
+  assert.match(lan, /credentials: "same-origin"/)
+  // Must never unpair on a failed restore.
+  const fn = lan.slice(lan.indexOf("export function syncBrowserDeviceSession"), lan.indexOf("export async function createBrowserRegister"))
+  assert.doesNotMatch(fn, /clearLanDeviceCredentials/)
+  const boot = read("src/app-main.tsx")
+  assert.ok(
+    boot.indexOf("syncBrowserDeviceSession()") > -1 &&
+      boot.indexOf("syncBrowserDeviceSession()") < boot.indexOf("const canHydrate"),
+    "restore must run before the hydrate decision",
+  )
+  const pairPage = read("src/pages/browser-pair-page.tsx")
+  assert.match(pairPage, /syncBrowserDeviceSession/)
+  assert.match(pairPage, /window\.location\.replace\("\/login"\)/)
+})
+
+ok("claim code delete + cleanup", () => {
+  const lan = read("src/lib/lan-role-store.ts")
+  assert.match(lan, /export async function deleteBrowserRegister/)
+  assert.match(lan, /export async function cleanupBrowserRegisters/)
+  assert.match(lan, /\/devices\/browser-registers\/cleanup/)
+  const card = read("src/components/lan-browser-registers-card.tsx")
+  assert.match(card, /deleteBrowserRegister/)
+  assert.match(card, /cleanupBrowserRegisters/)
+  assert.match(card, /browser-register-cleanup/)
+  assert.match(card, /window\.confirm\(/)
+  // Bulk cleanup must leave active pending claims alone.
+  assert.match(card, /row\.status === "claimed" \|\| row\.status === "revoked" \|\| row\.expired === true/)
+})
+
 ok("hydrate keepPending off + offline banner + module gate", () => {
   assert.match(read("src/lib/business-collections.ts"), /!isBrowserServerOnly\(\)/)
   assert.match(

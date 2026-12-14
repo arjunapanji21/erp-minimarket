@@ -28,6 +28,7 @@ export function remoteRateConfig(env: NodeJS.ProcessEnv = process.env): RemoteRa
 export const REMOTE_CREDENTIAL_PATHS = new Set([
   "/auth/verify",
   "/devices/pair-browser",
+  "/devices/browser-session",
   "/pos/pins/verify",
   "/pos/approvals/verify",
   "/system/auth",

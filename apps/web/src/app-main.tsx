@@ -7,7 +7,13 @@ import { purgeDemoStorageIfNeeded } from '@/lib/purge-demo-storage'
 import { hydrateModules, setBusinessHydrationEnabled } from '@/lib/business-collections'
 import { ERP_MODULES_CHANGED_EVENT, loadEnabledModules } from '@/lib/erp-modules'
 import { ensureTrialStarted } from '@/lib/licensing/entitlements'
-import { isLanSlaveDevice, loadLanDeviceToken, reconcileLanRoleOnBoot } from '@/lib/lan-role-store'
+import {
+  isBrowserServerOnly,
+  isLanSlaveDevice,
+  loadLanDeviceToken,
+  reconcileLanRoleOnBoot,
+  syncBrowserDeviceSession,
+} from '@/lib/lan-role-store'
 import { isSetupCompleted } from '@/lib/setup-store'
 import { probeMaster, setLanStatus } from '@/lib/lan-status'
 
@@ -50,6 +56,12 @@ let backgroundHydrate: Promise<void> = Promise.resolve()
  * paling lama beberapa detik lalu render; sisanya lanjut di latar belakang.
  */
 async function boot() {
+  // #79 Safari: restore the browser device token from the master cookie before deciding
+  // whether to hydrate (ITP may have wiped localStorage); with a token it only renews the cookie.
+  if (isBrowserServerOnly()) {
+    const sync = syncBrowserDeviceSession()
+    if (!loadLanDeviceToken()) await Promise.race([sync, sleep(2500)])
+  }
   const slave = isLanSlaveDevice()
   // Slave yang belum dipasangkan tidak punya token: jangan hydrate (hindari 40+ respons 401).
   const canHydrate = !slave || Boolean(loadLanDeviceToken())

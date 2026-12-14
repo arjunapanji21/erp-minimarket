@@ -1,6 +1,6 @@
 "use client"
 
-import { useState, type FormEvent } from "react"
+import { useEffect, useState, type FormEvent } from "react"
 import { Link, Navigate, useNavigate } from "react-router-dom"
 import { toast } from "sonner"
 import { Button } from "@starter/ui/button"
@@ -11,6 +11,7 @@ import {
   isBrowserServerOnly,
   loadLanDeviceToken,
   pairBrowserDevice,
+  syncBrowserDeviceSession,
 } from "@/lib/lan-role-store"
 import { markSlaveSetupCompleted } from "@/lib/setup-store"
 
@@ -20,6 +21,23 @@ export function BrowserPairPage() {
   const navigate = useNavigate()
   const [claimCode, setClaimCode] = useState("")
   const [busy, setBusy] = useState(false)
+  const [restoring, setRestoring] = useState(() => isBrowserServerOnly() && !loadLanDeviceToken())
+
+  // #79 Safari: the browser may still be paired (master cookie) even though localStorage
+  // was wiped — restore silently before asking for a claim code.
+  useEffect(() => {
+    if (!restoring) return
+    let cancelled = false
+    void syncBrowserDeviceSession().then((result) => {
+      if (cancelled) return
+      // Full reload so boot re-enables hydration with the restored token.
+      if (result === "restored") window.location.replace("/login")
+      else setRestoring(false)
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [restoring])
 
   if (!isBrowserServerOnly()) {
     return <Navigate to="/login" replace />
@@ -101,10 +119,12 @@ export function BrowserPairPage() {
             autoFocus
           />
         </div>
-        <Button type="submit" className="w-full" disabled={busy || claimCode.length !== 6}>
-          {busy
-            ? tx("Pairing…", "Memasangkan…")
-            : tx("Pair device", "Pasangkan perangkat")}
+        <Button type="submit" className="w-full" disabled={busy || restoring || claimCode.length !== 6}>
+          {restoring
+            ? tx("Checking this browser…", "Memeriksa browser ini…")
+            : busy
+              ? tx("Pairing…", "Memasangkan…")
+              : tx("Pair device", "Pasangkan perangkat")}
         </Button>
         <p className="text-center text-xs text-muted-foreground">
           {tx("Already paired?", "Sudah dipasangkan?")}{" "}
