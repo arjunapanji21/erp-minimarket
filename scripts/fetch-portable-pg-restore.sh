@@ -6,6 +6,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 VERSION="${PG_BIN_VERSION:-16.10-1}"
 TARGET="$ROOT/apps/web/src-tauri/resources/pg"
+source "$(dirname "$0")/lib/extract-zip.sh"
 TMP="$(mktemp -d)"
 cleanup() { rm -rf "$TMP"; }
 trap cleanup EXIT
@@ -76,7 +77,7 @@ FILE="postgresql-${VERSION}-windows-x64-binaries.zip"
 URL="https://get.enterprisedb.com/postgresql/${FILE}"
 echo "==> Unduh $URL"
 curl -fL --retry 3 --retry-delay 2 "$URL" -o "$TMP/$FILE"
-unzip -q "$TMP/$FILE" -d "$TMP"
+extract_zip "$TMP/$FILE" "$TMP"
 
 # Cari exe langsung (bukan folder `bin` pertama — arsip EDB berisi banyak `bin`
 # / path bert spasi seperti `pgAdmin 4`).

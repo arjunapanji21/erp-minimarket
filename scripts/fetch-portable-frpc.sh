@@ -13,6 +13,7 @@ case "$FRP_VERSION" in
   *) echo "ERROR: FRP_VERSION=$FRP_VERSION belum punya SHA256 terpin di script ini" >&2; exit 1 ;;
 esac
 TARGET="$ROOT/apps/web/src-tauri/resources/frp"
+source "$(dirname "$0")/lib/extract-zip.sh"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
@@ -36,7 +37,7 @@ if [[ "$ACTUAL" != "$FRP_ZIP_SHA256" ]]; then
   echo "ERROR: SHA256 $FILE tidak cocok (harap $FRP_ZIP_SHA256, dapat $ACTUAL)" >&2
   exit 1
 fi
-unzip -q "$TMP/$FILE" -d "$TMP"
+extract_zip "$TMP/$FILE" "$TMP"
 SRC="$TMP/frp_${FRP_VERSION}_windows_amd64"
 test -f "$SRC/frpc.exe"
 
