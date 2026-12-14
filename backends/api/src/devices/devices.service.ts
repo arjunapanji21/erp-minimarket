@@ -9,8 +9,9 @@ import {
   UnauthorizedException,
 } from "@nestjs/common";
 import { createHash, randomBytes, randomInt, randomUUID, timingSafeEqual } from "node:crypto";
-import { DATA_STORE, type DataStore, type EntityRow } from "../database";
-import { UserSessionsService } from "../auth/user-sessions.service";
+import { DATA_STORE, putAndLog, storeHealthy, type DataStore, type EntityRow } from "../database";
+import { UserSessionsService, type AuthedUser } from "../auth/user-sessions.service";
+import { logEvent } from "../system/logger";
 
 export function hashToken(token: string): string {
   return createHash("sha256").update(token).digest("hex");
@@ -79,6 +80,26 @@ export function generateBrowserClaimCode(length = BROWSER_CLAIM_LEN): string {
   }
   return out;
 }
+
+/** Claim row shown in the list: soft-deleted rows are hidden. */
+function isListedBrowserRegister(row: EntityRow): boolean {
+  return !row.deletedAt;
+}
+
+/** Pending claim whose code can no longer be used (past `expiresAt` or unparsable). */
+export function isBrowserClaimExpired(row: { status?: unknown; expiresAt?: unknown }, now = Date.now()): boolean {
+  if (row.status !== "pending") return false;
+  const exp = Date.parse(String(row.expiresAt ?? ""));
+  return !Number.isFinite(exp) || exp <= now;
+}
+
+/** Bulk cleanup target: used (claimed), revoked, or expired pending. Active pending stays. */
+export function isStaleBrowserRegister(row: { status?: unknown; expiresAt?: unknown }, now = Date.now()): boolean {
+  if (row.status === "claimed" || row.status === "revoked") return true;
+  return isBrowserClaimExpired(row, now);
+}
+
+export type BrowserRegisterRemoval = { id: string; registerCode: string; label: string; status: string };
 
 type PairThrottle = { fails: number[]; lockUntil: number; level: number };
 
@@ -533,21 +554,121 @@ export class DevicesService implements OnModuleInit {
       createdAt: string;
       claimedAt: string | null;
       claimedByDeviceId: string | null;
+      expired: boolean;
     }>
   > {
     const rows = await this.db.all(BROWSER_REGISTERS);
+    const now = Date.now();
     return rows
+      .filter(isListedBrowserRegister)
       .map((r) => ({
         id: String(r.id),
         registerCode: String(r.registerCode ?? ""),
         label: String(r.label ?? ""),
         status: String(r.status ?? "pending"),
+        expired: isBrowserClaimExpired(r, now),
         expiresAt: String(r.expiresAt ?? ""),
         createdAt: String(r.createdAt ?? ""),
         claimedAt: r.claimedAt ? String(r.claimedAt) : null,
         claimedByDeviceId: r.claimedByDeviceId ? String(r.claimedByDeviceId) : null,
       }))
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  }
+
+  /** Soft-delete one claim row: the claim code becomes unusable and the row leaves the list. */
+  private async removeBrowserRegisterRow(row: EntityRow, at: string): Promise<BrowserRegisterRemoval> {
+    const status = String(row.status ?? "pending");
+    await this.db.put(BROWSER_REGISTERS, {
+      ...row,
+      // Pending → revoked so pairBrowser can never match it; claimed rows keep their history.
+      status: status === "pending" ? "revoked" : status,
+      claimCodeHash: "",
+      deletedAt: at,
+      updatedAt: at,
+      version: Number(row.version ?? 1) + 1,
+    });
+    return {
+      id: String(row.id),
+      registerCode: String(row.registerCode ?? ""),
+      label: String(row.label ?? ""),
+      status,
+    };
+  }
+
+  /**
+   * Master: delete one browser claim (revoke + hide). A device that already claimed it
+   * stays paired; revoke that device separately in the device list.
+   */
+  async deleteBrowserRegister(id: string): Promise<BrowserRegisterRemoval | null> {
+    const row = await this.db.get(BROWSER_REGISTERS, String(id ?? ""));
+    if (!row || row.deletedAt) return null;
+    return this.removeBrowserRegisterRow(row, new Date().toISOString());
+  }
+
+  /** Master: bulk cleanup of claimed, revoked and expired claims. Active pending claims stay. */
+  async cleanupBrowserRegisters(now = Date.now()): Promise<BrowserRegisterRemoval[]> {
+    const rows = (await this.db.all(BROWSER_REGISTERS)).filter(isListedBrowserRegister);
+    const at = new Date(now).toISOString();
+    const removed: BrowserRegisterRemoval[] = [];
+    for (const row of rows) {
+      if (isStaleBrowserRegister(row, now)) removed.push(await this.removeBrowserRegisterRow(row, at));
+    }
+    return removed;
+  }
+
+  /** Append-only audit trail (same row shape as the other server audit writers). */
+  async auditDeviceAction(
+    user: AuthedUser | null,
+    deviceId: string,
+    action: string,
+    details: string,
+    metadata: Record<string, unknown> = {},
+  ): Promise<void> {
+    const account = user ? await this.db.get("auth_accounts", user.accountId) : null;
+    const actorName = String(account?.name ?? account?.username ?? "PC master");
+    logEvent("info", `audit.${action}`, { actor: actorName, details });
+    if (!storeHealthy(this.db)) return;
+    const now = new Date().toISOString();
+    const row: EntityRow = {
+      id: `audit-devices-${randomUUID()}`,
+      createdAt: now,
+      updatedAt: now,
+      version: 1,
+      deletedAt: null,
+      originDeviceId: deviceId,
+      at: now,
+      actor: { name: actorName, email: String(account?.email ?? ""), role: String(user?.role ?? "master") },
+      action,
+      module: "Settings",
+      entity: "Register browser",
+      details,
+      metadata,
+    };
+    try {
+      await putAndLog(this.db, "audit_logs", row, {
+        changeId: `devices-${randomUUID()}`,
+        collection: "audit_logs",
+        entityId: String(row.id),
+        operation: "insert",
+        payload: row,
+        version: 1,
+        originDeviceId: deviceId,
+        changedAt: now,
+      });
+    } catch (error) {
+      logEvent("error", "audit.write_failed", { detail: error instanceof Error ? error.message : String(error) });
+    }
+  }
+
+  /**
+   * #79 Safari: device behind a browser cookie/header token, only for browser clients
+   * (EXE master/slave tokens never get a cookie).
+   */
+  async authenticateBrowserDevice(token: string | null | undefined): Promise<{ id: string; registerCode: string | null } | null> {
+    if (!token || !this.tokenRequired) return null;
+    const device = await this.authenticate(token);
+    if (!device || device.role !== "slave" || device.clientKind !== "browser") return null;
+    return { id: device.id, registerCode: device.registerCode };
   }
 
   /**
