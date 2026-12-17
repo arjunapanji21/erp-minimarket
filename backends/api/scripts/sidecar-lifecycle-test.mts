@@ -1,6 +1,6 @@
 // E02: sidecar tidak boleh yatim. Jalankan: node scripts/sidecar-lifecycle-test.mts (setelah build).
 import { spawn, type ChildProcess } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash as __ch } from "node:crypto";
@@ -108,6 +108,21 @@ try {
   check("shutdown dari loopback + kode master → 202", ok.status === 202, ok.status);
   check("sidecar lama berhenti setelah shutdown", await waitExit(c, 6_000));
   check("port bisa dipakai sidecar baru", await portFree(base + 2));
+
+  // 4. Sidecar kedua pada port yang sama keluar sebelum membuka database / menjalankan timer.
+  const first = start(base + 3, {}, "ignore");
+  children.push(first);
+  check("sidecar pertama melayani port", await waitUp(base + 3, first));
+  const dupDb = join(dir, "duplicate.db");
+  const dup = spawn(process.execPath, ["dist/main.js"], {
+    env: { ...process.env, PORT: String(base + 3), DATABASE_KIND: "sqlite", DATABASE_FILE: dupDb, KIT_LOG_STDOUT: "false" },
+    stdio: ["ignore", "ignore", "ignore"],
+  });
+  children.push(dup);
+  check("sidecar kedua (port sama) keluar sendiri ≤ 6 dtk", await waitExit(dup, 6_000));
+  check("sidecar kedua keluar dengan kode 0", dup.exitCode === 0, dup.exitCode);
+  check("sidecar kedua tidak membuka/membuat database", !existsSync(dupDb));
+  check("sidecar pertama tetap melayani", (await fetch(`http://127.0.0.1:${base + 3}/health`)).ok);
 } finally {
   for (const child of children) if (child.exitCode === null) child.kill();
   rmSync(dir, { recursive: true, force: true });

@@ -1,5 +1,6 @@
 import "reflect-metadata";
 import { createServer, type Server } from "node:http";
+import { createServer as createNetServer } from "node:net";
 import { NestFactory } from "@nestjs/core";
 import type { NestExpressApplication } from "@nestjs/platform-express";
 import { AppModule } from "./app.module";
@@ -49,7 +50,27 @@ function isAllowedOrigin(origin: string | undefined): boolean {
   return false;
 }
 
+/** false only when another process already listens on `port` (other errors are left to Nest). */
+function portAvailable(port: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const probe = createNetServer();
+    probe.once("error", (error: NodeJS.ErrnoException) => resolve(error.code !== "EADDRINUSE"));
+    probe.listen(port, () => probe.close(() => resolve(true)));
+  });
+}
+
+/**
+ * A second sidecar started for the same port must not open the database or start backup/sync
+ * timers: it used to stay alive without listening next to the real one. Exit before Nest starts.
+ */
+function exitAsDuplicate(port: number, stage: string): never {
+  logEvent("warn", "server.duplicate_exit", { detail: `port ${port} sudah dipakai sidecar lain (${stage}) — proses ini berhenti` });
+  process.exit(0);
+}
+
 async function bootstrap() {
+  const port = Number(process.env.PORT ?? 8787);
+  if (!(await portAvailable(port))) exitAsDuplicate(port, "sebelum start");
   // #116: promosi replika harus selesai SEBELUM database dibuka oleh modul Nest.
   const promoted = await promoteFromEnvIfRequested();
   if (promoted && !promoted.ok) {
@@ -144,8 +165,14 @@ async function bootstrap() {
   for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"] as const) {
     process.on(signal, () => requestShutdown(signal));
   }
-  const port = Number(process.env.PORT ?? 8787);
-  await app.listen(port);
+  try {
+    await app.listen(port);
+  } catch (error) {
+    if (!isAddrInUse(error)) throw error;
+    // Lost the race after the preflight: stop timers and close the database before leaving.
+    await Promise.race([app.close().catch(() => undefined), new Promise((r) => setTimeout(r, 3_000))]);
+    exitAsDuplicate(port, "saat listen");
+  }
   if (remoteIngress.enabled) {
     // #77: listener khusus tunnel (frpc → 127.0.0.1 saja). Gagal di sini tidak boleh
     // menjatuhkan API LAN.
