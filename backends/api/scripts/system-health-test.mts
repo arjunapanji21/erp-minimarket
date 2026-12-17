@@ -406,6 +406,10 @@ async function main() {
     check("paket support: zip berisi versi, diagnostik, hasil cek, log", ["versi.json", "diagnostik.json", "hasil-cek-server.json", "log/kit-api.jsonl", "log/api-sidecar.log"].every((n) => files.has(n)), [...files.keys()]);
     check("paket support: tanpa token, kode pairing, PIN, email, telepon, lisensi", !all.includes(master) && !all.includes(CODE) && !all.includes(OWNER_PIN) && !all.includes("budi@toko.id") && !all.includes("081234567890") && !all.includes("LIC1.eyJ"), all.slice(0, 300));
     check("paket support: tanpa file database/backup", ![...files.keys()].some((n) => n.endsWith(".db")));
+    check("paket support master: nama file & BACA-SAYA menandai sumber master", /-master\.zip"/.test(bundle.headers.get("content-disposition") ?? "") && /Sumber: PC MASTER/.test(files.get("BACA-SAYA.txt") ?? ""), bundle.headers.get("content-disposition"));
+    const kasirBundle = await call("POST", "/system/support-bundle", master, { client: { source: "kasir", role: "slave", registerCode: "K02", appVersion: "1.0.77", masterHost: "192.168.1.10" } }, sys3);
+    const kasirFiles = kasirBundle.status === 200 ? readZip(kasirBundle.body as Buffer) : new Map();
+    check("paket support kasir: ditandai PC kasir + register, data server dari master", /-kasir\.zip"/.test(kasirBundle.headers.get("content-disposition") ?? "") && /PC KASIR \(register K02, versi 1\.0\.77\)/.test(kasirFiles.get("BACA-SAYA.txt") ?? "") && /192\.168\.1\.10/.test(kasirFiles.get("perangkat-ini.json") ?? ""), kasirFiles.get("BACA-SAYA.txt"));
     const jsonl = files.get("log/kit-api.jsonl") ?? "";
     check("log terstruktur JSON Lines (backup & restore tercatat)", jsonl.split("\n").filter(Boolean).every((l: string) => { try { JSON.parse(l); return true; } catch { return false; } }) && jsonl.includes("backup.created") && jsonl.includes("system.restore"));
     await stop(child);

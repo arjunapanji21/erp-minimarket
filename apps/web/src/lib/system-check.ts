@@ -10,6 +10,7 @@ import {
   resolveLanApiBaseUrl,
   resolveLanDeviceRole,
 } from "@/lib/lan-role-store"
+import { lanDiagnostics } from "@/lib/lan-status"
 import { lanUserSessionHeaders } from "@/lib/lan-user-session"
 import { posOutboxDeadCount, posOutboxPendingCount, flushPosOutbox, requeuePosDeadLetters, fetchSalesDigest, posOutboxTiming } from "@/lib/pos-master-sync"
 import { auditSaleNumbers, ledgerTotals, staleOutboxCount, type PosLedgerReport } from "@/lib/pos-ledger-audit"
@@ -265,9 +266,22 @@ export async function probeWithHealth(base: string | null, timeoutMs = 2500): Pr
   }
 }
 
+/** Which PC produced the support bundle (server parts of a cashier bundle come from the master). */
+export function supportSource(): "master" | "kasir" {
+  return resolveLanDeviceRole() === "master" ? "master" : "kasir"
+}
+
 export function clientInfo(extra: Record<string, unknown> = {}): Record<string, unknown> {
+  const role = resolveLanDeviceRole()
   return {
-    role: resolveLanDeviceRole(),
+    source: supportSource(),
+    role,
+    appVersion: typeof __APP_VERSION__ === "string" ? __APP_VERSION__ : "",
+    registerCode: getRegisterCode(),
+    // Saved master address on a cashier PC (not secret; needed to diagnose "master offline").
+    masterHost: role === "master" ? null : loadLanMasterHost() || null,
+    // Local LAN status history + recent /health probes (works while the master is unreachable).
+    lan: lanDiagnostics(),
     desktop: isDesktopRuntime(),
     userAgent: typeof navigator !== "undefined" ? navigator.userAgent : "",
     clientTime: new Date().toISOString(),
@@ -277,6 +291,25 @@ export function clientInfo(extra: Record<string, unknown> = {}): Record<string, 
     outboxFailures: outboxFailureSupportView(loadOutboxFailureLog()),
     screen: typeof window !== "undefined" ? `${window.innerWidth}x${window.innerHeight}` : "",
     ...extra,
+  }
+}
+
+/**
+ * Support file built on this PC only (no master needed): used when a cashier PC cannot reach
+ * the master, so the technician still gets this PC's version, saved master IP, LAN history and
+ * outbox state. No sales data, tokens or PINs.
+ */
+export function localSupportFile(extra: Record<string, unknown> = {}): { blob: Blob; fileName: string } {
+  const now = new Date()
+  const wib = new Date(now.getTime() + 7 * 3_600_000).toISOString().replace(/[-:]/g, "").replace("T", "-").slice(0, 15)
+  const body = {
+    note: "Paket support LOKAL dari PC kasir (dibuat tanpa PC master). Tidak berisi database, PIN, token, atau kata sandi.",
+    createdAt: now.toISOString(),
+    device: clientInfo(extra),
+  }
+  return {
+    blob: new Blob([JSON.stringify(body, null, 2)], { type: "application/json" }),
+    fileName: `paket-support_${wib}-${supportSource()}-lokal.json`,
   }
 }
 

@@ -38,6 +38,7 @@ import {
   buildDeps,
   clientInfo,
   isDesktopRuntime,
+  localSupportFile,
   saveBlob,
   SystemApi,
   SystemApiError,
@@ -359,9 +360,24 @@ export function SystemCheckPanel({
       const where = await saveBlob(out.blob, out.fileName)
       toast.success(`Paket support disimpan: ${where}. Kirim file ini ke teknisi (tidak berisi PIN, kata sandi, atau kunci lisensi).`)
     } catch (error) {
+      // Cashier PC without the master: still give the technician this PC's own information.
+      if (role !== "master" && !(error instanceof SystemApiError)) {
+        await exportLocalSupport()
+        return
+      }
       toast.error(error instanceof Error ? error.message : String(error))
     } finally {
       setBusy(false)
+    }
+  }
+
+  async function exportLocalSupport() {
+    try {
+      const out = localSupportFile({ lastCheck: steps.map(({ id, status, message, autoFixed }) => ({ id, status, message, autoFixed })) })
+      const where = await saveBlob(out.blob, out.fileName)
+      toast.success(`PC master tidak terjangkau — info PC kasir ini disimpan: ${where}. Kirim ke teknisi bersama paket dari PC master.`)
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : String(error))
     }
   }
 
@@ -508,6 +524,13 @@ export function SystemCheckPanel({
               {busy ? <Loader2Icon className="size-4 animate-spin" /> : <StethoscopeIcon className="size-4" />}
               Mulai Cek &amp; Perbaiki Otomatis
             </Button>
+
+            {role !== "master" && !emergency ? (
+              <Button type="button" variant="outline" size="sm" data-testid="system-check-local-support" onClick={() => void exportLocalSupport()}>
+                <DownloadIcon className="size-4" />
+                Simpan info PC kasir ini (tanpa PC master)
+              </Button>
+            ) : null}
 
             {emergency ? (
               <p className="text-muted-foreground text-center text-xs leading-relaxed">

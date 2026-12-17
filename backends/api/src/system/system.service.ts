@@ -1236,11 +1236,16 @@ export class SystemService implements OnModuleInit, OnModuleDestroy {
       diagnostics = { error: error instanceof Error ? error.message : String(error), partial: await this.diagnostics().catch(() => null) };
     }
     const state = readState(this.db);
+    const info = (client && typeof client === "object" ? client : {}) as { source?: unknown; registerCode?: unknown; appVersion?: unknown };
+    const source = info.source === "kasir" ? "kasir" : "master";
     entries.push({
       name: "BACA-SAYA.txt",
       data: [
         "Paket support LUNAKERAS ERP",
         `Dibuat: ${new Date().toISOString()} oleh ${actor?.username ?? "darurat"}`,
+        source === "kasir"
+          ? `Sumber: PC KASIR (register ${String(info.registerCode ?? "-")}, versi ${String(info.appVersion ?? "-")}). perangkat-ini.json = PC kasir; diagnostik, hasil cek, backup, dan log = PC MASTER.`
+          : "Sumber: PC MASTER (semua isi dari PC ini).",
         "",
         "Isi: versi, diagnostik, hasil cek, daftar backup (nama & ukuran saja), dan log yang sudah disaring.",
         "TIDAK berisi: database, file backup, PIN, token perangkat, kode pairing, kunci lisensi, email/telepon.",
@@ -1267,7 +1272,7 @@ export class SystemService implements OnModuleInit, OnModuleDestroy {
       }
     }
     const zip = buildZip(entries);
-    const file = `paket-support_${stamp()}.zip`;
+    const file = `paket-support_${stamp()}-${source}.zip`;
     logEvent("info", "system.support_bundle", { by: actor?.username ?? "darurat", entries: entries.length, bytes: zip.length });
     if (actor) await this.audit(actor, "system-support-bundle", `Paket support diekspor (${entries.length} file, ${Math.round(zip.length / 1024)} KB)`);
     return { file, zip, entries: entries.map((e) => e.name) };
