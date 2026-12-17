@@ -297,6 +297,22 @@ async function main() {
     await call("POST", "/system/clock/ack", master, {}, sys4);
     sys3["x-system-token"] = sys4["x-system-token"]; // server dijalankan ulang → token lama tidak berlaku
 
+    console.log("Riwayat sync: jumlah baris, bukan cursor");
+    {
+      const d1 = (await call("GET", "/system/diagnostics", master, undefined, sys3)).body;
+      const raw = new DatabaseSync(dbFile);
+      raw.exec("PRAGMA busy_timeout = 5000");
+      const count = () => Number((raw.prepare("SELECT COUNT(*) AS n FROM sync_log").get() as { n: number }).n);
+      const before = count();
+      check("diagnostik: baris sync_log = COUNT(*)", d1.counts.syncLogRows === before && d1.counts.syncCursor >= before, { counts: d1.counts, before });
+      const cut = Number((raw.prepare("SELECT MIN(seq) + 5 AS s FROM sync_log").get() as { s: number }).s);
+      raw.prepare("DELETE FROM sync_log WHERE seq < ?").run(cut);
+      const after = count();
+      raw.close();
+      const d2 = (await call("GET", "/system/diagnostics", master, undefined, sys3)).body;
+      check("setelah pangkas: angka baris turun, cursor tetap", d2.counts.syncLogRows === after && after < before && d2.counts.syncCursor === d1.counts.syncCursor, { d2: d2.counts, after });
+    }
+
     console.log("Rekonsiliasi stok vs kartu stok");
     const plan0 = await call("POST", "/system/reconcile", master, {}, sys3);
     check("data konsisten: tidak ada selisih", plan0.body.lines?.length === 0, plan0.body);

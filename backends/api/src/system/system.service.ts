@@ -887,8 +887,12 @@ export class SystemService implements OnModuleInit, OnModuleDestroy {
       counts.openShifts = await this.db.count("pos_shifts", { status: "open" }).catch(() => null);
       counts.openExceptions = await this.db.count("pos_exceptions", { status: "open" }).catch(() => null);
       counts.syncCursor = await this.db.latestCursor().catch(() => null);
-      // Perkiraan ukuran sync_log = cursor (seq AUTOINCREMENT); cukup untuk pantau pertumbuhan.
-      counts.syncLogApprox = counts.syncCursor;
+      // Rows kept = newest seq − oldest seq + 1 (pruning removes a prefix). The cursor alone keeps
+      // growing after a prune, so it must not be shown as the number of rows.
+      const oldest = this.db.oldestSyncSeq ? await this.db.oldestSyncSeq().catch(() => null) : null;
+      counts.syncLogRows =
+        counts.syncCursor == null || oldest == null ? null : oldest > 0 ? Math.max(0, counts.syncCursor - oldest + 1) : 0;
+      counts.syncLogApprox = counts.syncLogRows ?? counts.syncCursor;
     }
     return {
       version: appVersion(),
@@ -990,8 +994,8 @@ export class SystemService implements OnModuleInit, OnModuleDestroy {
       });
     }
 
-    // 3b) Pertumbuhan sync_log (cursor ≈ jumlah baris).
-    const syncApprox = Number(diag.counts.syncLogApprox ?? diag.counts.syncCursor ?? 0);
+    // 3b) Pertumbuhan sync_log (baris yang tersimpan, bukan cursor).
+    const syncApprox = Number(diag.counts.syncLogRows ?? diag.counts.syncLogApprox ?? 0);
     if (Number.isFinite(syncApprox) && syncApprox > 0) {
       const over = syncApprox > 100_000;
       const dbMb = diag.db.bytes != null ? ` Database ~${(diag.db.bytes / (1024 * 1024)).toFixed(1)} MB.` : "";
@@ -1002,7 +1006,7 @@ export class SystemService implements OnModuleInit, OnModuleDestroy {
         message: over
           ? `Riwayat sync (~${syncApprox.toLocaleString("id-ID")} baris) sudah besar — PC bisa terasa lambat. Pangkas lewat tombol di bawah (simpan ~100 ribu terbaru).${dbMb}`
           : `Riwayat sync ~${syncApprox.toLocaleString("id-ID")} baris — masih wajar.${dbMb}`,
-        data: { syncLogApprox: syncApprox, dbBytes: diag.db.bytes },
+        data: { syncLogRows: syncApprox, syncCursor: diag.counts.syncCursor, dbBytes: diag.db.bytes },
       });
     }
 

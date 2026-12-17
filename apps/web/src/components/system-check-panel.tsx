@@ -114,7 +114,7 @@ export function SystemCheckPanel({
   const [backups, setBackups] = useState<BackupFile[]>([])
   const [restoreName, setRestoreName] = useState("")
   const [extraDir, setExtraDir] = useState("")
-  const [syncCursor, setSyncCursor] = useState<number | null>(null)
+  const [syncLogRows, setSyncLogRows] = useState<number | null>(null)
   const [dbBytes, setDbBytes] = useState<number | null>(null)
   const [pruneKeepRows, setPruneKeepRows] = useState(100_000)
   const [pruneConfirm, setPruneConfirm] = useState(false)
@@ -123,8 +123,9 @@ export function SystemCheckPanel({
     if (!api || !api.token) return
     try {
       const d = await api.diagnostics(new Date().toISOString())
-      const cursor = d.counts?.syncCursor ?? d.counts?.syncLogApprox ?? null
-      setSyncCursor(typeof cursor === "number" ? cursor : null)
+      // Rows kept in sync_log (newest − oldest seq), not the ever-growing cursor.
+      const rows = d.counts?.syncLogRows ?? d.counts?.syncLogApprox ?? null
+      setSyncLogRows(typeof rows === "number" ? rows : null)
       setDbBytes(typeof d.db?.bytes === "number" ? d.db.bytes : null)
     } catch {
       /* best-effort */
@@ -708,7 +709,7 @@ export function SystemCheckPanel({
             <div
               className={cn(
                 "grid max-w-xl gap-3 rounded-md border p-3",
-                syncCursor != null && syncCursor > 100_000 && "border-amber-500/40 bg-amber-500/5",
+                syncLogRows != null && syncLogRows > 100_000 && "border-amber-500/40 bg-amber-500/5",
               )}
               data-testid="system-prune-sync-log"
             >
@@ -717,8 +718,8 @@ export function SystemCheckPanel({
                 <div className="min-w-0 space-y-1">
                   <p className="text-sm font-medium">Pangkas riwayat sync (sync_log)</p>
                   <p className="text-muted-foreground text-xs">
-                    {syncCursor != null
-                      ? `Perkiraan baris sync_log: ${syncCursor.toLocaleString("id-ID")}`
+                    {syncLogRows != null
+                      ? `Baris sync_log tersimpan: ${syncLogRows.toLocaleString("id-ID")}`
                       : "Ukuran sync_log belum terbaca"}
                     {dbBytes != null ? ` · database ${formatDbSize(dbBytes)}` : ""}
                     . Backup otomatis sudah memangkas; tombol ini untuk bersihkan manual jika PC terasa lambat.
