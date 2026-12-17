@@ -242,6 +242,7 @@ async function main() {
     const byId = (r: any, id: string) => (r.body?.results ?? []).find((x: any) => x.id === id);
     check("cek: database sehat", byId(first, "db")?.status === "ok", first.body);
     check("cek: backup segar (hijau)", byId(first, "backup")?.status !== "error", byId(first, "backup"));
+    check("cek: backup hijau tidak menawarkan 'Backup sekarang' (auto-fix tidak membuat salinan kedua)", byId(first, "backup")?.status !== "ok" || !byId(first, "backup")?.fix, byId(first, "backup"));
     check("cek: jam sesuai", byId(first, "clock")?.status === "ok", byId(first, "clock"));
 
     console.log("Antrean idempoten: master mati di tengah penjualan");
@@ -351,6 +352,9 @@ async function main() {
     for (let i = 0; i < 9; i += 1) copyFileSync(join(bdir, daily), join(bdir, `backup_auto-daily_2020010${i}.db`));
     const bk = await call("POST", "/system/backup", master, { reason: "uji" }, sys3);
     check("backup sebelum perbaikan dibuat & diverifikasi", bk.status === 200 && bk.body.kind === "pre-repair" && bk.body.entities > 0, bk);
+    const filesBeforeReuse = readdirSync(bdir).length;
+    const reuse = await call("POST", "/system/backup", master, { reuseRecent: true }, sys3);
+    check("cek ulang < 30 menit: backup terverifikasi dipakai lagi, tidak menulis salinan baru", reuse.status === 200 && reuse.body.reused === true && readdirSync(bdir).length === filesBeforeReuse, reuse.body);
     check("rotasi diterapkan: maksimal 7 backup harian", readdirSync(bdir).filter((n) => n.startsWith("backup_auto-daily_")).length === 7, readdirSync(bdir));
     await call("POST", "/collections/inventory", master, { id: "itm-after", sku: "AFTER", name: "Setelah backup", quantity: 1, unit: "pcs", price: 1 });
     const badPin = await call("POST", "/system/emergency/restore", null, { name: bk.body.name, ownerPin: "000000" }, sys3);

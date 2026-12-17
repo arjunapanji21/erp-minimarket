@@ -1,6 +1,6 @@
 // R10: inti "Cek & Perbaiki Sistem" + selisih jam kasir. Jalankan: node scripts/system-check-self-check.ts
 import assert from "node:assert/strict"
-import { lanCauses, resetCheckBackupMemory, runSystemCheck, summaryText, worstStatus, type SystemCheckDeps } from "../src/lib/system-check-core.ts"
+import { autoFixSteps, lanCauses, resetCheckBackupMemory, runSystemCheck, summaryText, worstStatus, type SystemCheckDeps } from "../src/lib/system-check-core.ts"
 import { clockSkewMessage, computeClockSkew } from "../src/lib/clock-skew.ts"
 
 let pass = 0
@@ -153,6 +153,28 @@ function deps(over: Partial<SystemCheckDeps> = {}): SystemCheckDeps & { calls: s
   const reused = await runSystemCheck(second, () => {})
   ok(!second.calls.includes("backup") && /dipakai lagi: backup_pre-repair_x/.test(reused.find((s) => s.id === "backup_now")?.message ?? ""), "cek berikut dalam 30 menit tidak membuat salinan baru")
   resetCheckBackupMemory()
+}
+
+// 7b) Server reuses a recent verified backup (e.g. after an app restart): no second full copy.
+{
+  resetCheckBackupMemory()
+  const d = deps({ backup: async () => ({ name: "backup_auto-daily_20261216.db", reused: true }) })
+  const steps = await runSystemCheck(d, () => {})
+  ok(/dipakai lagi: backup_auto-daily_20261216/.test(steps.find((s) => s.id === "backup_now")?.message ?? ""), "backup dari server yang dipakai lagi ditandai")
+  resetCheckBackupMemory()
+}
+
+// 7c) Auto-fix only runs on yellow/red steps; a green backup step never triggers another backup.
+{
+  const fix = { action: "backup", label: "Backup sekarang", needsPin: false }
+  const picked = autoFixSteps([
+    { id: "backup", status: "ok" as const, fix },
+    { id: "invariants", status: "warn" as const, fix: { action: "repair-orphan-shifts", label: "x", needsPin: false } },
+    { id: "stock", status: "warn" as const, fix: { action: "reconcile", label: "x", needsPin: true } },
+    { id: "db", status: "error" as const, fix: { action: "restore", label: "x", needsPin: true } },
+    { id: "backup2", status: "error" as const, fix },
+  ])
+  ok(picked.map((s) => s.id).join() === "invariants,backup2", "auto-fix hanya langkah kuning/merah yang aman")
 }
 
 // 8) Selisih jam kasir vs master.

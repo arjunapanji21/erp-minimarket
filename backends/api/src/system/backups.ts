@@ -267,7 +267,7 @@ const verifiedCache = new Map<string, { size: number; mtimeMs: number; result: V
  * #127: backup yang sudah lolos verifikasi dan file-nya tidak berubah (ukuran + mtime) tidak
  * diverifikasi ulang — `integrity_check` sinkron memblok event loop POS pada DB besar.
  */
-function verifyBackupFileCached(file: string): VerifyResult {
+export function verifyBackupFileCached(file: string): VerifyResult {
   let st;
   try {
     st = statSync(file);

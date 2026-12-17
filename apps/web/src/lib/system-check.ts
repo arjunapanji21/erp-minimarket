@@ -105,9 +105,11 @@ export class SystemApi {
     return out
   }
 
-  backup() {
-    return this.request<{ name: string; syncLogPruned?: number }>("POST", "/backup", {
+  /** `reuseRecent`: the server returns a verified backup younger than 30 minutes instead of copying again. */
+  backup(opts: { reuseRecent?: boolean } = {}) {
+    return this.request<{ name: string; syncLogPruned?: number; reused?: boolean }>("POST", "/backup", {
       reason: "sebelum perbaikan",
+      reuseRecent: opts.reuseRecent === true,
     })
   }
   async checks(clientTime: string) {
@@ -328,7 +330,7 @@ export function buildDeps(api: SystemApi, licence: SystemCheckDeps["licence"]): 
             await invoke("restart_sidecar")
           }
         : undefined,
-    backup: () => api.backup(),
+    backup: () => api.backup({ reuseRecent: true }),
     serverChecks: (t) => api.checks(t),
     reconcileApply: async () => ({ applied: Number((await api.reconcile(true)).applied ?? 0) }),
     outbox: () => ({ pending: posOutboxPendingCount(), dead: posOutboxDeadCount() }),

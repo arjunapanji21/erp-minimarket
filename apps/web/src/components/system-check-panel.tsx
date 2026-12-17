@@ -25,6 +25,8 @@ import { Progress } from "@starter/ui/progress"
 import { Separator } from "@starter/ui/separator"
 import { resolveLanDeviceRole } from "@/lib/lan-role-store"
 import {
+  autoFixSteps,
+  isSafeFix,
   runSystemCheck,
   summaryText,
   worstStatus,
@@ -77,11 +79,6 @@ const SUMMARY_STYLE = {
   warn: "border-amber-500/40 bg-amber-500/10 text-amber-950 dark:text-amber-100",
   error: "border-red-500/40 bg-red-500/10 text-red-900 dark:text-red-100",
 } as const
-
-function isSafeFix(fix: StepFix): boolean {
-  // repair-sync-batch hanya diklik manual: jangan restart/antre ulang tiap cek.
-  return !fix.needsPin && fix.action !== "restore" && fix.action !== "repair-sync-batch"
-}
 
 function formatDbSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`
@@ -244,7 +241,7 @@ export function SystemCheckPanel({
         let final = await runSystemCheck(buildDeps(api, licence), setSteps)
         setSteps(final)
 
-        const safeFixes = final.filter((s) => s.fix && isSafeFix(s.fix))
+        const safeFixes = autoFixSteps(final)
         if (applySafe && safeFixes.length > 0) {
           setPhase("repairing")
           let applied = 0

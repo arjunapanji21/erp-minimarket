@@ -47,7 +47,8 @@ export type SystemCheckDeps = {
   probe(): Promise<ProbeResult>
   sidecarHealthy?(): Promise<boolean>
   restartSidecar?(): Promise<void>
-  backup(): Promise<{ name: string }>
+  /** Pre-repair backup; the server may return a recent verified one (`reused`) instead of a new copy. */
+  backup(): Promise<{ name: string; reused?: boolean }>
   serverChecks(clientTime: string): Promise<ServerCheckResult[]>
   reconcileApply(): Promise<{ applied: number }>
   outbox(): { pending: number; dead: number }
@@ -93,6 +94,17 @@ export function lanCauses(masterHost: string): string[] {
     `Alamat IP PC master berubah (sekarang diisi: ${masterHost || "-"}). Lihat IP di PC master: Pengaturan → Peran LAN`,
     "Windows Firewall di PC master memblokir port 8787 (lihat panduan operator)",
   ]
+}
+
+/** Fixes the panel may run without asking: no PIN, not restore, not the manual-only sync batch repair. */
+export function isSafeFix(fix: StepFix): boolean {
+  // repair-sync-batch hanya diklik manual: jangan restart/antre ulang tiap cek.
+  return !fix.needsPin && fix.action !== "restore" && fix.action !== "repair-sync-batch"
+}
+
+/** Steps whose fix runs automatically after a check: only safe fixes on yellow/red steps. */
+export function autoFixSteps<T extends Pick<CheckStep, "status" | "fix">>(steps: T[]): T[] {
+  return steps.filter((s) => s.fix && (s.status === "warn" || s.status === "error") && isSafeFix(s.fix))
 }
 
 export function worstStatus(steps: Pick<CheckStep, "status">[]): "ok" | "warn" | "error" {
@@ -187,7 +199,12 @@ export async function runSystemCheck(deps: SystemCheckDeps, onUpdate: (steps: Ch
       } else {
         const b = await deps.backup()
         recentCheckBackup = { at: deps.now().getTime(), name: b.name }
-        set(bstep, { status: "ok", message: `Backup dibuat & diverifikasi: ${b.name}` })
+        set(
+          bstep,
+          b.reused
+            ? { status: "ok", message: `Backup terbaru masih baru (kurang dari 30 menit), dipakai lagi: ${b.name}` }
+            : { status: "ok", message: `Backup dibuat & diverifikasi: ${b.name}` },
+        )
       }
     } catch (error) {
       const msg = errText(error)

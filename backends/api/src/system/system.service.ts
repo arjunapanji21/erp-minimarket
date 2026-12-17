@@ -30,7 +30,9 @@ import {
   stamp,
   uniqueStamp,
   verifyBackupFile,
+  verifyBackupFileCached,
   writeState,
+  type BackupRecord,
 } from "./backups";
 import { acknowledgeClock, CLOCK_SKEW_ERROR_MS, CLOCK_SKEW_WARN_MS, describeSkew, recordClockSeen } from "./clock";
 import { countRecentEvents, logEvent, logsDir } from "./logger";
@@ -54,6 +56,8 @@ export const RECONCILE_PIN_THRESHOLD = { items: 10, absQuantity: 50 };
 /** Shift terbuka lebih lama dari ini dianggap "lupa ditutup". */
 export const STALE_SHIFT_MS = 18 * 3_600_000;
 const TOKEN_TTL_MS = 20 * 60_000;
+/** A check run reuses a verified backup younger than this instead of writing another full copy. */
+export const BACKUP_REUSE_MS = 30 * 60_000;
 const LEDGER_COUNTED = new Set(["applied", "applied-by-pos", "opening-balance", "reconcile"]);
 
 export type CheckStatus = "ok" | "warn" | "error";
@@ -356,8 +360,30 @@ export class SystemService implements OnModuleInit, OnModuleDestroy {
 
   /* ── backup & pemulihan ── */
 
-  async backupNow(actor: { username: string; role: string }, reason = "pre-repair", kind: "pre-repair" | "pre-migration" = "pre-repair") {
+  /** Newest full backup written within `maxAgeMs` that still passes verification (cached by size + mtime). */
+  recentVerifiedBackup(maxAgeMs = BACKUP_REUSE_MS): BackupRecord | null {
+    const dir = backupsDirOf(this.db);
+    const latest = listBackupFiles(dir).find((f) => f.kind !== "pre-restore");
+    if (!dir || !latest || Date.now() - Date.parse(latest.modifiedAt) > maxAgeMs) return null;
+    const check = verifyBackupFileCached(join(dir, latest.name));
+    if (!check.ok) return null;
+    return { name: latest.name, kind: latest.kind, at: latest.modifiedAt, bytes: check.bytes, entities: check.entities };
+  }
+
+  async backupNow(
+    actor: { username: string; role: string },
+    reason = "pre-repair",
+    kind: "pre-repair" | "pre-migration" = "pre-repair",
+    opts: { reuseRecent?: boolean } = {},
+  ): Promise<BackupRecord & { syncLogPruned: number; reused?: boolean }> {
     if (!storeHealthy(this.db)) throw new ServiceUnavailableException("Database rusak — backup baru tidak dibuat (pakai backup sehat terakhir)");
+    if (opts.reuseRecent) {
+      const recent = this.recentVerifiedBackup();
+      if (recent) {
+        logEvent("info", "backup.reused", { name: recent.name, reason, by: actor.username });
+        return { ...recent, syncLogPruned: 0, reused: true };
+      }
+    }
     const outcome = await createVerifiedBackup(this.db, kind, `backup_${kind}_${uniqueStamp()}.db`);
     if (!outcome.ok) throw new ServiceUnavailableException(outcome.detail);
     // Setelah backup sukses: pangkas sync_log lama (aman — backup sudah menyimpan riwayat).
@@ -930,8 +956,13 @@ export class SystemService implements OnModuleInit, OnModuleDestroy {
           (diag.backups.lastBackupError ? ` Backup otomatis terakhir gagal: ${diag.backups.lastBackupError.detail}.` : "") +
           (extraFailed ? ` Salinan ke flashdisk/drive tambahan gagal: ${diag.backups.lastExtraCopy?.detail}.` : "") +
           (!diag.backups.extraConfigured ? " Saran: atur folder backup tambahan (flashdisk/drive lain)." : ""),
-      fix: storeHealthy(this.db) ? { action: "backup", label: "Backup sekarang", needsPin: false } : null,
     });
+    // Offer "Backup sekarang" only when the backup check is not green: a green check must not
+    // trigger another full copy of the database (auto-fix runs every offered safe fix).
+    const backupResult = results[results.length - 1];
+    if (backupResult.status !== "ok" && storeHealthy(this.db)) {
+      backupResult.fix = { action: "backup", label: "Backup sekarang", needsPin: false };
+    }
 
     // 3) Ruang disk.
     if (diag.disk) {
