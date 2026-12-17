@@ -408,6 +408,13 @@ async function main() {
     check("owner di master mencabut slave", okRevoke.status === 200 && okRevoke.body.revoked === true, okRevoke);
     const againRevoke = await call("DELETE", `/devices/${extra[0]}`, master, undefined, BASE, masterOwnerLogin.body?.sessionToken);
     check("cabut ulang idempoten (200)", againRevoke.status === 200, againRevoke);
+    const revokeAudits = ((await call("GET", "/collections/audit_logs", master, undefined, BASE, masterOwnerLogin.body?.sessionToken)).body ?? []).filter(
+      (a: any) => a.action === "device-revoke" && a.metadata?.deviceId === extra[0],
+    );
+    check("pencabutan perangkat tercatat sekali di audit log", revokeAudits.length === 1 && revokeAudits[0].entity === "Perangkat LAN", revokeAudits);
+    const listed = (await call("GET", "/devices", master, undefined, BASE, masterOwnerLogin.body?.sessionToken)).body ?? [];
+    const masterRow = listed.find((d: any) => d.role === "master" && !d.revoked_at);
+    check("daftar perangkat memuat lastSeenAt perangkat aktif", typeof masterRow?.lastSeenAt === "string" && Date.now() - Date.parse(masterRow.lastSeenAt) < 120_000, masterRow);
     // #253 A11: the code rejected by the quota was not burned; it pairs once a slot is free.
     const retryOver = await call("POST", "/devices/pair", null, { code: overCode.body.code, name: "Kasir Lebih" });
     check("kode yang ditolak kuota tetap berlaku setelah slot dicabut (A11)", retryOver.status === 201 && retryOver.body.role === "slave", retryOver);

@@ -468,6 +468,8 @@ export type LanDeviceInfo = {
   clientKind?: string | null
   /** #116: boleh mengunduh salinan DB master untuk failover. */
   replica?: boolean
+  /** Last request from this device seen by the master (null = never since the field existed). */
+  lastSeenAt?: string | null
 }
 
 export type BrowserRegisterInfo = {

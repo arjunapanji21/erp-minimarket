@@ -27,6 +27,13 @@ export type DeviceRole = "master" | "slave";
 export const DEVICE_META = "_device_meta";
 /** Klaim register tetap untuk klien browser server-only (#68). */
 export const BROWSER_REGISTERS = "_browser_registers";
+/**
+ * Last authenticated request per device. Kept apart from `_device_meta` so the throttled
+ * write never races a read-modify-write of the metadata (e.g. revoke clearing registerCode).
+ */
+export const DEVICE_SEEN = "_device_seen";
+/** Persist lastSeenAt at most once per device per minute (memory holds the exact time). */
+const LAST_SEEN_WRITE_MS = 60_000;
 
 const PAIR_WINDOW_MS = 60_000;
 const PAIR_MAX_ATTEMPTS = 8;
@@ -115,10 +122,24 @@ export class DevicesService implements OnModuleInit {
   private readonly throttles = new Map<string, PairThrottle>();
   private readonly pairingCodes = new Map<string, { expiresAt: number; createdBy: string }>();
 
+  private readonly lastSeen = new Map<string, number>();
+  private readonly lastSeenWritten = new Map<string, number>();
+
   constructor(
     @Inject(DATA_STORE) private readonly db: DataStore,
     private readonly sessions: UserSessionsService,
   ) {}
+
+  /** Note an authenticated request; written to the store at most once a minute per device. */
+  private touchDevice(deviceId: string, now = Date.now()): void {
+    this.lastSeen.set(deviceId, now);
+    if (now - (this.lastSeenWritten.get(deviceId) ?? 0) < LAST_SEEN_WRITE_MS) return;
+    this.lastSeenWritten.set(deviceId, now);
+    const at = new Date(now).toISOString();
+    void this.db
+      .put(DEVICE_SEEN, { id: deviceId, lastSeenAt: at, createdAt: at, updatedAt: at, version: 1, deletedAt: null })
+      .catch(() => this.lastSeenWritten.delete(deviceId));
+  }
 
   /** Migrasi idempoten saat start: bersihkan token master dobel (data lama). */
   async onModuleInit(): Promise<void> {
@@ -443,6 +464,7 @@ export class DevicesService implements OnModuleInit {
     if (!token) return null;
     const device = await this.db.findDeviceByTokenHash(hashToken(token));
     if (!device) return null;
+    this.touchDevice(device.id);
     const meta = await this.getMeta(device.id);
     return {
       id: device.id,
@@ -458,8 +480,15 @@ export class DevicesService implements OnModuleInit {
     const devices = await this.db.listDevices();
     const metas = await this.db.all(DEVICE_META);
     const byId = new Map(metas.map((m) => [String(m.id), m]));
+    const seen = new Map((await this.db.all(DEVICE_SEEN).catch(() => [])).map((r) => [String(r.id), String(r.lastSeenAt ?? "")]));
+    const lastSeenAt = (id: string): string | null => {
+      const memory = this.lastSeen.get(id);
+      if (memory) return new Date(memory).toISOString();
+      return seen.get(id) || null;
+    };
     return devices.map((d) => ({
       ...d,
+      lastSeenAt: lastSeenAt(d.id),
       role: byId.get(d.id)?.role === "master" ? "master" : "slave",
       registerCode: (byId.get(d.id)?.registerCode as string | undefined) ?? null,
       clientKind: (byId.get(d.id)?.clientKind as string | undefined) ?? null,
@@ -623,6 +652,7 @@ export class DevicesService implements OnModuleInit {
     action: string,
     details: string,
     metadata: Record<string, unknown> = {},
+    entity = "Register browser",
   ): Promise<void> {
     const account = user ? await this.db.get("auth_accounts", user.accountId) : null;
     const actorName = String(account?.name ?? account?.username ?? "PC master");
@@ -640,7 +670,7 @@ export class DevicesService implements OnModuleInit {
       actor: { name: actorName, email: String(account?.email ?? ""), role: String(user?.role ?? "master") },
       action,
       module: "Settings",
-      entity: "Register browser",
+      entity,
       details,
       metadata,
     };
@@ -752,15 +782,31 @@ export class DevicesService implements OnModuleInit {
    * Token master milik pemanggil tidak bisa dicabut (B12); token master lain
    * (sisa pairing lama) boleh dicabut.
    */
-  async revoke(id: string, requesterId: string): Promise<boolean> {
+  async revoke(
+    id: string,
+    requesterId: string,
+    user: AuthedUser | null = null,
+  ): Promise<boolean> {
     if (id === requesterId) {
       throw new ForbiddenException("Perangkat tidak bisa mencabut dirinya sendiri");
     }
     const target = (await this.db.listDevices()).find((d) => d.id === id);
     if (!target) return false;
     if (target.revoked_at) return true; // idempoten
+    const meta = await this.getMeta(id);
     const ok = await this.db.revokeDevice(id);
     if (ok) {
+      const registerCode = typeof meta?.registerCode === "string" ? meta.registerCode : null;
+      const role = meta?.role === "master" ? "master" : "slave";
+      const seen = this.lastSeen.get(id);
+      await this.auditDeviceAction(
+        user,
+        requesterId,
+        "device-revoke",
+        `Cabut perangkat "${target.name}" (${role}${registerCode ? `, register ${registerCode}` : ""}) — harus dipasangkan ulang`,
+        { deviceId: id, name: target.name, role, registerCode, pairedAt: target.created_at, lastSeenAt: seen ? new Date(seen).toISOString() : null },
+        "Perangkat LAN",
+      );
       await this.setMeta(id, { registerCode: null });
       try {
         await this.sessions.revokeAllForDevice(id);

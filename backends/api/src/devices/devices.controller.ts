@@ -215,8 +215,9 @@ export class DevicesController {
   @UseGuards(DeviceAuthGuard)
   async revoke(@Req() request: AuthedRequest, @Param("id") id: string) {
     assertMasterDevice(request, "Mencabut perangkat");
-    assertManagerUser(requestUser(request), "Mencabut perangkat");
-    if (!(await this.devices.revoke(id, requestDevice(request).id))) {
+    const user = requestUser(request);
+    assertManagerUser(user, "Mencabut perangkat");
+    if (!(await this.devices.revoke(id, requestDevice(request).id, user))) {
       throw new NotFoundException("Perangkat tidak ditemukan");
     }
     return { revoked: true };

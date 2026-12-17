@@ -180,6 +180,11 @@ export function LanDevicesCard() {
                 {d.replica ? <Badge variant="outline">{tx("Failover replica", "Replika failover")}</Badge> : null}
                 {d.revoked_at ? <Badge variant="destructive">{tx("Revoked", "Dicabut")}</Badge> : null}
                 <span className="text-xs text-muted-foreground">{formatWib(d.created_at)}</span>
+                {!d.revoked_at ? (
+                  <span className="text-xs text-muted-foreground">
+                    {tx("Last seen", "Terakhir terhubung")}: {d.lastSeenAt ? formatWib(d.lastSeenAt) : "-"}
+                  </span>
+                ) : null}
               </div>
               {!d.revoked_at && !isSelf && canManage && d.role === "slave" && d.clientKind !== "browser" ? (
                 <Button
