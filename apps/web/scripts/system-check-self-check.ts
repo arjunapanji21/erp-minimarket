@@ -1,6 +1,6 @@
 // R10: inti "Cek & Perbaiki Sistem" + selisih jam kasir. Jalankan: node scripts/system-check-self-check.ts
 import assert from "node:assert/strict"
-import { autoFixSteps, lanCauses, resetCheckBackupMemory, runSystemCheck, summaryText, worstStatus, type SystemCheckDeps } from "../src/lib/system-check-core.ts"
+import { autoFixSteps, describeLanAccess, lanCauses, resetCheckBackupMemory, runSystemCheck, summaryText, worstStatus, type SystemCheckDeps } from "../src/lib/system-check-core.ts"
 import { clockSkewMessage, computeClockSkew } from "../src/lib/clock-skew.ts"
 
 let pass = 0
@@ -175,6 +175,20 @@ function deps(over: Partial<SystemCheckDeps> = {}): SystemCheckDeps & { calls: s
     { id: "backup2", status: "error" as const, fix },
   ])
   ok(picked.map((s) => s.id).join() === "invariants,backup2", "auto-fix hanya langkah kuning/merah yang aman")
+}
+
+// 7d) Akses LAN (master Windows): Public network or missing firewall rule → warn + UAC fix, never auto-run.
+{
+  const okView = describeLanAccess({ supported: true, ruleExists: true, publicNetworks: [], detail: "" })
+  ok(okView.status === "ok" && !okView.fix, "akses LAN beres → hijau tanpa tombol")
+  const bad = describeLanAccess({ supported: true, ruleExists: false, publicNetworks: ["Network 2"], detail: "" })
+  ok(bad.status === "warn" && bad.fix?.action === "fix-firewall" && /Public/.test(bad.message) && /8787/.test(bad.message), "jaringan Public + aturan hilang → kuning + tombol perbaikan")
+  ok(autoFixSteps([{ id: "lan_access", status: "warn" as const, fix: bad.fix }]).length === 0, "perbaikan firewall (UAC) tidak dijalankan otomatis")
+  const d = deps({ lanFirewall: async () => ({ supported: true, ruleExists: false, publicNetworks: [], detail: "" }) })
+  const steps = await runSystemCheck(d, () => {})
+  ok(steps.find((s) => s.id === "lan_access")?.status === "warn", "cek master menampilkan langkah Akses LAN")
+  const unsupported = await runSystemCheck(deps({ lanFirewall: async () => ({ supported: false, ruleExists: false, publicNetworks: [], detail: "" }) }), () => {})
+  ok(!unsupported.some((s) => s.id === "lan_access"), "bukan Windows → langkah dilewati")
 }
 
 // 8) Selisih jam kasir vs master.

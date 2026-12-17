@@ -98,8 +98,11 @@ Periksa berurutan:
 2. Kabel LAN / Wi-Fi kedua PC.
 3. IP PC master berubah: lihat IP di PC master (Pengaturan → Peran LAN atau hasil Cek &
    Perbaiki langkah *Layanan PC master*), isi ulang di PC kasir.
-4. Windows Firewall memblokir port 8787. Installer sudah menambah aturan otomatis; bila
-   terhapus, jalankan di PC master (Command Prompt **Run as administrator**):
+4. Windows Firewall memblokir port 8787 (ping tetap berhasil). Installer sudah menambah aturan
+   otomatis dan aturan itu tidak lagi dihapus saat update/pindah folder. Di PC master, **Cek &
+   Perbaiki** langkah *Akses LAN dari PC kasir* memeriksa jaringan Public dan aturan ini; tombol
+   *Perbaiki akses LAN (izin Windows)* memperbaikinya setelah izin administrator disetujui. Cara
+   manual (Command Prompt **Run as administrator**):
 
    ```bat
    netsh advfirewall firewall add rule name="LUNAKERAS ERP API (LAN 8787)" dir=in action=allow protocol=TCP localport=8787 profile=private,domain

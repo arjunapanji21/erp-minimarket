@@ -20,7 +20,7 @@ import {
   summarizeOutboxFailures,
 } from "@/lib/pos-outbox-failure-log"
 import { getRegisterCode, loadPosSales } from "@/lib/pos-sales-store"
-import type { CheckStep, ProbeResult, ServerCheckResult, SystemCheckDeps } from "@/lib/system-check-core"
+import type { CheckStep, LanFirewallStatus, ProbeResult, ServerCheckResult, SystemCheckDeps } from "@/lib/system-check-core"
 
 export { isDesktopRuntime, saveBlob } from "@/lib/save-blob"
 import { isDesktopRuntime } from "@/lib/save-blob"
@@ -321,6 +321,13 @@ export function buildDeps(api: SystemApi, licence: SystemCheckDeps["licence"]): 
             const { invoke } = await import("@tauri-apps/api/core")
             await invoke("get_sidecar_health")
             return true
+          }
+        : undefined,
+    lanFirewall:
+      desktop && role === "master"
+        ? async () => {
+            const { invoke } = await import("@tauri-apps/api/core")
+            return invoke<LanFirewallStatus>("lan_firewall_status")
           }
         : undefined,
     restartSidecar:

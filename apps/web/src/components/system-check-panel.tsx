@@ -48,10 +48,11 @@ import { formatTanggal } from "@/lib/format-date"
 import { cn } from "@/lib/utils"
 
 /** Perkiraan jumlah langkah untuk progress bar. */
-const EXPECTED_STEPS = 12
+const EXPECTED_STEPS = 13
 
 const PREVIEW_CHECKS_MASTER = [
   "Layanan PC master",
+  "Akses LAN dari PC kasir (firewall)",
   "Backup sebelum perbaikan",
   "Database & ruang disk",
   "Stok, shift, jam, lisensi",
@@ -179,6 +180,14 @@ export function SystemCheckPanel({
           result.ok
             ? result.detail || "Sync selesai"
             : result.error || "Sync gagal — cek jaringan LAN",
+        )
+      } else if (fix.action === "fix-firewall" && isDesktopRuntime()) {
+        const { invoke } = await import("@tauri-apps/api/core")
+        const after = await invoke<{ ruleExists: boolean; publicNetworks: string[] }>("lan_firewall_fix")
+        notify(
+          after.ruleExists && after.publicNetworks.length === 0
+            ? "Akses LAN diperbaiki: jaringan Private dan aturan firewall port 8787 aktif"
+            : "Perbaikan dijalankan, tetapi akses LAN belum lengkap — cek ulang atau ikuti panduan operator",
         )
       } else if (fix.action === "restart-service" && isDesktopRuntime()) {
         const { invoke } = await import("@tauri-apps/api/core")

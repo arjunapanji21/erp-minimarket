@@ -5,15 +5,20 @@
 ; R10: aturan Windows Firewall untuk API LAN (PC master menerima koneksi kasir di TCP 8787).
 ; Dijalankan installer NSIS Tauri (bundle.windows.nsis.installerHooks).
 ; - Hanya profil Private/Domain (jaringan toko), tidak pernah Public.
-; - Idempoten: aturan lama dihapus dulu lalu dibuat ulang.
+; - Idempoten: aturan yang sudah ada dibiarkan (update tidak meminta UAC lagi); hanya dibuat bila belum ada.
 ; - Installer per-user tidak punya hak admin → minta izin UAC sekali (dilewati pada mode silent;
 ;   operator bisa menjalankan perintah manual di docs/runbook-operator.md).
+; - Aturan TIDAK dihapus saat uninstall: uninstaller juga dijalankan saat update / pindah folder,
+;   dan menghapusnya di sana membuat kasir tidak bisa terhubung ke master (Des 2026). Aturan
+;   berbasis port (bukan path program), jadi tetap benar setelah pindah folder.
 
 !define KIT_FW_RULE "LUNAKERAS ERP API (LAN 8787)"
 
 !macro KIT_ADD_FIREWALL_RULE
-  nsExec::ExecToLog 'netsh advfirewall firewall delete rule name="${KIT_FW_RULE}"'
+  ; Sudah ada (instalasi/update sebelumnya) → selesai, jangan hapus & buat ulang.
+  nsExec::ExecToLog 'netsh advfirewall firewall show rule name="${KIT_FW_RULE}"'
   Pop $0
+  StrCmp $0 "0" kit_fw_done
   nsExec::ExecToLog 'netsh advfirewall firewall add rule name="${KIT_FW_RULE}" dir=in action=allow protocol=TCP localport=8787 profile=private,domain'
   Pop $0
   ${If} $0 != 0
@@ -43,6 +48,4 @@
 
 !macro NSIS_HOOK_PREUNINSTALL
   !insertmacro KIT_STOP_FRPC
-  nsExec::ExecToLog 'netsh advfirewall firewall delete rule name="${KIT_FW_RULE}"'
-  Pop $0
 !macroend
