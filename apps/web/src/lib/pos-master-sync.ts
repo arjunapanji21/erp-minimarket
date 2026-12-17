@@ -22,7 +22,7 @@ import {
   resolveLanApiBaseUrl,
   resolveLanDeviceRole,
 } from "@/lib/lan-role-store"
-import { getLanStatus, LAN_RECONNECTED_EVENT, probeMaster, setLanStatus } from "@/lib/lan-status"
+import { getLanStatus, LAN_RECONNECTED_EVENT, noteMasterReachable, noteMasterUnreachable, probeMaster } from "@/lib/lan-status"
 import { lanUserSessionHeaders } from "@/lib/lan-user-session"
 import { isCashierMidSale } from "@/lib/cashier-presence"
 import { limitsSyncToCashierData } from "@/lib/sync-scope"
@@ -1022,7 +1022,10 @@ export async function flushPosOutbox(
     lastFlushNetworkFailed = networkFailed
     lastFlushMoreDue = hitLimit && !blocked && !networkFailed
     // "Offline" only when the request did not reach the master; a rejection is shown as such.
-    if (queue.length > 0) setLanStatus(unreachable ? "offline" : "online")
+    if (queue.length > 0) {
+      if (unreachable) noteMasterUnreachable()
+      else noteMasterReachable()
+    }
     // Sisanya diproses tick berikutnya agar React sempat paint (item tertahan menunggu jadwalnya).
     if ((lastFlushMoreDue || arrivedDuring.length > 0) && !blocked && !networkFailed) {
       scheduleAutoFlush(0)
@@ -1283,7 +1286,7 @@ async function autoFlushTick(): Promise<void> {
     return
   }
   if (isLanSlaveDevice() && getLanStatus() !== "online") {
-    await probeMaster(2_000)
+    await probeMaster()
   }
   const nowMs = Date.now()
   if (nowMs - lastReconcileAt > 15_000) {
@@ -1336,7 +1339,7 @@ async function autoFlushTick(): Promise<void> {
   if (pending === 0) {
     // Master (dan admin di slave) menarik nota kasir lain walau antrean lokal kosong.
     void pullRemoteSalesIfNeeded()
-    if (isLanSlaveDevice() && getLanStatus() !== "online") await probeMaster(2_000)
+    if (isLanSlaveDevice() && getLanStatus() !== "online") await probeMaster()
     autoFlushDelay = 5_000
     scheduleAutoFlush(getLanStatus() === "offline" ? 10_000 : 30_000)
     return

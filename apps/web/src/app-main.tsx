@@ -71,7 +71,8 @@ async function boot() {
   window.addEventListener(ERP_MODULES_CHANGED_EVENT, () => void hydrateModules(enabledModuleIds()))
   if (canHydrate) {
     if (slave) setLanStatus('connecting')
-    const reachable = await probeMaster(1500)
+    // Short wait at boot; a slow master is re-probed (4 s) by auto-flush and counts as a reconnect.
+    const reachable = await probeMaster(2_500)
     if (reachable) {
       const epoch = await import('@/lib/db-epoch-client')
       await epoch.reconcileDbEpochFromMaster()

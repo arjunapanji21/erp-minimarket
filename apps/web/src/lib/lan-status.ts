@@ -40,14 +40,20 @@ export function getLanStatus(): LanStatus {
   return current
 }
 
+/** A probe/send failed while not online (e.g. boot): the next "online" counts as a reconnect. */
+let failedSinceOnline = false
+
 export function setLanStatus(next: LanStatus): void {
   if (next === current) return
   const prev = current
   current = next
+  const reconnected = next === "online" && (prev === "offline" || failedSinceOnline)
+  if (next === "online") failedSinceOnline = false
+  pushBounded(statusHistory, { at: new Date().toISOString(), status: next, prev })
   if (typeof window === "undefined") return
   try {
     window.dispatchEvent(new CustomEvent(LAN_STATUS_EVENT, { detail: { status: next, prev } }))
-    if (next === "online" && prev === "offline") {
+    if (reconnected) {
       window.dispatchEvent(new Event(LAN_RECONNECTED_EVENT))
     }
   } catch {
@@ -55,14 +61,75 @@ export function setLanStatus(next: LanStatus): void {
   }
 }
 
+/**
+ * A busy master (backup, large sync) can answer /health slowly; 1.5 s used to flag the cashier
+ * offline while ping showed < 1 ms. Give it 4 s.
+ */
+export const PROBE_TIMEOUT_MS = 4_000
+/** Consecutive failed probes/sends before the device is shown offline. One success = online. */
+export const OFFLINE_AFTER_FAILURES = 2
+
+let consecutiveFailures = 0
+
+export type LanProbeRecord = { at: string; ok: boolean; latencyMs: number; detail?: string }
+export type LanStatusChange = { at: string; status: LanStatus; prev: LanStatus }
+const HISTORY_MAX = 30
+const probeHistory: LanProbeRecord[] = []
+const statusHistory: LanStatusChange[] = []
+
+function pushBounded<T>(list: T[], item: T): void {
+  list.push(item)
+  if (list.length > HISTORY_MAX) list.splice(0, list.length - HISTORY_MAX)
+}
+
+/** Local connection history for support bundles (works without the master). */
+export function lanDiagnostics(): {
+  status: LanStatus
+  consecutiveFailures: number
+  lastProbe: LanProbeRecord | null
+  probes: LanProbeRecord[]
+  changes: LanStatusChange[]
+} {
+  return {
+    status: current,
+    consecutiveFailures,
+    lastProbe: probeHistory[probeHistory.length - 1] ?? null,
+    probes: [...probeHistory],
+    changes: [...statusHistory],
+  }
+}
+
+/** The master answered (probe or send): online immediately. */
+export function noteMasterReachable(): void {
+  consecutiveFailures = 0
+  setLanStatus("online")
+}
+
+/** The master did not answer: offline only after OFFLINE_AFTER_FAILURES in a row. */
+export function noteMasterUnreachable(): void {
+  consecutiveFailures += 1
+  if (current !== "online") failedSinceOnline = true
+  if (consecutiveFailures >= OFFLINE_AFTER_FAILURES) setLanStatus("offline")
+}
+
+export function resetLanStatusForTests(): void {
+  consecutiveFailures = 0
+  failedSinceOnline = false
+  current = "unknown"
+  probeHistory.length = 0
+  statusHistory.length = 0
+}
+
 /** Probe cepat ke master; tidak pernah menggantung lebih lama dari `timeoutMs`. */
-export async function probeMaster(timeoutMs = 1500): Promise<boolean> {
+export async function probeMaster(timeoutMs = PROBE_TIMEOUT_MS): Promise<boolean> {
   const base = resolveLanApiBaseUrl()
   if (!base) return false
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), timeoutMs)
+  const sentAt = Date.now()
+  const record = (ok: boolean, detail?: string) =>
+    pushBounded(probeHistory, { at: new Date(sentAt).toISOString(), ok, latencyMs: Date.now() - sentAt, ...(detail ? { detail } : {}) })
   try {
-    const sentAt = Date.now()
     const res = await globalThis.fetch(`${base}/health`, {
       signal: controller.signal,
       cache: "no-store",
@@ -77,10 +144,13 @@ export async function probeMaster(timeoutMs = 1500): Promise<boolean> {
         /* body bukan JSON — abaikan */
       }
     }
-    setLanStatus(ok ? "online" : "offline")
+    record(ok, ok ? undefined : `HTTP ${res.status}`)
+    if (ok) noteMasterReachable()
+    else noteMasterUnreachable()
     return ok
-  } catch {
-    setLanStatus("offline")
+  } catch (error) {
+    record(false, controller.signal.aborted ? `timeout ${timeoutMs} ms` : error instanceof Error ? error.message : String(error))
+    noteMasterUnreachable()
     return false
   } finally {
     clearTimeout(timer)
@@ -107,7 +177,7 @@ export async function probeUntilOnline(
     maxAttempts?: number
   } = {},
 ): Promise<boolean> {
-  const probe = opts.probe ?? (() => probeMaster(2_000))
+  const probe = opts.probe ?? (() => probeMaster())
   const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)))
   const isOnline = opts.isOnline ?? (() => current === "online")
   const max = opts.maxAttempts ?? Number.POSITIVE_INFINITY
