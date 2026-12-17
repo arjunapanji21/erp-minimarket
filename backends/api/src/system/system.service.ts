@@ -24,6 +24,7 @@ import {
   createVerifiedBackup,
   dataDirOf,
   listBackupFiles,
+  pinBackups,
   readState,
   runScheduledBackups,
   stamp,
@@ -138,6 +139,7 @@ export class SystemService implements OnModuleInit, OnModuleDestroy {
       db: health ? { state: health.state, detail: health.detail.slice(0, 5) } : { state: "ok" },
     });
     if (!backupsDirOf(this.db)) return;
+    void this.seedPinnedBackups();
     const initial = Number(process.env.KIT_BACKUP_INITIAL_DELAY_MS ?? 60_000);
     const every = Number(process.env.KIT_BACKUP_INTERVAL_MS ?? 30 * 60_000);
     if (initial >= 0) {
@@ -354,9 +356,9 @@ export class SystemService implements OnModuleInit, OnModuleDestroy {
 
   /* ── backup & pemulihan ── */
 
-  async backupNow(actor: { username: string; role: string }, reason = "pre-repair") {
+  async backupNow(actor: { username: string; role: string }, reason = "pre-repair", kind: "pre-repair" | "pre-migration" = "pre-repair") {
     if (!storeHealthy(this.db)) throw new ServiceUnavailableException("Database rusak — backup baru tidak dibuat (pakai backup sehat terakhir)");
-    const outcome = await createVerifiedBackup(this.db, "pre-repair", `backup_pre-repair_${uniqueStamp()}.db`);
+    const outcome = await createVerifiedBackup(this.db, kind, `backup_${kind}_${uniqueStamp()}.db`);
     if (!outcome.ok) throw new ServiceUnavailableException(outcome.detail);
     // Setelah backup sukses: pangkas sync_log lama (aman — backup sudah menyimpan riwayat).
     const prune = await this.pruneSyncLogQuiet();
@@ -399,6 +401,27 @@ export class SystemService implements OnModuleInit, OnModuleDestroy {
     } catch (error) {
       console.warn("[system] pruneSyncLog gagal:", error instanceof Error ? error.message : error);
       return { deleted: 0 };
+    }
+  }
+
+  /**
+   * Before `pre-migration` existed, pre-import backups were written as `pre-repair` and could be
+   * rotated away. Pin the ones the audit log names so rotation never deletes them (runs once).
+   */
+  async seedPinnedBackups(): Promise<string[]> {
+    if (readState(this.db).pinnedSeededAt || !this.db.query || !storeHealthy(this.db)) return [];
+    try {
+      const rows = await this.db.query(
+        "SELECT json_extract(data, '$.metadata.name') AS name FROM entities WHERE collection = 'audit_logs' AND json_extract(data, '$.action') = 'system-backup' AND json_extract(data, '$.details') LIKE '%impor%'",
+      );
+      const names = rows.map((r) => String(r.name ?? "")).filter((n) => BACKUP_FILE_RE.test(n));
+      pinBackups(this.db, names);
+      writeState(this.db, { pinnedSeededAt: new Date().toISOString() });
+      if (names.length) logEvent("info", "backup.pinned_legacy", { names });
+      return names;
+    } catch (error) {
+      logEvent("warn", "backup.pin_seed_failed", { detail: error instanceof Error ? error.message : String(error) });
+      return [];
     }
   }
 

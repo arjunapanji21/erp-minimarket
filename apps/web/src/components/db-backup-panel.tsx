@@ -322,8 +322,8 @@ export function DbBackupPanel() {
               <p className="text-muted-foreground text-sm">
                 <span className="font-medium tabular-nums text-foreground">{selectable.length}</span>{" "}
                 {tx(
-                  "backup files (daily ×7, weekly ×4, pre-repair).",
-                  "file backup (harian ×7, mingguan ×4, sebelum perbaikan).",
+                  "backup files (daily ×7, weekly ×4, pre-repair ×10, pre-import kept forever).",
+                  "file backup (harian ×7, mingguan ×4, sebelum perbaikan ×10, sebelum impor disimpan permanen).",
                 )}
               </p>
             </div>

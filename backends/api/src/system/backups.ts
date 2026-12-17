@@ -13,13 +13,18 @@ import { logEvent } from "./logger";
  * - Sebelum upgrade versi (`backup_pre-upgrade_<ts>_v<versi>.db`) dan sebelum perbaikan
  *   (`backup_pre-repair_<ts>.db`); pemulihan membuat `pre_restore_<ms>.db`.
  * - Backup manual (`backup_<…>.db` lain) TIDAK pernah dihapus otomatis.
+ * - Sebelum impor aplikasi lama (`backup_pre-migration_<ts>.db`) TIDAK pernah dihapus otomatis:
+ *   satu-satunya titik kembali sebelum impor massal. Nama di `pinnedBackups` (state) juga dilindungi.
  * - Setiap file diverifikasi (integrity_check + tabel inti terbaca) setelah ditulis;
  *   file gagal verifikasi dihapus agar tidak dipakai untuk pemulihan.
  * - Target tambahan (drive lain / flashdisk) opsional — salinan file yang sudah lolos verifikasi.
  */
-export type BackupKind = "auto-daily" | "auto-weekly" | "pre-upgrade" | "pre-repair" | "pre-restore" | "manual";
+export type BackupKind = "auto-daily" | "auto-weekly" | "pre-upgrade" | "pre-repair" | "pre-migration" | "pre-restore" | "manual";
 
-export const BACKUP_KEEP: Record<Exclude<BackupKind, "manual">, number> = {
+/** Kinds that are rotated automatically; `manual` and `pre-migration` are kept forever. */
+export type RotatedBackupKind = Exclude<BackupKind, "manual" | "pre-migration">;
+
+export const BACKUP_KEEP: Record<RotatedBackupKind, number> = {
   "auto-daily": 7,
   "auto-weekly": 4,
   "pre-upgrade": 5,
@@ -32,22 +37,28 @@ export const BACKUP_FILE_RE = /^(backup_[A-Za-z0-9_.-]+|pre_restore_\d+)\.db$/;
 export function backupKindOf(name: string): BackupKind | null {
   if (!BACKUP_FILE_RE.test(name)) return null;
   if (name.startsWith("pre_restore_")) return "pre-restore";
-  const m = /^backup_(auto-daily|auto-weekly|pre-upgrade|pre-repair)_/.exec(name);
+  const m = /^backup_(auto-daily|auto-weekly|pre-upgrade|pre-repair|pre-migration)_/.exec(name);
   return m ? (m[1] as BackupKind) : "manual";
 }
 
-/** Nama file yang harus dihapus agar tiap jenis hanya menyimpan N terbaru (nama terurut waktu). */
-export function planRotation(names: string[]): string[] {
-  const byKind = new Map<BackupKind, string[]>();
+function isRotated(kind: BackupKind | null): kind is RotatedBackupKind {
+  return kind !== null && Object.hasOwn(BACKUP_KEEP, kind);
+}
+
+/**
+ * Nama file yang harus dihapus agar tiap jenis hanya menyimpan N terbaru (nama terurut waktu).
+ * `pinned` names are never dropped and do not count toward the per-kind quota.
+ */
+export function planRotation(names: string[], pinned: ReadonlySet<string> = new Set()): string[] {
+  const byKind = new Map<RotatedBackupKind, string[]>();
   for (const name of names) {
     const kind = backupKindOf(name);
-    if (!kind || kind === "manual") continue;
+    if (!isRotated(kind) || pinned.has(name)) continue;
     byKind.set(kind, [...(byKind.get(kind) ?? []), name]);
   }
   const drop: string[] = [];
   for (const [kind, list] of byKind) {
-    const keep = BACKUP_KEEP[kind as Exclude<BackupKind, "manual">];
-    drop.push(...[...list].sort().reverse().slice(keep));
+    drop.push(...[...list].sort().reverse().slice(BACKUP_KEEP[kind]));
   }
   return drop.sort();
 }
@@ -127,6 +138,10 @@ export type SystemState = {
   lastBackupError?: { at: string; kind: BackupKind; detail: string } | null;
   lastExtraCopy?: { at: string; ok: boolean; detail: string } | null;
   lastCheck?: Record<string, unknown> | null;
+  /** Backup names that rotation must never delete (e.g. old pre-import backups named pre-repair). */
+  pinnedBackups?: string[];
+  /** Set once the audit log has been scanned for legacy pre-import backups. */
+  pinnedSeededAt?: string;
 };
 
 export function dataDirOf(store: DataStore): string | null {
@@ -203,13 +218,24 @@ export function listBackupFiles(dir: string | null): BackupListItem[] {
   return out.sort((a, b) => b.modifiedAt.localeCompare(a.modifiedAt) || b.name.localeCompare(a.name));
 }
 
-function applyRotation(dir: string): string[] {
-  const drop = planRotation(listBackupFiles(dir).map((f) => f.name));
+function applyRotation(dir: string, pinned: ReadonlySet<string> = new Set()): string[] {
+  const drop = planRotation(listBackupFiles(dir).map((f) => f.name), pinned);
   for (const name of drop) rmSync(join(dir, name), { force: true });
   return drop;
 }
 
 /** Salin backup terverifikasi ke target tambahan (drive lain / flashdisk) + rotasi di sana. */
+export function pinnedBackupsOf(store: DataStore): Set<string> {
+  return new Set(readState(store).pinnedBackups ?? []);
+}
+
+/** Protect backup names from rotation (idempotent). */
+export function pinBackups(store: DataStore, names: string[]): void {
+  const current = pinnedBackupsOf(store);
+  const fresh = names.filter((n) => BACKUP_FILE_RE.test(n) && !current.has(n));
+  if (fresh.length) writeState(store, { pinnedBackups: [...current, ...fresh].sort() });
+}
+
 export function copyToExtraTarget(store: DataStore, file: string): { ok: boolean; detail: string } | null {
   const extra = readState(store).extraBackupDir?.trim();
   if (!extra) return null;
@@ -228,7 +254,7 @@ export function copyToExtraTarget(store: DataStore, file: string): { ok: boolean
     }
     copyFileSync(join(target, `${name}.tmp`), join(target, name));
     rmSync(join(target, `${name}.tmp`), { force: true });
-    applyRotation(target);
+    applyRotation(target, pinnedBackupsOf(store));
     return { ok: true, detail: target };
   } catch (error) {
     return { ok: false, detail: error instanceof Error ? error.message : String(error) };
@@ -292,7 +318,7 @@ export async function createVerifiedBackup(store: DataStore, kind: Exclude<Backu
     record.extraCopy = extra.ok ? "ok" : "failed";
     if (!extra.ok) record.extraError = extra.detail;
   } else record.extraCopy = "skipped";
-  const dropped = applyRotation(dir);
+  const dropped = applyRotation(dir, pinnedBackupsOf(store));
   writeState(store, {
     lastBackup: record,
     lastBackupError: null,

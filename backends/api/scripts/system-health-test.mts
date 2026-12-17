@@ -159,6 +159,12 @@ async function main() {
   check("rotasi: harian simpan 7 terbaru (hapus 2 terlama)", drop.filter((n: string) => n.includes("daily")).join() === "backup_auto-daily_20261010.db,backup_auto-daily_20261011.db", drop);
   check("rotasi: mingguan simpan 4 terbaru", drop.filter((n: string) => n.includes("weekly")).length === 2 && !drop.includes("backup_auto-weekly_2026-W35.db"), drop);
   check("rotasi: backup manual & pre_restore tunggal tidak dihapus", !drop.includes("backup_20260101-manual.db") && !drop.includes("pre_restore_1.db"), drop);
+  const repairs = Array.from({ length: 12 }, (_, i) => `backup_pre-repair_20261201-0900${String(10 + i)}-000.db`);
+  const migrations = Array.from({ length: 12 }, (_, i) => `backup_pre-migration_20261201-0800${String(10 + i)}-000.db`);
+  const dropRepair = backups.planRotation([...repairs, ...migrations], new Set([repairs[0]]));
+  check("rotasi: backup pre-migration tidak pernah dihapus", !dropRepair.some((n: string) => n.includes("pre-migration")), dropRepair);
+  check("rotasi: pre-repair yang di-pin (sebelum impor lama) tidak dihapus", !dropRepair.includes(repairs[0]) && dropRepair.join() === repairs[1], dropRepair);
+  check("jenis backup pre-migration dikenali", backups.backupKindOf(migrations[0]) === "pre-migration");
   check("minggu ISO 2026-10-29 = 2026-W44", backups.isoWeekOf("2026-10-29") === "2026-W44", backups.isoWeekOf("2026-10-29"));
   check("minggu ISO 2027-01-01 = 2026-W53", backups.isoWeekOf("2027-01-01") === "2026-W53", backups.isoWeekOf("2027-01-01"));
   check("nama backup harian memakai hari bisnis WIB (17.30Z → besok)", backups.dailyName(new Date("2026-10-28T17:30:00Z")) === "backup_auto-daily_20261029.db");
