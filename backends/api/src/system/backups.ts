@@ -1,9 +1,11 @@
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { copyFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { DatabaseSync } from "node:sqlite";
 import { businessDate } from "../business-day";
 import type { DataStore } from "../database";
+import { verifyFile, type VerifyResult } from "./db-worker";
 import { logEvent } from "./logger";
+import { verifyBackupFileAsync } from "./offload";
 
 /**
  * R10: backup otomatis berotasi + terverifikasi.
@@ -93,37 +95,17 @@ export function weeklyName(now = new Date()): string {
   return `backup_auto-weekly_${isoWeekOf(businessDate(now.toISOString()))}.db`;
 }
 
-export type VerifyResult = { ok: boolean; entities: number; bytes: number; detail: string };
+export type { VerifyResult };
 
-/** Buka backup read-only: integrity_check harus "ok" dan tabel inti harus terbaca. */
+/**
+ * Open a backup read-only: integrity_check must be "ok" and core tables must be readable.
+ * Synchronous (blocks the event loop on large files); request paths use `verifyBackupFileAsync`.
+ */
 export function verifyBackupFile(file: string): VerifyResult {
-  let bytes = 0;
-  try {
-    bytes = statSync(file).size;
-  } catch {
-    return { ok: false, entities: 0, bytes: 0, detail: "file tidak ditemukan" };
-  }
-  let db: DatabaseSync | null = null;
-  try {
-    db = new DatabaseSync(file, { readOnly: true });
-    const rows = db.prepare("PRAGMA integrity_check(20)").all() as Array<Record<string, unknown>>;
-    const detail = rows.map((r) => String(Object.values(r)[0] ?? ""));
-    if (!(detail.length === 1 && detail[0] === "ok")) {
-      return { ok: false, entities: 0, bytes, detail: detail.join("; ").slice(0, 300) };
-    }
-    const entities = Number((db.prepare("SELECT COUNT(*) AS n FROM entities").get() as { n: number }).n);
-    db.prepare("SELECT COUNT(*) AS n FROM sync_log").get();
-    return { ok: true, entities, bytes, detail: "ok" };
-  } catch (error) {
-    return { ok: false, entities: 0, bytes, detail: (error instanceof Error ? error.message : String(error)).slice(0, 300) };
-  } finally {
-    try {
-      db?.close();
-    } catch {
-      /* ignore */
-    }
-  }
+  return verifyFile(file);
 }
+
+export { verifyBackupFileAsync };
 
 /* ── status sistem (file JSON di samping database: tetap terbaca walau DB rusak) ── */
 
@@ -236,7 +218,7 @@ export function pinBackups(store: DataStore, names: string[]): void {
   if (fresh.length) writeState(store, { pinnedBackups: [...current, ...fresh].sort() });
 }
 
-export function copyToExtraTarget(store: DataStore, file: string): { ok: boolean; detail: string } | null {
+export async function copyToExtraTarget(store: DataStore, file: string): Promise<{ ok: boolean; detail: string } | null> {
   const extra = readState(store).extraBackupDir?.trim();
   if (!extra) return null;
   try {
@@ -246,13 +228,13 @@ export function copyToExtraTarget(store: DataStore, file: string): { ok: boolean
     const target = join(extra, "LUNAKERAS-ERP-backup");
     mkdirSync(target, { recursive: true });
     const name = file.split(/[\\/]/).pop() as string;
-    copyFileSync(file, join(target, `${name}.tmp`));
-    const check = verifyBackupFile(join(target, `${name}.tmp`));
+    await copyFile(file, join(target, `${name}.tmp`));
+    const check = await verifyBackupFileAsync(join(target, `${name}.tmp`));
     if (!check.ok) {
       rmSync(join(target, `${name}.tmp`), { force: true });
       return { ok: false, detail: `Salinan di target tambahan gagal verifikasi: ${check.detail}` };
     }
-    copyFileSync(join(target, `${name}.tmp`), join(target, name));
+    await copyFile(join(target, `${name}.tmp`), join(target, name));
     rmSync(join(target, `${name}.tmp`), { force: true });
     applyRotation(target, pinnedBackupsOf(store));
     return { ok: true, detail: target };
@@ -263,11 +245,63 @@ export function copyToExtraTarget(store: DataStore, file: string): { ok: boolean
 
 const verifiedCache = new Map<string, { size: number; mtimeMs: number; result: VerifyResult }>();
 
+/** Per-folder file remembering verified backups (size + mtime) so a restart does not re-run integrity_check. */
+const VERIFY_CACHE_FILE = ".verified.json";
+type DiskVerifyEntry = { size: number; mtimeMs: number; entities: number };
+
+function readDiskVerifyCache(dir: string): Record<string, DiskVerifyEntry> {
+  try {
+    const parsed = JSON.parse(readFileSync(join(dir, VERIFY_CACHE_FILE), "utf8")) as Record<string, DiskVerifyEntry>;
+    return parsed && typeof parsed === "object" ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeDiskVerifyCache(dir: string, entries: Record<string, DiskVerifyEntry>): void {
+  const file = join(dir, VERIFY_CACHE_FILE);
+  try {
+    writeFileSync(`${file}.tmp`, JSON.stringify(entries));
+    renameSync(`${file}.tmp`, file);
+  } catch {
+    /* best-effort: worst case the next start verifies again */
+  }
+}
+
+/** Remember a successful verification in memory and on disk (stale entries for removed files are dropped). */
+export function rememberVerified(file: string, result: VerifyResult): void {
+  if (!result.ok) return;
+  let st;
+  try {
+    st = statSync(file);
+  } catch {
+    return;
+  }
+  verifiedCache.set(file, { size: st.size, mtimeMs: st.mtimeMs, result });
+  const dir = dirname(file);
+  const name = file.slice(dir.length + 1);
+  const entries = readDiskVerifyCache(dir);
+  for (const key of Object.keys(entries)) if (!existsSync(join(dir, key))) delete entries[key];
+  entries[name] = { size: st.size, mtimeMs: st.mtimeMs, entities: result.entities };
+  writeDiskVerifyCache(dir, entries);
+}
+
+function forgetVerified(file: string): void {
+  verifiedCache.delete(file);
+  const dir = dirname(file);
+  const entries = readDiskVerifyCache(dir);
+  const name = file.slice(dir.length + 1);
+  if (entries[name]) {
+    delete entries[name];
+    writeDiskVerifyCache(dir, entries);
+  }
+}
+
 /**
  * #127: backup yang sudah lolos verifikasi dan file-nya tidak berubah (ukuran + mtime) tidak
- * diverifikasi ulang — `integrity_check` sinkron memblok event loop POS pada DB besar.
+ * diverifikasi ulang — juga setelah restart (cache di disk). Verifikasi baru jalan di worker.
  */
-export function verifyBackupFileCached(file: string): VerifyResult {
+export async function verifyBackupFileCached(file: string): Promise<VerifyResult> {
   let st;
   try {
     st = statSync(file);
@@ -276,9 +310,16 @@ export function verifyBackupFileCached(file: string): VerifyResult {
   }
   const hit = verifiedCache.get(file);
   if (hit && hit.size === st.size && hit.mtimeMs === st.mtimeMs && hit.result.ok) return hit.result;
-  const result = verifyBackupFile(file);
-  if (result.ok) verifiedCache.set(file, { size: st.size, mtimeMs: st.mtimeMs, result });
-  else verifiedCache.delete(file);
+  const dir = dirname(file);
+  const disk = readDiskVerifyCache(dir)[file.slice(dir.length + 1)];
+  if (disk && disk.size === st.size && disk.mtimeMs === st.mtimeMs) {
+    const result: VerifyResult = { ok: true, entities: disk.entities, bytes: st.size, detail: "ok" };
+    verifiedCache.set(file, { size: st.size, mtimeMs: st.mtimeMs, result });
+    return result;
+  }
+  const result = await verifyBackupFileAsync(file);
+  if (result.ok) rememberVerified(file, result);
+  else forgetVerified(file);
   return result;
 }
 
@@ -290,7 +331,7 @@ export async function createVerifiedBackup(store: DataStore, kind: Exclude<Backu
   if (!dir || !store.snapshotTo) return { ok: false, detail: "Backend ini tidak mendukung backup file" };
   const file = join(dir, name);
   if (existsSync(file)) {
-    const check = verifyBackupFileCached(file);
+    const check = await verifyBackupFileCached(file);
     if (check.ok) {
       return { ok: true, file, record: { name, kind, at: statSync(file).mtime.toISOString(), bytes: check.bytes, entities: check.entities } };
     }
@@ -305,15 +346,16 @@ export async function createVerifiedBackup(store: DataStore, kind: Exclude<Backu
     logEvent("error", "backup.failed", { kind, name, detail });
     return { ok: false, detail };
   }
-  const check = verifyBackupFile(file);
+  const check = await verifyBackupFileAsync(file);
   if (!check.ok) {
     rmSync(file, { force: true });
     writeState(store, { lastBackupError: { at: new Date().toISOString(), kind, detail: `verifikasi gagal: ${check.detail}` } });
     logEvent("error", "backup.verify_failed", { kind, name, detail: check.detail });
     return { ok: false, detail: `Backup gagal diverifikasi: ${check.detail}` };
   }
+  rememberVerified(file, check);
   const record: BackupRecord = { name, kind, at: new Date().toISOString(), bytes: check.bytes, entities: check.entities };
-  const extra = copyToExtraTarget(store, file);
+  const extra = await copyToExtraTarget(store, file);
   if (extra) {
     record.extraCopy = extra.ok ? "ok" : "failed";
     if (!extra.ok) record.extraError = extra.detail;

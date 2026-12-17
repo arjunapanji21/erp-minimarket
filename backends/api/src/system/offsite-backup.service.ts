@@ -20,7 +20,7 @@ import { Upload } from "@aws-sdk/lib-storage";
 import { createReadStream, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DATA_STORE, type DataStore } from "../database";
-import { backupsDirOf, verifyBackupFile } from "./backups";
+import { backupsDirOf, verifyBackupFileAsync } from "./backups";
 import { encryptBackupFile } from "./offsite-crypto";
 import {
   OFFSITE_RETENTION_DAYS_DEFAULT,
@@ -184,7 +184,7 @@ export class OffsiteBackupService implements OnModuleInit, OnModuleDestroy {
     const enc = join(work, `snap-${stamp}.db.gz.enc`);
     try {
       await this.db.snapshotTo(snap);
-      const verified = verifyBackupFile(snap);
+      const verified = await verifyBackupFileAsync(snap);
       if (!verified.ok) throw new Error(`verifikasi snapshot gagal: ${verified.detail}`);
 
       await encryptBackupFile(snap, enc, cfg.passphrase);

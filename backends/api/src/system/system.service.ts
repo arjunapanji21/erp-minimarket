@@ -9,7 +9,8 @@ import {
   UnauthorizedException,
 } from "@nestjs/common";
 import { createHash, randomBytes, randomUUID, scrypt, timingSafeEqual } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, openSync, readFileSync, readSync, closeSync, readdirSync, rmSync, statSync, statfsSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, openSync, readFileSync, readSync, closeSync, readdirSync, rmSync, statSync, statfsSync, writeFileSync } from "node:fs";
+import { copyFile } from "node:fs/promises";
 import { arch, platform, release } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -29,7 +30,7 @@ import {
   runScheduledBackups,
   stamp,
   uniqueStamp,
-  verifyBackupFile,
+  verifyBackupFileAsync,
   verifyBackupFileCached,
   writeState,
   type BackupRecord,
@@ -39,6 +40,7 @@ import { countRecentEvents, logEvent, logsDir } from "./logger";
 import { redactText, redactValue } from "./redact";
 import { appVersion } from "./version";
 import { buildZip, type ZipEntry } from "./zip";
+import { checkDatabaseFile } from "./offload";
 import { applyCostingRepair, planCostingRepair } from "./costing-repair";
 import { applyOrphanShiftRepair, findOrphanSales } from "./orphan-shifts";
 import { applyReturnDrawerRepair, planReturnDrawerRepair } from "./return-drawer-repair";
@@ -203,12 +205,12 @@ export class SystemService implements OnModuleInit, OnModuleDestroy {
   }
 
   /** File backup sehat terbaru (dipakai memverifikasi PIN saat database utama rusak). */
-  latestHealthyBackup(): string | null {
+  async latestHealthyBackup(): Promise<string | null> {
     const dir = backupsDirOf(this.db);
     for (const f of listBackupFiles(dir)) {
       if (f.kind === "pre-restore") continue;
       const file = join(dir as string, f.name);
-      if (verifyBackupFile(file).ok) return file;
+      if ((await verifyBackupFileCached(file)).ok) return file;
     }
     return null;
   }
@@ -230,7 +232,7 @@ export class SystemService implements OnModuleInit, OnModuleDestroy {
       }
       user = await this.db.get("pos_users", name);
     } else {
-      const file = againstFile ?? this.latestHealthyBackup();
+      const file = againstFile ?? (await this.latestHealthyBackup());
       if (!file) throw new ServiceUnavailableException("Database rusak dan belum ada backup sehat untuk memverifikasi PIN");
       this.assertNotLocked(name);
       user = userFromFile(file, name);
@@ -361,11 +363,11 @@ export class SystemService implements OnModuleInit, OnModuleDestroy {
   /* ── backup & pemulihan ── */
 
   /** Newest full backup written within `maxAgeMs` that still passes verification (cached by size + mtime). */
-  recentVerifiedBackup(maxAgeMs = BACKUP_REUSE_MS): BackupRecord | null {
+  async recentVerifiedBackup(maxAgeMs = BACKUP_REUSE_MS): Promise<BackupRecord | null> {
     const dir = backupsDirOf(this.db);
     const latest = listBackupFiles(dir).find((f) => f.kind !== "pre-restore");
     if (!dir || !latest || Date.now() - Date.parse(latest.modifiedAt) > maxAgeMs) return null;
-    const check = verifyBackupFileCached(join(dir, latest.name));
+    const check = await verifyBackupFileCached(join(dir, latest.name));
     if (!check.ok) return null;
     return { name: latest.name, kind: latest.kind, at: latest.modifiedAt, bytes: check.bytes, entities: check.entities };
   }
@@ -378,7 +380,7 @@ export class SystemService implements OnModuleInit, OnModuleDestroy {
   ): Promise<BackupRecord & { syncLogPruned: number; reused?: boolean }> {
     if (!storeHealthy(this.db)) throw new ServiceUnavailableException("Database rusak — backup baru tidak dibuat (pakai backup sehat terakhir)");
     if (opts.reuseRecent) {
-      const recent = this.recentVerifiedBackup();
+      const recent = await this.recentVerifiedBackup();
       if (recent) {
         logEvent("info", "backup.reused", { name: recent.name, reason, by: actor.username });
         return { ...recent, syncLogPruned: 0, reused: true };
@@ -462,7 +464,7 @@ export class SystemService implements OnModuleInit, OnModuleDestroy {
     if (!dir || !this.db.restoreFrom) throw new BadRequestException("Pemulihan file tidak didukung backend ini");
     if (!BACKUP_FILE_RE.test(file) || file.includes("/") || file.includes("\\")) throw new BadRequestException("Nama file backup tidak valid");
     const source = join(dir, file);
-    const check = verifyBackupFile(source);
+    const check = await verifyBackupFileCached(source);
     if (!check.ok) throw new BadRequestException(`Backup ${file} tidak sehat (${check.detail}) — pilih backup lain`);
     const healthy = storeHealthy(this.db);
     // Konfirmasi ulang PIN (aksi berisiko) — di database aktif bila sehat, selain itu di backup tujuan.
@@ -474,8 +476,8 @@ export class SystemService implements OnModuleInit, OnModuleDestroy {
       await this.db.snapshotTo(pre);
     } else if (existsSync(dbFile)) {
       // Database rusak: simpan salinan mentah untuk ditelusuri teknisi (bukan untuk dipulihkan).
-      copyFileSync(dbFile, pre);
-      if (existsSync(`${dbFile}-wal`)) copyFileSync(`${dbFile}-wal`, `${pre}-wal`);
+      await copyFile(dbFile, pre);
+      if (existsSync(`${dbFile}-wal`)) await copyFile(`${dbFile}-wal`, `${pre}-wal`);
     }
     const before = this.db.health?.();
     let result;
@@ -574,7 +576,7 @@ export class SystemService implements OnModuleInit, OnModuleDestroy {
     const prePath = join(dir, preName);
     try {
       await this.db.snapshotTo(prePath);
-      const check = verifyBackupFile(prePath);
+      const check = await verifyBackupFileAsync(prePath);
       if (!check.ok) {
         try {
           rmSync(prePath, { force: true });
@@ -922,12 +924,25 @@ export class SystemService implements OnModuleInit, OnModuleDestroy {
     };
   }
 
+  /** Integrity check of the live database in a worker (falls back to the store connection). */
+  private async integrityOffLoop(full: boolean): Promise<{ ok: boolean; detail: string[] }> {
+    const file = this.db.filePath?.();
+    if (file) {
+      try {
+        return await checkDatabaseFile(file, full);
+      } catch (error) {
+        logEvent("warn", "system.check_worker_failed", { detail: error instanceof Error ? error.message : String(error) });
+      }
+    }
+    return (await this.db.integrityCheck?.(full)) ?? { ok: true, detail: [] };
+  }
+
   async runChecks(clientTime?: unknown, full = false): Promise<{ results: CheckResult[]; diagnostics: Awaited<ReturnType<SystemService["diagnostics"]>> }> {
     const diag = await this.diagnostics(clientTime);
     const results: CheckResult[] = [];
 
     // 1) Integritas database.
-    const integrity = storeHealthy(this.db) && this.db.integrityCheck ? await this.db.integrityCheck(full) : { ok: diag.db.health.ok, detail: diag.db.health.detail };
+    const integrity = storeHealthy(this.db) && this.db.integrityCheck ? await this.integrityOffLoop(full) : { ok: diag.db.health.ok, detail: diag.db.health.detail };
     results.push(
       integrity.ok
         ? { id: "db", title: "Database", status: "ok", message: full ? "Database sehat (pemeriksaan lengkap)." : "Database sehat." }
