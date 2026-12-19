@@ -2,11 +2,20 @@
  * Master grup & kategori barang — satu tingkat di atas kategori SKU.
  * Hierarki: Grup 1→N Kategori 1→N SKU (`inventory.category` = kode kategori).
  *
- * Persist lokal + dual-write Nest via `syncStorageKeyToNest`.
+ * Aturan:
+ * - `load*` hanya membaca: baris default (grup Umum, preset kategori, contoh toko non-blank) digabung
+ *   di memori dan TIDAK PERNAH disimpan atau didorong ke server dari jalur baca. Dulu cache kosong
+ *   saat boot (sebelum hidrasi, impor, epoch) menyimpan default lalu mendorongnya, sehingga grup
+ *   buatan pengguna dihapus di server atau nama grup sistem tertimpa default.
+ * - Ubah/nonaktifkan/hapus (`upsert*`, `set*Active`, `remove*`) async: commit ke server lebih dulu
+ *   (collection-direct.ts), baru cache lokal. Server menolak/tidak terjangkau → error dengan pesan
+ *   jelas dan tidak ada yang tersimpan diam-diam di lokal.
+ * - `ensureCategoryExists` tetap sinkron (dipanggil dari alur impor/form): lokal + antrean kirim.
  */
 
 import { isSeedBlank } from "@/lib/seed-profile"
 import { syncStorageKeyToNest } from "@/lib/business-collections"
+import { commitCollectionRows } from "@/lib/collection-direct"
 
 export const PRODUCT_GROUPS_KEY = "starter.product-groups"
 export const PRODUCT_CATEGORIES_KEY = "starter.product-categories"
@@ -207,7 +216,7 @@ function rawOf(key: string): string | null {
  * Hasil parse di-cache per isi mentah localStorage. Fungsi ini dipanggil per item (label
  * kategori, normalisasi, indeks pencarian): tanpa cache, katalog 25k SKU memicu puluhan
  * ribu parse JSON + merge (±3 dtk di thread utama). Cache otomatis tidak berlaku bila
- * isi berubah (persist* menulis localStorage), jadi tidak perlu invalidasi manual.
+ * isi berubah (commit/hidrasi menulis localStorage), jadi tidak perlu invalidasi manual.
  */
 let groupsCache: { raw: string | null; value: MasterProductGroup[] } | null = null
 let categoriesCache: {
@@ -223,7 +232,6 @@ export function loadProductGroups(): MasterProductGroup[] {
     .map((row) => normalizeGroup(row as Partial<MasterProductGroup>))
     .filter((row): row is MasterProductGroup => Boolean(row))
   const merged = mergeGroups(stored)
-  if (stored.length === 0) persistProductGroups(merged)
   groupsCache = { raw, value: merged }
   return merged
 }
@@ -239,33 +247,8 @@ export function loadProductCategories(): MasterProductCategory[] {
     .map((row) => normalizeCategory(row as Partial<MasterProductCategory>))
     .filter((row): row is MasterProductCategory => Boolean(row))
   const merged = mergeCategories(stored, groups)
-  if (stored.length === 0) persistProductCategories(merged)
   categoriesCache = { raw, groupsRaw, value: merged }
   return merged
-}
-
-export function persistProductGroups(groups: MasterProductGroup[]): boolean {
-  const sorted = sortGroups(groups)
-  try {
-    localStorage.setItem(PRODUCT_GROUPS_KEY, JSON.stringify(sorted))
-    syncStorageKeyToNest(PRODUCT_GROUPS_KEY, sorted)
-  } catch {
-    return false
-  }
-  notifyCategoryMaster()
-  return true
-}
-
-export function persistProductCategories(categories: MasterProductCategory[]): boolean {
-  const sorted = sortCategories(categories)
-  try {
-    localStorage.setItem(PRODUCT_CATEGORIES_KEY, JSON.stringify(sorted))
-    syncStorageKeyToNest(PRODUCT_CATEGORIES_KEY, sorted)
-  } catch {
-    return false
-  }
-  notifyCategoryMaster()
-  return true
 }
 
 function notifyCategoryMaster() {
@@ -333,56 +316,73 @@ export function groupForCategory(
   return findProductGroup(cat.groupId, groups)
 }
 
-export function upsertProductGroup(
+/** Hasil commit ke server → beritahu UI (juga bila sebagian baris sudah masuk). */
+async function commitAndNotify(
+  collection: "product_groups" | "product_categories",
+  change: { upserts?: Array<MasterProductGroup | MasterProductCategory>; deletes?: string[] },
+): Promise<void> {
+  try {
+    await commitCollectionRows(collection, change)
+  } finally {
+    notifyCategoryMaster()
+  }
+}
+
+function buildGroupRow(
   input: Partial<MasterProductGroup> & { name: string },
+  groups: MasterProductGroup[],
 ): MasterProductGroup | null {
-  const groups = loadProductGroups()
   const code = slugCode(input.code ?? input.name, "")
   if (!code) return null
   const existing =
     (input.id ? groups.find((g) => g.id === input.id) : undefined) ??
     groups.find((g) => g.code === code)
-  const row: MasterProductGroup = {
+  return {
     id: existing?.id ?? input.id ?? newId("grp"),
     code: existing?.system ? existing.code : code,
     name: String(input.name).trim() || code,
     active: input.active !== false,
     ...(existing?.system || input.system ? { system: true } : {}),
   }
-  const next = [...groups.filter((g) => g.id !== row.id), row]
-  persistProductGroups(next)
+}
+
+/** Tambah/ubah grup. `null` = input tidak valid; error server dilempar (tidak ada yang tersimpan). */
+export async function upsertProductGroup(
+  input: Partial<MasterProductGroup> & { name: string },
+): Promise<MasterProductGroup | null> {
+  const row = buildGroupRow(input, loadProductGroups())
+  if (!row) return null
+  await commitAndNotify("product_groups", { upserts: [row] })
   return row
 }
 
-export function setProductGroupActive(id: string, active: boolean): boolean {
-  const groups = loadProductGroups()
-  const idx = groups.findIndex((g) => g.id === id)
-  if (idx < 0) return false
-  groups[idx] = { ...groups[idx], active }
-  return persistProductGroups(groups)
+export async function setProductGroupActive(id: string, active: boolean): Promise<boolean> {
+  const target = loadProductGroups().find((g) => g.id === id)
+  if (!target) return false
+  await commitAndNotify("product_groups", { upserts: [{ ...target, active }] })
+  return true
 }
 
-export function removeProductGroup(id: string): boolean {
+export async function removeProductGroup(id: string): Promise<boolean> {
   const groups = loadProductGroups()
   const target = groups.find((g) => g.id === id)
   if (!target || target.system) return false
   const categories = loadProductCategories()
   if (categories.some((c) => c.groupId === id)) return false
-  return persistProductGroups(groups.filter((g) => g.id !== id))
+  await commitAndNotify("product_groups", { deletes: [id] })
+  return true
 }
 
-export function upsertProductCategory(
+function buildCategoryRow(
   input: Partial<MasterProductCategory> & { name: string; groupId: string },
+  categories: MasterProductCategory[],
 ): MasterProductCategory | null {
-  const groups = loadProductGroups()
-  if (!groups.some((g) => g.id === input.groupId)) return null
-  const categories = loadProductCategories()
   const code = slugCode(input.code ?? input.name, "")
   if (!code) return null
   const existing =
     (input.id ? categories.find((c) => c.id === input.id) : undefined) ??
     categories.find((c) => c.code === code)
-  const row: MasterProductCategory = {
+  return {
     id: existing?.id ?? input.id ?? newId("cat"),
     code: existing?.system ? existing.code : code,
     name: String(input.name).trim() || code,
@@ -390,29 +390,45 @@ export function upsertProductCategory(
     active: input.active !== false,
     ...(existing?.system || input.system ? { system: true } : {}),
   }
-  const next = [...categories.filter((c) => c.id !== row.id && c.code !== row.code), row]
-  persistProductCategories(next)
+}
+
+/**
+ * Tambah/ubah kategori. Kategori lain berkode sama (kode harus unik) dikirim sebagai remove
+ * eksplisit agar server dan lokal tetap sama. `null` = input tidak valid.
+ */
+export async function upsertProductCategory(
+  input: Partial<MasterProductCategory> & { name: string; groupId: string },
+): Promise<MasterProductCategory | null> {
+  const groups = loadProductGroups()
+  if (!groups.some((g) => g.id === input.groupId)) return null
+  const categories = loadProductCategories()
+  const row = buildCategoryRow(input, categories)
+  if (!row) return null
+  const duplicates = categories.filter((c) => c.id !== row.id && c.code === row.code).map((c) => c.id)
+  await commitAndNotify("product_categories", { upserts: [row], deletes: duplicates })
   return row
 }
 
-export function setProductCategoryActive(id: string, active: boolean): boolean {
-  const categories = loadProductCategories()
-  const idx = categories.findIndex((c) => c.id === id)
-  if (idx < 0) return false
-  categories[idx] = { ...categories[idx], active }
-  return persistProductCategories(categories)
+export async function setProductCategoryActive(id: string, active: boolean): Promise<boolean> {
+  const target = loadProductCategories().find((c) => c.id === id)
+  if (!target) return false
+  await commitAndNotify("product_categories", { upserts: [{ ...target, active }] })
+  return true
 }
 
-export function removeProductCategory(id: string): boolean {
-  const categories = loadProductCategories()
-  const target = categories.find((c) => c.id === id)
+export async function removeProductCategory(id: string): Promise<boolean> {
+  const target = loadProductCategories().find((c) => c.id === id)
   if (!target || target.system) return false
-  return persistProductCategories(categories.filter((c) => c.id !== id))
+  await commitAndNotify("product_categories", { deletes: [id] })
+  return true
 }
 
 /**
  * Pastikan teks kategori (impor / kustom) ada di master.
  * Mengembalikan kode kategori yang dipakai di inventory.category.
+ *
+ * Sinkron karena dipanggil dari alur impor dan form barang: simpan lokal lalu antre kirim hanya
+ * untuk baris baru. Hanya baris yang benar-benar tersimpan yang ditulis (default tidak ikut).
  */
 export function ensureCategoryExists(
   rawNameOrCode: string,
@@ -429,8 +445,20 @@ export function ensureCategoryExists(
     groups[0]?.id
   if (!gid) return code
   const name = String(rawNameOrCode).trim() || code
-  const created = upsertProductCategory({ code, name, groupId: gid, active: true })
-  return created?.code ?? code
+  const row = buildCategoryRow({ code, name, groupId: gid, active: true }, loadProductCategories())
+  if (!row) return code
+  const stored = readArray(PRODUCT_CATEGORIES_KEY)
+    .map((entry) => normalizeCategory(entry as Partial<MasterProductCategory>))
+    .filter((entry): entry is MasterProductCategory => Boolean(entry))
+  const next = sortCategories([...stored.filter((c) => c.id !== row.id && c.code !== row.code), row])
+  try {
+    localStorage.setItem(PRODUCT_CATEGORIES_KEY, JSON.stringify(next))
+    syncStorageKeyToNest(PRODUCT_CATEGORIES_KEY, next, { upsertIds: [row.id] })
+  } catch {
+    return code
+  }
+  notifyCategoryMaster()
+  return row.code
 }
 
 export function defaultGroupId(): string {

@@ -1583,7 +1583,8 @@ export function syncStorageKeyToNest(
  * collections waiting for their automatic retry. Returns the collections queued.
  */
 export async function resumePendingCollectionSyncs(opts: { force?: boolean } = {}): Promise<string[]> {
-  if (!isLanSlaveDevice()) return []
+  // Master juga mengirim antrean ke Nest lokalnya: perubahan yang belum ter-ACK sebelum PC mati
+  // harus dikirim ulang saat sinkron berikutnya (bukan hanya menunggu hidrasi).
   const { loadCollectionSyncLedger, ledgerHint } = await import("@/lib/collection-sync-ledger")
   const { isCollectionSyncQueued } = await import("@/lib/collection-bridge")
   const queued: string[] = []
