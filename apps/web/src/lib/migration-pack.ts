@@ -668,6 +668,8 @@ export async function applyMigrationPack(
         itemsBySku.set(next.sku.toUpperCase(), next)
       }
       appendPosSale(sale)
+      // Exception to the direct-write rule (ADR-013): a bulk import of offline receipts has no cashier
+      // waiting on it, so it keeps the outbox (batched, retried) instead of one awaited POST per receipt.
       pushSaleToMaster(sale)
       offlineSalesImported += 1
     } else {
