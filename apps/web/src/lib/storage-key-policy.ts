@@ -57,6 +57,7 @@ export const UNREVIEWED_BASELINE: readonly string[] = [
   "starter.inventory.row.",
   "starter.inventory.stock-taking",
   "starter.lan.device-id",
+  "starter.lan.browser-id",
   "starter.lan.device-token",
   "starter.lan.master-host",
   "starter.lan.pairing-code",

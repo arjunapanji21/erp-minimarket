@@ -48,6 +48,7 @@ export const EPOCH_KEEP_KEYS = [
   "starter.lan.master-host",
   "starter.lan.device-token",
   "starter.lan.device-id",
+  "starter.lan.browser-id",
   "starter.lan.pairing-code",
   "starter.lan.server-role",
   "starter.lan.user-session",
