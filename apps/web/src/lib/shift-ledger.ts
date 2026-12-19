@@ -3,6 +3,7 @@
  * Menggabungkan histori lokal perangkat + shift tertutup/terbuka di master.
  */
 import { isWithinPeriod, type PeriodRange } from "@/lib/period-range"
+import { cashOutTransferBreakdown } from "@/lib/pos-cash-rules"
 import { loadCashMovements, loadPosSales } from "@/lib/pos-sales-store"
 import {
   loadShiftHistory,
@@ -25,6 +26,8 @@ export type ShiftLedgerRow = {
   cashRefunds: number
   cashIn: number
   cashOut: number
+  /** Rincian kas keluar yang disetor ke rekening (sudah termasuk di cashOut). */
+  cashOutTransfers?: { label: string; amount: number }[]
   transactionCount: number
   expectedCash: number | null
   countedCash: number | null
@@ -48,6 +51,10 @@ function localMovementsFor(shiftId: string): { cashIn: number; cashOut: number }
     else cashOut += Math.abs(m.amount)
   }
   return { cashIn, cashOut }
+}
+
+function localTransfers(shiftId: string): { label: string; amount: number }[] {
+  return cashOutTransferBreakdown(loadCashMovements(), shiftId).map(({ label, amount }) => ({ label, amount }))
 }
 
 function localSalesStats(shiftId: string): { count: number; cashSales: number } {
@@ -83,6 +90,7 @@ function fromLocalHistory(entry: ShiftHistoryEntry): ShiftLedgerRow {
     cashRefunds,
     cashIn,
     cashOut,
+    cashOutTransfers: localTransfers(entry.id),
     transactionCount: entry.transactionCount || sales.count,
     expectedCash: entry.expectedCash,
     countedCash: entry.countedCash,
@@ -91,6 +99,13 @@ function fromLocalHistory(entry: ShiftHistoryEntry): ShiftLedgerRow {
     forceClose: false,
     source: "local",
   }
+}
+
+function masterTransfers(raw: unknown): { label: string; amount: number }[] | null {
+  if (!Array.isArray(raw)) return null
+  return raw
+    .map((t) => ({ label: String((t as { label?: unknown })?.label ?? ""), amount: num((t as { amount?: unknown })?.amount) }))
+    .filter((t) => t.label && t.amount > 0)
 }
 
 function fromMaster(raw: MasterClosedShift, status: ShiftLedgerRow["status"]): ShiftLedgerRow {
@@ -124,6 +139,7 @@ function fromMaster(raw: MasterClosedShift, status: ShiftLedgerRow["status"]): S
     cashRefunds,
     cashIn,
     cashOut,
+    cashOutTransfers: masterTransfers(raw.serverCashOutTransfers) ?? localTransfers(raw.id),
     transactionCount: num(raw.transactionCount, sales.count),
     expectedCash: status === "closed" || expected != null ? expected : null,
     countedCash: raw.countedCash == null ? null : num(raw.countedCash),
@@ -170,6 +186,7 @@ function mergeRow(preferred: ShiftLedgerRow, other: ShiftLedgerRow): ShiftLedger
     cashRefunds: Math.max(preferred.cashRefunds, other.cashRefunds),
     cashIn: Math.max(preferred.cashIn, other.cashIn),
     cashOut: Math.max(preferred.cashOut, other.cashOut),
+    cashOutTransfers: (preferred.cashOutTransfers?.length ?? 0) > 0 ? preferred.cashOutTransfers : other.cashOutTransfers,
     transactionCount: Math.max(preferred.transactionCount, other.transactionCount),
     expectedCash: preferred.expectedCash ?? other.expectedCash,
     countedCash: preferred.countedCash ?? other.countedCash,

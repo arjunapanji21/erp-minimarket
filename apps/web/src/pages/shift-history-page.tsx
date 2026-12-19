@@ -496,6 +496,13 @@ export function ShiftHistoryPage() {
                     <Detail label={tx("Cash refunds", "Retur tunai")} value={formatMoney(selected.cashRefunds)} />
                     <Detail label={tx("Cash in", "Kas masuk")} value={formatMoney(selected.cashIn)} />
                     <Detail label={tx("Cash out", "Kas keluar")} value={formatMoney(selected.cashOut)} />
+                    {(selected.cashOutTransfers ?? []).map((t) => (
+                      <Detail
+                        key={t.label}
+                        label={`↳ ${tx("Transfer to", "Transfer ke")} ${t.label}`}
+                        value={formatMoney(t.amount)}
+                      />
+                    ))}
                     <Detail
                       label={tx("Expected", "Ekspektasi")}
                       value={selected.expectedCash != null ? formatMoney(selected.expectedCash) : "—"}
