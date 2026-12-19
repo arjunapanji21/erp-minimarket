@@ -86,7 +86,7 @@ export const POS_OUTBOX_EVENT = "starter:pos-outbox"
 
 export type OfflineApproval = { approverUsername: string; reason: string; approvedAt: string }
 
-type OutboxItem = (
+export type OutboxItem = (
   | { kind: "sale"; sale: PosSaleRecord }
   | {
       kind: "sale-status"
@@ -326,11 +326,11 @@ function outboxKey(item: OutboxItem): string {
  */
 const OUTBOX_POST_TIMEOUT_MS = 45_000
 
-async function post(path: string, body: unknown): Promise<unknown> {
+async function post(path: string, body: unknown, timeoutMs: number = OUTBOX_POST_TIMEOUT_MS): Promise<unknown> {
   const base = apiUrl()
   if (!base) throw new Error("API master tidak tersedia")
   const ctrl = new AbortController()
-  const timer = setTimeout(() => ctrl.abort(), OUTBOX_POST_TIMEOUT_MS)
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs)
   let res: Response
   try {
     res = await fetch(`${base}${path}`, {
@@ -341,7 +341,7 @@ async function post(path: string, body: unknown): Promise<unknown> {
     })
   } catch (error) {
     if (ctrl.signal.aborted) {
-      const timeout = new Error(`Master tidak menjawab ${path} dalam ${OUTBOX_POST_TIMEOUT_MS / 1000} detik (timeout)`)
+      const timeout = new Error(`Master tidak menjawab ${path} dalam ${timeoutMs / 1000} detik (timeout)`)
       timeout.name = "TimeoutError"
       throw timeout
     }
@@ -788,6 +788,73 @@ function blockerFromState(log: OutboxFailureLog, key: string, handling: OutboxFa
   }
 }
 
+/** Result of sending one item: `already-open` = the master already had this shift (treated as sent). */
+export type SendPosItemOutcome = "sent" | "already-open"
+
+/**
+ * POST one POS item to the master (every endpoint is idempotent by id). Shared by the outbox flush
+ * and by the direct-write path of master / browser. Throws on failure; a 409 "sudah ada di master"
+ * on shift-open is not a failure (`already-open`). Any other shift-open conflict is rethrown so the
+ * caller can read it with `registerShiftConflict`.
+ */
+export async function sendPosItem(
+  item: OutboxItem,
+  opts?: { timeoutMs?: number },
+): Promise<SendPosItemOutcome> {
+  const timeoutMs = opts?.timeoutMs ?? OUTBOX_POST_TIMEOUT_MS
+  if (item.kind === "sale") {
+    await post("/pos/sales", item.sale, timeoutMs)
+    rememberAckedSale(item.sale.id)
+  } else if (item.kind === "sale-status") {
+    await post(
+      `/pos/sales/${encodeURIComponent(item.saleId)}/status`,
+      {
+        status: item.status,
+        ...(item.approvalId ? { approvalId: item.approvalId } : {}),
+        ...(item.refundShiftId ? { refundShiftId: item.refundShiftId } : {}),
+        ...(item.offlineApproval ? { offlineApproval: item.offlineApproval } : {}),
+      },
+      timeoutMs,
+    )
+  } else if (item.kind === "sale-return") {
+    await post(`/pos/sales/${encodeURIComponent(item.saleId)}/returns`, item.payload, timeoutMs)
+  } else if (item.kind === "cash-movement") {
+    await post(`/pos/shifts/${encodeURIComponent(item.movement.shiftId)}/cash-movements`, item.movement, timeoutMs)
+  } else if (item.kind === "shift-open") {
+    try {
+      await post("/pos/shifts/open", item.shift, timeoutMs)
+      rememberShiftOpenAck(item.shift.id)
+      const conflict = loadShiftConflict()
+      if (conflict?.localShiftId === item.shift.id) saveShiftConflict(null)
+    } catch (error) {
+      // The master already has this shift (opened / auto-created elsewhere): nothing to send.
+      if (error instanceof MasterHttpError && error.status === 409 && /sudah ada di master/i.test(error.message)) {
+        rememberShiftOpenAck(item.shift.id)
+        return "already-open"
+      }
+      throw error
+    }
+  } else {
+    await post(
+      `/pos/shifts/${encodeURIComponent(item.shiftId)}/close`,
+      {
+        countedCash: item.countedCash,
+        expectedCash: item.expectedCash,
+        variance: item.variance,
+        closedByUsername: item.closedByUsername,
+        forceClose: item.forceClose,
+        forceClosePin: item.forceClosePin,
+        ...(item.varianceApprovalId ? { varianceApprovalId: item.varianceApprovalId } : {}),
+        ...(item.varianceOfflineApproval ? { varianceOfflineApproval: item.varianceOfflineApproval } : {}),
+        ...(item.ledgerIncomplete ? { ledgerIncomplete: true } : {}),
+        ...(item.closedAt ? { closedAt: item.closedAt } : {}),
+      },
+      timeoutMs,
+    )
+  }
+  return "sent"
+}
+
 export async function flushPosOutbox(
   opts?: FlushPosOutboxOptions,
 ): Promise<number> {
@@ -851,76 +918,44 @@ export async function flushPosOutbox(
         continue
       }
       try {
-        if (item.kind === "sale") {
-          await post("/pos/sales", item.sale)
-          rememberAckedSale(item.sale.id)
-          inventoryTouched = true
-        } else if (item.kind === "sale-status") {
-          await post(`/pos/sales/${encodeURIComponent(item.saleId)}/status`, {
-            status: item.status,
-            ...(item.approvalId ? { approvalId: item.approvalId } : {}),
-            ...(item.refundShiftId ? { refundShiftId: item.refundShiftId } : {}),
-            ...(item.offlineApproval ? { offlineApproval: item.offlineApproval } : {}),
-          })
-          inventoryTouched = true
-        } else if (item.kind === "sale-return") {
-          await post(`/pos/sales/${encodeURIComponent(item.saleId)}/returns`, item.payload)
-          inventoryTouched = true
-        } else if (item.kind === "cash-movement") {
-          await post(`/pos/shifts/${encodeURIComponent(item.movement.shiftId)}/cash-movements`, item.movement)
-        } else if (item.kind === "shift-open") {
-          try {
-            await post("/pos/shifts/open", item.shift)
-            rememberShiftOpenAck(item.shift.id)
-            const conflict = loadShiftConflict()
-            if (conflict?.localShiftId === item.shift.id) saveShiftConflict(null)
-          } catch (error) {
-            // The master already has this shift (opened / auto-created elsewhere): nothing to send.
-            if (error instanceof MasterHttpError && error.status === 409 && /sudah ada di master/i.test(error.message)) {
-              rememberShiftOpenAck(item.shift.id)
-              failureLog = recordOutboxSuccess(failureLog, itemKey, Date.now())
-              processed += 1
-              await yieldToUi()
-              continue
-            }
-            const active = registerShiftConflict(error)
-            if (!active) throw error
-            if (sameUser(active.cashierUsername, item.shift.cashierUsername)) {
-              // Laci & kasir yang sama: lanjutkan shift master, jangan buat shift yatim.
-              const pendingIndex = qi
-              remapOutboxShiftId(queue.slice(pendingIndex + 1), item.shift.id, active.id)
-              remapOutboxShiftId(remaining, item.shift.id, active.id)
-              queue.push(...reviveDeadLettersForShift(item.shift.id, active.id))
-              saveShiftConflict(null)
-              remaps.push({ from: item.shift.id, to: active })
-              processed += 1
-              await yieldToUi()
-              continue
-            }
-            // Shift kasir lain masih terbuka di master: tahan antrean (jangan dead-letter)
-            // sampai supervisor menutupnya; POS menampilkan peringatan.
-            saveShiftConflict({ localShiftId: item.shift.id, activeShift: active, at: new Date().toISOString() })
-            noteFailure(item, describeOutboxFailure(error), "blocked")
-            blocked = true
-            remaining.push(item)
-            emitOutboxChanged()
+        let outcome: SendPosItemOutcome
+        try {
+          outcome = await sendPosItem(item)
+        } catch (error) {
+          if (item.kind !== "shift-open") throw error
+          const active = registerShiftConflict(error)
+          if (!active) throw error
+          if (sameUser(active.cashierUsername, item.shift.cashierUsername)) {
+            // Laci & kasir yang sama: lanjutkan shift master, jangan buat shift yatim.
+            const pendingIndex = qi
+            remapOutboxShiftId(queue.slice(pendingIndex + 1), item.shift.id, active.id)
+            remapOutboxShiftId(remaining, item.shift.id, active.id)
+            queue.push(...reviveDeadLettersForShift(item.shift.id, active.id))
+            saveShiftConflict(null)
+            remaps.push({ from: item.shift.id, to: active })
             processed += 1
             await yieldToUi()
             continue
           }
-        } else {
-          await post(`/pos/shifts/${encodeURIComponent(item.shiftId)}/close`, {
-            countedCash: item.countedCash,
-            expectedCash: item.expectedCash,
-            variance: item.variance,
-            closedByUsername: item.closedByUsername,
-            forceClose: item.forceClose,
-            forceClosePin: item.forceClosePin,
-            ...(item.varianceApprovalId ? { varianceApprovalId: item.varianceApprovalId } : {}),
-            ...(item.varianceOfflineApproval ? { varianceOfflineApproval: item.varianceOfflineApproval } : {}),
-            ...(item.ledgerIncomplete ? { ledgerIncomplete: true } : {}),
-            ...(item.closedAt ? { closedAt: item.closedAt } : {}),
-          })
+          // Shift kasir lain masih terbuka di master: tahan antrean (jangan dead-letter)
+          // sampai supervisor menutupnya; POS menampilkan peringatan.
+          saveShiftConflict({ localShiftId: item.shift.id, activeShift: active, at: new Date().toISOString() })
+          noteFailure(item, describeOutboxFailure(error), "blocked")
+          blocked = true
+          remaining.push(item)
+          emitOutboxChanged()
+          processed += 1
+          await yieldToUi()
+          continue
+        }
+        if (outcome === "already-open") {
+          failureLog = recordOutboxSuccess(failureLog, itemKey, Date.now())
+          processed += 1
+          await yieldToUi()
+          continue
+        }
+        if (item.kind === "sale" || item.kind === "sale-status" || item.kind === "sale-return") {
+          inventoryTouched = true
         }
         failureLog = recordOutboxSuccess(failureLog, itemKey, Date.now())
         sent += 1
