@@ -292,7 +292,13 @@ await ok("outbox lama di master tetap terkuras (titik rollback)", async () => {
   asMaster()
   reset()
   localStorage.setItem(OUTBOX_KEY, JSON.stringify([{ kind: "sale", sale: sale("old1") }, { kind: "sale", sale: sale("old2") }]))
-  const left = await sync.flushPosOutbox({ deferPostSync: true })
+  // flushPosOutbox langsung mengembalikan jumlah antrean bila flush latar belakang dari tes
+  // sebelumnya (enqueue -> flush tanpa await) masih berjalan. Tunggu sampai antrean kosong.
+  let left = -1
+  for (let i = 0; i < 200 && left !== 0; i += 1) {
+    left = await sync.flushPosOutbox({ deferPostSync: true })
+    if (left !== 0) await new Promise((resolve) => setTimeout(resolve, 25))
+  }
   assert.equal(left, 0)
   assert.equal(outboxLen(), 0)
   assert.ok(acks().includes("old1") && acks().includes("old2"))
