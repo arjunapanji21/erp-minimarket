@@ -34,6 +34,7 @@ import {
   ResourceDataTable,
   resourceBaseColumns,
 } from "@/components/resource-data-table"
+import { DATE_FILTERS } from "@/lib/list-date-filters"
 import { InventoryProductPicker } from "@/components/inventory-product-picker"
 import { ShellMainContent } from "@/components/shell-main-content"
 import { useCoalescedStore, useDeferredInventorySnapshot } from "@/lib/store-snapshots"
@@ -487,7 +488,7 @@ export function StockMovementsPage() {
                   <p className="text-sm text-muted-foreground">{tx("Draft → send (in transit) → receive at the destination to complete.", "Draft → kirim (dalam perjalanan) → terima di tujuan untuk menyelesaikan.")}</p>
                 </div>
                 <ResourceDataTable
-                  data={filteredTransfers}
+                  data={filteredTransfers} dateFilter={DATE_FILTERS.stockTransfer}
                   columns={transferColumns}
                   searchValue={query}
                   onSearchChange={setQuery}
@@ -518,7 +519,7 @@ export function StockMovementsPage() {
                   <p className="text-sm text-muted-foreground">{tx("Read-only ledger — entries are generated when a transfer is sent or received, or a stock taking session is completed.", "Buku stok hanya baca — entri dibuat saat transfer dikirim atau diterima, atau sesi stok opname selesai.")}</p>
                 </div>
                 <ResourceDataTable
-                  data={filteredMovements}
+                  data={filteredMovements} dateFilter={DATE_FILTERS.stockMovement}
                   columns={movementColumns}
                   searchValue={movementQuery}
                   onSearchChange={setMovementQuery}

@@ -28,6 +28,7 @@ import {
   ResourceDataTable,
   resourceBaseColumns,
 } from "@/components/resource-data-table"
+import { DATE_FILTERS } from "@/lib/list-date-filters"
 import { ShellMainContent } from "@/components/shell-main-content"
 import { Badge } from "@starter/ui/badge"
 import { Button } from "@starter/ui/button"
@@ -986,7 +987,7 @@ export function VendorManagementPage() {
                   </p>
                 </div>
                 <ResourceDataTable
-                  data={filtered}
+                  data={filtered} dateFilter={DATE_FILTERS.masterUpdated}
                   columns={columns}
                   searchValue={query}
                   onSearchChange={setQuery}

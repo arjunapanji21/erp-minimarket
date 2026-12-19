@@ -20,6 +20,7 @@ import { CreateSheet, CreateSheetSubmit } from "@/components/create-sheet"
 import { computeFacetCounts, DataTableFacetedFilter } from "@/components/data-table-faceted-filter"
 import { DataTableToolbarReset } from "@/components/data-table-toolbar-reset"
 import { createResourceColumnHelper, ResourceColumnHeader, ResourceDataTable, resourceBaseColumns } from "@/components/resource-data-table"
+import { DATE_FILTERS } from "@/lib/list-date-filters"
 import { ShellMainContent } from "@/components/shell-main-content"
 import { cn } from "@/lib/utils"
 import { useTx } from "@/lib/i18n"
@@ -575,7 +576,7 @@ export function DeliveryOrdersPage() {
               </p>
             </div>
             <ResourceDataTable
-              data={filtered}
+              data={filtered} dateFilter={DATE_FILTERS.deliveryOrder}
               columns={columns}
               searchValue={query}
               onSearchChange={setQuery}

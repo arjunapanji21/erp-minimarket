@@ -54,6 +54,7 @@ import {
   ResourceDataTable,
   resourceBaseColumns,
 } from "@/components/resource-data-table"
+import { DATE_FILTERS } from "@/lib/list-date-filters"
 import { Badge } from "@starter/ui/badge"
 import { Skeleton } from "@starter/ui/skeleton"
 import { TableSkeleton } from "@/components/loading-skeletons"
@@ -1595,7 +1596,7 @@ export function InventoryPage() {
         </div>
       ) : (
       <ResourceDataTable
-        data={filtered}
+        data={filtered} dateFilter={DATE_FILTERS.masterUpdated}
         columns={tableColumns}
         searchValue={query}
         onSearchChange={setQuery}

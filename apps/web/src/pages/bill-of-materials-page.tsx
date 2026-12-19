@@ -25,6 +25,7 @@ import {
   ResourceDataTable,
   resourceBaseColumns,
 } from "@/components/resource-data-table"
+import { DATE_FILTERS } from "@/lib/list-date-filters"
 import { InventoryProductPicker } from "@/components/inventory-product-picker"
 import { ShellMainContent } from "@/components/shell-main-content"
 import { Badge } from "@starter/ui/badge"
@@ -329,7 +330,7 @@ export function BillOfMaterialsPage() {
               <p className="text-sm text-muted-foreground">Open a row to view or edit. Draft → Activate when the recipe is ready; Archive retires a BoM (duplicate it to revive it as a draft).</p>
             </div>
             <ResourceDataTable
-              data={filtered} columns={columns}
+              data={filtered} dateFilter={DATE_FILTERS.masterCreated} columns={columns}
               searchValue={query} onSearchChange={setQuery}
               searchPlaceholder="Search code, product, SKU, component…"
               initialPageSize={25}

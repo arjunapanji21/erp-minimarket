@@ -22,6 +22,7 @@ import {
   ResourceDataTable,
   resourceBaseColumns,
 } from "@/components/resource-data-table"
+import { DATE_FILTERS } from "@/lib/list-date-filters"
 import { ShellMainContent } from "@/components/shell-main-content"
 import { stockTakingStatusLabel } from "@/components/stock-opname/labels"
 import { StockTakingStatusBadge } from "@/components/stock-opname/status-badge"
@@ -349,7 +350,7 @@ export function StockTakingPage() {
               </p>
             </div>
             <ResourceDataTable
-              data={filtered}
+              data={filtered} dateFilter={DATE_FILTERS.stockTaking}
               columns={columns}
               searchValue={query}
               onSearchChange={setQuery}

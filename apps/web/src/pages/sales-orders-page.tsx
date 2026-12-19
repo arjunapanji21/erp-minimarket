@@ -12,6 +12,7 @@ import { CreateSheet, CreateSheetSubmit } from "@/components/create-sheet"
 import { computeFacetCounts, DataTableFacetedFilter } from "@/components/data-table-faceted-filter"
 import { DataTableToolbarReset } from "@/components/data-table-toolbar-reset"
 import { createResourceColumnHelper, ResourceColumnHeader, ResourceDataTable, resourceBaseColumns } from "@/components/resource-data-table"
+import { DATE_FILTERS } from "@/lib/list-date-filters"
 import { InventoryProductPicker } from "@/components/inventory-product-picker"
 import { ShellMainContent } from "@/components/shell-main-content"
 import { Badge } from "@starter/ui/badge"
@@ -368,7 +369,7 @@ export function SalesOrdersPage() {
           </div>
           <div className="flex flex-col gap-3">
             <div><h3 className="text-base font-semibold tracking-tight">Pesanan</h3><p className="text-sm text-muted-foreground">Konversi penawaran yang diterima di panel, konfirmasi, lalu catat qty yang terkirim.</p></div>
-            <ResourceDataTable data={filtered} columns={columns} searchValue={query} onSearchChange={setQuery} searchPlaceholder="Cari nomor, pelanggan, perusahaan, penawaran, barang…" initialPageSize={25} pageSizes={[10, 25, 50, 100]} paginateClientSide pagination={pagination} onPaginationChange={setPagination} batchEntityName="pesanan penjualan" onBatchDelete={onBulkDelete} addLabel="Pesanan penjualan baru" onAddClick={openCreate}
+            <ResourceDataTable data={filtered} dateFilter={DATE_FILTERS.salesOrder} columns={columns} searchValue={query} onSearchChange={setQuery} searchPlaceholder="Cari nomor, pelanggan, perusahaan, penawaran, barang…" initialPageSize={25} pageSizes={[10, 25, 50, 100]} paginateClientSide pagination={pagination} onPaginationChange={setPagination} batchEntityName="pesanan penjualan" onBatchDelete={onBulkDelete} addLabel="Pesanan penjualan baru" onAddClick={openCreate}
               filterSlot={<div className="flex flex-wrap items-center gap-2"><DataTableFacetedFilter title="Status" options={SALES_ORDER_STATUSES} value={statusFilters} onValueChange={setStatusFilters} facets={statusFacets} />{isFiltered ? <DataTableToolbarReset onReset={() => { setQuery(""); setStatusFilters([]) }} /> : null}</div>} />
           </div>
           <p className="text-xs text-muted-foreground">Pengiriman penuh memotong stok sekali dan mencatat mutasi penjualan; Surat Jalan &amp; faktur piutang adalah langkah berikutnya.</p>

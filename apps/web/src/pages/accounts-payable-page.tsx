@@ -32,6 +32,7 @@ import {
   ResourceDataTable,
   resourceBaseColumns,
 } from "@/components/resource-data-table"
+import { DATE_FILTERS } from "@/lib/list-date-filters"
 import { ShellMainContent } from "@/components/shell-main-content"
 import { Badge } from "@starter/ui/badge"
 import { Button } from "@starter/ui/button"
@@ -1263,7 +1264,7 @@ export function AccountsPayablePage() {
                   </p>
                 </div>
                 <ResourceDataTable
-                  data={filteredVendors}
+                  data={filteredVendors} dateFilter={DATE_FILTERS.apVendor}
                   columns={vendorColumns}
                   searchValue={vendorQuery}
                   onSearchChange={setVendorQuery}
@@ -1324,7 +1325,7 @@ export function AccountsPayablePage() {
                   ) : null}
                 </div>
                 <ResourceDataTable
-                  data={filteredBills}
+                  data={filteredBills} dateFilter={DATE_FILTERS.apBill}
                   columns={billColumns}
                   searchValue={billQuery}
                   onSearchChange={setBillQuery}

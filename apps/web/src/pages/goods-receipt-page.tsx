@@ -31,6 +31,7 @@ import {
   ResourceDataTable,
   resourceBaseColumns,
 } from "@/components/resource-data-table"
+import { DATE_FILTERS } from "@/lib/list-date-filters"
 import { ShellMainContent } from "@/components/shell-main-content"
 import { useCoalescedStore } from "@/lib/store-snapshots"
 import { Badge } from "@starter/ui/badge"
@@ -571,7 +572,7 @@ export function GoodsReceiptPage() {
               </p>
             </div>
             <ResourceDataTable
-              data={filtered}
+              data={filtered} dateFilter={DATE_FILTERS.goodsReceipt}
               columns={columns}
               searchValue={query}
               onSearchChange={setQuery}
