@@ -97,6 +97,11 @@ check("expected cash identical to plain cash-out", eA.expectedCash === eB.expect
 const closed = await pos.closeShift(cashier, sA, { countedCash: 700_000, expectedCash: 700_000, variance: 0, closedByUsername: "kasir" });
 check("close shift with transfer → variance 0", closed.status === "closed" && Number(closed.variance ?? 0) === 0, { status: closed.status, variance: closed.variance });
 
+check("shift report lists transfer breakdown", eA.cashOutTransfers.length === 1 && eA.cashOutTransfers[0].accountId === "cba_bca" && eA.cashOutTransfers[0].amount === 300_000 && eA.cashOutTransfers[0].label === "BCA 123", eA.cashOutTransfers);
+check("plain shift has no breakdown", eB.cashOutTransfers.length === 0);
+check("closed shift stores transfer breakdown", closed.serverCashOutTransfers?.[0]?.amount === 300_000 && closed.serverCashOut === 300_000, closed.serverCashOutTransfers);
+check("plain closed shift has no serverCashOutTransfers", !("serverCashOutTransfers" in (await pos.closeShift(cashier, sB, { countedCash: 700_000, expectedCash: 700_000, variance: 0, closedByUsername: "kasir" }))));
+
 // 6) Ambang PIN supervisor sama dengan kas keluar biasa (tidak ada aturan baru).
 await pos.updateSettings(master, { cashOutApprovalThreshold: 100_000 }, owner);
 const s3 = await addShift(1_000_000);

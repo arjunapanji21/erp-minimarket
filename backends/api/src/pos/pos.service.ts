@@ -1118,6 +1118,8 @@ export class PosService {
     cashRefunds: number;
     cashIn: number;
     cashOut: number;
+    /** Rincian kas keluar yang disetor ke rekening (sudah termasuk di cashOut; hanya untuk laporan). */
+    cashOutTransfers: Array<{ accountId: string; label: string; amount: number }>;
   }> {
     const id = String(shift.id);
     // Hanya penjualan shift ini + refund yang dibayar dari laci ini (terindeks, B31).
@@ -1154,10 +1156,20 @@ export class PosService {
     }
     let cashIn = 0;
     let cashOut = 0;
+    const transfers = new Map<string, { accountId: string; label: string; amount: number }>();
     for (const m of await this.db.find(CASH_MOVEMENTS, { shiftId: id })) {
       const amount = Number(m.amount ?? 0) || 0;
       if (m.kind === "cash-in") cashIn += amount;
-      else if (m.kind === "cash-out") cashOut += amount;
+      else if (m.kind === "cash-out") {
+        cashOut += amount;
+        const dest = m.destination as { accountId?: unknown; accountLabel?: unknown } | null | undefined;
+        const accountId = String(dest?.accountId ?? "");
+        if (accountId && !m.deletedAt) {
+          const row = transfers.get(accountId) ?? { accountId, label: String(dest?.accountLabel ?? accountId), amount: 0 };
+          row.amount += amount;
+          transfers.set(accountId, row);
+        }
+      }
     }
     const opening = Number(shift.openingCash ?? 0) || 0;
     return {
@@ -1166,6 +1178,7 @@ export class PosService {
       cashRefunds,
       cashIn,
       cashOut,
+      cashOutTransfers: [...transfers.values()],
     };
   }
 
@@ -1469,6 +1482,8 @@ export class PosService {
         serverCashRefunds: server.cashRefunds,
         serverCashIn: server.cashIn,
         serverCashOut: server.cashOut,
+        // Rincian setor/transfer ke rekening (sudah termasuk di serverCashOut); hanya untuk laporan.
+        ...(server.cashOutTransfers.length > 0 ? { serverCashOutTransfers: server.cashOutTransfers } : {}),
         clientExpectedCash: Number.isFinite(Number(input.expectedCash))
           ? Number(input.expectedCash)
           : null,
