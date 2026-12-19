@@ -41,6 +41,7 @@ import {
   summaryFromReportDigest,
   type ChannelRow,
 } from "@/lib/analytics-metrics"
+import { useMasterChangedTick } from "@/hooks/use-master-changed"
 import { useTx } from "@/lib/i18n"
 import { monthToDateRange, toDateKey, type PeriodRange } from "@/lib/period-range"
 import {
@@ -98,6 +99,7 @@ export function AnalyticsPage() {
   const [localSales, setLocalSales] = useState<PosSaleRecord[]>([])
   const [localSalesReady, setLocalSalesReady] = useState(false)
 
+  const masterChangedTick = useMasterChangedTick()
   useEffect(() => {
     let cancelled = false
     void fetchSalesReportDigest({
@@ -109,7 +111,7 @@ export function AnalyticsPage() {
     return () => {
       cancelled = true
     }
-  }, [range])
+  }, [range, masterChangedTick])
 
   // Funnel / COGS / offline fallback: load POS sales after mount on idle — never block first paint.
   useEffect(() => {

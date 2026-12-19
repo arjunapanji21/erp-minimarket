@@ -5,7 +5,8 @@
  * - nota terbaru dari API page kecil / window lokal
  * - kas/bank, top item, tren vs periode sebelumnya (#71)
  */
-import { useCallback, useEffect, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
+import { useMasterChangedTick } from "@/hooks/use-master-changed"
 import {
   buildAnalyticsSummary,
   buildDailySeries,
@@ -154,12 +155,18 @@ export function useDashboardOverview(range: PeriodRange): DashboardOverview {
   const [topItems, setTopItems] = useState<SalesProductRow[]>([])
   const [topItemsReady, setTopItemsReady] = useState(false)
   const [recentSalesReady, setRecentSalesReady] = useState(false)
+  const masterChangedTick = useMasterChangedTick()
+  const loadedRangeRef = useRef<PeriodRange | null>(null)
 
   useEffect(() => {
     let cancelled = false
     let cancelIdle: (() => void) | undefined
-    setSalesReady(false)
-    setTopItemsReady(false)
+    // A master-change reload of the same period keeps the numbers on screen (no skeleton flash).
+    if (loadedRangeRef.current !== range) {
+      setSalesReady(false)
+      setTopItemsReady(false)
+      loadedRangeRef.current = range
+    }
 
     const prev = previousPeriodRange(range)
 
@@ -228,7 +235,7 @@ export function useDashboardOverview(range: PeriodRange): DashboardOverview {
       cancelled = true
       cancelIdle?.()
     }
-  }, [range])
+  }, [range, masterChangedTick])
 
   useEffect(() => {
     let cancelled = false

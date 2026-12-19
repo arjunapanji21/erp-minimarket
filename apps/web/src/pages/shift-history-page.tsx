@@ -41,6 +41,7 @@ import {
 import { formatMoney } from "@/lib/currency-settings"
 import { useTx } from "@/lib/i18n"
 import { formatPeriodRangeLabel, monthToDateRange, type PeriodRange } from "@/lib/period-range"
+import { useMasterChangedTick } from "@/hooks/use-master-changed"
 import { fetchMasterShiftLedger, fetchPosSalesPage, loadCachedStorePolicy } from "@/lib/pos-master-sync"
 import { loadPosSales, type PosSaleRecord } from "@/lib/pos-sales-store"
 import { describeReviewReasons } from "@/lib/review-reasons"
@@ -135,9 +136,10 @@ export function ShiftHistoryPage() {
     setTick((n) => n + 1)
   }, [])
 
+  const masterChangedTick = useMasterChangedTick()
   useEffect(() => {
     void refreshMaster()
-  }, [refreshMaster])
+  }, [refreshMaster, masterChangedTick])
 
   const allRows = useMemo(
     () => buildShiftLedgerRows({ masterClosed, masterOpen }),
