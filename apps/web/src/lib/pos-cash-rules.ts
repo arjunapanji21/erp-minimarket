@@ -20,7 +20,10 @@ export type StorePolicy = {
   voidStrictOrigin: boolean
   requireApprovalVoidRefund: boolean
   allowNegativeStock: boolean
+  /** Rekening bank yang boleh dipilih kasir untuk kas keluar "Setor/transfer" (diatur owner/admin). */
+  cashOutTransferAccounts: CashOutTransferAccount[]
 }
+export type CashOutTransferAccount = { accountId: string; label: string }
 /** Nama lama dipertahankan agar pemanggil tidak berubah. */
 export type CashLimits = StorePolicy
 
@@ -41,6 +44,7 @@ export const DEFAULT_STORE_POLICY: StorePolicy = {
   voidStrictOrigin: false,
   requireApprovalVoidRefund: false,
   allowNegativeStock: true,
+  cashOutTransferAccounts: [],
 }
 export const DEFAULT_CASH_LIMITS: CashLimits = DEFAULT_STORE_POLICY
 
@@ -53,6 +57,7 @@ export const STRICT_STORE_POLICY: StorePolicy = {
   voidStrictOrigin: true,
   requireApprovalVoidRefund: true,
   allowNegativeStock: false,
+  cashOutTransferAccounts: [],
 }
 
 /** Selisih kas perlu PIN supervisor? Hanya bila toleransi diatur dan selisih melewatinya. */
@@ -191,7 +196,63 @@ export function normalizeStorePolicy(raw: unknown): StorePolicy {
     voidStrictOrigin: bool(r.voidStrictOrigin, false),
     requireApprovalVoidRefund: bool(r.requireApprovalVoidRefund, false),
     allowNegativeStock: bool(r.allowNegativeStock, true),
+    cashOutTransferAccounts: normalizeTransferAccounts(r.cashOutTransferAccounts),
   }
+}
+
+/** Daftar rekening setoran dari server: buang entri rusak, dedup per accountId. */
+export function normalizeTransferAccounts(raw: unknown): CashOutTransferAccount[] {
+  if (!Array.isArray(raw)) return []
+  const seen = new Set<string>()
+  const out: CashOutTransferAccount[] = []
+  for (const item of raw) {
+    const row = (item ?? {}) as { accountId?: unknown; label?: unknown }
+    const accountId = String(row.accountId ?? "").trim()
+    if (!accountId || seen.has(accountId)) continue
+    seen.add(accountId)
+    out.push({ accountId, label: String(row.label ?? "").trim() || accountId })
+  }
+  return out
+}
+/** Tujuan setor/transfer dari baris master/outbox; null bila tidak valid. */
+export function parseCashOutDestination(raw: unknown): { kind: "bank"; accountId: string; accountLabel: string } | null {
+  const r = (raw ?? null) as { kind?: unknown; accountId?: unknown; accountLabel?: unknown } | null
+  if (!r || r.kind !== "bank") return null
+  const accountId = String(r.accountId ?? "").trim()
+  if (!accountId) return null
+  return { kind: "bank", accountId, accountLabel: String(r.accountLabel ?? "").trim() || accountId }
+}
+
+/** Teks baris laporan untuk kas keluar yang disetor ke rekening: "Transfer ke <rekening>". */
+export function transferToLabel(destination: { accountLabel: string }): string {
+  return `Transfer ke ${destination.accountLabel}`
+}
+
+/**
+ * Rincian kas keluar yang disetor ke rekening untuk satu shift (per rekening). Sudah termasuk di
+ * total kas keluar; hanya untuk laporan, tidak memengaruhi ekspektasi kas.
+ */
+export function cashOutTransferBreakdown(
+  movements: {
+    kind: "cash-in" | "cash-out"
+    amount: number
+    shiftId: string
+    destination?: { accountId: string; accountLabel: string } | null
+  }[],
+  shiftId: string,
+): { accountId: string; label: string; amount: number }[] {
+  const byAccount = new Map<string, { accountId: string; label: string; amount: number }>()
+  for (const m of movements) {
+    if (m.shiftId !== shiftId || m.kind !== "cash-out" || !m.destination?.accountId) continue
+    const row = byAccount.get(m.destination.accountId) ?? {
+      accountId: m.destination.accountId,
+      label: m.destination.accountLabel || m.destination.accountId,
+      amount: 0,
+    }
+    row.amount += Math.abs(Number(m.amount) || 0)
+    byAccount.set(m.destination.accountId, row)
+  }
+  return [...byAccount.values()]
 }
 export const normalizeCashLimits = normalizeStorePolicy
 

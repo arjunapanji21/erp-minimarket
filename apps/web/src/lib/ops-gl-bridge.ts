@@ -467,6 +467,37 @@ export function postPosCashOutToGl(input: {
   return { ok: true }
 }
 
+/**
+ * Kas keluar laci yang disetor/ditransfer ke rekening pemilik → Dr Bank (atau Kas), Cr Kas laci.
+ * BUKAN beban: uang hanya pindah tempat, laba rugi tidak berubah. Idempoten per movement id.
+ */
+export function postPosCashTransferToGl(input: {
+  movementId: string
+  amount: number
+  reason: string
+  /** Jenis akun tujuan di Kas & Bank; menentukan akun GL yang didebit. */
+  destinationKind: "cash" | "bank"
+  destinationLabel: string
+  /** Business date of the drawer movement (default today). */
+  date?: string
+}): { ok: true } | { ok: false; error: string } | { ok: true; skipped: true } {
+  const tag = `[POS-CASH-TRF ${input.movementId}]`
+  const store = loadGlStore()
+  if (alreadyPosted(store, tag)) return { ok: true, skipped: true }
+
+  const posted = postBalanced(store, {
+    memo: `${tag} Setor/transfer ke ${input.destinationLabel} · ${input.reason}`,
+    date: input.date,
+    debitKey: input.destinationKind === "bank" ? "bank" : "cash",
+    creditKey: "cash",
+    amount: input.amount,
+  })
+  if (!posted.ok) return { ok: false, error: posted.error }
+  persistGlStore(posted.store)
+  markPostedTag(tag)
+  return { ok: true }
+}
+
 /** GRN → AP: Dr Persediaan, Cr Utang. */
 export function postGrInventoryApToGl(input: {
   grNumber: string

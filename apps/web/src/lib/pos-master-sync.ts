@@ -34,7 +34,7 @@ import {
   isRevivableRejectedDeadLetter,
 } from "@/lib/pos-outbox-failure"
 import { SALES_LOCAL_CAP } from "@/lib/store-sync-policy"
-import { adoptedShiftTotals, normalizeStorePolicy, type StorePolicy } from "@/lib/pos-cash-rules"
+import { adoptedShiftTotals, normalizeStorePolicy, parseCashOutDestination, type StorePolicy } from "@/lib/pos-cash-rules"
 import { queueShiftOpenFirst, remapOutboxShiftId } from "@/lib/pos-shift-recovery"
 import {
   clearOutboxWaits,
@@ -116,7 +116,7 @@ export type OutboxItem = (
     }
   | {
       kind: "cash-movement"
-      movement: { id: string; shiftId: string; kind: "cash-in" | "cash-out"; amount: number; reason: string; actorUsername: string; at: string; approvalId?: string }
+      movement: { id: string; shiftId: string; kind: "cash-in" | "cash-out"; amount: number; reason: string; actorUsername: string; at: string; approvalId?: string; destination?: { kind: "bank"; accountId: string; accountLabel: string } }
     }
   | {
       kind: "shift-open"
@@ -688,6 +688,8 @@ export type MasterClosedShift = {
   serverCashRefunds?: number
   serverCashIn?: number
   serverCashOut?: number
+  /** Rincian setor/transfer ke rekening (sudah termasuk di serverCashOut). */
+  serverCashOutTransfers?: { accountId: string; label: string; amount: number }[]
   transactionCount?: number
   closedByUsername?: string
   forceClose?: boolean
@@ -1631,6 +1633,7 @@ async function reconcileHydratedSalesToFinance(sales: PosSaleRecord[]): Promise<
         amount: Number(row.amount) || 0,
         reason: String(row.reason ?? ""),
         at: row.at != null ? String(row.at) : undefined,
+        destination: parseCashOutDestination(row.destination),
       }))
       await reconcileMasterPosCashMovementsToFinanceAsync(movements, { chunkSize: 40 })
     }
