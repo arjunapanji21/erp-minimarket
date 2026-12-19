@@ -12,6 +12,7 @@ import { DataTableToolbarReset } from "@/components/data-table-toolbar-reset"
 import {
   createResourceColumnHelper, ResourceColumnHeader, ResourceDataTable, resourceBaseColumns,
 } from "@/components/resource-data-table"
+import { DATE_FILTERS } from "@/lib/list-date-filters"
 import { ShellMainContent } from "@/components/shell-main-content"
 import { Badge } from "@starter/ui/badge"
 import { Button } from "@starter/ui/button"
@@ -682,7 +683,7 @@ export function AttendanceLeavesPage() {
                   </Button>
                 </div>
                 <ResourceDataTable
-                  data={filteredAttendance} columns={attendanceColumns}
+                  data={filteredAttendance} dateFilter={DATE_FILTERS.attendance} columns={attendanceColumns}
                   searchValue={attQuery} onSearchChange={setAttQuery}
                   searchPlaceholder="Search employee, date, status…"
                   batchEntityName="record" onBatchDelete={onBulkDeleteAttendance}
@@ -709,7 +710,7 @@ export function AttendanceLeavesPage() {
               <div className="flex flex-col gap-3">
                 <p className="text-sm text-muted-foreground">Pending → Approve / Reject. Approving auto-marks each working day On Leave in Attendance (existing records are skipped).</p>
                 <ResourceDataTable
-                  data={filteredLeaves} columns={leaveColumns}
+                  data={filteredLeaves} dateFilter={DATE_FILTERS.leaveRequest} columns={leaveColumns}
                   searchValue={leaveQuery} onSearchChange={setLeaveQuery}
                   searchPlaceholder="Search employee, type, dates…"
                   batchEntityName="request" onBatchDelete={onBulkDeleteLeaves}

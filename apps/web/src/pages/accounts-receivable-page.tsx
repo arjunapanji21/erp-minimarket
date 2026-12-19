@@ -32,6 +32,7 @@ import {
   ResourceDataTable,
   resourceBaseColumns,
 } from "@/components/resource-data-table"
+import { DATE_FILTERS } from "@/lib/list-date-filters"
 import { ShellMainContent } from "@/components/shell-main-content"
 import { Badge } from "@starter/ui/badge"
 import { Button } from "@starter/ui/button"
@@ -1266,7 +1267,7 @@ export function AccountsReceivablePage() {
                   </p>
                 </div>
                 <ResourceDataTable
-                  data={filteredCustomers}
+                  data={filteredCustomers} dateFilter={DATE_FILTERS.arCustomer}
                   columns={customerColumns}
                   searchValue={customerQuery}
                   onSearchChange={setCustomerQuery}
@@ -1327,7 +1328,7 @@ export function AccountsReceivablePage() {
                   ) : null}
                 </div>
                 <ResourceDataTable
-                  data={filteredInvoices}
+                  data={filteredInvoices} dateFilter={DATE_FILTERS.arInvoice}
                   columns={invoiceColumns}
                   searchValue={invoiceQuery}
                   onSearchChange={setInvoiceQuery}

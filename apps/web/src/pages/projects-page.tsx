@@ -24,6 +24,7 @@ import {
   ResourceDataTable,
   resourceBaseColumns,
 } from "@/components/resource-data-table"
+import { DATE_FILTERS } from "@/lib/list-date-filters"
 import {
   Avatar,
   AvatarFallback,
@@ -428,7 +429,7 @@ export function ProjectsPage() {
       </div>
 
       <ResourceDataTable
-        data={filtered}
+        data={filtered} dateFilter={DATE_FILTERS.masterUpdated}
         columns={columns}
         searchValue={query}
         onSearchChange={setQuery}

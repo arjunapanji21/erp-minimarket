@@ -23,6 +23,7 @@ import {
   ResourceDataTable,
   resourceBaseColumns,
 } from "@/components/resource-data-table"
+import { DATE_FILTERS } from "@/lib/list-date-filters"
 import { Badge } from "@starter/ui/badge"
 import { Button } from "@starter/ui/button"
 import {
@@ -398,7 +399,7 @@ export function EmployeesPage() {
       </div>
 
       <ResourceDataTable
-        data={filtered}
+        data={filtered} dateFilter={DATE_FILTERS.employeeHired}
         columns={columns}
         searchValue={query}
         onSearchChange={setQuery}

@@ -12,6 +12,7 @@ import { DataTableToolbarReset } from "@/components/data-table-toolbar-reset"
 import {
   createResourceColumnHelper, ResourceColumnHeader, ResourceDataTable, resourceBaseColumns,
 } from "@/components/resource-data-table"
+import { DATE_FILTERS } from "@/lib/list-date-filters"
 import { InventoryProductPicker } from "@/components/inventory-product-picker"
 import { ShellMainContent } from "@/components/shell-main-content"
 import { Badge } from "@starter/ui/badge"
@@ -523,7 +524,7 @@ export function QualityChecksPage() {
               <div className="flex flex-col gap-3">
                 <p className="text-sm text-muted-foreground">Draft → finalize to lock the result; Scrap deducts failed units from stock once.</p>
                 <ResourceDataTable
-                  data={filtered} columns={columns}
+                  data={filtered} dateFilter={DATE_FILTERS.qualityCheck} columns={columns}
                   searchValue={query} onSearchChange={setQuery}
                   searchPlaceholder="Search QC, work order, product, SKU, inspector…"
                   initialPageSize={25}

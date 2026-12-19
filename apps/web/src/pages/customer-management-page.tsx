@@ -26,6 +26,7 @@ import {
   ResourceDataTable,
   resourceBaseColumns,
 } from "@/components/resource-data-table"
+import { DATE_FILTERS } from "@/lib/list-date-filters"
 import { yieldToUi } from "@/lib/heavy-work"
 import { ShellMainContent } from "@/components/shell-main-content"
 import { Badge } from "@starter/ui/badge"
@@ -1123,7 +1124,7 @@ export function CustomerManagementPage() {
                   </p>
                 </div>
                 <ResourceDataTable
-                  data={filtered}
+                  data={filtered} dateFilter={DATE_FILTERS.masterUpdated}
                   columns={columns}
                   searchValue={query}
                   onSearchChange={setQuery}

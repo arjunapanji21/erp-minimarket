@@ -12,6 +12,7 @@ import { DataTableToolbarReset } from "@/components/data-table-toolbar-reset"
 import {
   createResourceColumnHelper, ResourceColumnHeader, ResourceDataTable, resourceBaseColumns,
 } from "@/components/resource-data-table"
+import { DATE_FILTERS } from "@/lib/list-date-filters"
 import { ShellMainContent } from "@/components/shell-main-content"
 import { Badge } from "@starter/ui/badge"
 import { Button } from "@starter/ui/button"
@@ -444,7 +445,7 @@ export function TimesheetsPage() {
               <div className="flex flex-col gap-3">
                 <p className="text-sm text-muted-foreground">Draft → Submit → Approve / Reject. Approved entries are locked until reopened.</p>
                 <ResourceDataTable
-                  data={filtered} columns={columns}
+                  data={filtered} dateFilter={DATE_FILTERS.timesheet} columns={columns}
                   searchValue={query} onSearchChange={setQuery}
                   searchPlaceholder="Search employee, project, date…"
                   batchEntityName="entry" onBatchDelete={onBulkDelete}

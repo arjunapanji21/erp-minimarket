@@ -33,6 +33,7 @@ import {
   ResourceDataTable,
   resourceBaseColumns,
 } from "@/components/resource-data-table"
+import { DATE_FILTERS } from "@/lib/list-date-filters"
 import { LoadMoreFromMaster, useMasterHistoryPages } from "@/components/load-more-from-master"
 import { mergeById } from "@/lib/master-history"
 import { ShellMainContent } from "@/components/shell-main-content"
@@ -1209,7 +1210,7 @@ export function GeneralLedgerPage() {
                   </p>
                 </div>
                 <ResourceDataTable
-                  data={filteredJournals}
+                  data={filteredJournals} dateFilter={DATE_FILTERS.journal}
                   columns={journalColumns}
                   searchValue={journalQuery}
                   onSearchChange={setJournalQuery}

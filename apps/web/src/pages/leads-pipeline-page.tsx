@@ -45,6 +45,7 @@ import {
   ResourceDataTable,
   resourceBaseColumns,
 } from "@/components/resource-data-table"
+import { DATE_FILTERS } from "@/lib/list-date-filters"
 import { ShellMainContent } from "@/components/shell-main-content"
 import { WindowedList } from "@/components/windowed-list"
 import { Badge } from "@starter/ui/badge"
@@ -1053,7 +1054,7 @@ export function LeadsPipelinePage() {
                   </p>
                 </div>
                 <ResourceDataTable
-                  data={filtered}
+                  data={filtered} dateFilter={DATE_FILTERS.lead}
                   columns={columns}
                   searchValue={query}
                   onSearchChange={setQuery}

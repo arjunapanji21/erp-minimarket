@@ -27,6 +27,7 @@ import {
   ResourceDataTable,
   resourceBaseColumns,
 } from "@/components/resource-data-table"
+import { DATE_FILTERS } from "@/lib/list-date-filters"
 import { ShellMainContent } from "@/components/shell-main-content"
 import { Button } from "@starter/ui/button"
 import {
@@ -425,7 +426,7 @@ export function PurchaseOrdersPage() {
               </p>
             </div>
             <ResourceDataTable
-              data={filtered}
+              data={filtered} dateFilter={DATE_FILTERS.purchaseOrder}
               columns={columns}
               searchValue={query}
               onSearchChange={setQuery}

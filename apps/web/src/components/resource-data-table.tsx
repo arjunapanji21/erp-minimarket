@@ -57,6 +57,9 @@ import {
 import type { CellData, Column, TableFeatures } from "@tanstack/react-table"
 import { cn } from "@/lib/utils"
 import { useLanguage } from "@/lib/i18n"
+import type { ListDateFilterConfig } from "@/lib/list-date-filter"
+import { ListDateFilterPicker } from "@/components/list-date-filter-picker"
+import { useListDateFilter } from "@/lib/use-list-date-filter"
 import { columnLabelFromId, pageSlice, sortTableRows, type SortableColumnLike } from "@/lib/table-page"
 import { Button } from "@starter/ui/button"
 import { Checkbox } from "@starter/ui/checkbox"
@@ -344,6 +347,7 @@ export function ResourceDataTable<
   onPaginationChange: controlledOnPaginationChange,
   sorting: controlledSorting,
   onSortingChange: controlledOnSortingChange,
+  dateFilter,
 }: {
   data: TData[]
   columns: ColumnDef<ResourceTableFeatures, TData, unknown>[]
@@ -385,6 +389,11 @@ export function ResourceDataTable<
    */
   sorting?: SortingState
   onSortingChange?: React.Dispatch<React.SetStateAction<SortingState>>
+  /**
+   * Filter tanggal di toolbar (rentang tersimpan di URL `?from=&to=`). Hanya menyaring `data`
+   * penuh (client-side); abaikan untuk `manualPagination` murni karena `data` sudah sepotong.
+   */
+  dateFilter?: ListDateFilterConfig<TData>
 }) {
   const [rowSelection, setRowSelection] = React.useState({})
   const [columnVisibility, setColumnVisibility] =
@@ -414,7 +423,9 @@ export function ResourceDataTable<
   )
 
   const { lang } = useLanguage()
-  const fullData = data
+  const dateFilterEnabled = !manualPaginationProp || paginateClientSide
+  const dateState = useListDateFilter(dateFilter, data, dateFilterEnabled)
+  const fullData = dateState.rows
   const sortedFullData = React.useMemo(
     () =>
       paginateClientSide
@@ -523,6 +534,15 @@ export function ResourceDataTable<
                 placeholder={lang === "id" && searchPlaceholder === "Search…" ? "Cari…" : searchPlaceholder}
               />
             </div>
+          ) : null}
+          {dateState.active && dateFilter && dateState.selection ? (
+            <ListDateFilterPicker
+              config={dateFilter}
+              selection={dateState.selection}
+              onChange={dateState.setSelection}
+              shown={fullData.length}
+              total={data.length}
+            />
           ) : null}
           {filterSlot}
         </div>
