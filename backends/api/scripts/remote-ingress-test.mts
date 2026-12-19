@@ -63,7 +63,6 @@ for (const [m, p] of denied) check(`deny ${m} ${p}`, ro.remoteDenyReason(m, p) !
 const allowed: Array<[string, string]> = [
   ["POST", "/system/restore"],
   ["GET", "/system/backups"],
-  ["POST", "/devices/pair-browser"],
   ["GET", "/devices/me"],
   ["GET", "/devices/pair"],
   ["GET", "/health"],
@@ -212,18 +211,25 @@ try {
   const stillUp = await raw(LAN, "GET", "/health");
   check("server tetap hidup setelah shutdown remote", stillUp.status === 200);
 
-  // d) throttle per IP klien asli
+  // d) throttle per IP klien asli: login salah via tunnel (penanda browser) → 401 lalu 429
+  const BR = { "x-device-token": "browser" };
+  const wrong = { login: "tidak-ada", password: "salah", browserId: "ingress-test-browser-1" };
   let got429 = false;
   for (let i = 0; i < 12 && !got429; i += 1) {
-    const r = await raw(REMOTE, "POST", "/devices/pair-browser", { "x-forwarded-for": "203.0.113.10, 172.18.0.5" }, { claimCode: "ZZZZZZ" });
+    const r = await raw(REMOTE, "POST", "/auth/verify", { ...BR, "x-forwarded-for": "203.0.113.10, 172.18.0.5" }, wrong);
     if (r.status === 429) got429 = true;
-    else check(`pair-browser gagal 401 #${i}`, r.status === 401, r);
+    else check(`login salah via tunnel 401 #${i}`, r.status === 401, r);
   }
   check("ip A kena 429", got429);
-  const other = await raw(REMOTE, "POST", "/devices/pair-browser", { "x-forwarded-for": "198.51.100.20, 172.18.0.5" }, { claimCode: "ZZZZZZ" });
+  const other = await raw(REMOTE, "POST", "/auth/verify", { ...BR, "x-forwarded-for": "198.51.100.20, 172.18.0.5" }, wrong);
   check("ip B tidak ikut terkunci", other.status === 401, other);
-  const lanAfter = await raw(LAN, "POST", "/devices/pair-browser", {}, { claimCode: "ZZZZZZ" });
+  const lanAfter = await raw(LAN, "POST", "/auth/verify", BR, wrong);
   check("LAN tidak ikut terkunci", lanAfter.status === 401, lanAfter);
+  // Penanda browser tanpa sesi lewat tunnel: data ditolak (login diwajibkan), rute lokal tetap 403.
+  const anonData = await raw(REMOTE, "GET", "/collections/inventory", { ...BR, "x-forwarded-for": "203.0.113.30, 172.18.0.5" });
+  check("tunnel penanda browser tanpa sesi → 401 LOGIN_REQUIRED", anonData.status === 401 && anonData.body?.code === "LOGIN_REQUIRED", anonData);
+  const removedPairBrowser = await raw(REMOTE, "POST", "/devices/pair-browser", { "x-forwarded-for": "203.0.113.31, 172.18.0.5" }, { claimCode: "ZZZZZZ" });
+  check("endpoint kode klaim sudah tidak ada", removedPairBrowser.status === 404, removedPairBrowser);
   await stop(server);
   server = null;
 
