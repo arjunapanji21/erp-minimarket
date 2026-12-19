@@ -23,6 +23,7 @@ import { AuthController } from "./auth/auth.controller";
 import { AdminController } from "./admin/admin.controller";
 import { UserSessionsService } from "./auth/user-sessions.service";
 import { StockLocationsSeeder } from "./inventory/stock-locations";
+import { StockCountController } from "./inventory/stock-count.controller";
 import { SystemController as SystemToolsController, SystemEmergencyController, ReplicaController } from "./system/system.controller";
 import { ReplicaService } from "./system/replica.service";
 import { SystemService } from "./system/system.service";
@@ -80,7 +81,7 @@ class SystemController {
 }
 
 @Module({
-  controllers: [SystemController, EntitiesController, SettingsBundleController, DevicesController, SyncController, PublicController, PosController, AuthController, AdminController, SystemToolsController, SystemEmergencyController, ReplicaController, ReplicaLogController, LegacyMigrationController],
+  controllers: [SystemController, EntitiesController, SettingsBundleController, DevicesController, SyncController, PublicController, PosController, StockCountController, AuthController, AdminController, SystemToolsController, SystemEmergencyController, ReplicaController, ReplicaLogController, LegacyMigrationController],
   providers: [
     { provide: DATA_STORE, useFactory: createDataStore },
     EntitiesService,

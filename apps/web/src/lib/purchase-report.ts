@@ -117,7 +117,7 @@ export function buildPurchaseDocuments(filters: PurchaseReportFilters): Purchase
       if (!inRange(gr.date, filters.period)) continue
       if (filters.grStatus && filters.grStatus !== "all" && gr.status !== filters.grStatus) continue
       if (vendorNeedle && !gr.vendor.toLowerCase().includes(vendorNeedle)) continue
-      if (gr.status === "cancelled") continue
+      if (gr.status === "cancelled" || gr.status === "reversed") continue
       rows.push({
         id: `gr:${gr.id}`,
         kind: "gr",
@@ -207,7 +207,7 @@ export function buildPurchaseByProduct(filters: PurchaseReportFilters): Purchase
       if (!inRange(gr.date, filters.period)) continue
       if (filters.grStatus && filters.grStatus !== "all" && gr.status !== filters.grStatus) continue
       if (vendorNeedle && !gr.vendor.toLowerCase().includes(vendorNeedle)) continue
-      if (gr.status === "cancelled") continue
+      if (gr.status === "cancelled" || gr.status === "reversed") continue
       let touched = false
       for (const line of gr.lines) {
         const qty = Number(line.receivedQty) || 0
@@ -229,7 +229,7 @@ export function buildPurchaseByProduct(filters: PurchaseReportFilters): Purchase
       if (!inRange(gr.date, filters.period)) continue
       if (filters.grStatus && filters.grStatus !== "all" && gr.status !== filters.grStatus) continue
       if (vendorNeedle && !gr.vendor.toLowerCase().includes(vendorNeedle)) continue
-      if (gr.status === "cancelled") continue
+      if (gr.status === "cancelled" || gr.status === "reversed") continue
       for (const line of gr.lines) {
         if ((Number(line.receivedQty) || 0) <= 0) continue
         const sku = (line.sku || "").trim() || "—"

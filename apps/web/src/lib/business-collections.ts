@@ -15,6 +15,14 @@ import {
   invalidateSharedReads,
 } from "@/lib/collection-bridge"
 import { isIncompleteHydrateFetch } from "@/lib/store-sync-policy"
+import { getKitDataClient, prepareKitDataClient } from "@/lib/kit-data-client"
+import {
+  classifyHydrateError,
+  HydrateGateError,
+  mostSevereReason,
+  usesRetryCooldown,
+  type HydrateFailReason,
+} from "@/lib/hydrate-failure"
 import {
   applyRemoteChanges,
   mergeHydrateRows,
@@ -59,6 +67,11 @@ export type CollectionBinding = {
 
 /** Batas baris yang di-cache lokal untuk koleksi riwayat besar (B31). */
 export const AUDIT_HYDRATE_LIMIT = 500
+/**
+ * Klien browser (HP via tunnel): GL hanya memuat jurnal terbaru sampai GL dipindah ke daftar berhalaman server.
+ * Master/desktop tetap memuat penuh. Daftar akun selalu dimuat penuh (lihat `fetchBrowserGlAccounts`).
+ */
+export const BROWSER_GL_HYDRATE_LIMIT = 3000
 export const STOCK_MOVEMENTS_HYDRATE_LIMIT = 5000
 /** GR dokumen bisa besar; batasi cache lokal (riwayat lama tetap di Nest). */
 export const GOODS_RECEIPTS_HYDRATE_LIMIT = 500
@@ -781,6 +794,7 @@ const HYDRATE_EVENTS: Record<string, string> = {
   "starter.product-groups": "starter:category-master-updated",
   "starter.product-categories": "starter:category-master-updated",
   "starter.outlets": "starter:outlets-updated",
+  "starter.inventory.stock-taking": "starter:stock-taking-updated",
 }
 
 /** Jumlah baris domain di cache lokal (array atau wrap `{ key: [] }`). */
@@ -861,7 +875,33 @@ export function markInventoryCatalogDiscarded(): void {
   resetHydrationSession(["inventory"])
 }
 
+/** Halaman keuangan (laporan keuangan) butuh seluruh jurnal; klien browser memuat penuh hanya untuk itu. */
+let fullGlHydrateAllowed = false
+/** GL penuh sudah diunduh di sesi ini (server-only). */
+let glFullyLoaded = false
+export function setFullGlHydrateAllowed(allowed: boolean): void {
+  if (allowed && !glFullyLoaded && isBrowserServerOnly()) resetHydrationSession(["gl"])
+  fullGlHydrateAllowed = allowed
+}
+
+/** Batas unduhan efektif: batas bawaan binding, atau jendela jurnal terbaru untuk GL di klien browser. */
+function effectiveHydrateLimit(binding: CollectionBinding): number | undefined {
+  if (binding.hydrateLimit) return binding.hydrateLimit
+  if (binding.collection === "gl" && isBrowserServerOnly() && !fullGlHydrateAllowed) return BROWSER_GL_HYDRATE_LIMIT
+  return undefined
+}
+
 type HydrateOutcome = "written" | "skipped" | "failed"
+
+/**
+ * Hasil hidrasi satu koleksi: `outcome` + alasan (hanya bila `failed`).
+ * `skip: "access"` = dilewati karena peran perangkat tidak boleh membaca koleksi ini (bukan kegagalan).
+ */
+export type HydrateResult = {
+  outcome: HydrateOutcome
+  reason?: HydrateFailReason
+  skip?: "access"
+}
 
 export type HydrateBusinessOpts = {
   /** Paksa ukuran halaman unduhan Nest (catch-up agresif setelah impor). */
@@ -881,25 +921,27 @@ export async function hydrateBusinessCollection(
   collection: string,
   opts: HydrateBusinessOpts = {},
 ): Promise<boolean> {
-  return (await hydrateBusinessCollectionDetailed(collection, opts)) === "written"
+  return (await hydrateBusinessCollectionDetailed(collection, opts)).outcome === "written"
 }
 
 /** Hidrasi yang sedang berjalan per koleksi: pemanggil serentak ikut satu unduhan (bukan dua kali). */
-const inflightHydrate = new Map<string, Promise<HydrateOutcome>>()
+const inflightHydrate = new Map<string, Promise<HydrateResult>>()
 
 function hydrateBusinessCollectionDetailed(
   collection: string,
   opts: HydrateBusinessOpts = {},
-): Promise<HydrateOutcome> {
+): Promise<HydrateResult> {
   const running = inflightHydrate.get(collection)
   if (running) return running
   const run = (async () => {
     const fullServerOnly = collection === "inventory" && isBrowserServerOnly() && fullInventoryHydrateAllowed
-    const outcome = await hydrateBusinessCollectionInner(collection, opts)
+    const fullGl = collection === "gl" && isBrowserServerOnly() && fullGlHydrateAllowed
+    const result = await hydrateBusinessCollectionInner(collection, opts)
     // Hitungan master yang dibagikan sebelum data lokal berubah tidak boleh dipakai pemeriksaan sesudahnya.
-    if (outcome === "written") invalidateSharedReads()
-    if (fullServerOnly && outcome === "written") inventoryFullyLoaded = true
-    return outcome
+    if (result.outcome === "written") invalidateSharedReads()
+    if (fullServerOnly && result.outcome === "written") inventoryFullyLoaded = true
+    if (collection === "gl" && result.outcome === "written") glFullyLoaded = fullGl
+    return result
   })().finally(() => {
     if (inflightHydrate.get(collection) === run) inflightHydrate.delete(collection)
   })
@@ -907,13 +949,55 @@ function hydrateBusinessCollectionDetailed(
   return run
 }
 
+type HydratedRow = NonNullable<Awaited<ReturnType<typeof hydrateCollection>>>[number]
+
+/** Batas tunggu pemeriksaan sebab gagal: jaringan yang sudah putus tidak boleh menahan gerbang lebih lama. */
+const HYDRATE_PROBE_TIMEOUT_MS = 8_000
+
+/**
+ * `hydrateCollection` menelan error-nya (hanya mengembalikan null). Sebab gagal ditentukan dengan satu
+ * permintaan ringan ke koleksi yang sama: status HTTP (401/403/429/5xx) atau kegagalan jaringan/timeout.
+ * Bila permintaan ini berhasil, kegagalan tadi sesaat → dianggap jaringan.
+ */
+async function probeHydrateFailure(collection: string): Promise<HydrateFailReason> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    await prepareKitDataClient()
+    const probe = getKitDataClient()
+      .collection<HydratedRow>(collection)
+      .list({ limit: 1, skipCount: true })
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(Object.assign(new Error("probe timeout"), { name: "TimeoutError" })), HYDRATE_PROBE_TIMEOUT_MS)
+    })
+    await Promise.race([probe, timeout])
+    return "network"
+  } catch (error) {
+    return classifyHydrateError(error)
+  } finally {
+    if (timer) clearTimeout(timer)
+  }
+}
+
+/** Seluruh akun GL dari master (urut lama → baru; akun dibuat lebih dulu daripada jurnal sehingga masuk batas). */
+async function fetchBrowserGlAccounts(): Promise<HydratedRow[]> {
+  await prepareKitDataClient()
+  const rows = await getKitDataClient()
+    .collection<HydratedRow>("gl")
+    .list({ search: "account", limit: 1000, skipCount: true })
+  return rows.filter((row) => row && (row as { _kind?: unknown })._kind === "account")
+}
+
 async function hydrateBusinessCollectionInner(
   collection: string,
   opts: HydrateBusinessOpts = {},
-): Promise<HydrateOutcome> {
+): Promise<HydrateResult> {
   const hydrateStarted = typeof performance !== "undefined" ? performance.now() : 0
   const binding = ALL_COLLECTION_BINDINGS.find((b) => b.collection === collection)
-  const finishHydrate = (outcome: HydrateOutcome, rows = 0): HydrateOutcome => {
+  const finishHydrate = (
+    outcome: HydrateOutcome,
+    rows = 0,
+    extra: Pick<HydrateResult, "reason" | "skip"> = {},
+  ): HydrateResult => {
     if (hydrateStarted) {
       void import("@/lib/perf-telemetry").then(({ recordHydrateDuration, warnIfPayloadLarge }) => {
         recordHydrateDuration(collection, performance.now() - hydrateStarted, {
@@ -925,7 +1009,7 @@ async function hydrateBusinessCollectionInner(
         }
       })
     }
-    return outcome
+    return { outcome, ...extra }
   }
   if (!binding) return finishHydrate("skipped")
   // Klien server-only membaca katalog langsung dari master (pencarian/scan); tanpa unduh 30k item,
@@ -938,18 +1022,20 @@ async function hydrateBusinessCollectionInner(
     return finishHydrate("skipped")
   }
   // E14: akun & audit log hanya dibuka master untuk owner/admin/manager di PC kasir.
+  // Bukan kegagalan: gerbang modul tidak boleh menganggapnya "gagal" (halaman tampil dengan keterangan akses).
   if (MANAGER_READ_COLLECTIONS.has(binding.collection) && isLanSlaveDevice() && !hasManagerLanSession()) {
-    return finishHydrate("skipped")
+    return finishHydrate("skipped", 0, { skip: "access" })
   }
   const previousBase = loadBase(binding.collection)
-  const remoteTotal = binding.hydrateLimit ? null : await peekCollectionTotal(binding.collection)
+  const hydrateLimit = effectiveHydrateLimit(binding)
+  const remoteTotal = hydrateLimit ? null : await peekCollectionTotal(binding.collection)
 
   const hydrateOpts: HydrateCollectionOpts = {
-    limit: binding.hydrateLimit,
+    limit: hydrateLimit,
     pageSize: opts.pageSize,
   }
   let inventoryProgressiveWrote = false
-  if (!binding.hydrateLimit && PROGRESSIVE_HYDRATE.has(binding.collection)) {
+  if (!hydrateLimit && PROGRESSIVE_HYDRATE.has(binding.collection)) {
     let inventoryHydratedLen = 0
     let inventoryPageCount = 0
     let crmPageCount = 0
@@ -996,19 +1082,30 @@ async function hydrateBusinessCollectionInner(
     }
   }
 
-  const fetched = await hydrateCollection(binding.collection, hydrateOpts)
-  if (fetched === null) return finishHydrate("failed")
+  let fetched = await hydrateCollection(binding.collection, hydrateOpts)
+  if (fetched === null) return finishHydrate("failed", 0, { reason: await probeHydrateFailure(binding.collection) })
+
+  // GL jendela (browser): daftar akun tidak boleh ikut terpotong — jurnal lama mendorong akun keluar dari jendela terbaru.
+  if (binding.collection === "gl" && hydrateLimit && !binding.hydrateLimit) {
+    try {
+      const seen = new Set(fetched.map((row) => String(row.id)))
+      const accounts = await fetchBrowserGlAccounts()
+      fetched = [...fetched, ...accounts.filter((row) => !seen.has(String(row.id)))]
+    } catch (error) {
+      return finishHydrate("failed", fetched.length, { reason: classifyHydrateError(error) })
+    }
+  }
 
   // Nest penuh tapi unduhan 0 / jauh di bawah total → jangan anggap sukses / jangan kunci [].
   if (isIncompleteHydrateFetch(fetched.length, remoteTotal)) {
     console.warn(
       `[hydrate] ${collection} tidak lengkap ${fetched.length}/${remoteTotal ?? "?"} — dianggap gagal`,
     )
-    if (fetched.length === 0) return finishHydrate("failed")
+    if (fetched.length === 0) return finishHydrate("failed", 0, { reason: "incomplete" })
     // Partial sudah tertulis lewat onPage; tetap "failed" agar catch-up mengulang.
     // Inventori progressive: jangan full-rewrite sisa parsial (#59).
     if (binding.collection === "inventory" && inventoryProgressiveWrote) {
-      return finishHydrate("failed", fetched.length)
+      return finishHydrate("failed", fetched.length, { reason: "incomplete" })
     }
   }
 
@@ -1051,10 +1148,10 @@ async function hydrateBusinessCollectionInner(
     }
     if (finalIds.length === 0 && remoteTotal != null && remoteTotal > 0) {
       console.warn(`[hydrate] menolak tulis kosong untuk ${collection} (Nest ${remoteTotal})`)
-      return finishHydrate("failed")
+      return finishHydrate("failed", 0, { reason: "incomplete" })
     }
     if (!finalizeInventoryHydrateIds(finalIds)) {
-      return finishHydrate("failed", fetched.length)
+      return finishHydrate("failed", fetched.length, { reason: "storage-full" })
     }
     void import("@/lib/inventory-store").then(({ invalidateInventoryParsedCache }) => {
       invalidateInventoryParsedCache()
@@ -1092,7 +1189,7 @@ async function hydrateBusinessCollectionInner(
     // Nest melaporkan isi tapi hasil unduhan kosong — jangan timpa cache dengan [].
     if (rows.length === 0 && remoteTotal != null && remoteTotal > 0) {
       console.warn(`[hydrate] menolak tulis kosong untuk ${collection} (Nest ${remoteTotal})`)
-      return finishHydrate("failed")
+      return finishHydrate("failed", 0, { reason: "incomplete" })
     }
     const next = defaultFromRows(binding, mergeLocalVerifiers(binding, rows))
     // Jangan timpa cache lokal dengan null/undefined dari koleksi Nest kosong.
@@ -1101,7 +1198,7 @@ async function hydrateBusinessCollectionInner(
       console.warn(
         `[hydrate] gagal menulis cache ${binding.storageKey} (${rows.length} baris) — kuota/penyimpanan`,
       )
-      return finishHydrate("failed", rows.length)
+      return finishHydrate("failed", rows.length, { reason: "storage-full" })
     }
     if (keepPending && (rows.length !== fetched.length || (merge?.pending ?? 0) > 0)) {
       scheduleCollectionSync(
@@ -1116,7 +1213,7 @@ async function hydrateBusinessCollectionInner(
   // Katalog besar: hash berchunk + merge bila hydrateLimit (jangan buang id di luar window).
   const { rememberServerBaseAsync } = await import("@/lib/collection-bridge")
   await rememberServerBaseAsync(binding.collection, fetched, {
-    merge: Boolean(binding.hydrateLimit),
+    merge: Boolean(hydrateLimit),
     chunkSize: fetched.length >= 2000 ? 200 : 400,
   })
   // Katalog besar: flush SQLite/IDB segera agar tidak hilang sebelum debounce/reload.
@@ -1127,7 +1224,7 @@ async function hydrateBusinessCollectionInner(
     /* best-effort */
   }
   if (isIncompleteHydrateFetch(fetched.length, remoteTotal)) {
-    return finishHydrate("failed", fetched.length)
+    return finishHydrate("failed", fetched.length, { reason: "incomplete" })
   }
   const eventName = HYDRATE_EVENTS[binding.storageKey]
   if (eventName && typeof window !== "undefined") {
@@ -1304,9 +1401,21 @@ export function bindingsForModules(moduleIds: Iterable<string>): CollectionBindi
 
 /** Hydrate yang sudah berjalan/selesai di sesi ini, per koleksi. */
 const sessionHydrate = new Map<string, Promise<boolean>>()
-/** Gagal (master offline) → jangan menahan navigasi lagi selama 60 dtk. */
-const failedAt = new Map<string, number>()
+/**
+ * Kegagalan terakhir per koleksi. Hanya kegagalan jaringan (`usesRetryCooldown`) yang menahan navigasi selama
+ * 60 dtk; 401/403/storage tidak — pengguna yang memperbaikinya langsung boleh mencoba lagi.
+ */
+const failures = new Map<string, { at: number; reason: HydrateFailReason }>()
 const RETRY_AFTER_FAIL_MS = 60_000
+/** Koleksi yang dilewati pada hidrasi terakhir karena peran perangkat tidak boleh membacanya (bukan kegagalan). */
+const accessSkipped = new Set<string>()
+
+/** Subset `names` yang dilewati karena hak akses; halaman memakainya untuk keterangan akses. */
+export function getAccessSkippedCollections(names: Iterable<string>): string[] {
+  return [...new Set(names)].filter(
+    (name) => accessSkipped.has(name) || (limitsSyncToCashierData() && !isCashierLiveCollection(name)),
+  )
+}
 let hydrationEnabled = false
 
 /** Dipanggil boot: false untuk slave yang belum dipasangkan (jangan banjiri 401). */
@@ -1321,19 +1430,34 @@ function hydrateOnce(collection: string): Promise<boolean> {
   const existing = sessionHydrate.get(collection)
   if (existing) return existing
   const run = hydrateBusinessCollectionDetailed(collection)
-    .then((outcome) => {
+    .then((result) => {
+      accessSkipped.delete(collection)
       // written = sukses. skipped hanya OK bila sudah ada cache lokal yang bisa dipakai.
-      if (outcome === "written") return true
-      if (outcome === "skipped") return hasHydrationBase(collection)
+      if (result.outcome === "written") {
+        failures.delete(collection)
+        return true
+      }
+      if (result.outcome === "skipped") {
+        // Dilewati karena hak akses: bukan kegagalan, halaman tampil dengan keterangan akses.
+        if (result.skip === "access") {
+          failures.delete(collection)
+          accessSkipped.add(collection)
+          return true
+        }
+        return hasHydrationBase(collection)
+      }
+      failures.set(collection, { at: Date.now(), reason: result.reason ?? "network" })
       return false
     })
-    .catch(() => false)
+    .catch((error) => {
+      failures.set(collection, { at: Date.now(), reason: classifyHydrateError(error) })
+      return false
+    })
   sessionHydrate.set(collection, run)
-  // Gagal (offline) → boleh dicoba lagi pada kunjungan berikutnya.
+  // Gagal → boleh dicoba lagi pada kunjungan berikutnya; dilewati karena akses → nilai ulang (peran bisa berganti).
   void run.then((ok) => {
-    if (ok) failedAt.delete(collection)
-    else failedAt.set(collection, Date.now())
-    if (!ok && sessionHydrate.get(collection) === run) sessionHydrate.delete(collection)
+    const retryNext = !ok || accessSkipped.has(collection)
+    if (retryNext && sessionHydrate.get(collection) === run) sessionHydrate.delete(collection)
   })
   return run
 }
@@ -1373,11 +1497,18 @@ export async function hydrateModules(moduleIds: Iterable<string>): Promise<void>
   await runLimited(bindingsForModules(moduleIds), (b) => hydrateOnce(b.collection))
 }
 
+/** Kemajuan gerbang: `done` dari `total` koleksi wajib sudah selesai. */
+export type HydrateProgress = (done: number, total: number) => void
+
 /**
  * Promise hydrate koleksi bernama; null bila sudah siap dipakai.
- * Jangan anggap “siap” hanya karena cooldown gagal — tanpa cache lokal → reject agar gate gagal.
+ * Jangan anggap “siap” hanya karena cooldown gagal — tanpa cache lokal → reject (`HydrateGateError`) agar gate gagal
+ * dengan alasan yang benar.
  */
-export function pendingNamedHydration(collections: Iterable<string>): Promise<void> | null {
+export function pendingNamedHydration(
+  collections: Iterable<string>,
+  onProgress?: HydrateProgress,
+): Promise<void> | null {
   if (!hydrationEnabled) return null
   const names = [...new Set([...collections].map((c) => String(c).trim()).filter(Boolean))]
   if (names.length === 0) return null
@@ -1387,39 +1518,36 @@ export function pendingNamedHydration(collections: Iterable<string>): Promise<vo
   for (const name of names) {
     // Scope kasir: koleksi non-live diabaikan (bukan gagal gate).
     if (limitsSyncToCashierData() && !isCashierLiveCollection(name)) continue
-    const failed = failedAt.get(name)
-    if (failed != null && now - failed <= RETRY_AFTER_FAIL_MS) {
+    const failed = failures.get(name)
+    if (failed && usesRetryCooldown(failed.reason) && now - failed.at <= RETRY_AFTER_FAIL_MS) {
       if (!hasHydrationBase(name)) blockedWithoutCache.push(name)
       continue
     }
     needed.push(name)
   }
+  const failureFor = (failedNames: string[]): HydrateGateError =>
+    new HydrateGateError(
+      mostSevereReason(failedNames.map((name) => failures.get(name)?.reason ?? "network")),
+      failedNames,
+    )
   if (needed.length === 0) {
-    if (blockedWithoutCache.length > 0) {
-      return Promise.reject(
-        new Error(`Hydrate gagal: ${blockedWithoutCache.join(", ")}`),
-      )
-    }
+    if (blockedWithoutCache.length > 0) return Promise.reject(failureFor(blockedWithoutCache))
     return null
   }
-  let pending = false
-  for (const name of needed) {
-    if (!sessionHydrate.get(name)) pending = true
-  }
+  let done = 0
+  const total = needed.length
   const wait = async () => {
-    const results = await Promise.all(needed.map((name) => hydrateOnce(name)))
-    const failed = needed.filter((name, i) => !results[i] && !hasHydrationBase(name))
-    if (failed.length > 0) {
-      throw new Error(`Hydrate gagal: ${failed.join(", ")}`)
-    }
-  }
-  if (!pending) {
-    return Promise.all(needed.map((name) => sessionHydrate.get(name) ?? hydrateOnce(name))).then(
-      (results) => {
-        const failed = needed.filter((name, i) => !results[i] && !hasHydrationBase(name))
-        if (failed.length > 0) throw new Error(`Hydrate gagal: ${failed.join(", ")}`)
-      },
+    const results = await Promise.all(
+      needed.map((name) =>
+        hydrateOnce(name).then((ok) => {
+          done += 1
+          onProgress?.(done, total)
+          return ok
+        }),
+      ),
     )
+    const failed = needed.filter((name, i) => !results[i] && !hasHydrationBase(name))
+    if (failed.length > 0) throw failureFor(failed)
   }
   return wait()
 }
@@ -1428,21 +1556,24 @@ export function pendingNamedHydration(collections: Iterable<string>): Promise<vo
 export function pendingModuleHydration(
   moduleIds: string[],
   extraCollections: readonly string[] = [],
+  onProgress?: HydrateProgress,
 ): Promise<void> | null {
   const fromModules = bindingsForModules(moduleIds).map((b) => b.collection)
-  return pendingNamedHydration([...fromModules, ...extraCollections])
+  return pendingNamedHydration([...fromModules, ...extraCollections], onProgress)
 }
 
 /** Hapus cache sesi hydrate agar koleksi diunduh ulang (bukan skip “sudah di sesi ini”). */
 export function resetHydrationSession(collections?: Iterable<string>): void {
   if (!collections) {
     sessionHydrate.clear()
-    failedAt.clear()
+    failures.clear()
+    accessSkipped.clear()
     return
   }
   for (const name of collections) {
     sessionHydrate.delete(name)
-    failedAt.delete(name)
+    failures.delete(name)
+    accessSkipped.delete(name)
   }
 }
 
@@ -1464,6 +1595,7 @@ export type HydrateCollectionReport = {
   collection: string
   outcome: HydrateOutcome
   localRows: number
+  reason?: HydrateFailReason
 }
 
 /**
@@ -1489,10 +1621,11 @@ export async function forceHydrateBusinessCollections(
           await yieldToUi()
           continue
         }
-        const outcome = await hydrateBusinessCollectionDetailed(b.collection)
+        const result = await hydrateBusinessCollectionDetailed(b.collection)
+        const outcome = result.outcome
         const cached = readLocalCache<unknown>(b.storageKey, null)
         const rows = defaultToRows(b, cached)
-        reports.push({ collection: b.collection, outcome, localRows: rows.length })
+        reports.push({ collection: b.collection, outcome, localRows: rows.length, reason: result.reason })
         sessionHydrate.set(
           b.collection,
           Promise.resolve(
@@ -1500,8 +1633,8 @@ export async function forceHydrateBusinessCollections(
               (outcome === "skipped" && hasHydrationBase(b.collection)),
           ),
         )
-        if (outcome === "failed") failedAt.set(b.collection, Date.now())
-        else failedAt.delete(b.collection)
+        if (outcome === "failed") failures.set(b.collection, { at: Date.now(), reason: result.reason ?? "network" })
+        else failures.delete(b.collection)
         await yieldToUi()
       }
     })
@@ -1583,7 +1716,8 @@ export function syncStorageKeyToNest(
  * collections waiting for their automatic retry. Returns the collections queued.
  */
 export async function resumePendingCollectionSyncs(opts: { force?: boolean } = {}): Promise<string[]> {
-  if (!isLanSlaveDevice()) return []
+  // Master juga mengirim antrean ke Nest lokalnya: perubahan yang belum ter-ACK sebelum PC mati
+  // harus dikirim ulang saat sinkron berikutnya (bukan hanya menunggu hidrasi).
   const { loadCollectionSyncLedger, ledgerHint } = await import("@/lib/collection-sync-ledger")
   const { isCollectionSyncQueued } = await import("@/lib/collection-bridge")
   const queued: string[] = []

@@ -1,7 +1,8 @@
 /**
- * #78: hardening akses online — login remote hanya owner/admin/manager, lockout
- * per (login, IP) tanpa mengunci owner secara global, rate limit per IP asli,
- * umur sesi remote, security headers & kompresi hanya untuk listener tunnel.
+ * #78/ADR-014: hardening akses online — semua peran boleh login lewat tunnel (browser tanpa
+ * pairing), data wajib sesi, lockout per (login, IP) tanpa mengunci owner secara global,
+ * rate limit per IP asli, sesi tunnel tersimpan tanpa idle/umur maksimum, security headers &
+ * kompresi hanya untuk listener tunnel.
  */
 import { spawn, type ChildProcess } from "node:child_process";
 import { pbkdf2Sync, randomBytes } from "node:crypto";
@@ -13,7 +14,6 @@ import { join } from "node:path";
 
 const require = createRequire(import.meta.url);
 const hard = require("../dist/net/remote-hardening.js") as typeof import("../src/net/remote-hardening");
-const sess = require("../dist/auth/user-sessions.service.js") as typeof import("../src/auth/user-sessions.service");
 const authMod = require("../dist/auth/auth.controller.js") as typeof import("../src/auth/auth.controller");
 
 let passed = 0;
@@ -40,14 +40,6 @@ function check(name: string, ok: boolean, detail?: unknown) {
   check("limiter memori terbatas", (small as unknown as { buckets: Map<string, unknown> }).buckets.size <= 10);
   check("credential path", hard.isCredentialPath("/auth/verify") && hard.isCredentialPath("/AUTH/verify/") && hard.isCredentialPath("/pos/pins/verify?x=1") && !hard.isCredentialPath("/collections/items"));
   check("csp tanpa unsafe-inline script", /script-src 'self'(;|$)/.test(hard.REMOTE_CSP) && hard.REMOTE_CSP.includes("frame-ancestors 'none'"));
-  const policy = { maxAgeMs: 1000, idleMs: 500, touchEveryMs: 100 };
-  const now = Date.parse("2026-11-12T00:00:10.000Z");
-  check("sesi muda ok", sess.remoteSessionAllowed({ createdAt: "2026-11-12T00:00:09.800Z" }, now, policy));
-  check("sesi tua ditolak", !sess.remoteSessionAllowed({ createdAt: "2026-11-12T00:00:08.000Z", lastSeenAt: "2026-11-12T00:00:09.900Z" }, now, policy));
-  check("sesi idle ditolak", !sess.remoteSessionAllowed({ createdAt: "2026-11-12T00:00:09.300Z", lastSeenAt: "2026-11-12T00:00:09.400Z" }, now, policy));
-  check("sesi tanpa createdAt ditolak", !sess.remoteSessionAllowed({}, now, policy));
-  const def = sess.remoteSessionPolicy({});
-  check("default sesi remote 7 hari / idle 12 jam", def.maxAgeMs === 7 * 86_400_000 && def.idleMs === 12 * 3_600_000);
   check("lock key LAN = login (perilaku lama)", authMod.loginLockKey("owner", { remote: false, clientIp: "192.168.1.5" }) === "owner");
   check("lock key remote per IP", authMod.loginLockKey("owner", { remote: true, clientIp: "203.0.113.1" }) !== authMod.loginLockKey("owner", { remote: true, clientIp: "203.0.113.2" }));
 }
@@ -56,7 +48,6 @@ function check(name: string, ok: boolean, detail?: unknown) {
 const CODE = "M" + randomBytes(6).toString("hex");
 const LAN = 28000 + Math.floor(Math.random() * 1500);
 const REMOTE = LAN + 1600;
-const SESSION_MAX_AGE_MS = 6000;
 type Res = { status: number; body: any; headers: Record<string, string | string[] | undefined>; bytes: number };
 
 function raw(port: number, method: string, path: string, headers: Record<string, string> = {}, body?: unknown): Promise<Res> {
@@ -118,7 +109,6 @@ try {
       KIT_REMOTE_INGRESS: "1",
       KIT_REMOTE_PORT: String(REMOTE),
       KIT_REMOTE_RATE_AUTH_PER_MIN: "30",
-      KIT_REMOTE_SESSION_MAX_AGE_MS: String(SESSION_MAX_AGE_MS),
     },
     stdio: ["ignore", "ignore", "ignore"],
   });
@@ -146,18 +136,17 @@ try {
   const kasirAcc = await raw(LAN, "POST", "/collections/auth_accounts", mgr, mk("acc-kasir", "kasir1", "cashier", "kasir12345"));
   check("bootstrap kasir", kasirAcc.status === 201, kasirAcc);
 
-  // Register browser di master → klaim lewat tunnel.
-  const reg = await raw(LAN, "POST", "/devices/browser-registers", mgr, { label: "HP Owner" });
-  check("register browser", typeof reg.body?.claimCode === "string", reg);
-  const paired = await raw(REMOTE, "POST", "/devices/pair-browser", xff("203.0.113.10"), { claimCode: reg.body.claimCode });
-  check("pair-browser via tunnel", typeof paired.body?.token === "string", paired);
-  const dev = { "x-device-token": paired.body.token as string };
+  // Browser tanpa pairing: penanda tetap + login. Perangkat dibuat saat login (lewat tunnel).
+  const dev = { "x-device-token": "browser" };
+  const BID = "hardening-browser-0001";
 
-  // Pra-login: hanya /devices/me; data butuh sesi manager.
+  // Pra-login: hanya /devices/me; data butuh sesi login (peran apa pun).
   const me = await raw(REMOTE, "GET", "/devices/me", { ...dev, ...xff("203.0.113.10") });
   check("remote /devices/me tanpa sesi ok", me.status === 200, me);
   const noSess = await raw(REMOTE, "GET", "/collections/items", { ...dev, ...xff("203.0.113.10") });
-  check("remote data tanpa sesi manager → 403", noSess.status === 403, noSess);
+  check("remote data tanpa sesi → 401 LOGIN_REQUIRED", noSess.status === 401 && noSess.body?.code === "LOGIN_REQUIRED", noSess);
+  const noSessExe = await raw(REMOTE, "GET", "/collections/items", { "x-device-token": master, ...xff("203.0.113.10") });
+  check("remote token EXE tanpa sesi → 403", noSessExe.status === 403, noSessExe);
   const lanNoSess = await raw(LAN, "GET", "/collections/inventory", dev);
   check("LAN katalog tanpa sesi tetap terbuka (level kasir)", lanNoSess.status === 200, lanNoSess);
   // #22: PIN lewat tunnel wajib sesi login (token perangkat saja bukan oracle PIN).
@@ -175,25 +164,30 @@ try {
     check(`#18 arsip migrasi ${path} tertutup untuk slave tanpa sesi manager`, r.status === 403 || r.status === 401, r);
   }
 
-  // Login remote: kasir ditolak, owner diterima.
-  const kasirRemote = await raw(REMOTE, "POST", "/auth/verify", { ...dev, ...xff("203.0.113.10") }, { login: "kasir1", password: "kasir12345" });
-  check("remote login kasir → 403", kasirRemote.status === 403, kasirRemote);
-  const kasirLan = await raw(LAN, "POST", "/auth/verify", dev, { login: "kasir1", password: "kasir12345" });
+  // Login remote: semua peran boleh; sesi tunnel tidak kedaluwarsa.
+  const login = (who: string, pass: string, ip: string, bid = BID) =>
+    raw(REMOTE, "POST", "/auth/verify", { ...dev, ...xff(ip) }, { login: who, password: pass, browserId: bid, deviceLabel: "HP" });
+  const kasirRemote = await login("kasir1", "kasir12345", "203.0.113.10");
+  check("remote login kasir → diterima", kasirRemote.status === 201 || kasirRemote.status === 200, kasirRemote);
+  check("sesi remote tanpa kedaluwarsa", kasirRemote.body?.sessionExpiresAt === "", kasirRemote.body?.sessionExpiresAt);
+  const kasirSess = { ...dev, "x-user-session": kasirRemote.body.sessionToken as string, ...xff("203.0.113.10") };
+  const kasirData = await raw(REMOTE, "GET", "/collections/items", kasirSess);
+  check("kasir via tunnel dengan sesi → data tidak ditolak karena tunnel", kasirData.status !== 401, kasirData);
+  const kasirMgr = await raw(REMOTE, "POST", "/devices/pairing-codes", kasirSess, {});
+  check("endpoint manager tetap 403 untuk kasir via tunnel", kasirMgr.status === 403, kasirMgr);
+  const kasirLan = await raw(LAN, "POST", "/auth/verify", dev, { login: "kasir1", password: "kasir12345", browserId: "hardening-browser-lan", deviceLabel: "PC" });
   check("LAN login kasir tetap boleh", kasirLan.status === 201 || kasirLan.status === 200, kasirLan);
-  const kasirSessRemote = await raw(REMOTE, "GET", "/collections/items", { ...dev, "x-user-session": kasirLan.body.sessionToken, ...xff("203.0.113.10") });
-  check("sesi kasir (terbit di LAN) dipakai remote → 403", kasirSessRemote.status === 403, kasirSessRemote);
+  const kasirSessOnOtherDevice = await raw(REMOTE, "GET", "/collections/items", { ...dev, "x-user-session": "sesi-palsu", ...xff("203.0.113.10") });
+  check("sesi tidak dikenal via tunnel → 401", kasirSessOnOtherDevice.status === 401, kasirSessOnOtherDevice);
 
   // Lockout per (login, IP): IP A dikunci, IP B & LAN tetap bisa login owner.
   let lastA: Res | null = null;
-  for (let i = 0; i < 5; i += 1) {
-    lastA = await raw(REMOTE, "POST", "/auth/verify", { ...dev, ...xff("198.51.100.1") }, { login: "owner", password: "salah" });
-  }
+  for (let i = 0; i < 5; i += 1) lastA = await login("owner", "salah", "198.51.100.1");
   check("5 gagal → 401", lastA?.status === 401, lastA);
-  const lockedA = await raw(REMOTE, "POST", "/auth/verify", { ...dev, ...xff("198.51.100.1") }, { login: "owner", password: "rahasia123" });
+  const lockedA = await login("owner", "rahasia123", "198.51.100.1");
   check("IP A terkunci walau sandi benar → 429", lockedA.status === 429, lockedA);
-  const ownerB = await raw(REMOTE, "POST", "/auth/verify", { ...dev, ...xff("198.51.100.2") }, { login: "owner", password: "rahasia123" });
+  const ownerB = await login("owner", "rahasia123", "198.51.100.2");
   check("IP B login owner tetap bisa", ownerB.status === 201 || ownerB.status === 200, ownerB);
-  check("sesi remote punya kedaluwarsa", typeof ownerB.body?.sessionExpiresAt === "string" && ownerB.body.sessionExpiresAt.length > 0, ownerB.body);
   const lanAfterLock = await raw(LAN, "POST", "/auth/verify", { "x-device-token": master }, { login: "owner", password: "rahasia123" });
   check("LAN login owner tidak ikut terkunci", lanAfterLock.status === 201 || lanAfterLock.status === 200, lanAfterLock);
 
@@ -235,16 +229,12 @@ try {
   check("remote aset terkompresi", rAsset.status === 200 && rAsset.headers["content-encoding"] === "gzip" && rAsset.bytes < lAsset.bytes / 5, { h: rAsset.headers, r: rAsset.bytes, l: lAsset.bytes });
   check("LAN aset tidak dikompresi (perilaku lama)", lAsset.status === 200 && lAsset.headers["content-encoding"] === undefined, lAsset.headers);
 
-  // Sesi LAN dipakai lewat tunnel tunduk umur maksimum remote (B4).
-  const lanIssued = await raw(LAN, "POST", "/auth/verify", dev, { login: "owner", password: "rahasia123" });
-  const lanIssuedRemote = { ...dev, "x-user-session": lanIssued.body.sessionToken as string, ...xff("198.51.100.3") };
-  const young = await raw(REMOTE, "GET", "/collections/items", lanIssuedRemote);
-  check("sesi LAN muda bisa dipakai remote", young.status === 200, young);
-  await new Promise((r) => setTimeout(r, SESSION_MAX_AGE_MS + 500));
-  const old = await raw(REMOTE, "GET", "/collections/items", lanIssuedRemote);
-  check("sesi lewat umur maksimum ditolak remote", old.status === 403, old);
-  const oldLan = await raw(LAN, "GET", "/devices/me", { ...dev, "x-user-session": lanIssued.body.sessionToken });
-  check("sesi yang sama tetap jalan di LAN", oldLan.status === 200, oldLan);
+  // Sesi tunnel tersimpan: tidak ada umur maksimum / idle, juga dipakai di LAN.
+  await new Promise((r) => setTimeout(r, 1500));
+  const stillRemote = await raw(REMOTE, "GET", "/collections/items", remoteSess);
+  check("sesi tunnel tetap sah setelah jeda (tanpa idle timeout)", stillRemote.status === 200, stillRemote);
+  const sameOnLan = await raw(LAN, "GET", "/devices/me", { ...dev, "x-user-session": ownerB.body.sessionToken as string });
+  check("sesi yang sama juga jalan di LAN", sameOnLan.status === 200 && sameOnLan.body.clientKind === "browser", sameOnLan);
 } finally {
   if (server && server.exitCode === null) {
     server.kill();

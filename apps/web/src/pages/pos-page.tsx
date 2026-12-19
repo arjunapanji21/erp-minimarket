@@ -11,8 +11,7 @@ import {
   CircleCheckIcon,
   InfoIcon,
   KeyboardIcon,
-  LockIcon,
-  MinusIcon,
+    MinusIcon,
   PauseIcon,
   PlayIcon,
   PlusIcon,
@@ -210,14 +209,25 @@ import {
   POS_SHIFT_REMAP_EVENT,
   POS_SHIFT_RECONCILED_EVENT,
   shiftRecordFromMaster,
+  commitPosAction,
+  commitShiftClose,
+  isShiftGoneOnMaster,
+  ensureShiftOpenOnMaster,
+  isShiftOpenAcked,
+  posWritesDirect,
+  preflightDirectWrite,
+  registerShiftConflict,
+  PosWriteError,
   type ShiftConflict,
 } from "@/lib/pos-master-sync"
 import {
+  cashOutTransferBreakdown,
   drawerBreakdown,
   evaluateCashMovement,
   isSpuriousZeroCountAgainstOpening,
   refundIsCash,
   saleActionBlockedReason,
+  transferToLabel,
   varianceNeedsApproval,
   type RefundMethod,
 } from "@/lib/pos-cash-rules"
@@ -253,6 +263,7 @@ import {
   loadRecentPosSales,
   patchPosSale,
   POS_SALES_UI_WINDOW,
+  type CashOutDestination,
   type PosCashMovement,
   type PosSaleRecord,
 } from "@/lib/pos-sales-store"
@@ -443,7 +454,7 @@ type PendingPosAction = {
     approverUsername: string | null
     approvalSource: ApprovalSource
     approvalId?: string | null
-  }) => void
+  }) => void | Promise<void>
 }
 
 /** Alasan cepat per jenis aksi — jangan campur (mis. "Salah scan" untuk diskon). */
@@ -1223,8 +1234,8 @@ export function PosPage() {
   const [foreignShift, setForeignShift] = React.useState<PosShiftRecord | null>(() =>
     resolveShiftAccess(getCurrentActor().username).foreign,
   )
-  const [locked, setLocked] = React.useState(false)
-  const [lockPin, setLockPin] = React.useState("")
+  // Register masih dipegang shift kasir lain → transaksi diblokir. Diturunkan dari data, bukan state.
+  const blockedByForeignShift = Boolean(foreignShift) && !shift
   const [openCashier, setOpenCashier] = React.useState(() => {
     const self = loadPosOperators().find((o) => o.username === getCurrentActor().username)
     return self?.username ?? loadPosOperators()[0]?.username ?? ""
@@ -1331,6 +1342,22 @@ export function PosPage() {
   const [cashMoveKind, setCashMoveKind] = React.useState<"cash-in" | "cash-out" | null>(null)
   const [cashMoveAmount, setCashMoveAmount] = React.useState("")
   const [cashMoveReason, setCashMoveReason] = React.useState("")
+  /** Kas keluar: "expense" = pengeluaran tunai (beban); "transfer" = setor ke rekening bank pemilik. */
+  const [cashMoveMode, setCashMoveMode] = React.useState<"expense" | "transfer">("expense")
+  const [cashMoveAccountId, setCashMoveAccountId] = React.useState("")
+  // Dialog kas keluar: mulai dari "Pengeluaran tunai"; daftar rekening setoran disegarkan saat dibuka.
+  React.useEffect(() => {
+    setCashMoveMode("expense")
+    setCashMoveAccountId("")
+    if (cashMoveKind !== "cash-out") return
+    let alive = true
+    void refreshCashLimits().then((limits) => {
+      if (alive) setCashLimits(limits)
+    })
+    return () => {
+      alive = false
+    }
+  }, [cashMoveKind])
   const [promos, setPromos] = React.useState<Promo[]>(() => loadPromos())
   const [members, setMembers] = React.useState<Member[]>(() => loadMembers())
   const [selectedMemberId, setSelectedMemberId] = React.useState<string | null>(null)
@@ -1450,7 +1477,6 @@ export function PosPage() {
       if (prev?.id === foreign?.id) return prev
       return foreign
     })
-    if (foreign) setLocked(true)
     setOpenCashier(actor.username)
   })
 
@@ -1561,7 +1587,7 @@ export function PosPage() {
   /** Kembalikan fokusur ke kotak cari (setelah klik kartu / scan / Enter) — defer agar menang dari fokus tombol. */
   const refocusCatalogSearch = React.useCallback(() => {
     const run = () => {
-      if (locked) return
+      if (blockedByForeignShift) return
       if (checkoutOpen || paymentSuccess || heldOpen || scannerOpen) return
       const el = searchInputRef.current
       if (!el) return
@@ -1570,24 +1596,24 @@ export function PosPage() {
     window.requestAnimationFrame(() => {
       window.requestAnimationFrame(run)
     })
-  }, [locked, checkoutOpen, paymentSuccess, heldOpen, scannerOpen])
+  }, [blockedByForeignShift, checkoutOpen, paymentSuccess, heldOpen, scannerOpen])
 
   React.useEffect(() => {
-    if (anyPosDialogOpen || locked) return
+    if (anyPosDialogOpen || blockedByForeignShift) return
     const timer = window.setTimeout(() => {
       if (!isTypingTarget(document.activeElement)) searchInputRef.current?.focus()
     }, 150)
     return () => window.clearTimeout(timer)
-  }, [anyPosDialogOpen, locked])
+  }, [anyPosDialogOpen, blockedByForeignShift])
 
   // Setelah kotak cari di-remount (searchEpoch), fokusur harus ikut pindah ke input baru.
   React.useEffect(() => {
-    if (searchEpoch === 0 || locked || anyPosDialogOpen) return
+    if (searchEpoch === 0 || blockedByForeignShift || anyPosDialogOpen) return
     const timer = window.setTimeout(() => {
       searchInputRef.current?.focus({ preventScroll: true })
     }, 0)
     return () => window.clearTimeout(timer)
-  }, [searchEpoch, locked, anyPosDialogOpen])
+  }, [searchEpoch, blockedByForeignShift, anyPosDialogOpen])
 
   // E18: scanner keyboard-wedge ditangkap global (fokus di luar kolom cari).
   const handleScanRef = React.useRef<(code: string) => boolean>(() => false)
@@ -1595,7 +1621,7 @@ export function PosPage() {
     handleScanRef.current = handleScan
   })
   React.useEffect(() => {
-    if (locked) return
+    if (blockedByForeignShift) return
     const wedge = createWedgeBuffer()
     function onKey(event: KeyboardEvent) {
       if (event.ctrlKey || event.metaKey || event.altKey) return
@@ -1613,10 +1639,10 @@ export function PosPage() {
     }
     window.addEventListener("keydown", onKey, true)
     return () => window.removeEventListener("keydown", onKey, true)
-  }, [locked])
+  }, [blockedByForeignShift])
 
   React.useEffect(() => {
-    if (locked) return
+    if (blockedByForeignShift) return
     return bindPosShortcuts({
       showHelp: () => setShortcutsHelpOpen(true),
       focusSearch: () => {
@@ -1639,7 +1665,7 @@ export function PosPage() {
           toast.message(tx("Cart is empty", "Keranjang kosong"))
           return
         }
-        openCheckout()
+        void openCheckout()
       },
       openShift: () => {
         if (shift) {
@@ -1670,15 +1696,16 @@ export function PosPage() {
           toast.message(tx("Cart is empty", "Keranjang kosong"))
           return
         }
-        openCheckout()
-        window.setTimeout(() => {
-          document.getElementById("pos-discount")?.focus()
-        }, 50)
+        void openCheckout().then(() => {
+          window.setTimeout(() => {
+            document.getElementById("pos-discount")?.focus()
+          }, 50)
+        })
       },
     })
     // Intentional: bind stable window listener; handlers close over latest state.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [locked, shift, cart.length, sales, tx])
+  }, [blockedByForeignShift, shift, cart.length, sales, tx])
 
   React.useEffect(() => {
     const refresh = () => {
@@ -2147,6 +2174,69 @@ export function PosPage() {
     return access.owned
   }
 
+  function shiftOpenPayload(opened: PosShiftRecord) {
+    return {
+      id: opened.id,
+      registerCode: getRegisterCode(),
+      cashierUsername: opened.cashierUsername,
+      cashierName: opened.cashierName,
+      openingCash: opened.openingCash,
+      openedAt: opened.openedAt,
+    }
+  }
+
+  /** Direct mode: continue this register's shift that is still open on the master (same cashier). */
+  async function resumeMasterShiftDirect(): Promise<boolean> {
+    const master = await fetchMasterOpenShift(getRegisterCode())
+    if (master.status !== "open") return false
+    const record = shiftRecordFromMaster(master.summary)
+    if (normalizePosUsername(master.summary.shift.cashierUsername) !== normalizePosUsername(actor.username)) return false
+    persistOwnedShift(record, actor.username)
+    setShift(record)
+    setForeignShift(null)
+    setMovements(loadCashMovements())
+    recordAudit({
+      action: "update",
+      module: "Point of Sale",
+      entity: `Shift ${record.id}`,
+      details: `Shift ${record.id} dilanjutkan dari master (modal ${record.openingCash}).`,
+      metadata: { shiftId: record.id, resumedFromMaster: true },
+    })
+    return true
+  }
+
+  /**
+   * Direct mode (master PC / browser): make sure the server has this shift before a transaction that
+   * depends on it. False = stop (message shown, nothing stored, nothing queued).
+   */
+  async function announceShiftDirect(current: PosShiftRecord): Promise<boolean> {
+    if (!posWritesDirect() || isShiftOpenAcked(current.id)) return true
+    try {
+      await ensureShiftOpenOnMaster(shiftOpenPayload(current))
+      return true
+    } catch (error) {
+      await explainDirectShiftOpenFailure(error, "Ulangi transaksi.")
+      return false
+    }
+  }
+
+  /** Direct mode: the server did not take a shift-open. Shows why (conflict with another open shift, or no answer); nothing is queued. */
+  async function explainDirectShiftOpenFailure(error: unknown, resumeHint: string): Promise<void> {
+    const original = error instanceof PosWriteError ? error.original : error
+    const active = registerShiftConflict(original)
+    if (!active) {
+      toast.error(error instanceof Error ? error.message : String(error))
+      return
+    }
+    if (await resumeMasterShiftDirect().catch(() => false)) {
+      toast.message(`Shift ${active.id} masih terbuka di master — dilanjutkan. ${resumeHint}`)
+    } else {
+      toast.error(
+        `Register ini masih punya shift terbuka milik ${active.cashierName} di master (${active.id}). Minta pemiliknya atau supervisor menutupnya dulu.`,
+      )
+    }
+  }
+
   function ensureShift(): PosShiftRecord | null {
     const access = resolveShiftAccess(actor.username)
     if (access.foreign) {
@@ -2170,14 +2260,13 @@ export function PosPage() {
     persistOwnedShift(opened, actor.username)
     setShift(opened)
     setForeignShift(null)
-    pushShiftOpenToMaster({
-      id: opened.id,
-      registerCode: getRegisterCode(),
-      cashierUsername: opened.cashierUsername,
-      cashierName: opened.cashierName,
-      openingCash: opened.openingCash,
-      openedAt: opened.openedAt,
-    })
+    if (posWritesDirect()) {
+      // Master / browser: no outbox. Announce early; every transaction re-checks before it is sent
+      // (`announceShiftDirect`), so a failure here is harmless.
+      void ensureShiftOpenOnMaster(shiftOpenPayload(opened)).catch(() => undefined)
+    } else {
+      pushShiftOpenToMaster(shiftOpenPayload(opened))
+    }
     recordAudit({
       action: "create",
       module: "Point of Sale",
@@ -2235,7 +2324,6 @@ export function PosPage() {
       saveActiveShift(record)
       setForeignShift(record)
       setShift(null)
-      setLocked(true)
       toast.error(
         `Register ini masih punya shift terbuka milik ${snap.cashierName} di master (${snap.id}). Minta pemiliknya atau supervisor menutupnya dulu.`,
       )
@@ -2257,18 +2345,21 @@ export function PosPage() {
       return
     }
     const opened = createShiftRecord(operator.username, operator.name, Number.isFinite(openingCash) ? openingCash : policy.defaultOpeningCash, false)
+    const directOpen = posWritesDirect()
+    if (directOpen) {
+      // Master / browser: the server must accept the shift first; refused → no local shift at all.
+      try {
+        await commitPosAction({ kind: "shift-open", shift: shiftOpenPayload(opened) })
+      } catch (error) {
+        await explainDirectShiftOpenFailure(error, "Silakan lanjutkan transaksi.")
+        return
+      }
+    }
     // Persist dulu agar pembaca storage (refreshShiftAccess) langsung melihat shift baru (B04).
     persistOwnedShift(opened, actor.username)
     setShift(opened)
     setForeignShift(null)
-    pushShiftOpenToMaster({
-      id: opened.id,
-      registerCode: getRegisterCode(),
-      cashierUsername: opened.cashierUsername,
-      cashierName: opened.cashierName,
-      openingCash: opened.openingCash,
-      openedAt: opened.openedAt,
-    })
+    if (!directOpen) pushShiftOpenToMaster(shiftOpenPayload(opened))
     recordAudit({
       action: "create",
       module: "Point of Sale",
@@ -2277,18 +2368,6 @@ export function PosPage() {
       metadata: { shiftId: opened.id, openingCash: opened.openingCash },
     })
     toast.success(`Shift dibuka untuk ${operator.name}`)
-  }
-
-  async function unlockShift() {
-    const owned = requireOwnedShift()
-    if (!owned) return
-    const okPin = await verifyPosPin(owned.cashierUsername, lockPin)
-    if (!okPin) {
-      toast.error("PIN kasir pemilik shift tidak valid.")
-      return
-    }
-    setLockPin("")
-    setLocked(false)
   }
 
   async function forceCloseForeignShift() {
@@ -2308,6 +2387,37 @@ export function PosPage() {
       return
     }
     const expected = expectedShiftCash(foreignShift, movements)
+    // Owner PIN → tutup atas nama pemilik (bukan forceClose). Supervisor PIN → forceClose + pin ke Nest.
+    const closeInput = okSelf
+      ? {
+          shiftId: foreignShift.id,
+          countedCash: null,
+          expectedCash: expected,
+          variance: null,
+          closedByUsername: actor.username,
+          forceClose: true,
+          forceClosePin: takeoverPin,
+        }
+      : {
+          shiftId: foreignShift.id,
+          countedCash: null,
+          expectedCash: expected,
+          variance: null,
+          closedByUsername: foreignShift.cashierUsername,
+          forceClose: false,
+        }
+    const directClose = posWritesDirect()
+    if (directClose) {
+      // Master / browser: the server must accept the close first (a wrong PIN etc. leaves everything as it was).
+      try {
+        await commitShiftClose(closeInput)
+      } catch (error) {
+        if (!isShiftGoneOnMaster(error)) {
+          toast.error(error instanceof Error ? error.message : String(error))
+          return
+        }
+      }
+    }
     appendShiftHistory({
       ...foreignShift,
       closedAt: new Date().toISOString(),
@@ -2316,27 +2426,7 @@ export function PosPage() {
       variance: null,
       closedBy: actor.username,
     })
-    // Owner PIN → tutup atas nama pemilik (bukan forceClose). Supervisor PIN → forceClose + pin ke Nest.
-    if (okSelf) {
-      pushShiftCloseToMaster({
-        shiftId: foreignShift.id,
-        countedCash: null,
-        expectedCash: expected,
-        variance: null,
-        closedByUsername: actor.username,
-        forceClose: true,
-        forceClosePin: takeoverPin,
-      })
-    } else {
-      pushShiftCloseToMaster({
-        shiftId: foreignShift.id,
-        countedCash: null,
-        expectedCash: expected,
-        variance: null,
-        closedByUsername: foreignShift.cashierUsername,
-        forceClose: false,
-      })
-    }
+    if (!directClose) pushShiftCloseToMaster(closeInput)
     recordAudit({
       action: "status-change",
       module: "Point of Sale",
@@ -2352,7 +2442,6 @@ export function PosPage() {
     saveActiveShift(null)
     setForeignShift(null)
     setTakeoverPin("")
-    setLocked(false)
     toast.success(`Shift ${foreignShift.id} milik ${foreignShift.cashierName} ditutup`)
   }
 
@@ -2390,7 +2479,7 @@ export function PosPage() {
       return
     }
     if (requirement === "allow") {
-      input.execute({
+      void input.execute({
         reason: "",
         approverUsername: null,
         approvalSource: "allow",
@@ -2483,7 +2572,7 @@ export function PosPage() {
       }
     }
     setPinAttempts(0)
-    pendingAction.execute({
+    void pendingAction.execute({
       reason: actionReason,
       approverUsername: approver,
       approvalSource,
@@ -2800,7 +2889,28 @@ export function PosPage() {
       amount: sale.total,
       // Void (uang belum keluar dari laci berbeda) boleh offline; refund tetap wajib master.
       offlineAllowed: status === "voided",
-      execute: (ctx) => {
+      execute: async (ctx) => {
+        const statusItem = {
+          kind: "sale-status" as const,
+          saleId: sale.id,
+          status,
+          ...(ctx.approvalId ? { approvalId: ctx.approvalId } : {}),
+          ...(shift?.id ? { refundShiftId: shift.id } : {}),
+          ...(ctx.approvalSource === "offline-local" && ctx.approverUsername
+            ? { offlineApproval: { approverUsername: ctx.approverUsername, reason: ctx.reason, approvedAt: new Date().toISOString() } }
+            : {}),
+        }
+        const direct = posWritesDirect()
+        if (direct) {
+          // Master / browser: the server decides first; refused or unreachable → nothing changes locally.
+          if (shift && !(await announceShiftDirect(shift))) return
+          try {
+            await commitPosAction(statusItem)
+          } catch (error) {
+            toast.error(`${error instanceof Error ? error.message : String(error)} Nota tidak berubah — coba lagi.`)
+            return
+          }
+        }
         // Refund date = the day omzet drops (the receipt's own day is not rewritten).
         setSales(patchPosSale(sale.id, { status, statusUpdatedAt: new Date().toISOString() }))
         // Uang refund keluar dari laci shift yang sedang aktif, termasuk untuk
@@ -2831,15 +2941,17 @@ export function PosPage() {
             }
           }
         }
-        pushSaleStatusToMaster(
-          sale.id,
-          status,
-          ctx.approvalId ?? undefined,
-          shift?.id,
-          ctx.approvalSource === "offline-local" && ctx.approverUsername
-            ? { approverUsername: ctx.approverUsername, reason: ctx.reason, approvedAt: new Date().toISOString() }
-            : undefined,
-        )
+        if (!direct) {
+          pushSaleStatusToMaster(
+            sale.id,
+            status,
+            ctx.approvalId ?? undefined,
+            shift?.id,
+            ctx.approvalSource === "offline-local" && ctx.approverUsername
+              ? { approverUsername: ctx.approverUsername, reason: ctx.reason, approvedAt: new Date().toISOString() }
+              : undefined,
+          )
+        }
         if (sale.memberId) {
           const reversed = reverseSaleFromMember(loadMembers(), sale.memberId, {
             total: sale.total,
@@ -2910,13 +3022,42 @@ export function PosPage() {
       toast.error("Buka shift dulu — uang retur tunai keluar dari laci shift aktif.")
       return
     }
-    const returnId = `RET-${Date.now().toString(36).toUpperCase()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`
+    // Direct mode: a retry after a timeout reuses the id (the server may have stored it; it dedups by id).
+    const returnKey = `${sale.id}|${plan.lines.map((l) => `${l.lineIndex}:${l.quantity}`).join(",")}`
+    const reusedReturnId = posWritesDirect() && directReturnAttemptRef.current?.key === returnKey ? directReturnAttemptRef.current.id : null
+    const returnId =
+      reusedReturnId ?? `RET-${Date.now().toString(36).toUpperCase()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`
+    if (posWritesDirect()) directReturnAttemptRef.current = { key: returnKey, id: returnId }
     guardAction({
       kind: "refundSale",
       targetId: sale.id,
       title: `Retur ${plan.lines.reduce((s, l) => s + l.quantity, 0)} item dari ${sale.saleNo}`,
       amount: plan.amount,
-      execute: (ctx) => {
+      execute: async (ctx) => {
+        const refundMethod: RefundMethod =
+          returnRefundMethod === "exchange" ? "exchange" : refundIsCash(sale.paymentMethod, returnRefundMethod) ? "cash" : "original"
+        const returnPayload = {
+          id: returnId,
+          lines: plan.lines.map((l) => ({ lineIndex: l.lineIndex, quantity: l.quantity })),
+          reason: `${returnReason.trim()}${ctx.reason ? ` · ${ctx.reason}` : ""}`,
+          ...(ctx.approvalId ? { approvalId: ctx.approvalId } : {}),
+          ...(shift?.id ? { refundShiftId: shift.id } : {}),
+          cashierUsername: shift?.cashierUsername ?? actor.username,
+          refundMethod,
+        }
+        const direct = posWritesDirect()
+        if (direct) {
+          // Master / browser: the server decides first; refused or unreachable → nothing changes locally.
+          if (shift && !(await announceShiftDirect(shift))) return
+          try {
+            await commitPosAction({ kind: "sale-return", saleId: sale.id, payload: returnPayload })
+          } catch (error) {
+            if (error instanceof PosWriteError && error.kind === "rejected") directReturnAttemptRef.current = null
+            toast.error(`${error instanceof Error ? error.message : String(error)} Retur belum tercatat — coba lagi.`)
+            return
+          }
+          directReturnAttemptRef.current = null
+        }
         const updatedSale: PosSaleRecord = {
           ...sale,
           returnMode: "lines",
@@ -2942,8 +3083,6 @@ export function PosPage() {
         setSales(patchPosSale(sale.id, () => updatedSale))
         setOlderSales((prev) => prev.map((s) => (s.id === sale.id ? updatedSale : s)))
         // Uang retur tunai keluar dari laci shift aktif (B24/E12); non-tunai bisa kembali ke kartu/QR.
-        const refundMethod: RefundMethod =
-          returnRefundMethod === "exchange" ? "exchange" : refundIsCash(sale.paymentMethod, returnRefundMethod) ? "cash" : "original"
         // Tukar barang lewat laci seperti tunai: nota pengganti tunai menerima nilai ini kembali.
         if ((refundMethod === "cash" || refundMethod === "exchange") && shift) {
           setShift((prev) => (prev ? { ...prev, cashRefundTotal: (prev.cashRefundTotal ?? 0) + plan.amount } : prev))
@@ -2966,15 +3105,7 @@ export function PosPage() {
             )
           }
         }
-        pushSaleReturnToMaster(sale.id, {
-          id: returnId,
-          lines: plan.lines.map((l) => ({ lineIndex: l.lineIndex, quantity: l.quantity })),
-          reason: `${returnReason.trim()}${ctx.reason ? ` · ${ctx.reason}` : ""}`,
-          ...(ctx.approvalId ? { approvalId: ctx.approvalId } : {}),
-          ...(shift?.id ? { refundShiftId: shift.id } : {}),
-          cashierUsername: shift?.cashierUsername ?? actor.username,
-          refundMethod,
-        })
+        if (!direct) pushSaleReturnToMaster(sale.id, returnPayload)
         if (sale.memberId) {
           // Retur sebagian: poin diperoleh dibalik proporsional; penuh: semua + poin ditukar.
           const effect = memberReturnEffect({
@@ -3189,10 +3320,47 @@ export function PosPage() {
     }
   }
 
+  /** Alasan otomatis "Setor ke <rekening>" — hanya menimpa alasan kosong atau alasan otomatis sebelumnya. */
+  function isAutoTransferReason(reason: string): boolean {
+    return reason.trim() === "" || reason.startsWith("Setor ke ")
+  }
+
+  function chooseCashMoveAccount(accountId: string) {
+    setCashMoveAccountId(accountId)
+    const account = cashLimits.cashOutTransferAccounts.find((a) => a.accountId === accountId)
+    if (account && isAutoTransferReason(cashMoveReason)) setCashMoveReason(`Setor ke ${account.label}`)
+  }
+
+  function changeCashMoveMode(mode: "expense" | "transfer") {
+    setCashMoveMode(mode)
+    if (mode === "expense") {
+      setCashMoveAccountId("")
+      if (cashMoveReason.startsWith("Setor ke ")) setCashMoveReason("")
+      return
+    }
+    // Hanya satu rekening diizinkan → langsung dipilih agar kasir tidak perlu klik lagi.
+    const only = cashLimits.cashOutTransferAccounts.length === 1 ? cashLimits.cashOutTransferAccounts[0] : null
+    if (only) chooseCashMoveAccount(only.accountId)
+  }
+
   function submitCashMovement() {
     const owned = requireOwnedShift()
     if (!owned || !cashMoveKind) return
     const amount = parseNominalInput(cashMoveAmount, currencySettings)
+    // Setor/transfer: rekening hanya dari daftar yang diizinkan pemilik (server memeriksa ulang).
+    let destination: CashOutDestination | undefined
+    if (cashMoveKind === "cash-out" && cashMoveMode === "transfer") {
+      const account = cashLimits.cashOutTransferAccounts.find((a) => a.accountId === cashMoveAccountId)
+      if (cashLimits.cashOutTransferAccounts.length === 0) {
+        toast.error("Belum ada rekening setoran. Minta pemilik mengatur rekening setoran di Pengaturan POS.")
+        return
+      }
+      if (!account) {
+        toast.error("Pilih rekening tujuan setoran.")
+        return
+      }
+      destination = { kind: "bank", accountId: account.accountId, accountLabel: account.label }
+    }
     if (!cashMoveReason.trim()) {
       toast.error("Alasan pergerakan kas wajib diisi.")
       return
@@ -3209,15 +3377,20 @@ export function PosPage() {
       return
     }
     if (check.warning) toast.warning(check.warning)
+    // Direct mode: a retry after a timeout reuses the id (the server dedups by movement id).
+    const cashKey = `${owned.id}|${cashMoveKind}|${amount}|${cashMoveReason.trim()}|${destination?.accountId ?? ""}`
+    const priorCash = posWritesDirect() && directCashAttemptRef.current?.key === cashKey ? directCashAttemptRef.current : null
     const movement: PosCashMovement = {
-      id: `CASH-${Date.now().toString(36).toUpperCase()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`,
+      id: priorCash?.id ?? `CASH-${Date.now().toString(36).toUpperCase()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`,
       shiftId: owned.id,
       kind: cashMoveKind,
       amount,
       reason: cashMoveReason.trim(),
       actorUsername: actor.username,
-      at: new Date().toISOString(),
+      at: priorCash?.at ?? new Date().toISOString(),
+      ...(destination ? { destination } : {}),
     }
+    if (posWritesDirect()) directCashAttemptRef.current = { key: cashKey, id: movement.id, at: movement.at }
     if (check.needsApproval) {
       const approvers = operators.filter((o) => isPrivilegedRole(o.role))
       setApproverUsername(
@@ -3232,17 +3405,31 @@ export function PosPage() {
         targetId: movement.id,
         amount,
         requirement: "supervisor",
-        execute: (ctx) => commitCashMovement(owned.id, { ...movement, ...(ctx.approvalId ? { approvalId: ctx.approvalId } : {}) }, ctx.approverUsername),
+        execute: (ctx) => commitCashMovement(owned, { ...movement, ...(ctx.approvalId ? { approvalId: ctx.approvalId } : {}) }, ctx.approverUsername),
       })
       return
     }
-    commitCashMovement(owned.id, movement, null)
+    void commitCashMovement(owned, movement, null)
   }
 
-  function commitCashMovement(shiftId: string, movement: PosCashMovement & { approvalId?: string }, approver: string | null) {
+  async function commitCashMovement(owned: PosShiftRecord, movement: PosCashMovement & { approvalId?: string }, approver: string | null) {
+    const shiftId = owned.id
     const { kind, amount } = movement
+    const direct = posWritesDirect()
+    if (direct) {
+      // Master / browser: the server must accept the movement first; otherwise the drawer is not touched.
+      if (!(await announceShiftDirect(owned))) return
+      try {
+        await commitPosAction({ kind: "cash-movement", movement })
+      } catch (error) {
+        if (error instanceof PosWriteError && error.kind === "rejected") directCashAttemptRef.current = null
+        toast.error(`${error instanceof Error ? error.message : String(error)} Pergerakan kas belum tercatat — coba lagi.`)
+        return
+      }
+      directCashAttemptRef.current = null
+    }
     setMovements(appendCashMovement(movement))
-    if (posMasterEnabled()) pushCashMovementToMaster(movement)
+    if (!direct && posMasterEnabled()) pushCashMovementToMaster(movement)
     const ledger =
       kind === "cash-in"
         ? postPosCashInToLedger({
@@ -3256,6 +3443,7 @@ export function PosPage() {
             reason: movement.reason,
             movementId: movement.id,
             shiftId,
+            destination: movement.destination ?? null,
           })
     if (!ledger.ok) {
       toast.message(
@@ -3266,15 +3454,24 @@ export function PosPage() {
       action: "create",
       module: "Point of Sale",
       entity: `Pergerakan kas ${movement.id}`,
-      details: `${kind === "cash-in" ? "Kas masuk" : "Kas keluar"} ${amount} pada shift ${shiftId}. Alasan: ${movement.reason}.${approver ? ` Disetujui ${approver}.` : ""}${ledger.ok ? " · Posting Kas & Bank OK." : ` · Kas & Bank: ${ledger.error}`}`,
-      metadata: { movementId: movement.id, kind, amount, approverUsername: approver, ledgerOk: ledger.ok },
+      details: `${kind === "cash-in" ? "Kas masuk" : "Kas keluar"} ${amount} pada shift ${shiftId}.${movement.destination ? ` ${transferToLabel(movement.destination)} (${movement.destination.accountId}).` : ""} Alasan: ${movement.reason}.${approver ? ` Disetujui ${approver}.` : ""}${ledger.ok ? " · Posting Kas & Bank OK." : ` · Kas & Bank: ${ledger.error}`}`,
+      metadata: {
+        movementId: movement.id,
+        kind,
+        amount,
+        approverUsername: approver,
+        ledgerOk: ledger.ok,
+        ...(movement.destination ? { destinationAccountId: movement.destination.accountId, destinationLabel: movement.destination.accountLabel } : {}),
+      },
     })
     setCashMoveKind(null)
     setCashMoveAmount("")
     setCashMoveReason("")
     toast.success(
       ledger.ok
-        ? "Pergerakan kas tercatat di POS dan Kas & Bank"
+        ? movement.destination
+          ? `Setoran ke ${movement.destination.accountLabel} tercatat di POS dan Kas & Bank`
+          : "Pergerakan kas tercatat di POS dan Kas & Bank"
         : "Pergerakan kas tercatat di POS",
     )
   }
@@ -3394,15 +3591,7 @@ export function PosPage() {
         }
       }
     }
-    appendShiftHistory({
-      ...owned,
-      closedAt: new Date().toISOString(),
-      countedCash,
-      expectedCash,
-      variance: closeVariance,
-      closedBy: actor.username,
-    })
-    pushShiftCloseToMaster({
+    const ownCloseInput = {
       shiftId: owned.id,
       countedCash,
       expectedCash,
@@ -3412,7 +3601,29 @@ export function PosPage() {
       ...(varianceApprovalId ? { varianceApprovalId } : {}),
       ...(varianceOfflineApproval ? { varianceOfflineApproval } : {}),
       ...(outboxException ? { ledgerIncomplete: true } : {}),
+    }
+    const directOwnClose = posWritesDirect()
+    if (directOwnClose) {
+      // Master / browser: the server must accept the close before the shift is closed locally.
+      if (!(await announceShiftDirect(owned))) return
+      try {
+        await commitShiftClose(ownCloseInput)
+      } catch (error) {
+        if (!isShiftGoneOnMaster(error)) {
+          toast.error(`${error instanceof Error ? error.message : String(error)} Shift tetap terbuka — coba lagi.`)
+          return
+        }
+      }
+    }
+    appendShiftHistory({
+      ...owned,
+      closedAt: new Date().toISOString(),
+      countedCash,
+      expectedCash,
+      variance: closeVariance,
+      closedBy: actor.username,
     })
+    if (!directOwnClose) pushShiftCloseToMaster(ownCloseInput)
     recordAudit({
       action: "status-change",
       module: "Point of Sale",
@@ -3432,6 +3643,7 @@ export function PosPage() {
         cashRefunds: breakdown.cashRefunds,
         cashIn: breakdown.cashIn,
         cashOut: breakdown.cashOut,
+        cashOutTransfers: cashOutTransferBreakdown(movements, owned.id),
         expectedCash,
         countedCash,
         variance: closeVariance,
@@ -3464,8 +3676,8 @@ export function PosPage() {
 
   function addToCart(productId: string, unit?: string) {
     if (!ensureShift()) return false
-    if (locked) {
-      toast.error("Shift terkunci. Buka kunci untuk bertransaksi.")
+    if (blockedByForeignShift) {
+      toast.error("Register ini masih dipakai shift kasir lain.")
       return false
     }
     const product = catalogIndex.byId.get(productId)
@@ -3760,7 +3972,14 @@ export function PosPage() {
     })
   }
 
-  function openCheckout() {
+  async function openCheckout() {
+    // Master / browser write straight to the server: do not start a payment the server cannot take.
+    if (posWritesDirect() && !(await preflightDirectWrite())) {
+      toast.error(
+        "Server toko tidak menjawab — penjualan belum bisa disimpan. Periksa aplikasi server/koneksi, lalu coba lagi.",
+      )
+      return
+    }
     setCartOpen(false)
     refreshPaymentOptions()
     setTendered("")
@@ -3788,6 +4007,10 @@ export function PosPage() {
 
   // Kunci sinkron (ref, bukan state): dua klik dalam satu frame membaca closure lama yang sama.
   const completingSaleRef = React.useRef(false)
+  // Direct mode: identity of the last sale whose send failed/timed out (kept for an idempotent retry).
+  const directReturnAttemptRef = React.useRef<{ key: string; id: string } | null>(null)
+  const directCashAttemptRef = React.useRef<{ key: string; id: string; at: string } | null>(null)
+  const directSaleAttemptRef = React.useRef<{ key: string; id: string; saleNo: string; completedAt: string } | null>(null)
   async function completeSale() {
     if (completingSaleRef.current) return
     completingSaleRef.current = true
@@ -3844,14 +4067,36 @@ export function PosPage() {
         ? ` · Ref ${paymentReference.trim()}`
         : ""
     const registerCode = getRegisterCode()
+    // Master PC / browser: write straight to the server, wait for its OK, then apply local effects.
+    const direct = posWritesDirect()
+    if (direct && !(await announceShiftDirect(ownedShift))) return
+    // A retry of the SAME sale after a timeout must reuse id + number: the server may have stored it
+    // already and dedups by id (never a double receipt).
+    const attemptKey = direct
+      ? JSON.stringify({
+          shift: ownedShift.id,
+          account: paymentOption.accountId,
+          total,
+          tendered: tenderedValue + exchangeCredit,
+          member: selectedMember?.id ?? null,
+          promo: activePromo?.eligible ? activePromo.promo.id : null,
+          discount: totalDiscount,
+          redeem: redeemPoints,
+          exchange: pendingExchange?.returnId ?? null,
+          reference: referenceFilled ? paymentReference.trim() : null,
+          lines: cartDetails.map((l) => [l.productId, l.unit, l.quantity, l.unitPrice]),
+        })
+      : ""
+    const prior =
+      direct && directSaleAttemptRef.current?.key === attemptKey ? directSaleAttemptRef.current : null
     const sale: PosSaleRecord = {
-      id: `sale-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
-      saleNo: allocateSaleNo(registerCode),
+      id: prior?.id ?? `sale-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+      saleNo: prior?.saleNo ?? allocateSaleNo(registerCode),
       registerCode,
       shiftId: ownedShift.id,
       cashierUsername: ownedShift.cashierUsername,
       cashierName: ownedShift.cashierName,
-      completedAt: new Date().toISOString(),
+      completedAt: prior?.completedAt ?? new Date().toISOString(),
       lines: cartDetails.map((l) => {
         // No cost snapshot here: HPP is the FIFO actual cost the master draws from the purchase
         // layers when it accepts the sale (owner policy); the average helper never feeds COGS.
@@ -3896,8 +4141,9 @@ export function PosPage() {
       discount: totalDiscount,
       discountApproval: promoDiscount === 0 && manualDiscountAmount > 0 ? discountApproval : null,
     }
-    // Poin diperoleh dihitung dari tier member sebelum transaksi ini.
+    // Poin diperoleh dihitung dari tier member sebelum transaksi ini (murni: belum ada efek samping).
     let earnedPoints = 0
+    let membersAfterSale: Member[] | null = null
     if (selectedMember) {
       const applied = applySaleToMember(members, selectedMember.id, {
         total,
@@ -3905,8 +4151,7 @@ export function PosPage() {
       })
       earnedPoints = applied.pointsEarned
       sale.pointsEarned = earnedPoints
-      setMembers(applied.members)
-      persistMembers(applied.members)
+      membersAfterSale = applied.members
     }
     let promosAfterSale = promos
     if (activePromo?.eligible) {
@@ -3922,12 +4167,31 @@ export function PosPage() {
         sale.issuedVoucherExpiresAt = issued.voucher.expiresAt
       }
     }
+    if (direct) {
+      directSaleAttemptRef.current = { key: attemptKey, id: sale.id, saleNo: sale.saleNo, completedAt: sale.completedAt }
+      try {
+        await commitPosAction({ kind: "sale", sale })
+      } catch (error) {
+        // Not stored: no local effect, the cart stays. A refusal is final for this attempt; a
+        // timeout may still have been stored, so the retry keeps the same id.
+        if (error instanceof PosWriteError && error.kind === "rejected") directSaleAttemptRef.current = null
+        toast.error(
+          `${error instanceof Error ? error.message : "Penjualan BELUM tersimpan."} Keranjang tidak berubah — coba lagi.`,
+        )
+        return
+      }
+      directSaleAttemptRef.current = null
+    }
+    if (membersAfterSale) {
+      setMembers(membersAfterSale)
+      persistMembers(membersAfterSale)
+    }
     if (promosAfterSale !== promos) {
       setPromos(promosAfterSale)
       persistPromos(promosAfterSale)
     }
     setSales(appendPosSale(sale).slice(0, POS_SALES_UI_WINDOW))
-    pushSaleToMaster(sale)
+    if (!direct) pushSaleToMaster(sale)
     const deducted = adjustStockForLines(sale.lines, -1)
     const ledger = postPosSaleToLedger({
       accountId: paymentOption.accountId,
@@ -4021,26 +4285,34 @@ export function PosPage() {
             <div className="flex min-w-0 flex-1 items-start gap-3">
               <ProductAvatar
                 product={line.product}
-                className="size-10"
+                className="size-8 shrink-0 sm:size-10"
                 fallbackClassName="text-xs"
               />
               <div className="min-w-0">
-                <p className="truncate font-medium">
+                <p
+                  className="font-medium leading-snug break-words [overflow-wrap:anywhere]"
+                  data-testid="cart-line-name"
+                  title={line.product.name}
+                >
                   {line.product.name}
-                  {promoLineIds.has(line.productId) ? (
-                    <Badge variant="secondary" className="ml-1.5 align-middle">Promo</Badge>
-                  ) : null}
-                  {shortStock.has(line.productId) ? (
-                    <Badge
-                      variant="outline"
-                      data-testid="cart-line-short"
-                      className="ml-1.5 border-amber-500/40 bg-amber-500/10 align-middle text-amber-700 dark:text-amber-400"
-                      title={tx("Exceeds system stock — will be recorded as negative stock", "Melebihi stok sistem — akan tercatat stok minus")}
-                    >
-                      {tx("Low stock", "Stok kurang")} ({shortStock.get(line.productId)?.onHand})
-                    </Badge>
-                  ) : null}
                 </p>
+                {promoLineIds.has(line.productId) || shortStock.has(line.productId) ? (
+                  <div className="mt-0.5 flex flex-wrap gap-1">
+                    {promoLineIds.has(line.productId) ? (
+                      <Badge variant="secondary">Promo</Badge>
+                    ) : null}
+                    {shortStock.has(line.productId) ? (
+                      <Badge
+                        variant="outline"
+                        data-testid="cart-line-short"
+                        className="border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-400"
+                        title={tx("Exceeds system stock — will be recorded as negative stock", "Melebihi stok sistem — akan tercatat stok minus")}
+                      >
+                        {tx("Low stock", "Stok kurang")} ({shortStock.get(line.productId)?.onHand})
+                      </Badge>
+                    ) : null}
+                  </div>
+                ) : null}
                 {sellableUnits(line.product).length > 1 ? (
                   <Select
                     value={line.unit}
@@ -4085,7 +4357,7 @@ export function PosPage() {
                 </button>
               </div>
             </div>
-            <div className="flex flex-col items-end gap-2">
+            <div className="flex shrink-0 flex-col items-end gap-2">
               <div className="flex items-center gap-1">
                 <Button
                   type="button"
@@ -4284,9 +4556,6 @@ export function PosPage() {
                     <Button type="button" size="sm" variant="outline" onClick={() => setHeldOpen(true)}>
                       <PauseIcon /> Nota Simpan ({activeHeldBills.length})
                     </Button>
-                    <Button type="button" size="sm" variant="outline" onClick={() => setLocked(true)}>
-                      <LockIcon /> Kunci
-                    </Button>
                     <Button type="button" size="sm" variant="outline" onClick={() => setCashMoveKind("cash-in")}>
                       Kas Masuk
                     </Button>
@@ -4466,19 +4735,6 @@ export function PosPage() {
                 <Button type="button" className="sm:self-end" onClick={() => void openShift()}>
                   <PlayIcon /> Buka Shift
                 </Button>
-              </CardContent>
-            </Card>
-          ) : null}
-
-          {shift && locked ? (
-            <Card className="shrink-0">
-              <CardHeader>
-                <CardTitle>Shift Terkunci</CardTitle>
-                <CardDescription>Shift {shift.id} milik {shift.cashierName}. Masukkan PIN kasir untuk melanjutkan.</CardDescription>
-              </CardHeader>
-              <CardContent className="flex max-w-md gap-2">
-                <Input type="password" autoComplete="off" inputMode="numeric" maxLength={6} value={lockPin} onChange={(e) => setLockPin(e.target.value.replace(/\D/g, ""))} placeholder="PIN kasir" />
-                <Button type="button" onClick={() => void unlockShift()}>Buka Kunci</Button>
               </CardContent>
             </Card>
           ) : null}
@@ -5473,8 +5729,14 @@ export function PosPage() {
                 const remaining = remainingReturnable(returnTarget, idx)
                 return (
                   <div key={`${line.productId}-${idx}`} className="flex items-center justify-between gap-3 rounded-lg border p-2">
-                    <div className="min-w-0">
-                      <p className="truncate text-sm font-medium">{line.name}</p>
+                    <div className="min-w-0 flex-1">
+                      <p
+                        className="text-sm font-medium leading-snug break-words [overflow-wrap:anywhere]"
+                        data-testid={`return-line-name-${idx}`}
+                        title={line.name}
+                      >
+                        {line.name}
+                      </p>
                       <p className="text-xs text-muted-foreground">
                         Terjual {line.quantity} {line.unit ?? ""} · sisa bisa diretur {remaining}
                       </p>
@@ -5482,7 +5744,7 @@ export function PosPage() {
                     <Input
                       aria-label={`Qty retur ${line.name}`}
                       data-testid={`return-qty-${idx}`}
-                      className="w-20"
+                      className="w-20 shrink-0"
                       type="number"
                       min={0}
                       max={remaining}
@@ -5539,6 +5801,48 @@ export function PosPage() {
             </DialogDescription>
           </DialogHeader>
           <div className="grid gap-3">
+            {cashMoveKind === "cash-out" ? (
+              <div className="grid gap-2" data-testid="pos-cash-move-mode">
+                <Label>Tujuan uang</Label>
+                <div className="grid grid-cols-2 gap-2">
+                  <Button
+                    type="button"
+                    variant={cashMoveMode === "expense" ? "default" : "outline"}
+                    onClick={() => changeCashMoveMode("expense")}
+                  >
+                    Pengeluaran tunai
+                  </Button>
+                  <Button
+                    type="button"
+                    variant={cashMoveMode === "transfer" ? "default" : "outline"}
+                    onClick={() => changeCashMoveMode("transfer")}
+                    data-testid="pos-cash-move-mode-transfer"
+                  >
+                    Setor/transfer ke rekening
+                  </Button>
+                </div>
+                {cashMoveMode === "transfer" ? (
+                  cashLimits.cashOutTransferAccounts.length === 0 ? (
+                    <p className="rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:bg-amber-950/40 dark:text-amber-200">
+                      Minta pemilik mengatur rekening setoran di Pengaturan POS.
+                    </p>
+                  ) : (
+                    <Select value={cashMoveAccountId} onValueChange={chooseCashMoveAccount}>
+                      <SelectTrigger id="pos-cash-move-account" aria-label="Rekening tujuan">
+                        <SelectValue placeholder="Pilih rekening tujuan" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {cashLimits.cashOutTransferAccounts.map((account) => (
+                          <SelectItem key={account.accountId} value={account.accountId}>
+                            {account.label}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  )
+                ) : null}
+              </div>
+            ) : null}
             <div className="grid gap-2">
               <Label htmlFor="pos-cash-move-amount">Nominal</Label>
               <AmountInput
@@ -5551,7 +5855,7 @@ export function PosPage() {
             </div>
             <div className="grid gap-2">
               <Label htmlFor="pos-cash-move-reason">Alasan (wajib)</Label>
-              <Input id="pos-cash-move-reason" value={cashMoveReason} onChange={(e) => setCashMoveReason(e.target.value)} placeholder="Mis. tambah modal kecil / bayar kurir" />
+              <Input id="pos-cash-move-reason" value={cashMoveReason} onChange={(e) => setCashMoveReason(e.target.value)} placeholder={cashMoveMode === "transfer" ? "Mis. Setor ke BCA" : "Mis. tambah modal kecil / bayar kurir"} />
             </div>
           </div>
           <DialogFooter>

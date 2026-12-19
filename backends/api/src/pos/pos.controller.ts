@@ -126,6 +126,7 @@ export class PosController {
       actorUsername?: string;
       at?: string;
       approvalId?: string;
+      destination?: { kind?: string; accountId?: string; accountLabel?: string } | null;
     },
   ) {
     return trackPush(request, "cash-movement", body?.id, () =>

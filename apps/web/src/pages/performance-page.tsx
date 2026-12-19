@@ -13,6 +13,7 @@ import { DataTableToolbarReset } from "@/components/data-table-toolbar-reset"
 import {
   createResourceColumnHelper, ResourceColumnHeader, ResourceDataTable, resourceBaseColumns,
 } from "@/components/resource-data-table"
+import { DATE_FILTERS } from "@/lib/list-date-filters"
 import { ShellMainContent } from "@/components/shell-main-content"
 import { Badge } from "@starter/ui/badge"
 import { Button } from "@starter/ui/button"
@@ -637,7 +638,7 @@ export function PerformancePage() {
               <div className="flex flex-col gap-3">
                 <p className="text-sm text-muted-foreground">Draft → Finalized (score locked). Reopen a finalized review to send it back to draft. Only drafts can be edited or deleted.</p>
                 <ResourceDataTable
-                  data={filteredReviews} columns={reviewColumns}
+                  data={filteredReviews} dateFilter={DATE_FILTERS.performanceReview} columns={reviewColumns}
                   searchValue={reviewQuery} onSearchChange={setReviewQuery}
                   searchPlaceholder="Search review, employee, reviewer, period…"
                   batchEntityName="review" onBatchDelete={onBulkDeleteReviews}

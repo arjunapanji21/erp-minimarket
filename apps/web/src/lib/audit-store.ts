@@ -88,6 +88,9 @@ export type AuditAction =
   | "activate"
   | "status-change"
   | "settings-change"
+  | "gr-reverse"
+  | "gr-reverse-repair"
+  | "gr-revise"
 
 export type AuditActor = {
   username: string
@@ -495,6 +498,9 @@ const AUDIT_ACTION_LABELS_ID: Record<string, string> = {
   activate: "Aktivasi",
   "status-change": "Ubah status",
   "settings-change": "Ubah pengaturan",
+  "gr-reverse": "Balik penerimaan",
+  "gr-reverse-repair": "Perbaiki pembalik penerimaan",
+  "gr-revise": "Revisi penerimaan",
 }
 
 /** Label aksi audit — Bahasa Indonesia bawaan; Inggris bila UI diset English. */

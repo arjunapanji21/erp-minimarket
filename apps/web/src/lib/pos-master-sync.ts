@@ -22,8 +22,9 @@ import {
   resolveLanApiBaseUrl,
   resolveLanDeviceRole,
 } from "@/lib/lan-role-store"
-import { getLanStatus, LAN_RECONNECTED_EVENT, probeMaster, setLanStatus } from "@/lib/lan-status"
+import { getLanStatus, LAN_RECONNECTED_EVENT, noteMasterReachable, noteMasterUnreachable, probeMaster } from "@/lib/lan-status"
 import { lanUserSessionHeaders } from "@/lib/lan-user-session"
+import { isBrowserServerOnly } from "@/lib/runtime-mode"
 import { isCashierMidSale } from "@/lib/cashier-presence"
 import { limitsSyncToCashierData } from "@/lib/sync-scope"
 import {
@@ -33,7 +34,7 @@ import {
   isRevivableRejectedDeadLetter,
 } from "@/lib/pos-outbox-failure"
 import { SALES_LOCAL_CAP } from "@/lib/store-sync-policy"
-import { adoptedShiftTotals, normalizeStorePolicy, type StorePolicy } from "@/lib/pos-cash-rules"
+import { adoptedShiftTotals, normalizeStorePolicy, parseCashOutDestination, type StorePolicy } from "@/lib/pos-cash-rules"
 import { queueShiftOpenFirst, remapOutboxShiftId } from "@/lib/pos-shift-recovery"
 import {
   clearOutboxWaits,
@@ -72,10 +73,13 @@ import {
 /**
  * Dorongan data POS ke NestJS+SQLite (master lokal atau master jarak jauh).
  *
- * Lokal tetap sumber operasional perangkat (offline-first): penjualan dan
- * shift ditulis lokal dulu, lalu dimasukkan outbox dan didorong ke API
- * (loopback master / IP slave). Kegagalan jaringan tidak menggagalkan
- * transaksi — antrean dicoba lagi pada penjualan berikutnya atau saat POS dibuka.
+ * PC kasir (slave EXE): lokal tetap sumber operasional perangkat (offline-first) — penjualan dan
+ * shift ditulis lokal dulu, lalu dimasukkan outbox dan didorong ke API. Kegagalan jaringan tidak
+ * menggagalkan transaksi; antrean dicoba lagi pada penjualan berikutnya atau saat POS dibuka.
+ *
+ * PC master dan browser (ADR-013): transaksi ditulis LANGSUNG ke API lokal (`commitPosAction`) dan
+ * baru dianggap selesai bila server menjawab OK — tanpa outbox. Outbox lama di master tetap
+ * dikuras oleh `startPosAutoFlush` (titik rollback), tetapi master tidak menambah item baru.
  */
 
 const OUTBOX_KEY = "starter.pos.master-outbox"
@@ -86,7 +90,7 @@ export const POS_OUTBOX_EVENT = "starter:pos-outbox"
 
 export type OfflineApproval = { approverUsername: string; reason: string; approvedAt: string }
 
-type OutboxItem = (
+export type OutboxItem = (
   | { kind: "sale"; sale: PosSaleRecord }
   | {
       kind: "sale-status"
@@ -112,7 +116,7 @@ type OutboxItem = (
     }
   | {
       kind: "cash-movement"
-      movement: { id: string; shiftId: string; kind: "cash-in" | "cash-out"; amount: number; reason: string; actorUsername: string; at: string; approvalId?: string }
+      movement: { id: string; shiftId: string; kind: "cash-in" | "cash-out"; amount: number; reason: string; actorUsername: string; at: string; approvalId?: string; destination?: { kind: "bank"; accountId: string; accountLabel: string } }
     }
   | {
       kind: "shift-open"
@@ -201,6 +205,23 @@ function rememberAckedSale(id: string): void {
   ids.add(id)
   try {
     localStorage.setItem(OUTBOX_ACK_KEY, JSON.stringify([...ids].slice(-8000)))
+  } catch {
+    /* ignore */
+  }
+}
+
+/** Tandai banyak nota sebagai sudah ada di master dengan satu tulis (hidrasi nota dari server). */
+function rememberAckedSales(ids: string[]): void {
+  const acked = loadAckedSaleIds()
+  let changed = false
+  for (const id of ids) {
+    if (!id || acked.has(id)) continue
+    acked.add(id)
+    changed = true
+  }
+  if (!changed) return
+  try {
+    localStorage.setItem(OUTBOX_ACK_KEY, JSON.stringify([...acked].slice(-8000)))
   } catch {
     /* ignore */
   }
@@ -326,11 +347,11 @@ function outboxKey(item: OutboxItem): string {
  */
 const OUTBOX_POST_TIMEOUT_MS = 45_000
 
-async function post(path: string, body: unknown): Promise<unknown> {
+async function post(path: string, body: unknown, timeoutMs: number = OUTBOX_POST_TIMEOUT_MS): Promise<unknown> {
   const base = apiUrl()
   if (!base) throw new Error("API master tidak tersedia")
   const ctrl = new AbortController()
-  const timer = setTimeout(() => ctrl.abort(), OUTBOX_POST_TIMEOUT_MS)
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs)
   let res: Response
   try {
     res = await fetch(`${base}${path}`, {
@@ -341,7 +362,7 @@ async function post(path: string, body: unknown): Promise<unknown> {
     })
   } catch (error) {
     if (ctrl.signal.aborted) {
-      const timeout = new Error(`Master tidak menjawab ${path} dalam ${OUTBOX_POST_TIMEOUT_MS / 1000} detik (timeout)`)
+      const timeout = new Error(`Master tidak menjawab ${path} dalam ${timeoutMs / 1000} detik (timeout)`)
       timeout.name = "TimeoutError"
       throw timeout
     }
@@ -472,7 +493,9 @@ function rememberShiftOpenAck(id: string): void {
  * it as open, or cannot be reached.
  */
 async function ensureActiveShiftAnnounced(): Promise<void> {
-  if (!isLanSlaveDevice()) return
+  // Browser writes directly (`ensureShiftOpenOnMaster` announces it before the first receipt); only
+  // the cashier PC (slave EXE) announces through the outbox.
+  if (!isLanSlaveDevice() || posWritesDirect()) return
   const active = peekActiveShift()
   if (!active?.id || loadShiftOpenAcks().includes(active.id)) return
   const queue = loadOutbox()
@@ -665,6 +688,8 @@ export type MasterClosedShift = {
   serverCashRefunds?: number
   serverCashIn?: number
   serverCashOut?: number
+  /** Rincian setor/transfer ke rekening (sudah termasuk di serverCashOut). */
+  serverCashOutTransfers?: { accountId: string; label: string; amount: number }[]
   transactionCount?: number
   closedByUsername?: string
   forceClose?: boolean
@@ -788,6 +813,73 @@ function blockerFromState(log: OutboxFailureLog, key: string, handling: OutboxFa
   }
 }
 
+/** Result of sending one item: `already-open` = the master already had this shift (treated as sent). */
+export type SendPosItemOutcome = "sent" | "already-open"
+
+/**
+ * POST one POS item to the master (every endpoint is idempotent by id). Shared by the outbox flush
+ * and by the direct-write path of master / browser. Throws on failure; a 409 "sudah ada di master"
+ * on shift-open is not a failure (`already-open`). Any other shift-open conflict is rethrown so the
+ * caller can read it with `registerShiftConflict`.
+ */
+export async function sendPosItem(
+  item: OutboxItem,
+  opts?: { timeoutMs?: number },
+): Promise<SendPosItemOutcome> {
+  const timeoutMs = opts?.timeoutMs ?? OUTBOX_POST_TIMEOUT_MS
+  if (item.kind === "sale") {
+    await post("/pos/sales", item.sale, timeoutMs)
+    rememberAckedSale(item.sale.id)
+  } else if (item.kind === "sale-status") {
+    await post(
+      `/pos/sales/${encodeURIComponent(item.saleId)}/status`,
+      {
+        status: item.status,
+        ...(item.approvalId ? { approvalId: item.approvalId } : {}),
+        ...(item.refundShiftId ? { refundShiftId: item.refundShiftId } : {}),
+        ...(item.offlineApproval ? { offlineApproval: item.offlineApproval } : {}),
+      },
+      timeoutMs,
+    )
+  } else if (item.kind === "sale-return") {
+    await post(`/pos/sales/${encodeURIComponent(item.saleId)}/returns`, item.payload, timeoutMs)
+  } else if (item.kind === "cash-movement") {
+    await post(`/pos/shifts/${encodeURIComponent(item.movement.shiftId)}/cash-movements`, item.movement, timeoutMs)
+  } else if (item.kind === "shift-open") {
+    try {
+      await post("/pos/shifts/open", item.shift, timeoutMs)
+      rememberShiftOpenAck(item.shift.id)
+      const conflict = loadShiftConflict()
+      if (conflict?.localShiftId === item.shift.id) saveShiftConflict(null)
+    } catch (error) {
+      // The master already has this shift (opened / auto-created elsewhere): nothing to send.
+      if (error instanceof MasterHttpError && error.status === 409 && /sudah ada di master/i.test(error.message)) {
+        rememberShiftOpenAck(item.shift.id)
+        return "already-open"
+      }
+      throw error
+    }
+  } else {
+    await post(
+      `/pos/shifts/${encodeURIComponent(item.shiftId)}/close`,
+      {
+        countedCash: item.countedCash,
+        expectedCash: item.expectedCash,
+        variance: item.variance,
+        closedByUsername: item.closedByUsername,
+        forceClose: item.forceClose,
+        forceClosePin: item.forceClosePin,
+        ...(item.varianceApprovalId ? { varianceApprovalId: item.varianceApprovalId } : {}),
+        ...(item.varianceOfflineApproval ? { varianceOfflineApproval: item.varianceOfflineApproval } : {}),
+        ...(item.ledgerIncomplete ? { ledgerIncomplete: true } : {}),
+        ...(item.closedAt ? { closedAt: item.closedAt } : {}),
+      },
+      timeoutMs,
+    )
+  }
+  return "sent"
+}
+
 export async function flushPosOutbox(
   opts?: FlushPosOutboxOptions,
 ): Promise<number> {
@@ -851,76 +943,44 @@ export async function flushPosOutbox(
         continue
       }
       try {
-        if (item.kind === "sale") {
-          await post("/pos/sales", item.sale)
-          rememberAckedSale(item.sale.id)
-          inventoryTouched = true
-        } else if (item.kind === "sale-status") {
-          await post(`/pos/sales/${encodeURIComponent(item.saleId)}/status`, {
-            status: item.status,
-            ...(item.approvalId ? { approvalId: item.approvalId } : {}),
-            ...(item.refundShiftId ? { refundShiftId: item.refundShiftId } : {}),
-            ...(item.offlineApproval ? { offlineApproval: item.offlineApproval } : {}),
-          })
-          inventoryTouched = true
-        } else if (item.kind === "sale-return") {
-          await post(`/pos/sales/${encodeURIComponent(item.saleId)}/returns`, item.payload)
-          inventoryTouched = true
-        } else if (item.kind === "cash-movement") {
-          await post(`/pos/shifts/${encodeURIComponent(item.movement.shiftId)}/cash-movements`, item.movement)
-        } else if (item.kind === "shift-open") {
-          try {
-            await post("/pos/shifts/open", item.shift)
-            rememberShiftOpenAck(item.shift.id)
-            const conflict = loadShiftConflict()
-            if (conflict?.localShiftId === item.shift.id) saveShiftConflict(null)
-          } catch (error) {
-            // The master already has this shift (opened / auto-created elsewhere): nothing to send.
-            if (error instanceof MasterHttpError && error.status === 409 && /sudah ada di master/i.test(error.message)) {
-              rememberShiftOpenAck(item.shift.id)
-              failureLog = recordOutboxSuccess(failureLog, itemKey, Date.now())
-              processed += 1
-              await yieldToUi()
-              continue
-            }
-            const active = registerShiftConflict(error)
-            if (!active) throw error
-            if (sameUser(active.cashierUsername, item.shift.cashierUsername)) {
-              // Laci & kasir yang sama: lanjutkan shift master, jangan buat shift yatim.
-              const pendingIndex = qi
-              remapOutboxShiftId(queue.slice(pendingIndex + 1), item.shift.id, active.id)
-              remapOutboxShiftId(remaining, item.shift.id, active.id)
-              queue.push(...reviveDeadLettersForShift(item.shift.id, active.id))
-              saveShiftConflict(null)
-              remaps.push({ from: item.shift.id, to: active })
-              processed += 1
-              await yieldToUi()
-              continue
-            }
-            // Shift kasir lain masih terbuka di master: tahan antrean (jangan dead-letter)
-            // sampai supervisor menutupnya; POS menampilkan peringatan.
-            saveShiftConflict({ localShiftId: item.shift.id, activeShift: active, at: new Date().toISOString() })
-            noteFailure(item, describeOutboxFailure(error), "blocked")
-            blocked = true
-            remaining.push(item)
-            emitOutboxChanged()
+        let outcome: SendPosItemOutcome
+        try {
+          outcome = await sendPosItem(item)
+        } catch (error) {
+          if (item.kind !== "shift-open") throw error
+          const active = registerShiftConflict(error)
+          if (!active) throw error
+          if (sameUser(active.cashierUsername, item.shift.cashierUsername)) {
+            // Laci & kasir yang sama: lanjutkan shift master, jangan buat shift yatim.
+            const pendingIndex = qi
+            remapOutboxShiftId(queue.slice(pendingIndex + 1), item.shift.id, active.id)
+            remapOutboxShiftId(remaining, item.shift.id, active.id)
+            queue.push(...reviveDeadLettersForShift(item.shift.id, active.id))
+            saveShiftConflict(null)
+            remaps.push({ from: item.shift.id, to: active })
             processed += 1
             await yieldToUi()
             continue
           }
-        } else {
-          await post(`/pos/shifts/${encodeURIComponent(item.shiftId)}/close`, {
-            countedCash: item.countedCash,
-            expectedCash: item.expectedCash,
-            variance: item.variance,
-            closedByUsername: item.closedByUsername,
-            forceClose: item.forceClose,
-            forceClosePin: item.forceClosePin,
-            ...(item.varianceApprovalId ? { varianceApprovalId: item.varianceApprovalId } : {}),
-            ...(item.varianceOfflineApproval ? { varianceOfflineApproval: item.varianceOfflineApproval } : {}),
-            ...(item.ledgerIncomplete ? { ledgerIncomplete: true } : {}),
-            ...(item.closedAt ? { closedAt: item.closedAt } : {}),
-          })
+          // Shift kasir lain masih terbuka di master: tahan antrean (jangan dead-letter)
+          // sampai supervisor menutupnya; POS menampilkan peringatan.
+          saveShiftConflict({ localShiftId: item.shift.id, activeShift: active, at: new Date().toISOString() })
+          noteFailure(item, describeOutboxFailure(error), "blocked")
+          blocked = true
+          remaining.push(item)
+          emitOutboxChanged()
+          processed += 1
+          await yieldToUi()
+          continue
+        }
+        if (outcome === "already-open") {
+          failureLog = recordOutboxSuccess(failureLog, itemKey, Date.now())
+          processed += 1
+          await yieldToUi()
+          continue
+        }
+        if (item.kind === "sale" || item.kind === "sale-status" || item.kind === "sale-return") {
+          inventoryTouched = true
         }
         failureLog = recordOutboxSuccess(failureLog, itemKey, Date.now())
         sent += 1
@@ -1022,7 +1082,10 @@ export async function flushPosOutbox(
     lastFlushNetworkFailed = networkFailed
     lastFlushMoreDue = hitLimit && !blocked && !networkFailed
     // "Offline" only when the request did not reach the master; a rejection is shown as such.
-    if (queue.length > 0) setLanStatus(unreachable ? "offline" : "online")
+    if (queue.length > 0) {
+      if (unreachable) noteMasterUnreachable()
+      else noteMasterReachable()
+    }
     // Sisanya diproses tick berikutnya agar React sempat paint (item tertahan menunggu jadwalnya).
     if ((lastFlushMoreDue || arrivedDuring.length > 0) && !blocked && !networkFailed) {
       scheduleAutoFlush(0)
@@ -1283,7 +1346,7 @@ async function autoFlushTick(): Promise<void> {
     return
   }
   if (isLanSlaveDevice() && getLanStatus() !== "online") {
-    await probeMaster(2_000)
+    await probeMaster()
   }
   const nowMs = Date.now()
   if (nowMs - lastReconcileAt > 15_000) {
@@ -1336,7 +1399,7 @@ async function autoFlushTick(): Promise<void> {
   if (pending === 0) {
     // Master (dan admin di slave) menarik nota kasir lain walau antrean lokal kosong.
     void pullRemoteSalesIfNeeded()
-    if (isLanSlaveDevice() && getLanStatus() !== "online") await probeMaster(2_000)
+    if (isLanSlaveDevice() && getLanStatus() !== "online") await probeMaster()
     autoFlushDelay = 5_000
     scheduleAutoFlush(getLanStatus() === "offline" ? 10_000 : 30_000)
     return
@@ -1570,6 +1633,7 @@ async function reconcileHydratedSalesToFinance(sales: PosSaleRecord[]): Promise<
         amount: Number(row.amount) || 0,
         reason: String(row.reason ?? ""),
         at: row.at != null ? String(row.at) : undefined,
+        destination: parseCashOutDestination(row.destination),
       }))
       await reconcileMasterPosCashMovementsToFinanceAsync(movements, { chunkSize: 40 })
     }
@@ -1612,6 +1676,9 @@ export async function hydratePosSalesFromMaster(opts?: { limit?: number }): Prom
       return 0
     }
     const merged = mergePosSalesFromMaster(sales)
+    // Every receipt the master listed is already on the master: never re-send another cashier's
+    // receipts from `reconcileLocalSalesToOutbox` (S5).
+    rememberAckedSales(sales.map((sale) => sale.id))
     // Slave tidak menulis ledger keuangan; master merekonsiliasi setelah merge.
     await reconcileHydratedSalesToFinance(merged)
     return sales.length
@@ -1698,6 +1765,184 @@ export function listLocalArchiveSalesForPublish(): PosSaleRecord[] {
         s.id.startsWith("sale_mig_") ||
         Boolean((s as { archive?: boolean }).archive)),
   )
+}
+
+/* ── Direct write (master PC + browser, ADR-013): write → wait for the server OK → then local effects ── */
+
+/** Master PC (local sidecar) and browser clients write straight to the API; only the cashier PC (slave EXE) queues. */
+export function posWritesDirect(): boolean {
+  if (!posMasterEnabled()) return false
+  return isBrowserServerOnly() || resolveLanDeviceRole() === "master"
+}
+
+/** A direct write must answer quickly: the cashier is waiting at the counter. */
+export const DIRECT_WRITE_TIMEOUT_MS = 10_000
+
+const DIRECT_WRITE_LABEL: Record<OutboxItem["kind"], string> = {
+  sale: "Penjualan",
+  "sale-status": "Perubahan status nota",
+  "sale-return": "Retur",
+  "cash-movement": "Kas masuk/keluar",
+  "shift-open": "Pembukaan shift",
+  "shift-close": "Penutupan shift",
+}
+
+/** A direct write that did not reach / was refused by the server; nothing was stored. */
+export class PosWriteError extends Error {
+  /** `unreachable` = no answer (network / timeout); `rejected` = the server answered with an error. */
+  readonly kind: "unreachable" | "rejected"
+  readonly status: number | null
+  readonly itemKind: OutboxItem["kind"]
+  readonly original: unknown
+  constructor(kind: "unreachable" | "rejected", message: string, itemKind: OutboxItem["kind"], status: number | null, original: unknown) {
+    super(message)
+    this.name = "PosWriteError"
+    this.kind = kind
+    this.status = status
+    this.itemKind = itemKind
+    this.original = original
+  }
+}
+
+function serverRejectionDetail(error: MasterHttpError): string {
+  const body = error.body as { message?: unknown } | null
+  if (body && typeof body === "object") {
+    const m = body.message
+    if (typeof m === "string" && m.trim()) return m.trim()
+    if (Array.isArray(m)) {
+      const joined = m.filter((x): x is string => typeof x === "string").join("; ")
+      if (joined) return joined
+    }
+  }
+  return error.message.replace(/^HTTP \d+\s*/, "").trim() || `HTTP ${error.status}`
+}
+
+function toPosWriteError(item: OutboxItem, error: unknown): PosWriteError {
+  const label = DIRECT_WRITE_LABEL[item.kind]
+  if (error instanceof MasterHttpError) {
+    noteMasterReachable()
+    return new PosWriteError(
+      "rejected",
+      `${label} BELUM tersimpan — ditolak server: ${serverRejectionDetail(error)}`,
+      item.kind,
+      error.status,
+      error,
+    )
+  }
+  noteMasterUnreachable()
+  return new PosWriteError(
+    "unreachable",
+    `${label} BELUM tersimpan — server toko tidak terjangkau atau tidak menjawab. Periksa koneksi/aplikasi server, lalu coba lagi.`,
+    item.kind,
+    null,
+    error,
+  )
+}
+
+let directRefreshPending = false
+
+/** Refresh the read mirror (stock, receipts) in the background after a direct write (what the flush did for the outbox). */
+function scheduleDirectWriteRefresh(item: OutboxItem): void {
+  if (directRefreshPending) return
+  directRefreshPending = true
+  const touchesStock = item.kind === "sale" || item.kind === "sale-status" || item.kind === "sale-return"
+  void import("@/lib/heavy-work")
+    .then(({ scheduleBackgroundTask }) => {
+      scheduleBackgroundTask("pos-direct-refresh", async () => {
+        directRefreshPending = false
+        if (touchesStock) {
+          try {
+            const { refreshLiveCollections } = await import("@/lib/live-refresh")
+            await refreshLiveCollections()
+          } catch {
+            /* best-effort */
+          }
+        }
+        if (!limitsSyncToCashierData()) {
+          try {
+            await hydratePosSalesFromMaster({ limit: 50 })
+          } catch {
+            /* best-effort */
+          }
+        }
+      })
+    })
+    .catch(() => {
+      directRefreshPending = false
+    })
+}
+
+/**
+ * Commit one POS action.
+ * - master PC / browser: POST straight to the API and wait for the server OK (10 s). Throws
+ *   `PosWriteError` (nothing stored; the caller must keep the cart and apply NO local effects).
+ *   Idempotent by client id, so the same item may be retried after a timeout.
+ * - cashier PC (slave EXE): queued in the outbox as before (`queued`).
+ */
+export async function commitPosAction(item: OutboxItem): Promise<SendPosItemOutcome | "queued"> {
+  if (!posWritesDirect()) {
+    enqueue(item)
+    return "queued"
+  }
+  let outcome: SendPosItemOutcome
+  try {
+    await ensureLanDeviceToken()
+    outcome = await sendPosItem(item, { timeoutMs: DIRECT_WRITE_TIMEOUT_MS })
+  } catch (error) {
+    throw toPosWriteError(item, error)
+  }
+  noteMasterReachable()
+  scheduleDirectWriteRefresh(item)
+  return outcome
+}
+
+type ShiftCloseInput = Parameters<typeof pushShiftCloseToMaster>[0]
+
+/** Direct mode counterpart of `pushShiftCloseToMaster` (throws `PosWriteError`; the close time is taken now). */
+export async function commitShiftClose(input: ShiftCloseInput): Promise<SendPosItemOutcome | "queued"> {
+  return commitPosAction({ kind: "shift-close", closedAt: new Date().toISOString(), ...input })
+}
+
+/** The master no longer has this shift open (unknown or already closed): a local close has nothing left to send. */
+export function isShiftGoneOnMaster(error: unknown): boolean {
+  if (!(error instanceof PosWriteError) || error.kind !== "rejected") return false
+  return error.status === 404 || (error.status === 409 && /sudah tertutup/i.test(error.message))
+}
+
+/**
+ * Before the pay dialog (direct mode): is the server answering? True = continue.
+ * Skips the probe when the last contact was fine.
+ */
+export async function preflightDirectWrite(): Promise<boolean> {
+  if (!posWritesDirect()) return true
+  if (getLanStatus() === "online") return true
+  return probeMaster()
+}
+
+const shiftAnnounceInFlight = new Map<string, Promise<void>>()
+
+/** True when this PC already knows the master has this shift open (acknowledged open). */
+export function isShiftOpenAcked(shiftId: string): boolean {
+  return loadShiftOpenAcks().includes(shiftId)
+}
+
+/**
+ * Direct mode: make sure the master has the shift before a receipt / cash movement / close that
+ * refers to it (an auto-opened shift is only local until now). Idempotent; throws `PosWriteError`
+ * (a 409 `REGISTER_SHIFT_OPEN` keeps its body: read it with `registerShiftConflict(error.original)`).
+ */
+export async function ensureShiftOpenOnMaster(shift: Extract<OutboxItem, { kind: "shift-open" }>["shift"]): Promise<void> {
+  if (!posWritesDirect() || isShiftOpenAcked(shift.id)) return
+  let run = shiftAnnounceInFlight.get(shift.id)
+  if (!run) {
+    run = commitPosAction({ kind: "shift-open", shift })
+      .then(() => undefined)
+      .finally(() => {
+        shiftAnnounceInFlight.delete(shift.id)
+      })
+    shiftAnnounceInFlight.set(shift.id, run)
+  }
+  await run
 }
 
 function enqueue(item: OutboxItem): void {

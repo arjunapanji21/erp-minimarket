@@ -14,6 +14,7 @@ import { DataTableToolbarReset } from "@/components/data-table-toolbar-reset"
 import {
   createResourceColumnHelper, ResourceColumnHeader, ResourceDataTable, resourceBaseColumns,
 } from "@/components/resource-data-table"
+import { DATE_FILTERS } from "@/lib/list-date-filters"
 import { ShellMainContent } from "@/components/shell-main-content"
 import { Badge } from "@starter/ui/badge"
 import { Button } from "@starter/ui/button"
@@ -755,7 +756,7 @@ export function PayrollPage() {
               <div className="flex flex-col gap-3">
                 <p className="text-sm text-muted-foreground">Draft → Approved (lines lock) → Paid. Paid is final and cannot be cancelled. Click View payslips to open a run.</p>
                 <ResourceDataTable
-                  data={filteredRuns} columns={runColumns}
+                  data={filteredRuns} dateFilter={DATE_FILTERS.payrollRun} columns={runColumns}
                   searchValue={runQuery} onSearchChange={setRunQuery}
                   searchPlaceholder="Search run number, period, status…"
                   batchEntityName="run" onBatchDelete={onBulkDeleteRuns}

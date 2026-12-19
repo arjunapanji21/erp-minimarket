@@ -40,20 +40,27 @@ export type ProbeResult = {
   health?: { status?: string; db?: string; time?: string; lanAddresses?: string[]; version?: string } | null
 }
 
+export type LanFirewallStatus = { supported: boolean; ruleExists: boolean; publicNetworks: string[]; detail: string }
+
 export type SystemCheckDeps = {
   role: "master" | "slave"
   isDesktop: boolean
   masterHost: string
   probe(): Promise<ProbeResult>
   sidecarHealthy?(): Promise<boolean>
+  /** Master PC (Windows desktop): Windows network category + firewall rule for TCP 8787. */
+  lanFirewall?(): Promise<LanFirewallStatus>
   restartSidecar?(): Promise<void>
-  backup(): Promise<{ name: string }>
+  /** Pre-repair backup; the server may return a recent verified one (`reused`) instead of a new copy. */
+  backup(): Promise<{ name: string; reused?: boolean }>
   serverChecks(clientTime: string): Promise<ServerCheckResult[]>
   reconcileApply(): Promise<{ applied: number }>
   outbox(): { pending: number; dead: number }
   flushOutbox(): Promise<number>
   /** Rekonsiliasi ledger kasir (opsional — dilewati bila tidak diisi). */
   posLedger?: () => Promise<PosLedgerReport>
+  /** PC master: penerimaan barang yang dibatalkan tetapi jurnalnya belum dibalik (opsional). */
+  grReversalCheck?: () => { count: number; numbers: string[] }
   licence(): { status: "ok" | "warn" | "error"; message: string }
   now(): Date
 }
@@ -69,6 +76,7 @@ export function resetCheckBackupMemory(): void {
 export const STEP_TITLES: Record<string, string> = {
   service: "Layanan PC master",
   lan: "Jaringan ke PC master",
+  lan_access: "Akses LAN dari PC kasir",
   backup_now: "Backup sebelum perbaikan",
   db: "Database",
   backup: "Backup",
@@ -82,6 +90,7 @@ export const STEP_TITLES: Record<string, string> = {
   sync_batch: "Sync penerimaan barang",
   queue: "Antrean kirim ke master",
   pos_ledger: "Nota kasir vs master",
+  gr_reversal: "Jurnal pembalik penerimaan barang (GRN)",
   licence: "Lisensi",
 }
 
@@ -93,6 +102,42 @@ export function lanCauses(masterHost: string): string[] {
     `Alamat IP PC master berubah (sekarang diisi: ${masterHost || "-"}). Lihat IP di PC master: Pengaturan → Peran LAN`,
     "Windows Firewall di PC master memblokir port 8787 (lihat panduan operator)",
   ]
+}
+
+/** Fixes the panel may run without asking: no PIN, not restore, not the manual-only sync batch repair. */
+export function isSafeFix(fix: StepFix): boolean {
+  // repair-sync-batch hanya diklik manual: jangan restart/antre ulang tiap cek.
+  // fix-firewall membuka jendela izin Windows (UAC): hanya bila pemilik menekan tombolnya.
+  // repair-gr-reversal memposting jurnal keuangan: hanya setelah pemilik mengonfirmasi.
+  return (
+    !fix.needsPin &&
+    fix.action !== "restore" &&
+    fix.action !== "repair-sync-batch" &&
+    fix.action !== "fix-firewall" &&
+    fix.action !== "repair-gr-reversal"
+  )
+}
+
+/** Steps whose fix runs automatically after a check: only safe fixes on yellow/red steps. */
+export function autoFixSteps<T extends Pick<CheckStep, "status" | "fix">>(steps: T[]): T[] {
+  return steps.filter((s) => s.fix && (s.status === "warn" || s.status === "error") && isSafeFix(s.fix))
+}
+
+/** Ping still answers when port 8787 is blocked, so check the Windows side explicitly. */
+export function describeLanAccess(access: LanFirewallStatus): Pick<CheckStep, "status" | "message" | "fix"> {
+  const problems: string[] = []
+  if (access.publicNetworks.length > 0) {
+    problems.push(`jaringan Windows "${access.publicNetworks.join(", ")}" bertipe Public (PC kasir diblokir)`)
+  }
+  if (!access.ruleExists) problems.push("aturan firewall LUNAKERAS ERP untuk port 8787 tidak ada")
+  if (problems.length === 0) {
+    return { status: "ok", message: "Jaringan Private dan aturan firewall port 8787 aktif — PC kasir bisa terhubung.", fix: null }
+  }
+  return {
+    status: "warn",
+    message: `PC kasir bisa gagal terhubung walau ping berhasil: ${problems.join("; ")}. Tekan tombol perbaikan lalu setujui izin administrator Windows.`,
+    fix: { action: "fix-firewall", label: "Perbaiki akses LAN (izin Windows)", needsPin: false },
+  }
 }
 
 export function worstStatus(steps: Pick<CheckStep, "status">[]): "ok" | "warn" | "error" {
@@ -156,6 +201,10 @@ export async function runSystemCheck(deps: SystemCheckDeps, onUpdate: (steps: Ch
             },
       )
     }
+    if (deps.lanFirewall) {
+      const access = await deps.lanFirewall().catch(() => null)
+      if (access?.supported) set(add("lan_access"), describeLanAccess(access))
+    }
   } else {
     const step = add("lan")
     set(
@@ -187,7 +236,12 @@ export async function runSystemCheck(deps: SystemCheckDeps, onUpdate: (steps: Ch
       } else {
         const b = await deps.backup()
         recentCheckBackup = { at: deps.now().getTime(), name: b.name }
-        set(bstep, { status: "ok", message: `Backup dibuat & diverifikasi: ${b.name}` })
+        set(
+          bstep,
+          b.reused
+            ? { status: "ok", message: `Backup terbaru masih baru (kurang dari 30 menit), dipakai lagi: ${b.name}` }
+            : { status: "ok", message: `Backup dibuat & diverifikasi: ${b.name}` },
+        )
       }
     } catch (error) {
       const msg = errText(error)
@@ -263,6 +317,26 @@ export async function runSystemCheck(deps: SystemCheckDeps, onUpdate: (steps: Ch
       set(ledger, { status: view.status, message: view.message, fix: view.fix })
     } catch (error) {
       set(ledger, { status: "warn", message: `Pemeriksaan nota kasir gagal: ${errText(error)}` })
+    }
+  }
+
+  // 4c) Penerimaan barang dibatalkan tanpa jurnal pembalik (data lama).
+  if (deps.grReversalCheck) {
+    const gr = add("gr_reversal")
+    try {
+      const found = deps.grReversalCheck()
+      set(
+        gr,
+        found.count > 0
+          ? {
+              status: "warn",
+              message: `${found.count} penerimaan barang dibatalkan, tetapi jurnal Persediaan/Utang-nya belum dibalik (${found.numbers.slice(0, 5).join(", ")}${found.count > 5 ? ", …" : ""}). Neraca masih menghitung barang & utang itu.`,
+              fix: { action: "repair-gr-reversal", label: "Posting jurnal pembalik", needsPin: true },
+            }
+          : { status: "ok", message: "Semua penerimaan barang yang dibatalkan sudah punya jurnal pembalik." },
+      )
+    } catch (error) {
+      set(gr, { status: "warn", message: `Pemeriksaan jurnal pembalik gagal: ${errText(error)}` })
     }
   }
 

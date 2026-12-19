@@ -19,20 +19,17 @@ test("modul di HP server-only", async ({ browser }) => {
     method: "POST",
     body: JSON.stringify({ id: "acc-phone", email: "phone@toko.id", username: "phone", name: "phone", role: "owner", salt, hash }),
   })
-  const reg = await api("/devices/browser-registers", { method: "POST", body: JSON.stringify({ label: "HP uji" }) })
   const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true })
   const page = await ctx.newPage()
   await observeLongTasks(page)
   await throttleCpu(page, Number(process.env.PHONE_CPU ?? 4))
   await page.addInitScript(() => sessionStorage.setItem("starter.runtime.force-browser-server-only", "1"))
-  await page.goto(`${base}/pair-browser`)
-  await page.locator("#browser-claim-code").fill(reg.body.claimCode as string)
-  await page.getByRole("button", { name: /pasang|hubungkan|daftar|pair|lanjut/i }).first().click()
+  await page.goto(`${base}/login`)
   await page.locator("#login").waitFor({ state: "visible", timeout: 60_000 })
   await page.locator("#login").fill("phone")
   await page.locator("#password").fill(PASSWORD)
   await page.locator("form button[type=submit]").first().click()
-  await expect(page).not.toHaveURL(/\/login|\/pair-browser/, { timeout: 60_000 })
+  await expect(page).not.toHaveURL(/\/login/, { timeout: 60_000 })
   page.on("pageerror", (e) => console.log(`[phone] pageerror ${String(e).slice(0, 300)}`))
   page.on("console", (m) => (m.type() === "error") && console.log(`[phone] console ${m.text().slice(0, 300)}`))
 

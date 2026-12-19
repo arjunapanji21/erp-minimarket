@@ -25,6 +25,7 @@ import {
   ResourceDataTable,
   resourceBaseColumns,
 } from "@/components/resource-data-table"
+import { DATE_FILTERS } from "@/lib/list-date-filters"
 import { ShellMainContent } from "@/components/shell-main-content"
 import { Badge } from "@starter/ui/badge"
 import { Button } from "@starter/ui/button"
@@ -367,7 +368,7 @@ export function ProductionsPage() {
               <p className="text-sm text-muted-foreground">Open a row to view or edit. Draft → Start (availability check only) → Complete posts stock exactly once; completed work orders are read-only.</p>
             </div>
             <ResourceDataTable
-              data={filtered} columns={columns}
+              data={filtered} dateFilter={DATE_FILTERS.workOrder} columns={columns}
               searchValue={query} onSearchChange={setQuery}
               searchPlaceholder="Search number, BoM, product, SKU, owner…"
               initialPageSize={25}

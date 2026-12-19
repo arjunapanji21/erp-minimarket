@@ -43,8 +43,10 @@ export class SystemController {
 
   @Post("backup")
   @HttpCode(200)
-  backup(@Headers("x-system-token") token: string, @Body() body: { reason?: string }) {
-    return this.system.backupNow(this.system.resolveToken(token), String(body?.reason ?? "sebelum perbaikan").slice(0, 60));
+  backup(@Headers("x-system-token") token: string, @Body() body: { reason?: string; reuseRecent?: boolean }) {
+    return this.system.backupNow(this.system.resolveToken(token), String(body?.reason ?? "sebelum perbaikan").slice(0, 60), "pre-repair", {
+      reuseRecent: body?.reuseRecent === true,
+    });
   }
 
   @Get("backups")
@@ -230,9 +232,9 @@ export class SystemEmergencyController {
 
   @Post("backup")
   @HttpCode(200)
-  backup(@Req() req: unknown, @Headers("x-system-token") token: string) {
+  backup(@Req() req: unknown, @Headers("x-system-token") token: string, @Body() body: { reuseRecent?: boolean }) {
     assertLoopback(req);
-    return this.system.backupNow(this.system.resolveToken(token), "darurat");
+    return this.system.backupNow(this.system.resolveToken(token), "darurat", "pre-repair", { reuseRecent: body?.reuseRecent === true });
   }
 
   /** Aksi berisiko: wajib token sesi + PIN pemilik diketik ulang. */

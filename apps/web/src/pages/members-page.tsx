@@ -17,6 +17,9 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@starter/ui/dialog"
+import { ListDateFilterPicker } from "@/components/list-date-filter-picker"
+import { useListDateFilter } from "@/lib/use-list-date-filter"
+import { DATE_FILTERS } from "@/lib/list-date-filters"
 import { Input } from "@starter/ui/input"
 import { Label } from "@starter/ui/label"
 import {
@@ -139,18 +142,20 @@ export function MembersPage() {
   }, [detail])
 
   const deferredQuery = React.useDeferredValue(query)
+  const dateFiltered = useListDateFilter(DATE_FILTERS.memberJoined, members)
+  const dateRows = dateFiltered.rows
   const filtered = React.useMemo(() => {
     const q = deferredQuery.trim().toLowerCase()
-    if (!q) return members
+    if (!q) return dateRows
     // #138: cocokkan telepon hanya bila query memuat digit (sebelumnya includes("") cocok ke semua).
     const digits = q.replace(/\D/g, "")
-    return members.filter(
+    return dateRows.filter(
       (member) =>
         member.name.toLowerCase().includes(q) ||
         member.code.toLowerCase().includes(q) ||
         (digits !== "" && member.phone.includes(digits)),
     )
-  }, [members, deferredQuery])
+  }, [dateRows, deferredQuery])
   // Jumlah baris tampil terikat pada query: query berubah → kembali ke halaman pertama (tanpa effect).
   const [pageState, setPageState] = React.useState({ q: "", n: MEMBER_PAGE_SIZE })
   const visibleCount = pageState.q === deferredQuery ? pageState.n : MEMBER_PAGE_SIZE
@@ -264,14 +269,25 @@ export function MembersPage() {
 
       <LoyaltySettingsCard onChange={() => setMembers(loadMembers())} />
 
-      <div className="relative max-w-sm">
-        <SearchIcon className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
-        <Input
-          value={query}
-          onChange={(event) => setQuery(event.target.value)}
-          placeholder="Cari nama, kode, atau nomor telepon…"
-          className="ps-8"
-        />
+      <div className="flex flex-wrap items-center gap-2">
+        <div className="relative w-full max-w-sm">
+          <SearchIcon className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
+          <Input
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            placeholder="Cari nama, kode, atau nomor telepon…"
+            className="ps-8"
+          />
+        </div>
+        {dateFiltered.selection ? (
+          <ListDateFilterPicker
+            config={DATE_FILTERS.memberJoined}
+            selection={dateFiltered.selection}
+            onChange={dateFiltered.setSelection}
+            shown={dateRows.length}
+            total={members.length}
+          />
+        ) : null}
       </div>
 
       <Card>

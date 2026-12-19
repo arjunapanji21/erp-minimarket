@@ -601,6 +601,8 @@ export function recordTransfer(
     amount: number
     memo: string
     date?: string
+    /** POS laci → bank: izinkan buku negatif bila uang fisik di laci lebih besar dari saldo buku. */
+    allowOverdraft?: boolean
   },
 ): CashBankStore | { error: string } {
   if (input.fromAccountId === input.toAccountId) {
@@ -623,7 +625,7 @@ export function recordTransfer(
     code: from.currency,
     locale: "",
   })
-  if (rounded > from.balance) {
+  if (!input.allowOverdraft && rounded > from.balance) {
     return { error: "Saldo tidak cukup" }
   }
 

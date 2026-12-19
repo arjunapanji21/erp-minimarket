@@ -55,6 +55,7 @@ import {
   type LedgerIds,
 } from "@/lib/collection-sync-ledger"
 import { isStaleEpochMessage } from "@/lib/db-epoch"
+import { guardStockTakingOps } from "@/lib/stock-taking-sync-guard"
 import { snapshotsMayPush } from "@/lib/db-epoch-client"
 import { onSnapshotGate, snapshotsMayDefer } from "@/lib/snapshot-push-gate"
 import {
@@ -679,10 +680,32 @@ export type CollectionSyncOutcome = "ok" | "failed" | "skipped"
 const HELD_FOR_MANAGER =
   "Menunggu login Admin, Pemilik, atau Manager di PC ini — perubahan ini tidak bisa dikirim dengan login kasir."
 
-/** Durable pending ledger: only cashier PCs (the master writes to its own local server). */
+/**
+ * Durable pending ledger, every role: a change saved on the master PC but not yet confirmed by its
+ * own local server (PC switched off, API still starting) is re-sent on the next sync tick instead of
+ * being lost to the next full hydrate. A slave does not get a second queue: the ledger is keyed by
+ * collection and id, so tracking the same ids twice is a no-op (ledgerAdd is idempotent).
+ */
 function trackLedger(fn: Parameters<typeof updateCollectionSyncLedger>[0]): void {
-  if (!isLanSlaveDevice()) return
   updateCollectionSyncLedger(fn)
+}
+
+/**
+ * Rows the server just accepted outside the outbox (collection-direct.ts): make them the new base so
+ * the next sync does not plan them again. Without an existing base nothing is written: a base holding
+ * only these rows would make the next sync create every other local row (overwriting server values).
+ */
+export function adoptCommittedRows(
+  name: string,
+  change: { upserts?: ReadonlyArray<Record<string, unknown>>; deletes?: readonly string[] },
+): void {
+  const base = loadBase(name)
+  if (!base) return
+  for (const row of change.upserts ?? []) {
+    if (typeof row.id === "string" && row.id) base[row.id] = fieldHashes(row)
+  }
+  for (const id of change.deletes ?? []) delete base[id]
+  saveBase(name, base)
 }
 
 function opIdsOf(ops: readonly SyncOp[]): LedgerIds {
@@ -791,6 +814,8 @@ export async function syncCollectionSnapshot(
       plannedBase = planned.base
       await yieldToUi()
     }
+    // Stok opname: hitungan berjalan lewat event (stock-count-queue); sinkron koleksi tidak menulis ulang `lines`.
+    if (name === "stock_taking") ops = guardStockTakingOps(name, ops, new Map(rows.map((r) => [r.id, r])))
     // Slave: every planned row is on the durable ledger until the master confirms it.
     trackLedger((l) => ledgerAdd(l, name, opIdsOf(ops), Date.now()))
     // Cashier login: purchasing ops it may send (deletes / item edits stay manager-only and are

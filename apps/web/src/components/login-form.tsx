@@ -12,6 +12,7 @@ import { defaultHomePathForRole, resolveCurrentRole } from "@/lib/access-control
 import { setSession } from "@/lib/auth"
 import { refreshAuthAccountsFromMaster, verifyAuthPassword } from "@/lib/auth-accounts"
 import { recordAudit } from "@/lib/audit-store"
+import { isBrowserServerOnly } from "@/lib/lan-role-store"
 
 function isTeamMemberAllowedToLogin(email: string): boolean {
   try {
@@ -53,7 +54,13 @@ export function LoginForm({
       entity: `Session ${email}`,
       details: effectiveRole ? `Signed in as ${effectiveRole}.` : "Signed in.",
     })
-    navigate(defaultHomePathForRole(effectiveRole), { replace: true })
+    const home = defaultHomePathForRole(effectiveRole)
+    // Browser: reload so boot hydrates data with the new login session (data needs a session).
+    if (isBrowserServerOnly()) {
+      window.location.replace(home)
+      return
+    }
+    navigate(home, { replace: true })
   }
 
   function onSubmit(event: FormEvent<HTMLFormElement>) {

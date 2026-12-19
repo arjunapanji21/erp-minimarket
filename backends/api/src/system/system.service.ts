@@ -9,7 +9,8 @@ import {
   UnauthorizedException,
 } from "@nestjs/common";
 import { createHash, randomBytes, randomUUID, scrypt, timingSafeEqual } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, openSync, readFileSync, readSync, closeSync, readdirSync, rmSync, statSync, statfsSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, openSync, readFileSync, readSync, closeSync, readdirSync, rmSync, statSync, statfsSync, writeFileSync } from "node:fs";
+import { copyFile } from "node:fs/promises";
 import { arch, platform, release } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -24,18 +25,22 @@ import {
   createVerifiedBackup,
   dataDirOf,
   listBackupFiles,
+  pinBackups,
   readState,
   runScheduledBackups,
   stamp,
   uniqueStamp,
-  verifyBackupFile,
+  verifyBackupFileAsync,
+  verifyBackupFileCached,
   writeState,
+  type BackupRecord,
 } from "./backups";
 import { acknowledgeClock, CLOCK_SKEW_ERROR_MS, CLOCK_SKEW_WARN_MS, describeSkew, recordClockSeen } from "./clock";
 import { countRecentEvents, logEvent, logsDir } from "./logger";
 import { redactText, redactValue } from "./redact";
 import { appVersion } from "./version";
 import { buildZip, type ZipEntry } from "./zip";
+import { checkDatabaseFile } from "./offload";
 import { applyCostingRepair, planCostingRepair } from "./costing-repair";
 import { applyOrphanShiftRepair, findOrphanSales } from "./orphan-shifts";
 import { applyReturnDrawerRepair, planReturnDrawerRepair } from "./return-drawer-repair";
@@ -53,6 +58,8 @@ export const RECONCILE_PIN_THRESHOLD = { items: 10, absQuantity: 50 };
 /** Shift terbuka lebih lama dari ini dianggap "lupa ditutup". */
 export const STALE_SHIFT_MS = 18 * 3_600_000;
 const TOKEN_TTL_MS = 20 * 60_000;
+/** A check run reuses a verified backup younger than this instead of writing another full copy. */
+export const BACKUP_REUSE_MS = 30 * 60_000;
 const LEDGER_COUNTED = new Set(["applied", "applied-by-pos", "opening-balance", "reconcile"]);
 
 export type CheckStatus = "ok" | "warn" | "error";
@@ -138,6 +145,7 @@ export class SystemService implements OnModuleInit, OnModuleDestroy {
       db: health ? { state: health.state, detail: health.detail.slice(0, 5) } : { state: "ok" },
     });
     if (!backupsDirOf(this.db)) return;
+    void this.seedPinnedBackups();
     const initial = Number(process.env.KIT_BACKUP_INITIAL_DELAY_MS ?? 60_000);
     const every = Number(process.env.KIT_BACKUP_INTERVAL_MS ?? 30 * 60_000);
     if (initial >= 0) {
@@ -197,12 +205,12 @@ export class SystemService implements OnModuleInit, OnModuleDestroy {
   }
 
   /** File backup sehat terbaru (dipakai memverifikasi PIN saat database utama rusak). */
-  latestHealthyBackup(): string | null {
+  async latestHealthyBackup(): Promise<string | null> {
     const dir = backupsDirOf(this.db);
     for (const f of listBackupFiles(dir)) {
       if (f.kind === "pre-restore") continue;
       const file = join(dir as string, f.name);
-      if (verifyBackupFile(file).ok) return file;
+      if ((await verifyBackupFileCached(file)).ok) return file;
     }
     return null;
   }
@@ -224,7 +232,7 @@ export class SystemService implements OnModuleInit, OnModuleDestroy {
       }
       user = await this.db.get("pos_users", name);
     } else {
-      const file = againstFile ?? this.latestHealthyBackup();
+      const file = againstFile ?? (await this.latestHealthyBackup());
       if (!file) throw new ServiceUnavailableException("Database rusak dan belum ada backup sehat untuk memverifikasi PIN");
       this.assertNotLocked(name);
       user = userFromFile(file, name);
@@ -354,9 +362,31 @@ export class SystemService implements OnModuleInit, OnModuleDestroy {
 
   /* ── backup & pemulihan ── */
 
-  async backupNow(actor: { username: string; role: string }, reason = "pre-repair") {
+  /** Newest full backup written within `maxAgeMs` that still passes verification (cached by size + mtime). */
+  async recentVerifiedBackup(maxAgeMs = BACKUP_REUSE_MS): Promise<BackupRecord | null> {
+    const dir = backupsDirOf(this.db);
+    const latest = listBackupFiles(dir).find((f) => f.kind !== "pre-restore");
+    if (!dir || !latest || Date.now() - Date.parse(latest.modifiedAt) > maxAgeMs) return null;
+    const check = await verifyBackupFileCached(join(dir, latest.name));
+    if (!check.ok) return null;
+    return { name: latest.name, kind: latest.kind, at: latest.modifiedAt, bytes: check.bytes, entities: check.entities };
+  }
+
+  async backupNow(
+    actor: { username: string; role: string },
+    reason = "pre-repair",
+    kind: "pre-repair" | "pre-migration" = "pre-repair",
+    opts: { reuseRecent?: boolean } = {},
+  ): Promise<BackupRecord & { syncLogPruned: number; reused?: boolean }> {
     if (!storeHealthy(this.db)) throw new ServiceUnavailableException("Database rusak — backup baru tidak dibuat (pakai backup sehat terakhir)");
-    const outcome = await createVerifiedBackup(this.db, "pre-repair", `backup_pre-repair_${uniqueStamp()}.db`);
+    if (opts.reuseRecent) {
+      const recent = await this.recentVerifiedBackup();
+      if (recent) {
+        logEvent("info", "backup.reused", { name: recent.name, reason, by: actor.username });
+        return { ...recent, syncLogPruned: 0, reused: true };
+      }
+    }
+    const outcome = await createVerifiedBackup(this.db, kind, `backup_${kind}_${uniqueStamp()}.db`);
     if (!outcome.ok) throw new ServiceUnavailableException(outcome.detail);
     // Setelah backup sukses: pangkas sync_log lama (aman — backup sudah menyimpan riwayat).
     const prune = await this.pruneSyncLogQuiet();
@@ -402,6 +432,27 @@ export class SystemService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
+  /**
+   * Before `pre-migration` existed, pre-import backups were written as `pre-repair` and could be
+   * rotated away. Pin the ones the audit log names so rotation never deletes them (runs once).
+   */
+  async seedPinnedBackups(): Promise<string[]> {
+    if (readState(this.db).pinnedSeededAt || !this.db.query || !storeHealthy(this.db)) return [];
+    try {
+      const rows = await this.db.query(
+        "SELECT json_extract(data, '$.metadata.name') AS name FROM entities WHERE collection = 'audit_logs' AND json_extract(data, '$.action') = 'system-backup' AND json_extract(data, '$.details') LIKE '%impor%'",
+      );
+      const names = rows.map((r) => String(r.name ?? "")).filter((n) => BACKUP_FILE_RE.test(n));
+      pinBackups(this.db, names);
+      writeState(this.db, { pinnedSeededAt: new Date().toISOString() });
+      if (names.length) logEvent("info", "backup.pinned_legacy", { names });
+      return names;
+    } catch (error) {
+      logEvent("warn", "backup.pin_seed_failed", { detail: error instanceof Error ? error.message : String(error) });
+      return [];
+    }
+  }
+
   listBackups() {
     const dir = backupsDirOf(this.db);
     return { dir: dir ? basename(dir) : null, files: listBackupFiles(dir), state: readState(this.db).lastBackup ?? null };
@@ -413,7 +464,7 @@ export class SystemService implements OnModuleInit, OnModuleDestroy {
     if (!dir || !this.db.restoreFrom) throw new BadRequestException("Pemulihan file tidak didukung backend ini");
     if (!BACKUP_FILE_RE.test(file) || file.includes("/") || file.includes("\\")) throw new BadRequestException("Nama file backup tidak valid");
     const source = join(dir, file);
-    const check = verifyBackupFile(source);
+    const check = await verifyBackupFileCached(source);
     if (!check.ok) throw new BadRequestException(`Backup ${file} tidak sehat (${check.detail}) — pilih backup lain`);
     const healthy = storeHealthy(this.db);
     // Konfirmasi ulang PIN (aksi berisiko) — di database aktif bila sehat, selain itu di backup tujuan.
@@ -425,8 +476,8 @@ export class SystemService implements OnModuleInit, OnModuleDestroy {
       await this.db.snapshotTo(pre);
     } else if (existsSync(dbFile)) {
       // Database rusak: simpan salinan mentah untuk ditelusuri teknisi (bukan untuk dipulihkan).
-      copyFileSync(dbFile, pre);
-      if (existsSync(`${dbFile}-wal`)) copyFileSync(`${dbFile}-wal`, `${pre}-wal`);
+      await copyFile(dbFile, pre);
+      if (existsSync(`${dbFile}-wal`)) await copyFile(`${dbFile}-wal`, `${pre}-wal`);
     }
     const before = this.db.health?.();
     let result;
@@ -525,7 +576,7 @@ export class SystemService implements OnModuleInit, OnModuleDestroy {
     const prePath = join(dir, preName);
     try {
       await this.db.snapshotTo(prePath);
-      const check = verifyBackupFile(prePath);
+      const check = await verifyBackupFileAsync(prePath);
       if (!check.ok) {
         try {
           rmSync(prePath, { force: true });
@@ -836,8 +887,12 @@ export class SystemService implements OnModuleInit, OnModuleDestroy {
       counts.openShifts = await this.db.count("pos_shifts", { status: "open" }).catch(() => null);
       counts.openExceptions = await this.db.count("pos_exceptions", { status: "open" }).catch(() => null);
       counts.syncCursor = await this.db.latestCursor().catch(() => null);
-      // Perkiraan ukuran sync_log = cursor (seq AUTOINCREMENT); cukup untuk pantau pertumbuhan.
-      counts.syncLogApprox = counts.syncCursor;
+      // Rows kept = newest seq − oldest seq + 1 (pruning removes a prefix). The cursor alone keeps
+      // growing after a prune, so it must not be shown as the number of rows.
+      const oldest = this.db.oldestSyncSeq ? await this.db.oldestSyncSeq().catch(() => null) : null;
+      counts.syncLogRows =
+        counts.syncCursor == null || oldest == null ? null : oldest > 0 ? Math.max(0, counts.syncCursor - oldest + 1) : 0;
+      counts.syncLogApprox = counts.syncLogRows ?? counts.syncCursor;
     }
     return {
       version: appVersion(),
@@ -873,12 +928,25 @@ export class SystemService implements OnModuleInit, OnModuleDestroy {
     };
   }
 
+  /** Integrity check of the live database in a worker (falls back to the store connection). */
+  private async integrityOffLoop(full: boolean): Promise<{ ok: boolean; detail: string[] }> {
+    const file = this.db.filePath?.();
+    if (file) {
+      try {
+        return await checkDatabaseFile(file, full);
+      } catch (error) {
+        logEvent("warn", "system.check_worker_failed", { detail: error instanceof Error ? error.message : String(error) });
+      }
+    }
+    return (await this.db.integrityCheck?.(full)) ?? { ok: true, detail: [] };
+  }
+
   async runChecks(clientTime?: unknown, full = false): Promise<{ results: CheckResult[]; diagnostics: Awaited<ReturnType<SystemService["diagnostics"]>> }> {
     const diag = await this.diagnostics(clientTime);
     const results: CheckResult[] = [];
 
     // 1) Integritas database.
-    const integrity = storeHealthy(this.db) && this.db.integrityCheck ? await this.db.integrityCheck(full) : { ok: diag.db.health.ok, detail: diag.db.health.detail };
+    const integrity = storeHealthy(this.db) && this.db.integrityCheck ? await this.integrityOffLoop(full) : { ok: diag.db.health.ok, detail: diag.db.health.detail };
     results.push(
       integrity.ok
         ? { id: "db", title: "Database", status: "ok", message: full ? "Database sehat (pemeriksaan lengkap)." : "Database sehat." }
@@ -907,8 +975,13 @@ export class SystemService implements OnModuleInit, OnModuleDestroy {
           (diag.backups.lastBackupError ? ` Backup otomatis terakhir gagal: ${diag.backups.lastBackupError.detail}.` : "") +
           (extraFailed ? ` Salinan ke flashdisk/drive tambahan gagal: ${diag.backups.lastExtraCopy?.detail}.` : "") +
           (!diag.backups.extraConfigured ? " Saran: atur folder backup tambahan (flashdisk/drive lain)." : ""),
-      fix: storeHealthy(this.db) ? { action: "backup", label: "Backup sekarang", needsPin: false } : null,
     });
+    // Offer "Backup sekarang" only when the backup check is not green: a green check must not
+    // trigger another full copy of the database (auto-fix runs every offered safe fix).
+    const backupResult = results[results.length - 1];
+    if (backupResult.status !== "ok" && storeHealthy(this.db)) {
+      backupResult.fix = { action: "backup", label: "Backup sekarang", needsPin: false };
+    }
 
     // 3) Ruang disk.
     if (diag.disk) {
@@ -921,8 +994,8 @@ export class SystemService implements OnModuleInit, OnModuleDestroy {
       });
     }
 
-    // 3b) Pertumbuhan sync_log (cursor ≈ jumlah baris).
-    const syncApprox = Number(diag.counts.syncLogApprox ?? diag.counts.syncCursor ?? 0);
+    // 3b) Pertumbuhan sync_log (baris yang tersimpan, bukan cursor).
+    const syncApprox = Number(diag.counts.syncLogRows ?? diag.counts.syncLogApprox ?? 0);
     if (Number.isFinite(syncApprox) && syncApprox > 0) {
       const over = syncApprox > 100_000;
       const dbMb = diag.db.bytes != null ? ` Database ~${(diag.db.bytes / (1024 * 1024)).toFixed(1)} MB.` : "";
@@ -933,7 +1006,7 @@ export class SystemService implements OnModuleInit, OnModuleDestroy {
         message: over
           ? `Riwayat sync (~${syncApprox.toLocaleString("id-ID")} baris) sudah besar — PC bisa terasa lambat. Pangkas lewat tombol di bawah (simpan ~100 ribu terbaru).${dbMb}`
           : `Riwayat sync ~${syncApprox.toLocaleString("id-ID")} baris — masih wajar.${dbMb}`,
-        data: { syncLogApprox: syncApprox, dbBytes: diag.db.bytes },
+        data: { syncLogRows: syncApprox, syncCursor: diag.counts.syncCursor, dbBytes: diag.db.bytes },
       });
     }
 
@@ -1163,11 +1236,16 @@ export class SystemService implements OnModuleInit, OnModuleDestroy {
       diagnostics = { error: error instanceof Error ? error.message : String(error), partial: await this.diagnostics().catch(() => null) };
     }
     const state = readState(this.db);
+    const info = (client && typeof client === "object" ? client : {}) as { source?: unknown; registerCode?: unknown; appVersion?: unknown };
+    const source = info.source === "kasir" ? "kasir" : "master";
     entries.push({
       name: "BACA-SAYA.txt",
       data: [
         "Paket support LUNAKERAS ERP",
         `Dibuat: ${new Date().toISOString()} oleh ${actor?.username ?? "darurat"}`,
+        source === "kasir"
+          ? `Sumber: PC KASIR (register ${String(info.registerCode ?? "-")}, versi ${String(info.appVersion ?? "-")}). perangkat-ini.json = PC kasir; diagnostik, hasil cek, backup, dan log = PC MASTER.`
+          : "Sumber: PC MASTER (semua isi dari PC ini).",
         "",
         "Isi: versi, diagnostik, hasil cek, daftar backup (nama & ukuran saja), dan log yang sudah disaring.",
         "TIDAK berisi: database, file backup, PIN, token perangkat, kode pairing, kunci lisensi, email/telepon.",
@@ -1194,7 +1272,7 @@ export class SystemService implements OnModuleInit, OnModuleDestroy {
       }
     }
     const zip = buildZip(entries);
-    const file = `paket-support_${stamp()}.zip`;
+    const file = `paket-support_${stamp()}-${source}.zip`;
     logEvent("info", "system.support_bundle", { by: actor?.username ?? "darurat", entries: entries.length, bytes: zip.length });
     if (actor) await this.audit(actor, "system-support-bundle", `Paket support diekspor (${entries.length} file, ${Math.round(zip.length / 1024)} KB)`);
     return { file, zip, entries: entries.map((e) => e.name) };

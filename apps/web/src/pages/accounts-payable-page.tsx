@@ -32,6 +32,7 @@ import {
   ResourceDataTable,
   resourceBaseColumns,
 } from "@/components/resource-data-table"
+import { DATE_FILTERS } from "@/lib/list-date-filters"
 import { ShellMainContent } from "@/components/shell-main-content"
 import { Badge } from "@starter/ui/badge"
 import { Button } from "@starter/ui/button"
@@ -233,6 +234,13 @@ function BillStatusBadge({ status }: { status: ApBillStatus }) {
         className="gap-1 border-destructive/30 bg-destructive/10 px-1.5 text-destructive"
       >
         <AlertTriangleIcon className="size-3.5" />
+        {billStatusLabel(status)}
+      </Badge>
+    )
+  }
+  if (status === "void") {
+    return (
+      <Badge variant="outline" className="gap-1 px-1.5 text-muted-foreground line-through">
         {billStatusLabel(status)}
       </Badge>
     )
@@ -1263,7 +1271,7 @@ export function AccountsPayablePage() {
                   </p>
                 </div>
                 <ResourceDataTable
-                  data={filteredVendors}
+                  data={filteredVendors} dateFilter={DATE_FILTERS.apVendor}
                   columns={vendorColumns}
                   searchValue={vendorQuery}
                   onSearchChange={setVendorQuery}
@@ -1324,7 +1332,7 @@ export function AccountsPayablePage() {
                   ) : null}
                 </div>
                 <ResourceDataTable
-                  data={filteredBills}
+                  data={filteredBills} dateFilter={DATE_FILTERS.apBill}
                   columns={billColumns}
                   searchValue={billQuery}
                   onSearchChange={setBillQuery}
@@ -1496,7 +1504,7 @@ export function AccountsPayablePage() {
                 </SelectTrigger>
                 <SelectContent>
                   {AP_BILL_STATUSES.filter(
-                    (status) => status.value !== "overdue",
+                    (status) => status.value !== "overdue" && status.value !== "void",
                   ).map((status) => (
                     <SelectItem key={status.value} value={status.value}>
                       {status.label}

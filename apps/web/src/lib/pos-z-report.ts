@@ -20,6 +20,8 @@ export type ZReportInput = {
   cashRefunds: number
   cashIn: number
   cashOut: number
+  /** Rincian kas keluar yang disetor ke rekening (sudah termasuk di `cashOut`); hanya untuk tampilan. */
+  cashOutTransfers?: { label: string; amount: number }[]
   expectedCash: number
   countedCash: number | null
   variance: number | null
@@ -92,6 +94,11 @@ export function buildZReport(input: ZReportInput): ZReportJob {
     (a, b) => (order.indexOf(a[0]) + 1 || 99) - (order.indexOf(b[0]) + 1 || 99),
   )
 
+  // Setor/transfer sudah termasuk di "Kas keluar"; baris rincian hanya memberi tahu ke mana uangnya.
+  const transferLines = (input.cashOutTransfers ?? [])
+    .filter((t) => t.amount > 0)
+    .map((t) => ({ label: `  ↳ Transfer ke ${t.label}`, value: minus(t.amount) }))
+
   const blind = Boolean(input.blindDrawer)
   const meta: { label: string; value: string }[] = [
     { label: "Shift", value: input.shift.id },
@@ -122,6 +129,7 @@ export function buildZReport(input: ZReportInput): ZReportJob {
       ? [
           { label: "Kas masuk", value: fmt(input.cashIn) },
           { label: "Kas keluar", value: minus(input.cashOut) },
+          ...transferLines,
           {
             label: "Hitungan fisik",
             value: input.countedCash === null ? "-" : fmt(input.countedCash),
@@ -133,6 +141,7 @@ export function buildZReport(input: ZReportInput): ZReportJob {
           { label: "Retur/refund tunai", value: minus(input.cashRefunds) },
           { label: "Kas masuk", value: fmt(input.cashIn) },
           { label: "Kas keluar", value: minus(input.cashOut) },
+          ...transferLines,
           { label: "Ekspektasi kas", value: fmt(input.expectedCash) },
           {
             label: "Hitungan fisik",

@@ -41,6 +41,7 @@ import {
 import { formatMoney } from "@/lib/currency-settings"
 import { useTx } from "@/lib/i18n"
 import { formatPeriodRangeLabel, monthToDateRange, type PeriodRange } from "@/lib/period-range"
+import { useMasterChangedTick } from "@/hooks/use-master-changed"
 import { fetchMasterShiftLedger, fetchPosSalesPage, loadCachedStorePolicy } from "@/lib/pos-master-sync"
 import { loadPosSales, type PosSaleRecord } from "@/lib/pos-sales-store"
 import { describeReviewReasons } from "@/lib/review-reasons"
@@ -135,9 +136,10 @@ export function ShiftHistoryPage() {
     setTick((n) => n + 1)
   }, [])
 
+  const masterChangedTick = useMasterChangedTick()
   useEffect(() => {
     void refreshMaster()
-  }, [refreshMaster])
+  }, [refreshMaster, masterChangedTick])
 
   const allRows = useMemo(
     () => buildShiftLedgerRows({ masterClosed, masterOpen }),
@@ -494,6 +496,13 @@ export function ShiftHistoryPage() {
                     <Detail label={tx("Cash refunds", "Retur tunai")} value={formatMoney(selected.cashRefunds)} />
                     <Detail label={tx("Cash in", "Kas masuk")} value={formatMoney(selected.cashIn)} />
                     <Detail label={tx("Cash out", "Kas keluar")} value={formatMoney(selected.cashOut)} />
+                    {(selected.cashOutTransfers ?? []).map((t) => (
+                      <Detail
+                        key={t.label}
+                        label={`↳ ${tx("Transfer to", "Transfer ke")} ${t.label}`}
+                        value={formatMoney(t.amount)}
+                      />
+                    ))}
                     <Detail
                       label={tx("Expected", "Ekspektasi")}
                       value={selected.expectedCash != null ? formatMoney(selected.expectedCash) : "—"}

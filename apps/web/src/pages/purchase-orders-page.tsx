@@ -10,7 +10,9 @@ import {
   InboxIcon,
   PackageCheckIcon,
   PlusIcon,
+  PrinterIcon,
   SendIcon,
+  Share2Icon,
   ShoppingCartIcon,
   XCircleIcon,
 } from "lucide-react"
@@ -21,12 +23,14 @@ import {
 } from "@/components/data-table-faceted-filter"
 import { DataTableToolbarReset } from "@/components/data-table-toolbar-reset"
 import { PoStatusBadge } from "@/components/po-status-badge"
+import { usePoPrintShare } from "@/components/use-po-print-share"
 import {
   createResourceColumnHelper,
   ResourceColumnHeader,
   ResourceDataTable,
   resourceBaseColumns,
 } from "@/components/resource-data-table"
+import { DATE_FILTERS } from "@/lib/list-date-filters"
 import { ShellMainContent } from "@/components/shell-main-content"
 import { Button } from "@starter/ui/button"
 import {
@@ -68,6 +72,7 @@ import {
   type PurchaseOrder,
 } from "@/lib/po-store"
 import { useTx } from "@/lib/i18n"
+import { cn } from "@/lib/utils"
 import { useLatestHandlers } from "@/lib/use-latest-handlers"
 
 const columnHelper = createResourceColumnHelper<PurchaseOrder>()
@@ -219,7 +224,8 @@ export function PurchaseOrdersPage() {
     return true
   }
 
-  const rowActions = useLatestHandlers({ onSend, onDelete, onClose, onMarkPartial, onMarkReceived, onCancel })
+  const poPrint = usePoPrintShare()
+  const rowActions = useLatestHandlers({ onPrint: poPrint.onPrint, onShareOwner: poPrint.onShare, onSend, onDelete, onClose, onMarkPartial, onMarkReceived, onCancel })
   const columns = useMemo(
     () =>
       columnHelper.columns([
@@ -294,6 +300,14 @@ export function PurchaseOrdersPage() {
                   <DropdownMenuItem onClick={() => openEdit(item)}>
                     {canEditPo(item.status) ? "Edit" : "Lihat detail"}
                   </DropdownMenuItem>
+                  <DropdownMenuItem onClick={() => void rowActions.onPrint(item)}>
+                    <PrinterIcon className="size-3.5" />
+                    Cetak
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onClick={() => void rowActions.onShareOwner(item)}>
+                    <Share2Icon className="size-3.5" />
+                    Kirim ke owner
+                  </DropdownMenuItem>
                   {canSendPo(item.status) ? (
                     <DropdownMenuItem onClick={() => rowActions.onSend(item.id)}>
                       <SendIcon className="size-3.5" />
@@ -347,7 +361,7 @@ export function PurchaseOrdersPage() {
 
   return (
     <div className="flex flex-1 flex-col">
-      <ShellMainContent className="@container/main flex flex-1 flex-col gap-2">
+      <ShellMainContent className={cn("@container/main flex flex-1 flex-col gap-2", poPrint.printingOrder && "print:hidden")}>
         <div className="flex flex-col gap-4 py-4 md:gap-6 md:py-6">
           <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
             <div>
@@ -425,7 +439,7 @@ export function PurchaseOrdersPage() {
               </p>
             </div>
             <ResourceDataTable
-              data={filtered}
+              data={filtered} dateFilter={DATE_FILTERS.purchaseOrder}
               columns={columns}
               searchValue={query}
               onSearchChange={setQuery}
@@ -462,6 +476,7 @@ export function PurchaseOrdersPage() {
           </div>
         </div>
       </ShellMainContent>
+      {poPrint.printDocument}
     </div>
   )
 }

@@ -159,6 +159,12 @@ async function main() {
   check("rotasi: harian simpan 7 terbaru (hapus 2 terlama)", drop.filter((n: string) => n.includes("daily")).join() === "backup_auto-daily_20261010.db,backup_auto-daily_20261011.db", drop);
   check("rotasi: mingguan simpan 4 terbaru", drop.filter((n: string) => n.includes("weekly")).length === 2 && !drop.includes("backup_auto-weekly_2026-W35.db"), drop);
   check("rotasi: backup manual & pre_restore tunggal tidak dihapus", !drop.includes("backup_20260101-manual.db") && !drop.includes("pre_restore_1.db"), drop);
+  const repairs = Array.from({ length: 12 }, (_, i) => `backup_pre-repair_20261201-0900${String(10 + i)}-000.db`);
+  const migrations = Array.from({ length: 12 }, (_, i) => `backup_pre-migration_20261201-0800${String(10 + i)}-000.db`);
+  const dropRepair = backups.planRotation([...repairs, ...migrations], new Set([repairs[0]]));
+  check("rotasi: backup pre-migration tidak pernah dihapus", !dropRepair.some((n: string) => n.includes("pre-migration")), dropRepair);
+  check("rotasi: pre-repair yang di-pin (sebelum impor lama) tidak dihapus", !dropRepair.includes(repairs[0]) && dropRepair.join() === repairs[1], dropRepair);
+  check("jenis backup pre-migration dikenali", backups.backupKindOf(migrations[0]) === "pre-migration");
   check("minggu ISO 2026-10-29 = 2026-W44", backups.isoWeekOf("2026-10-29") === "2026-W44", backups.isoWeekOf("2026-10-29"));
   check("minggu ISO 2027-01-01 = 2026-W53", backups.isoWeekOf("2027-01-01") === "2026-W53", backups.isoWeekOf("2027-01-01"));
   check("nama backup harian memakai hari bisnis WIB (17.30Z → besok)", backups.dailyName(new Date("2026-10-28T17:30:00Z")) === "backup_auto-daily_20261029.db");
@@ -236,6 +242,7 @@ async function main() {
     const byId = (r: any, id: string) => (r.body?.results ?? []).find((x: any) => x.id === id);
     check("cek: database sehat", byId(first, "db")?.status === "ok", first.body);
     check("cek: backup segar (hijau)", byId(first, "backup")?.status !== "error", byId(first, "backup"));
+    check("cek: backup hijau tidak menawarkan 'Backup sekarang' (auto-fix tidak membuat salinan kedua)", byId(first, "backup")?.status !== "ok" || !byId(first, "backup")?.fix, byId(first, "backup"));
     check("cek: jam sesuai", byId(first, "clock")?.status === "ok", byId(first, "clock"));
 
     console.log("Antrean idempoten: master mati di tengah penjualan");
@@ -289,6 +296,22 @@ async function main() {
     check("jam PC master mundur 30 menit → kuning (bukan merah) + tombol 'Jam sudah benar'", byId(small, "clock")?.status === "warn" && byId(small, "clock")?.fix?.action === "clock-ack", byId(small, "clock"));
     await call("POST", "/system/clock/ack", master, {}, sys4);
     sys3["x-system-token"] = sys4["x-system-token"]; // server dijalankan ulang → token lama tidak berlaku
+
+    console.log("Riwayat sync: jumlah baris, bukan cursor");
+    {
+      const d1 = (await call("GET", "/system/diagnostics", master, undefined, sys3)).body;
+      const raw = new DatabaseSync(dbFile);
+      raw.exec("PRAGMA busy_timeout = 5000");
+      const count = () => Number((raw.prepare("SELECT COUNT(*) AS n FROM sync_log").get() as { n: number }).n);
+      const before = count();
+      check("diagnostik: baris sync_log = COUNT(*)", d1.counts.syncLogRows === before && d1.counts.syncCursor >= before, { counts: d1.counts, before });
+      const cut = Number((raw.prepare("SELECT MIN(seq) + 5 AS s FROM sync_log").get() as { s: number }).s);
+      raw.prepare("DELETE FROM sync_log WHERE seq < ?").run(cut);
+      const after = count();
+      raw.close();
+      const d2 = (await call("GET", "/system/diagnostics", master, undefined, sys3)).body;
+      check("setelah pangkas: angka baris turun, cursor tetap", d2.counts.syncLogRows === after && after < before && d2.counts.syncCursor === d1.counts.syncCursor, { d2: d2.counts, after });
+    }
 
     console.log("Rekonsiliasi stok vs kartu stok");
     const plan0 = await call("POST", "/system/reconcile", master, {}, sys3);
@@ -345,6 +368,9 @@ async function main() {
     for (let i = 0; i < 9; i += 1) copyFileSync(join(bdir, daily), join(bdir, `backup_auto-daily_2020010${i}.db`));
     const bk = await call("POST", "/system/backup", master, { reason: "uji" }, sys3);
     check("backup sebelum perbaikan dibuat & diverifikasi", bk.status === 200 && bk.body.kind === "pre-repair" && bk.body.entities > 0, bk);
+    const filesBeforeReuse = readdirSync(bdir).length;
+    const reuse = await call("POST", "/system/backup", master, { reuseRecent: true }, sys3);
+    check("cek ulang < 30 menit: backup terverifikasi dipakai lagi, tidak menulis salinan baru", reuse.status === 200 && reuse.body.reused === true && readdirSync(bdir).length === filesBeforeReuse, reuse.body);
     check("rotasi diterapkan: maksimal 7 backup harian", readdirSync(bdir).filter((n) => n.startsWith("backup_auto-daily_")).length === 7, readdirSync(bdir));
     await call("POST", "/collections/inventory", master, { id: "itm-after", sku: "AFTER", name: "Setelah backup", quantity: 1, unit: "pcs", price: 1 });
     const badPin = await call("POST", "/system/emergency/restore", null, { name: bk.body.name, ownerPin: "000000" }, sys3);
@@ -380,6 +406,10 @@ async function main() {
     check("paket support: zip berisi versi, diagnostik, hasil cek, log", ["versi.json", "diagnostik.json", "hasil-cek-server.json", "log/kit-api.jsonl", "log/api-sidecar.log"].every((n) => files.has(n)), [...files.keys()]);
     check("paket support: tanpa token, kode pairing, PIN, email, telepon, lisensi", !all.includes(master) && !all.includes(CODE) && !all.includes(OWNER_PIN) && !all.includes("budi@toko.id") && !all.includes("081234567890") && !all.includes("LIC1.eyJ"), all.slice(0, 300));
     check("paket support: tanpa file database/backup", ![...files.keys()].some((n) => n.endsWith(".db")));
+    check("paket support master: nama file & BACA-SAYA menandai sumber master", /-master\.zip"/.test(bundle.headers.get("content-disposition") ?? "") && /Sumber: PC MASTER/.test(files.get("BACA-SAYA.txt") ?? ""), bundle.headers.get("content-disposition"));
+    const kasirBundle = await call("POST", "/system/support-bundle", master, { client: { source: "kasir", role: "slave", registerCode: "K02", appVersion: "1.0.77", masterHost: "192.168.1.10" } }, sys3);
+    const kasirFiles = kasirBundle.status === 200 ? readZip(kasirBundle.body as Buffer) : new Map();
+    check("paket support kasir: ditandai PC kasir + register, data server dari master", /-kasir\.zip"/.test(kasirBundle.headers.get("content-disposition") ?? "") && /PC KASIR \(register K02, versi 1\.0\.77\)/.test(kasirFiles.get("BACA-SAYA.txt") ?? "") && /192\.168\.1\.10/.test(kasirFiles.get("perangkat-ini.json") ?? ""), kasirFiles.get("BACA-SAYA.txt"));
     const jsonl = files.get("log/kit-api.jsonl") ?? "";
     check("log terstruktur JSON Lines (backup & restore tercatat)", jsonl.split("\n").filter(Boolean).every((l: string) => { try { JSON.parse(l); return true; } catch { return false; } }) && jsonl.includes("backup.created") && jsonl.includes("system.restore"));
     await stop(child);

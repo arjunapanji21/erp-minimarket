@@ -3,6 +3,7 @@ mod db_backup;
 mod desktop_prefs;
 mod html_print;
 mod http_client;
+mod lan_firewall;
 mod lan_role;
 mod local_store;
 mod machine_id;
@@ -419,6 +420,8 @@ pub fn run() {
             desktop_prefs::set_desktop_prefs,
             desktop_prefs::configure_autorun,
             sidecar::get_sidecar_health,
+            lan_firewall::lan_firewall_status,
+            lan_firewall::lan_firewall_fix,
             restart_sidecar,
             offsite_config::get_offsite_config,
             offsite_config::set_offsite_config,

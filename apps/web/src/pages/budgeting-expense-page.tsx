@@ -13,6 +13,7 @@ import { DataTableToolbarReset } from "@/components/data-table-toolbar-reset"
 import {
   createResourceColumnHelper, ResourceColumnHeader, ResourceDataTable, resourceBaseColumns,
 } from "@/components/resource-data-table"
+import { DATE_FILTERS } from "@/lib/list-date-filters"
 import { ShellMainContent } from "@/components/shell-main-content"
 import { Badge } from "@starter/ui/badge"
 import { Button } from "@starter/ui/button"
@@ -550,7 +551,7 @@ export function BudgetingExpensePage() {
               <div className="flex flex-col gap-3">
                 <p className="text-sm text-muted-foreground">Draft → Pending → Approved → Paid. Only approved and paid expenses count toward budget actuals.</p>
                 <ResourceDataTable
-                  data={filteredExpenses} columns={expenseColumns}
+                  data={filteredExpenses} dateFilter={DATE_FILTERS.budgetExpense} columns={expenseColumns}
                   searchValue={expenseQuery} onSearchChange={setExpenseQuery}
                   searchPlaceholder="Search expense, vendor, category, submitter…"
                   batchEntityName="expense" onBatchDelete={onBulkDeleteExpenses}

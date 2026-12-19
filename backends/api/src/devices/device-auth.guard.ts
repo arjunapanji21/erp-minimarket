@@ -12,12 +12,18 @@ import {
   type AuthedUser,
 } from "../auth/user-sessions.service";
 import { isLoopbackIp, normalizePolicyPath, requestOrigin } from "../net/request-origin";
+import {
+  BROWSER_ANON_DEVICE,
+  BROWSER_DEVICE_MARKER,
+  LOGIN_REQUIRED_CODE,
+  LOGIN_REQUIRED_MESSAGE,
+} from "./browser-device";
 
-/** #78: rute ber-token perangkat yang boleh dipakai remote sebelum login manager. */
-const REMOTE_PRE_LOGIN_PATHS = new Set(["/auth/verify", "/auth/logout", "/devices/me"]);
+/** Rute yang boleh dipakai sebelum login (halaman login + logout + identitas perangkat). */
+const PRE_LOGIN_PATHS = new Set(["/auth/verify", "/auth/logout", "/devices/me"]);
 /** The only 401 that means "device unpaired/revoked" to clients (#253 A5). */
 export const DEVICE_TOKEN_INVALID_CODE = "DEVICE_TOKEN_INVALID";
-export const REMOTE_MANAGER_REQUIRED = "Akses online memerlukan login owner/admin/manager";
+export const REMOTE_LOGIN_REQUIRED = "Akses online memerlukan login";
 
 export type AuthedDevice = {
   id: string;
@@ -33,6 +39,7 @@ export type AuthedRequest = {
   ip?: string;
   url?: string;
   originalUrl?: string;
+  method?: string;
   /** #77: ditandai middleware request-origin (listener tunnel). */
   kitRemote?: boolean;
   kitClientIp?: string;
@@ -53,6 +60,19 @@ export class DeviceAuthGuard implements CanActivate {
     const request = context.switchToHttp().getRequest<AuthedRequest>();
     const header = request.headers["x-device-token"];
     const token = Array.isArray(header) ? header[0] : header;
+    const sessionHeader = request.headers["x-user-session"];
+    const session = Array.isArray(sessionHeader) ? sessionHeader[0] : sessionHeader;
+    const origin = requestOrigin(request);
+    const path = normalizePolicyPath(String(request.originalUrl ?? request.url ?? "/"));
+    const preLogin = path !== null && PRE_LOGIN_PATHS.has(path);
+
+    // Klien browser (ADR-014): penanda tetap + sesi login. Dicek SEBELUM `authenticate`,
+    // karena mode dev tanpa token mengembalikan master anonim untuk token apa pun.
+    if (token?.trim() === BROWSER_DEVICE_MARKER) {
+      await this.activateBrowser(request, session, origin.remote, preLogin);
+      return true;
+    }
+
     const device = await this.devices.authenticate(token);
     if (!device) {
       throw new UnauthorizedException({
@@ -65,19 +85,41 @@ export class DeviceAuthGuard implements CanActivate {
     request.device = device;
     // Sesi pengguna opsional: tanpa/invalid → level kasir (juga di PC master untuk
     // aksi administratif — lihat assertManagerUser / MASTER_WRITE_ONLY).
-    const sessionHeader = request.headers["x-user-session"];
-    const session = Array.isArray(sessionHeader) ? sessionHeader[0] : sessionHeader;
-    const origin = requestOrigin(request);
-    request.user = session ? await this.sessions.resolve(session, device.id, { remote: origin.remote }) : null;
-    if (origin.remote) {
-      // Diputuskan user (#75/#78): lewat akses online hanya owner/admin/manager. Tanpa sesi
-      // manager yang sah, token perangkat saja tidak memberi akses level kasir dari internet.
-      const path = normalizePolicyPath(String(request.originalUrl ?? request.url ?? "/"));
-      if (!(path && REMOTE_PRE_LOGIN_PATHS.has(path)) && !isManagerUser(request.user)) {
-        throw new ForbiddenException(REMOTE_MANAGER_REQUIRED);
-      }
+    request.user = session ? await this.sessions.resolve(session, device.id) : null;
+    // Lewat tunnel semua data wajib sesi login (peran apa pun); token perangkat saja tidak cukup.
+    if (origin.remote && !preLogin && !request.user) {
+      throw new ForbiddenException(REMOTE_LOGIN_REQUIRED);
     }
     return true;
+  }
+
+  private async activateBrowser(
+    request: AuthedRequest,
+    session: string | undefined,
+    remote: boolean,
+    preLogin: boolean,
+  ): Promise<void> {
+    const resolved = session ? await this.sessions.resolveWithDevice(session) : null;
+    const device = resolved ? await this.devices.activeBrowserDevice(resolved.deviceId) : null;
+    if (resolved && device) {
+      request.device = device;
+      request.user = resolved.user;
+      this.devices.noteSeen(device.id);
+      return;
+    }
+    // Tanpa sesi sah: hanya halaman login, dan (khusus LAN) pembacaan level kasir.
+    const method = String(request.method ?? "GET").toUpperCase();
+    if (preLogin || (!remote && (method === "GET" || method === "HEAD"))) {
+      request.device = BROWSER_ANON_DEVICE;
+      request.user = null;
+      return;
+    }
+    throw new UnauthorizedException({
+      statusCode: 401,
+      error: "Unauthorized",
+      code: LOGIN_REQUIRED_CODE,
+      message: LOGIN_REQUIRED_MESSAGE,
+    });
   }
 }
 

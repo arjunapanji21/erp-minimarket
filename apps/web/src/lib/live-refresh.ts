@@ -22,6 +22,14 @@ import { ensureLanDeviceToken, isBrowserServerOnly, isLanSlaveDevice, loadLanDev
 import { getLanStatus, LAN_RECONNECTED_EVENT } from "@/lib/lan-status"
 import { hasManagerLanSession, lanUserSessionHeaders } from "@/lib/lan-user-session"
 import { subscribeCashierPresence } from "@/lib/cashier-presence"
+import {
+  MASTER_CHANGED_EVENT,
+  PROBE_INTERVAL_MS,
+  PROBE_SALES_LIMIT,
+  createChangeProbe,
+  type ProbeCursorBody,
+} from "@/lib/change-probe"
+import { DB_EPOCH_STORAGE_KEY } from "@/lib/db-epoch"
 import { limitsSyncToCashierData } from "@/lib/sync-scope"
 import {
   CASHIER_LIVE_COLLECTIONS,
@@ -566,6 +574,78 @@ export function refreshLiveCollections(): Promise<number> {
 
 let started = false
 let timer: ReturnType<typeof setTimeout> | null = null
+let probeTimer: ReturnType<typeof setTimeout> | null = null
+let probeStarted = false
+
+function readLocalCursorForProbe(api: string): string | null {
+  const cashier = limitsSyncToCashierData()
+  if (!cashier) return loadCursor(api, CURSOR_KEY)
+  return loadCursor(api, CASHIER_CURSOR_KEY) ?? loadCursor(api, CURSOR_KEY)
+}
+
+function readStoredEpochForProbe(): number | null {
+  try {
+    const raw = localStorage.getItem(DB_EPOCH_STORAGE_KEY)
+    if (raw == null || raw === "") return null
+    const epoch = Number(raw)
+    return Number.isFinite(epoch) ? epoch : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Every ~5 s ask the master only for its cursor (one tiny request). When it moved,
+ * pull the deltas right away so a sale/return/cash entry on the master shows up on
+ * this device in seconds. Quiet on failure; paused while hidden/offline.
+ */
+export function startChangeProbe(): void {
+  if (probeStarted || typeof window === "undefined") return
+  probeStarted = true
+  const probe = createChangeProbe({
+    now: () => Date.now(),
+    isVisible: () => document.visibilityState !== "hidden",
+    isOffline: () => getLanStatus() === "offline",
+    fetchCursor: async () => {
+      const api = resolveKitApiBaseUrl()
+      if (!api) return null
+      return getJson<ProbeCursorBody>(`${api}/sync/cursor`)
+    },
+    localCursor: () => {
+      const api = resolveKitApiBaseUrl()
+      return api ? readLocalCursorForProbe(api) : null
+    },
+    storedEpoch: readStoredEpochForProbe,
+    refresh: () => refreshLiveCollections(),
+    hydrateSales: async () => {
+      const { hydratePosSalesFromMaster } = await import("@/lib/pos-master-sync")
+      return hydratePosSalesFromMaster({ limit: PROBE_SALES_LIMIT })
+    },
+    salesEnabled: () => !limitsSyncToCashierData(),
+    invalidate: invalidateLiveSyncState,
+    noteSyncRequest: (raw) => {
+      void import("@/lib/master-sync-request").then((m) => m.noteMasterSyncRequest(raw))
+    },
+    notifyChanged: () => {
+      try {
+        window.dispatchEvent(new Event(MASTER_CHANGED_EVENT))
+      } catch {
+        /* ignore */
+      }
+    },
+  })
+  const loop = () => {
+    // Small jitter so many devices do not hit the master on the same beat.
+    const delay = PROBE_INTERVAL_MS * (0.9 + Math.random() * 0.2)
+    probeTimer = setTimeout(() => {
+      void probe.tick()
+      loop()
+    }, delay)
+  }
+  loop()
+  // Coming back to the app: check right away instead of waiting for the next beat.
+  document.addEventListener("visibilitychange", () => void probe.tick())
+}
 
 export function startLiveRefresh(): void {
   if (started || typeof window === "undefined") return
@@ -606,12 +686,16 @@ export function startLiveRefresh(): void {
   window.addEventListener("focus", tick)
   document.addEventListener("visibilitychange", tick)
   void refreshLiveCollections()
+  startChangeProbe()
 }
 
 export function stopLiveRefreshForTests(): void {
   if (timer) clearTimeout(timer)
   timer = null
   started = false
+  if (probeTimer) clearTimeout(probeTimer)
+  probeTimer = null
+  probeStarted = false
 }
 
 /** Batalkan cursor inkremental → boot/sync berikutnya wajib hydrate penuh. */

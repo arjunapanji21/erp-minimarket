@@ -827,6 +827,35 @@ export function getExtraHydrateCollectionsForPath(pathname: string): string[] {
   return []
 }
 
+/**
+ * Koleksi yang WAJIB dimuat sebelum halaman keuangan tampil (bukan seluruh modul `finance`).
+ * Halaman yang memposting jurnal (Kas & Bank, AP, AR) ikut butuh `gl`: tanpa buku besar lokal, penulisan jurnal
+ * membuat akun sistem ganda. Aset tetap tidak memposting jurnal, jadi tidak menunggu `gl`.
+ */
+const PAGE_REQUIRED_COLLECTIONS: Record<string, readonly string[]> = {
+  "/finance/cash-bank": ["cash_bank", "gl"],
+  "/finance/ar": ["ar", "customers", "cash_bank", "gl"],
+  "/finance/ap": ["ap", "vendors", "cash_bank", "gl"],
+  "/finance/gl": ["gl"],
+  "/finance/statements": ["gl"],
+  "/finance/fixed-assets": ["fixed_assets"],
+}
+
+/**
+ * Koleksi wajib per halaman untuk `ModuleDataGate`. `null` = halaman belum dipetakan → gerbang memakai
+ * seluruh koleksi modulnya (perilaku lama).
+ */
+export function getRequiredCollectionsForPath(pathname: string): string[] | null {
+  const bare = pathname.split("?")[0].replace(/\/+$/, "") || "/"
+  const exact = PAGE_REQUIRED_COLLECTIONS[bare]
+  if (exact) return [...exact]
+  // Sub-rute halaman terpetakan (mis. /finance/gl/xyz) memakai koleksi induknya.
+  const parent = Object.keys(PAGE_REQUIRED_COLLECTIONS)
+    .filter((path) => bare.startsWith(`${path}/`))
+    .sort((a, b) => b.length - a.length)[0]
+  return parent ? [...PAGE_REQUIRED_COLLECTIONS[parent]] : null
+}
+
 export function getModuleIdForPath(pathname: string): ErpModuleId | null {
   return getModuleIdsForPath(pathname)[0] ?? null
 }

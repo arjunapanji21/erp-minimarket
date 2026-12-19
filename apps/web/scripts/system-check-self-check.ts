@@ -1,6 +1,6 @@
 // R10: inti "Cek & Perbaiki Sistem" + selisih jam kasir. Jalankan: node scripts/system-check-self-check.ts
 import assert from "node:assert/strict"
-import { lanCauses, resetCheckBackupMemory, runSystemCheck, summaryText, worstStatus, type SystemCheckDeps } from "../src/lib/system-check-core.ts"
+import { autoFixSteps, describeLanAccess, lanCauses, resetCheckBackupMemory, runSystemCheck, summaryText, worstStatus, type SystemCheckDeps } from "../src/lib/system-check-core.ts"
 import { clockSkewMessage, computeClockSkew } from "../src/lib/clock-skew.ts"
 
 let pass = 0
@@ -153,6 +153,55 @@ function deps(over: Partial<SystemCheckDeps> = {}): SystemCheckDeps & { calls: s
   const reused = await runSystemCheck(second, () => {})
   ok(!second.calls.includes("backup") && /dipakai lagi: backup_pre-repair_x/.test(reused.find((s) => s.id === "backup_now")?.message ?? ""), "cek berikut dalam 30 menit tidak membuat salinan baru")
   resetCheckBackupMemory()
+}
+
+// 7b) Server reuses a recent verified backup (e.g. after an app restart): no second full copy.
+{
+  resetCheckBackupMemory()
+  const d = deps({ backup: async () => ({ name: "backup_auto-daily_20261216.db", reused: true }) })
+  const steps = await runSystemCheck(d, () => {})
+  ok(/dipakai lagi: backup_auto-daily_20261216/.test(steps.find((s) => s.id === "backup_now")?.message ?? ""), "backup dari server yang dipakai lagi ditandai")
+  resetCheckBackupMemory()
+}
+
+// 7c) Auto-fix only runs on yellow/red steps; a green backup step never triggers another backup.
+{
+  const fix = { action: "backup", label: "Backup sekarang", needsPin: false }
+  const picked = autoFixSteps([
+    { id: "backup", status: "ok" as const, fix },
+    { id: "invariants", status: "warn" as const, fix: { action: "repair-orphan-shifts", label: "x", needsPin: false } },
+    { id: "stock", status: "warn" as const, fix: { action: "reconcile", label: "x", needsPin: true } },
+    { id: "db", status: "error" as const, fix: { action: "restore", label: "x", needsPin: true } },
+    { id: "backup2", status: "error" as const, fix },
+  ])
+  ok(picked.map((s) => s.id).join() === "invariants,backup2", "auto-fix hanya langkah kuning/merah yang aman")
+}
+
+// 7d) Akses LAN (master Windows): Public network or missing firewall rule → warn + UAC fix, never auto-run.
+{
+  const okView = describeLanAccess({ supported: true, ruleExists: true, publicNetworks: [], detail: "" })
+  ok(okView.status === "ok" && !okView.fix, "akses LAN beres → hijau tanpa tombol")
+  const bad = describeLanAccess({ supported: true, ruleExists: false, publicNetworks: ["Network 2"], detail: "" })
+  ok(bad.status === "warn" && bad.fix?.action === "fix-firewall" && /Public/.test(bad.message) && /8787/.test(bad.message), "jaringan Public + aturan hilang → kuning + tombol perbaikan")
+  ok(autoFixSteps([{ id: "lan_access", status: "warn" as const, fix: bad.fix }]).length === 0, "perbaikan firewall (UAC) tidak dijalankan otomatis")
+  const d = deps({ lanFirewall: async () => ({ supported: true, ruleExists: false, publicNetworks: [], detail: "" }) })
+  const steps = await runSystemCheck(d, () => {})
+  ok(steps.find((s) => s.id === "lan_access")?.status === "warn", "cek master menampilkan langkah Akses LAN")
+  const unsupported = await runSystemCheck(deps({ lanFirewall: async () => ({ supported: false, ruleExists: false, publicNetworks: [], detail: "" }) }), () => {})
+  ok(!unsupported.some((s) => s.id === "lan_access"), "bukan Windows → langkah dilewati")
+}
+
+// 7b) Penerimaan barang dibatalkan tanpa jurnal pembalik: tawarkan perbaikan, jangan otomatis.
+{
+  const withGr = await runSystemCheck(deps({ grReversalCheck: () => ({ count: 2, numbers: ["GRN-1", "GRN-2"] }) }), () => {})
+  const gr = withGr.find((s) => s.id === "gr_reversal")
+  ok(gr?.status === "warn" && gr.fix?.action === "repair-gr-reversal" && gr.fix.needsPin && /GRN-1, GRN-2/.test(gr.message), "GRN batal tanpa pembalik → kuning + tombol konfirmasi PIN")
+  ok(autoFixSteps(withGr).every((s) => s.id !== "gr_reversal"), "posting jurnal pembalik tidak otomatis")
+  ok(!autoFixSteps([{ id: "gr_reversal", status: "warn" as const, fix: { action: "repair-gr-reversal", label: "x", needsPin: false } }]).length, "aksi pembalik tidak pernah dianggap aman, bahkan tanpa PIN")
+  const clean = await runSystemCheck(deps({ grReversalCheck: () => ({ count: 0, numbers: [] }) }), () => {})
+  ok(clean.find((s) => s.id === "gr_reversal")?.status === "ok", "tidak ada yang perlu dibalik → hijau")
+  const none = await runSystemCheck(deps(), () => {})
+  ok(!none.some((s) => s.id === "gr_reversal"), "tanpa dependensi (PC kasir) langkah dilewati")
 }
 
 // 8) Selisih jam kasir vs master.

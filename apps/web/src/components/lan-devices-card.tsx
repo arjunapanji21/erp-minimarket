@@ -95,7 +95,9 @@ export function LanDevicesCard() {
   async function revoke(device: LanDeviceInfo) {
     if (!canManage) return
     const ok = window.confirm(
-      `Cabut perangkat "${device.name}"${device.registerCode ? ` (${device.registerCode})` : ""}? Perangkat itu harus dipasangkan ulang dengan kode pairing baru.`,
+      device.clientKind === "browser"
+        ? `Cabut perangkat "${device.name}"${device.registerCode ? ` (${device.registerCode})` : ""}? Browser itu langsung keluar (logout) dan harus login lagi.`
+        : `Cabut perangkat "${device.name}"${device.registerCode ? ` (${device.registerCode})` : ""}? Perangkat itu harus dipasangkan ulang dengan kode pairing baru.`,
     )
     if (!ok) return
     setBusyId(device.id)
@@ -180,6 +182,11 @@ export function LanDevicesCard() {
                 {d.replica ? <Badge variant="outline">{tx("Failover replica", "Replika failover")}</Badge> : null}
                 {d.revoked_at ? <Badge variant="destructive">{tx("Revoked", "Dicabut")}</Badge> : null}
                 <span className="text-xs text-muted-foreground">{formatWib(d.created_at)}</span>
+                {!d.revoked_at ? (
+                  <span className="text-xs text-muted-foreground">
+                    {tx("Last seen", "Terakhir terhubung")}: {d.lastSeenAt ? formatWib(d.lastSeenAt) : "-"}
+                  </span>
+                ) : null}
               </div>
               {!d.revoked_at && !isSelf && canManage && d.role === "slave" && d.clientKind !== "browser" ? (
                 <Button

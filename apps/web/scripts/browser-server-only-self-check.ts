@@ -1,8 +1,8 @@
 /**
- * Self-check #68/#69: wiring browser pairing + server-only data path.
+ * Self-check #67/#69 + ADR-014: browser without pairing + server-only data path.
  */
 import assert from "node:assert/strict"
-import { readFileSync } from "node:fs"
+import { existsSync, readFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 
@@ -16,62 +16,58 @@ const ok = (name: string, fn: () => void) => {
   console.log("  ✓", name)
 }
 
-ok("runtime-mode + lan helpers", () => {
+ok("runtime-mode + lan helpers (no pairing)", () => {
   const rt = read("src/lib/runtime-mode.ts")
   assert.match(rt, /isBrowserServerOnly/)
   const lan = read("src/lib/lan-role-store.ts")
-  assert.match(lan, /pairBrowserDevice/)
-  assert.match(lan, /createBrowserRegister/)
-  assert.match(lan, /needsBrowserPairing/)
+  assert.match(lan, /BROWSER_DEVICE_MARKER = "browser"/)
+  assert.match(lan, /if \(isBrowserServerOnly\(\)\) return BROWSER_DEVICE_MARKER/)
+  assert.match(lan, /export function loadOrCreateBrowserId/)
   assert.match(lan, /if \(isBrowserServerOnly\(\)\) return "slave"/)
+  for (const gone of [
+    "pairBrowserDevice",
+    "createBrowserRegister",
+    "needsBrowserPairing",
+    "syncBrowserDeviceSession",
+    "persistBrowserPairing",
+    "listBrowserRegisters",
+  ]) {
+    assert.doesNotMatch(lan, new RegExp(gone), `${gone} must be removed (ADR-014)`)
+  }
 })
 
-ok("pair page + routes + registers card", () => {
-  const pairPage = read("src/pages/browser-pair-page.tsx")
-  assert.match(pairPage, /pairBrowserDevice/)
-  assert.doesNotMatch(pairPage, /browser-device-name/)
-  assert.doesNotMatch(pairPage, /Device name/)
-  assert.match(read("src/App.tsx"), /pair-browser/)
-  assert.match(read("src/pages/app-shell.tsx"), /needsBrowserPairing/)
-  assert.match(read("src/components/lan-browser-registers-card.tsx"), /Issue register/)
-  assert.match(read("src/components/lan-browser-registers-card.tsx"), /ManagerCredentialsDialog/)
-  assert.match(read("src/components/lan-browser-registers-card.tsx"), /establishManagerLanSession/)
-  assert.match(read("src/lib/lan-user-session.ts"), /establishManagerLanSession/)
-  assert.match(read("src/lib/lan-user-session.ts"), /isMissingUserSessionError/)
-  assert.match(read("src/components/manager-credentials-dialog.tsx"), /Password \/ PIN/)
+ok("no pair page, claim card, or pairing redirects", () => {
+  assert.equal(existsSync(join(root, "src/pages/browser-pair-page.tsx")), false)
+  assert.equal(existsSync(join(root, "src/components/lan-browser-registers-card.tsx")), false)
+  const app = read("src/App.tsx")
+  assert.doesNotMatch(app, /BrowserPairPage/)
+  // Old links to the pairing page land on the login page.
+  assert.match(app, /path="\/pair-browser" element=\{<Navigate to="\/login" replace \/>\}/)
+  assert.doesNotMatch(read("src/pages/app-shell.tsx"), /needsBrowserPairing|pair-browser/)
+  assert.doesNotMatch(read("src/pages/login-page.tsx"), /needsBrowserPairing|pair-browser/)
+  assert.doesNotMatch(read("src/components/lan-role-settings-panel.tsx"), /LanBrowserRegistersCard/)
 })
 
-ok("#79 Safari: device cookie restore before pairing", () => {
-  const lan = read("src/lib/lan-role-store.ts")
-  assert.match(lan, /export function syncBrowserDeviceSession/)
-  assert.match(lan, /\/devices\/browser-session/)
-  assert.match(lan, /credentials: "same-origin"/)
-  // Must never unpair on a failed restore.
-  const fn = lan.slice(lan.indexOf("export function syncBrowserDeviceSession"), lan.indexOf("export async function createBrowserRegister"))
-  assert.doesNotMatch(fn, /clearLanDeviceCredentials/)
+ok("login sends browserId; server device is stored; no offline login for browser", () => {
+  const auth = read("src/lib/auth-accounts.ts")
+  assert.match(auth, /browserId: loadOrCreateBrowserId\(\)/)
+  assert.match(auth, /persistBrowserLoginDevice/)
+  assert.match(auth, /Tidak dapat terhubung ke server toko/)
+  assert.match(read("src/components/login-form.tsx"), /window\.location\.replace\(home\)/)
+})
+
+ok("LOGIN_REQUIRED handled in one place; boot hydrates only with a login session", () => {
+  const guard = read("src/lib/browser-login-guard.ts")
+  assert.match(guard, /LOGIN_REQUIRED/)
+  assert.match(guard, /globalThis\.fetch = /)
   const boot = read("src/app-main.tsx")
+  assert.match(boot, /installBrowserLoginGuard\(\)/)
   assert.ok(
-    boot.indexOf("syncBrowserDeviceSession()") > -1 &&
-      boot.indexOf("syncBrowserDeviceSession()") < boot.indexOf("const canHydrate"),
-    "restore must run before the hydrate decision",
+    boot.indexOf("installBrowserLoginGuard()") < boot.indexOf("const canHydrate"),
+    "guard must be installed before the hydrate decision",
   )
-  const pairPage = read("src/pages/browser-pair-page.tsx")
-  assert.match(pairPage, /syncBrowserDeviceSession/)
-  assert.match(pairPage, /window\.location\.replace\("\/login"\)/)
-})
-
-ok("claim code delete + cleanup", () => {
-  const lan = read("src/lib/lan-role-store.ts")
-  assert.match(lan, /export async function deleteBrowserRegister/)
-  assert.match(lan, /export async function cleanupBrowserRegisters/)
-  assert.match(lan, /\/devices\/browser-registers\/cleanup/)
-  const card = read("src/components/lan-browser-registers-card.tsx")
-  assert.match(card, /deleteBrowserRegister/)
-  assert.match(card, /cleanupBrowserRegisters/)
-  assert.match(card, /browser-register-cleanup/)
-  assert.match(card, /window\.confirm\(/)
-  // Bulk cleanup must leave active pending claims alone.
-  assert.match(card, /row\.status === "claimed" \|\| row\.status === "revoked" \|\| row\.expired === true/)
+  assert.match(boot, /activeLanUserSession\(\)/)
+  assert.doesNotMatch(boot, /syncBrowserDeviceSession/)
 })
 
 ok("hydrate keepPending off + offline banner + module gate", () => {

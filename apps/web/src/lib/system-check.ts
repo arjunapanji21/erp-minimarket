@@ -10,6 +10,7 @@ import {
   resolveLanApiBaseUrl,
   resolveLanDeviceRole,
 } from "@/lib/lan-role-store"
+import { lanDiagnostics } from "@/lib/lan-status"
 import { lanUserSessionHeaders } from "@/lib/lan-user-session"
 import { posOutboxDeadCount, posOutboxPendingCount, flushPosOutbox, requeuePosDeadLetters, fetchSalesDigest, posOutboxTiming } from "@/lib/pos-master-sync"
 import { auditSaleNumbers, ledgerTotals, staleOutboxCount, type PosLedgerReport } from "@/lib/pos-ledger-audit"
@@ -20,7 +21,8 @@ import {
   summarizeOutboxFailures,
 } from "@/lib/pos-outbox-failure-log"
 import { getRegisterCode, loadPosSales } from "@/lib/pos-sales-store"
-import type { CheckStep, ProbeResult, ServerCheckResult, SystemCheckDeps } from "@/lib/system-check-core"
+import { listGrsMissingReversal } from "@/lib/gr-reversal"
+import type { CheckStep, LanFirewallStatus, ProbeResult, ServerCheckResult, SystemCheckDeps } from "@/lib/system-check-core"
 
 export { isDesktopRuntime, saveBlob } from "@/lib/save-blob"
 import { isDesktopRuntime } from "@/lib/save-blob"
@@ -105,9 +107,11 @@ export class SystemApi {
     return out
   }
 
-  backup() {
-    return this.request<{ name: string; syncLogPruned?: number }>("POST", "/backup", {
+  /** `reuseRecent`: the server returns a verified backup younger than 30 minutes instead of copying again. */
+  backup(opts: { reuseRecent?: boolean } = {}) {
+    return this.request<{ name: string; syncLogPruned?: number; reused?: boolean }>("POST", "/backup", {
       reason: "sebelum perbaikan",
+      reuseRecent: opts.reuseRecent === true,
     })
   }
   async checks(clientTime: string) {
@@ -263,9 +267,22 @@ export async function probeWithHealth(base: string | null, timeoutMs = 2500): Pr
   }
 }
 
+/** Which PC produced the support bundle (server parts of a cashier bundle come from the master). */
+export function supportSource(): "master" | "kasir" {
+  return resolveLanDeviceRole() === "master" ? "master" : "kasir"
+}
+
 export function clientInfo(extra: Record<string, unknown> = {}): Record<string, unknown> {
+  const role = resolveLanDeviceRole()
   return {
-    role: resolveLanDeviceRole(),
+    source: supportSource(),
+    role,
+    appVersion: typeof __APP_VERSION__ === "string" ? __APP_VERSION__ : "",
+    registerCode: getRegisterCode(),
+    // Saved master address on a cashier PC (not secret; needed to diagnose "master offline").
+    masterHost: role === "master" ? null : loadLanMasterHost() || null,
+    // Local LAN status history + recent /health probes (works while the master is unreachable).
+    lan: lanDiagnostics(),
     desktop: isDesktopRuntime(),
     userAgent: typeof navigator !== "undefined" ? navigator.userAgent : "",
     clientTime: new Date().toISOString(),
@@ -275,6 +292,25 @@ export function clientInfo(extra: Record<string, unknown> = {}): Record<string, 
     outboxFailures: outboxFailureSupportView(loadOutboxFailureLog()),
     screen: typeof window !== "undefined" ? `${window.innerWidth}x${window.innerHeight}` : "",
     ...extra,
+  }
+}
+
+/**
+ * Support file built on this PC only (no master needed): used when a cashier PC cannot reach
+ * the master, so the technician still gets this PC's version, saved master IP, LAN history and
+ * outbox state. No sales data, tokens or PINs.
+ */
+export function localSupportFile(extra: Record<string, unknown> = {}): { blob: Blob; fileName: string } {
+  const now = new Date()
+  const wib = new Date(now.getTime() + 7 * 3_600_000).toISOString().replace(/[-:]/g, "").replace("T", "-").slice(0, 15)
+  const body = {
+    note: "Paket support LOKAL dari PC kasir (dibuat tanpa PC master). Tidak berisi database, PIN, token, atau kata sandi.",
+    createdAt: now.toISOString(),
+    device: clientInfo(extra),
+  }
+  return {
+    blob: new Blob([JSON.stringify(body, null, 2)], { type: "application/json" }),
+    fileName: `paket-support_${wib}-${supportSource()}-lokal.json`,
   }
 }
 
@@ -321,6 +357,13 @@ export function buildDeps(api: SystemApi, licence: SystemCheckDeps["licence"]): 
             return true
           }
         : undefined,
+    lanFirewall:
+      desktop && role === "master"
+        ? async () => {
+            const { invoke } = await import("@tauri-apps/api/core")
+            return invoke<LanFirewallStatus>("lan_firewall_status")
+          }
+        : undefined,
     restartSidecar:
       desktop && role === "master"
         ? async () => {
@@ -328,13 +371,21 @@ export function buildDeps(api: SystemApi, licence: SystemCheckDeps["licence"]): 
             await invoke("restart_sidecar")
           }
         : undefined,
-    backup: () => api.backup(),
+    backup: () => api.backup({ reuseRecent: true }),
     serverChecks: (t) => api.checks(t),
     reconcileApply: async () => ({ applied: Number((await api.reconcile(true)).applied ?? 0) }),
     outbox: () => ({ pending: posOutboxPendingCount(), dead: posOutboxDeadCount() }),
     // Cek & Perbaiki is a manual run: retry held items now.
     flushOutbox: () => flushPosOutbox({ force: true }),
     posLedger: () => collectPosLedgerReport(),
+    // Journals live in this PC's store: only the master PC posts the counter-journals.
+    grReversalCheck:
+      role === "master"
+        ? () => {
+            const found = listGrsMissingReversal()
+            return { count: found.length, numbers: found.map((r) => r.number) }
+          }
+        : undefined,
     licence,
     now: () => new Date(),
   }

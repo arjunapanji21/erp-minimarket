@@ -42,19 +42,32 @@ ok(bal("gla_sys_inventory") === 300_000 && bal("gla_sys_ap") === 300_000, "GL: D
 ok(apStore.loadApStore().bills.length === 1, "one bill")
 ok(br.canReverseGrAccountsPayable(a).ok, "unpaid GR can be reversed")
 const rev = br.reverseGrAccountsPayable(a)
-ok(rev.ok && rev.removed === 1, "reverse removes the bill")
-ok(apStore.loadApStore().bills.length === 0, "bill gone")
+ok(rev.ok && rev.billsVoided === 1, "reverse voids the bill")
+ok(apStore.loadApStore().bills.length === 1 && apStore.loadApStore().bills[0].status === "void", "bill is kept, status void (not deleted)")
+ok(apStore.billOutstanding(apStore.loadApStore().bills[0]) === 0, "voided bill is no longer a payable")
 ok(bal("gla_sys_inventory") === 0 && bal("gla_sys_ap") === 0, "GL reversed to zero")
 const rev2 = br.reverseGrAccountsPayable(a)
-ok(rev2.ok && rev2.removed === 0, "second reverse is a no-op")
+ok(rev2.ok && rev2.billsVoided === 0 && rev2.done.length === 0, "second reverse is a no-op")
 ok(bal("gla_sys_ap") === 0, "no double reversal")
 
+// The Persediaan/Utang journal is reversed even when the bill can no longer be found (old bug: early return).
+const lost = mk("GRN-LOST")
+br.postGrToAccountsPayable(lost)
+apStore.persistApStore({ ...apStore.loadApStore(), bills: apStore.loadApStore().bills.filter((x) => !(x.memo ?? "").includes("GRN-LOST")) })
+ok(bal("gla_sys_ap") === 300_000, "journal stands while its bill is missing")
+ok(br.reverseGrAccountsPayable(lost).ok === true && bal("gla_sys_ap") === 0 && bal("gla_sys_inventory") === 0, "journal reversed without a bill")
+
+// A DP paid AT receipt does not block reversal (it is reversed too); a later AP payment does.
 const b = { ...mk("GRN-2"), invoiceStatus: "partial", invoiceAmountPaid: 100_000 }
 ok(br.postGrToAccountsPayable(b).ok === true, "partially paid GR creates bill")
-const guard = br.canReverseGrAccountsPayable(b)
-ok(guard.ok === false, "paid GR cannot be reversed")
-const before = apStore.loadApStore().bills.length
-ok(br.reverseGrAccountsPayable(b).ok === false && apStore.loadApStore().bills.length === before, "refusal leaves the bill intact")
+ok(br.canReverseGrAccountsPayable(b).ok === true, "DP at receipt can be reversed")
+const billB = apStore.loadApStore().bills.find((x) => (x.memo ?? "").includes("GRN-2"))!
+const paidLater = apStore.recordApPayment(apStore.loadApStore(), { billId: billB.id, amount: 50_000 })
+ok(!("error" in paidLater), "later AP payment recorded")
+apStore.persistApStore(paidLater as any)
+ok(br.canReverseGrAccountsPayable(b).ok === false, "an AP payment after receipt blocks reversal")
+const before = JSON.stringify(apStore.loadApStore().bills)
+ok(br.reverseGrAccountsPayable(b).ok === false && JSON.stringify(apStore.loadApStore().bills) === before, "refusal leaves the bill intact")
 
 // #229: a posted/draft receipt number cannot be reused by another live receipt.
 const grs = await import("../src/lib/gr-store.ts")

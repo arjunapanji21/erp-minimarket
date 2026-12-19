@@ -12,8 +12,9 @@ import {
   isLanSlaveDevice,
   loadLanDeviceToken,
   reconcileLanRoleOnBoot,
-  syncBrowserDeviceSession,
 } from '@/lib/lan-role-store'
+import { installBrowserLoginGuard } from '@/lib/browser-login-guard'
+import { activeLanUserSession } from '@/lib/lan-user-session'
 import { isSetupCompleted } from '@/lib/setup-store'
 import { probeMaster, probeUntilOnline, setLanStatus } from '@/lib/lan-status'
 
@@ -56,22 +57,28 @@ let backgroundHydrate: Promise<void> = Promise.resolve()
  * paling lama beberapa detik lalu render; sisanya lanjut di latar belakang.
  */
 async function boot() {
-  // #79 Safari: restore the browser device token from the master cookie before deciding
-  // whether to hydrate (ITP may have wiped localStorage); with a token it only renews the cookie.
-  if (isBrowserServerOnly()) {
-    const sync = syncBrowserDeviceSession()
-    if (!loadLanDeviceToken()) await Promise.race([sync, sleep(2500)])
+  // Browser (ADR-014): no pairing, the login session is the only requirement. A page that
+  // still shows a UI session but has lost the server session goes back to the login page.
+  const browser = isBrowserServerOnly()
+  if (browser) {
+    installBrowserLoginGuard()
+    if (!activeLanUserSession()) {
+      const { clearSession, isAuthenticated } = await import('@/lib/auth')
+      if (isAuthenticated()) clearSession()
+    }
   }
   const slave = isLanSlaveDevice()
   // Slave yang belum dipasangkan tidak punya token: jangan hydrate (hindari 40+ respons 401).
-  const canHydrate = !slave || Boolean(loadLanDeviceToken())
+  // Browser: without a login session every data request would be 401 — hydrate after login (full reload).
+  const canHydrate = (!slave || Boolean(loadLanDeviceToken())) && (!browser || Boolean(activeLanUserSession()))
   let hydrate: Promise<void> = Promise.resolve()
   setBusinessHydrationEnabled(canHydrate)
   // Modul yang baru diaktifkan di Pengaturan → muat datanya saat itu juga.
   window.addEventListener(ERP_MODULES_CHANGED_EVENT, () => void hydrateModules(enabledModuleIds()))
   if (canHydrate) {
     if (slave) setLanStatus('connecting')
-    const reachable = await probeMaster(1500)
+    // Short wait at boot; a slow master is re-probed (4 s) by auto-flush and counts as a reconnect.
+    const reachable = await probeMaster(2_500)
     if (reachable) {
       const epoch = await import('@/lib/db-epoch-client')
       await epoch.reconcileDbEpochFromMaster()
@@ -105,6 +112,9 @@ async function boot() {
       window.dispatchEvent(new Event('starter:hydrated'))
       const { startPosAutoFlush } = await import('@/lib/pos-master-sync')
       startPosAutoFlush()
+      // Hitungan stok opname yang belum terkirim (HP ditutup / sinyal putus) dikirim ulang otomatis.
+      const { startStockCountAutoFlush } = await import('@/lib/stock-count-queue')
+      startStockCountAutoFlush()
       const { startAutoStoreSync, scheduleUnifiedStoreSync } = await import(
         '@/lib/store-sync-now'
       )

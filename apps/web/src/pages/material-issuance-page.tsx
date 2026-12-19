@@ -23,6 +23,7 @@ import { DataTableToolbarReset } from "@/components/data-table-toolbar-reset"
 import {
   createResourceColumnHelper, ResourceColumnHeader, ResourceDataTable, resourceBaseColumns,
 } from "@/components/resource-data-table"
+import { DATE_FILTERS } from "@/lib/list-date-filters"
 import { InventoryProductPicker } from "@/components/inventory-product-picker"
 import { ShellMainContent } from "@/components/shell-main-content"
 import { Badge } from "@starter/ui/badge"
@@ -556,7 +557,7 @@ export function MaterialIssuancePage() {
               </p>
             </div>
             <ResourceDataTable
-              data={filtered} columns={columns}
+              data={filtered} dateFilter={DATE_FILTERS.materialIssuance} columns={columns}
               searchValue={query} onSearchChange={setQuery}
               searchPlaceholder="Search MI, WO, product, item, PIC…"
               initialPageSize={25}

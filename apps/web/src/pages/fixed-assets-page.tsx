@@ -30,6 +30,7 @@ import {
   ResourceDataTable,
   resourceBaseColumns,
 } from "@/components/resource-data-table"
+import { DATE_FILTERS } from "@/lib/list-date-filters"
 import { ShellMainContent } from "@/components/shell-main-content"
 import { Badge } from "@starter/ui/badge"
 import { Button } from "@starter/ui/button"
@@ -1034,7 +1035,7 @@ export function FixedAssetsPage() {
                   </p>
                 </div>
                 <ResourceDataTable
-                  data={filteredAssets}
+                  data={filteredAssets} dateFilter={DATE_FILTERS.fixedAsset}
                   columns={assetColumns}
                   searchValue={assetQuery}
                   onSearchChange={setAssetQuery}
@@ -1091,7 +1092,7 @@ export function FixedAssetsPage() {
                   </Button>
                 </div>
                 <ResourceDataTable
-                  data={filteredRuns}
+                  data={filteredRuns} dateFilter={DATE_FILTERS.depreciationRun}
                   columns={runColumns}
                   searchValue={runQuery}
                   onSearchChange={setRunQuery}

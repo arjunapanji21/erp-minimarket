@@ -25,6 +25,8 @@ import { Progress } from "@starter/ui/progress"
 import { Separator } from "@starter/ui/separator"
 import { resolveLanDeviceRole } from "@/lib/lan-role-store"
 import {
+  autoFixSteps,
+  isSafeFix,
   runSystemCheck,
   summaryText,
   worstStatus,
@@ -36,6 +38,7 @@ import {
   buildDeps,
   clientInfo,
   isDesktopRuntime,
+  localSupportFile,
   saveBlob,
   SystemApi,
   SystemApiError,
@@ -46,10 +49,11 @@ import { formatTanggal } from "@/lib/format-date"
 import { cn } from "@/lib/utils"
 
 /** Perkiraan jumlah langkah untuk progress bar. */
-const EXPECTED_STEPS = 12
+const EXPECTED_STEPS = 13
 
 const PREVIEW_CHECKS_MASTER = [
   "Layanan PC master",
+  "Akses LAN dari PC kasir (firewall)",
   "Backup sebelum perbaikan",
   "Database & ruang disk",
   "Stok, shift, jam, lisensi",
@@ -77,11 +81,6 @@ const SUMMARY_STYLE = {
   warn: "border-amber-500/40 bg-amber-500/10 text-amber-950 dark:text-amber-100",
   error: "border-red-500/40 bg-red-500/10 text-red-900 dark:text-red-100",
 } as const
-
-function isSafeFix(fix: StepFix): boolean {
-  // repair-sync-batch hanya diklik manual: jangan restart/antre ulang tiap cek.
-  return !fix.needsPin && fix.action !== "restore" && fix.action !== "repair-sync-batch"
-}
 
 function formatDbSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`
@@ -117,7 +116,7 @@ export function SystemCheckPanel({
   const [backups, setBackups] = useState<BackupFile[]>([])
   const [restoreName, setRestoreName] = useState("")
   const [extraDir, setExtraDir] = useState("")
-  const [syncCursor, setSyncCursor] = useState<number | null>(null)
+  const [syncLogRows, setSyncLogRows] = useState<number | null>(null)
   const [dbBytes, setDbBytes] = useState<number | null>(null)
   const [pruneKeepRows, setPruneKeepRows] = useState(100_000)
   const [pruneConfirm, setPruneConfirm] = useState(false)
@@ -126,8 +125,9 @@ export function SystemCheckPanel({
     if (!api || !api.token) return
     try {
       const d = await api.diagnostics(new Date().toISOString())
-      const cursor = d.counts?.syncCursor ?? d.counts?.syncLogApprox ?? null
-      setSyncCursor(typeof cursor === "number" ? cursor : null)
+      // Rows kept in sync_log (newest − oldest seq), not the ever-growing cursor.
+      const rows = d.counts?.syncLogRows ?? d.counts?.syncLogApprox ?? null
+      setSyncLogRows(typeof rows === "number" ? rows : null)
       setDbBytes(typeof d.db?.bytes === "number" ? d.db.bytes : null)
     } catch {
       /* best-effort */
@@ -182,6 +182,14 @@ export function SystemCheckPanel({
             ? result.detail || "Sync selesai"
             : result.error || "Sync gagal — cek jaringan LAN",
         )
+      } else if (fix.action === "fix-firewall" && isDesktopRuntime()) {
+        const { invoke } = await import("@tauri-apps/api/core")
+        const after = await invoke<{ ruleExists: boolean; publicNetworks: string[] }>("lan_firewall_fix")
+        notify(
+          after.ruleExists && after.publicNetworks.length === 0
+            ? "Akses LAN diperbaiki: jaringan Private dan aturan firewall port 8787 aktif"
+            : "Perbaikan dijalankan, tetapi akses LAN belum lengkap — cek ulang atau ikuti panduan operator",
+        )
       } else if (fix.action === "restart-service" && isDesktopRuntime()) {
         const { invoke } = await import("@tauri-apps/api/core")
         await invoke("restart_sidecar")
@@ -199,6 +207,18 @@ export function SystemCheckPanel({
         notify(
           `Retur ditautkan ke laci ${out.linked} (shift berjalan ${out.toOpenShift}, penyesuaian shift tertutup ${out.adjustments}) · belum bisa ditentukan ${out.unresolved} · tanggal retur lama dicatat ${out.returnDatesLinked ?? 0}`,
         )
+      } else if (fix.action === "repair-gr-reversal") {
+        // Posts finance journals: re-verify the owner PIN typed in the confirmation box first.
+        if (!ownerPin || !authed) throw new Error("Ketik PIN pemilik untuk memposting jurnal pembalik")
+        await api.auth(authed, ownerPin)
+        const { repairCancelledGrReversals } = await import("@/lib/gr-reversal")
+        const out = repairCancelledGrReversals()
+        if (out.failed.length > 0) {
+          throw new Error(
+            `Sebagian gagal: ${out.failed.map((f) => `${f.number} (${f.error})`).join("; ")}${out.repaired.length ? `. Berhasil: ${out.repaired.join(", ")}` : ""}`,
+          )
+        }
+        notify(`Jurnal pembalik diposting untuk ${out.repaired.length} penerimaan: ${out.repaired.join(", ") || "—"}`)
       } else if (fix.action === "repair-sync-batch") {
         const { repairOversizedCollectionSync } = await import("@/lib/repair-sync-batch")
         const out = await repairOversizedCollectionSync()
@@ -209,7 +229,7 @@ export function SystemCheckPanel({
         )
       }
     },
-    [api, restoreName, refreshDiagnostics],
+    [api, restoreName, refreshDiagnostics, authed],
   )
 
   async function runPruneSyncLog() {
@@ -244,7 +264,7 @@ export function SystemCheckPanel({
         let final = await runSystemCheck(buildDeps(api, licence), setSteps)
         setSteps(final)
 
-        const safeFixes = final.filter((s) => s.fix && isSafeFix(s.fix))
+        const safeFixes = autoFixSteps(final)
         if (applySafe && safeFixes.length > 0) {
           setPhase("repairing")
           let applied = 0
@@ -352,9 +372,24 @@ export function SystemCheckPanel({
       const where = await saveBlob(out.blob, out.fileName)
       toast.success(`Paket support disimpan: ${where}. Kirim file ini ke teknisi (tidak berisi PIN, kata sandi, atau kunci lisensi).`)
     } catch (error) {
+      // Cashier PC without the master: still give the technician this PC's own information.
+      if (role !== "master" && !(error instanceof SystemApiError)) {
+        await exportLocalSupport()
+        return
+      }
       toast.error(error instanceof Error ? error.message : String(error))
     } finally {
       setBusy(false)
+    }
+  }
+
+  async function exportLocalSupport() {
+    try {
+      const out = localSupportFile({ lastCheck: steps.map(({ id, status, message, autoFixed }) => ({ id, status, message, autoFixed })) })
+      const where = await saveBlob(out.blob, out.fileName)
+      toast.success(`PC master tidak terjangkau — info PC kasir ini disimpan: ${where}. Kirim ke teknisi bersama paket dari PC master.`)
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : String(error))
     }
   }
 
@@ -501,6 +536,13 @@ export function SystemCheckPanel({
               {busy ? <Loader2Icon className="size-4 animate-spin" /> : <StethoscopeIcon className="size-4" />}
               Mulai Cek &amp; Perbaiki Otomatis
             </Button>
+
+            {role !== "master" && !emergency ? (
+              <Button type="button" variant="outline" size="sm" data-testid="system-check-local-support" onClick={() => void exportLocalSupport()}>
+                <DownloadIcon className="size-4" />
+                Simpan info PC kasir ini (tanpa PC master)
+              </Button>
+            ) : null}
 
             {emergency ? (
               <p className="text-muted-foreground text-center text-xs leading-relaxed">
@@ -711,7 +753,7 @@ export function SystemCheckPanel({
             <div
               className={cn(
                 "grid max-w-xl gap-3 rounded-md border p-3",
-                syncCursor != null && syncCursor > 100_000 && "border-amber-500/40 bg-amber-500/5",
+                syncLogRows != null && syncLogRows > 100_000 && "border-amber-500/40 bg-amber-500/5",
               )}
               data-testid="system-prune-sync-log"
             >
@@ -720,8 +762,8 @@ export function SystemCheckPanel({
                 <div className="min-w-0 space-y-1">
                   <p className="text-sm font-medium">Pangkas riwayat sync (sync_log)</p>
                   <p className="text-muted-foreground text-xs">
-                    {syncCursor != null
-                      ? `Perkiraan baris sync_log: ${syncCursor.toLocaleString("id-ID")}`
+                    {syncLogRows != null
+                      ? `Baris sync_log tersimpan: ${syncLogRows.toLocaleString("id-ID")}`
                       : "Ukuran sync_log belum terbaca"}
                     {dbBytes != null ? ` · database ${formatDbSize(dbBytes)}` : ""}
                     . Backup otomatis sudah memangkas; tombol ini untuk bersihkan manual jika PC terasa lambat.

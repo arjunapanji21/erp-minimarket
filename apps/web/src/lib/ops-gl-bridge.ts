@@ -100,6 +100,11 @@ export function isGrPostedToGl(grNumber: string): boolean {
   return alreadyPosted(loadGlStore(), `[GRN-AP ${grNumber}]`)
 }
 
+/** True when a journal carrying this exact tag (e.g. `[GRN-AP-REV GRN-1]`) already exists. */
+export function isGlTagPosted(tag: string): boolean {
+  return alreadyPosted(loadGlStore(), tag)
+}
+
 export function isGrNoBillPostedToGl(grNumber: string): boolean {
   return alreadyPosted(loadGlStore(), `[GRN-NB ${grNumber}]`)
 }
@@ -453,6 +458,37 @@ export function postPosCashOutToGl(input: {
     memo: `${tag} Kas keluar · ${input.reason}`,
     date: input.date,
     debitKey: expenseKey,
+    creditKey: "cash",
+    amount: input.amount,
+  })
+  if (!posted.ok) return { ok: false, error: posted.error }
+  persistGlStore(posted.store)
+  markPostedTag(tag)
+  return { ok: true }
+}
+
+/**
+ * Kas keluar laci yang disetor/ditransfer ke rekening pemilik → Dr Bank (atau Kas), Cr Kas laci.
+ * BUKAN beban: uang hanya pindah tempat, laba rugi tidak berubah. Idempoten per movement id.
+ */
+export function postPosCashTransferToGl(input: {
+  movementId: string
+  amount: number
+  reason: string
+  /** Jenis akun tujuan di Kas & Bank; menentukan akun GL yang didebit. */
+  destinationKind: "cash" | "bank"
+  destinationLabel: string
+  /** Business date of the drawer movement (default today). */
+  date?: string
+}): { ok: true } | { ok: false; error: string } | { ok: true; skipped: true } {
+  const tag = `[POS-CASH-TRF ${input.movementId}]`
+  const store = loadGlStore()
+  if (alreadyPosted(store, tag)) return { ok: true, skipped: true }
+
+  const posted = postBalanced(store, {
+    memo: `${tag} Setor/transfer ke ${input.destinationLabel} · ${input.reason}`,
+    date: input.date,
+    debitKey: input.destinationKind === "bank" ? "bank" : "cash",
     creditKey: "cash",
     amount: input.amount,
   })
@@ -975,40 +1011,6 @@ export function postArReceiptToGl(input: {
     amount: input.amount,
     date: input.date,
   })
-  if (!posted.ok) return { ok: false, error: posted.error }
-  persistGlStore(posted.store)
-  markPostedTag(tag)
-  return { ok: true }
-}
-
-/** #217: GR dibatalkan → Dr Utang Usaha, Cr Persediaan (balik jurnal penerimaan, idempoten per GR). */
-export function postGrReversalToGl(input: {
-  grNumber: string
-  amount: number
-  date?: string
-}): { ok: true } | { ok: false; error: string } | { ok: true; skipped: true } {
-  const tag = `[GRN-AP-REV ${input.grNumber}]`
-  const store = loadGlStore()
-  if (alreadyPosted(store, tag)) return { ok: true, skipped: true }
-  // #222: mirror the PPN Masukan the original GR journal booked (if any).
-  const vat = vatPart(input.amount, postedAmountOnSystemAccount(`[GRN-AP ${input.grNumber}]`, "vat_in"))
-  const posted = vat > 0
-    ? postSplit(store, {
-        memo: `${tag} Pembatalan penerimaan barang`,
-        date: input.date,
-        lines: [
-          { key: "ap", debit: money(input.amount) },
-          { key: "inventory", credit: money(input.amount) - vat },
-          { key: "vat_in", credit: vat },
-        ],
-      })
-    : postBalanced(store, {
-        memo: `${tag} Pembatalan penerimaan barang`,
-        debitKey: "ap",
-        creditKey: "inventory",
-        amount: input.amount,
-        date: input.date,
-      })
   if (!posted.ok) return { ok: false, error: posted.error }
   persistGlStore(posted.store)
   markPostedTag(tag)

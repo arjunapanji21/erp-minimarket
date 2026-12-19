@@ -94,6 +94,7 @@ import {
   saveCompanyProfile,
   type CompanyProfile,
 } from "@/lib/company-info";
+import { normalizeWhatsappNumber } from "@/lib/po-share";
 import { isLanSlaveDevice, resolveLanDeviceRole } from "@/lib/lan-role-store";
 import { isDesktopRuntime } from "@/lib/save-blob";
 import { isTunnelPanelVisible } from "@/lib/tunnel-status";
@@ -708,6 +709,13 @@ export function SettingsPage() {
           : "Company profile can only be changed on the master PC",
       );
       return;
+    }
+    if (companyProfile.ownerWhatsapp.trim()) {
+      const wa = normalizeWhatsappNumber(companyProfile.ownerWhatsapp);
+      if (!wa.ok) {
+        toast.error(wa.error);
+        return;
+      }
     }
     saveCompanyProfile(companyProfile);
     toast.success(lang === "id" ? "Profil perusahaan disimpan" : "Company profile saved");
@@ -1482,6 +1490,24 @@ export function SettingsPage() {
                       placeholder="+62 21 0000 0000"
                     />
                   </div>
+                </div>
+
+                <div className="grid max-w-xl gap-2">
+                  <Label htmlFor="company-owner-whatsapp">Nomor WhatsApp owner</Label>
+                  <Input
+                    id="company-owner-whatsapp"
+                    inputMode="tel"
+                    value={companyProfile.ownerWhatsapp}
+                    disabled={storeConfigReadOnly}
+                    onChange={(e) =>
+                      updateCompanyField("ownerWhatsapp", e.target.value)
+                    }
+                    placeholder={companyProfile.phone || "0812 3456 7890"}
+                  />
+                  <p className="text-muted-foreground text-xs">
+                    Tujuan pengiriman PO (PDF) dari staf ke owner. Kosong = memakai nomor telepon toko.
+                    Format 08xx atau +62 diterima.
+                  </p>
                 </div>
 
                 <div className="grid max-w-xl gap-2">

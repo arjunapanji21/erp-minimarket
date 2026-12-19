@@ -140,6 +140,9 @@ pass += 2
 const hooks = readWeb("src-tauri/windows/installer-hooks.nsh")
 assert.match(hooks, /%APPDATA%\\LUNAKERAS ERP/)
 assert.doesNotMatch(hooks, /RMDir[^\n]*LUNAKERAS ERP/)
-pass += 2
+// Uninstall also runs on update / folder move: the LAN firewall rule must survive it.
+assert.doesNotMatch(hooks, /firewall delete rule/)
+assert.match(hooks, /firewall show rule name="\$\{KIT_FW_RULE\}"/)
+pass += 4
 
 console.log(`app-update self-check: ${pass} lulus`)

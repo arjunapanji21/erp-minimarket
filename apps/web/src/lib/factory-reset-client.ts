@@ -13,6 +13,7 @@ const PRESERVE_EXACT = new Set([
   "starter.lan.master-host",
   "starter.lan.device-token",
   "starter.lan.device-id",
+  "starter.lan.browser-id",
   "starter.lan.server-role",
   "starter.lan.pairing-code",
   "starter.ui-language",

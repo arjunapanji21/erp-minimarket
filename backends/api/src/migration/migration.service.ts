@@ -136,7 +136,7 @@ export class LegacyMigrationService {
           },
         },
         async () => {
-          const backup = await this.system.backupNow(input.actor, "sebelum impor aplikasi lama");
+          const backup = await this.system.backupNow(input.actor, "sebelum impor aplikasi lama", "pre-migration");
           return String(backup.name ?? "");
         },
       );

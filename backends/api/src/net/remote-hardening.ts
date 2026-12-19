@@ -24,11 +24,9 @@ export function remoteRateConfig(env: NodeJS.ProcessEnv = process.env): RemoteRa
   };
 }
 
-/** Endpoint kredensial (kata sandi, PIN, kode klaim) — limit ketat per IP. */
+/** Endpoint kredensial (kata sandi, PIN) — limit ketat per IP. */
 export const REMOTE_CREDENTIAL_PATHS = new Set([
   "/auth/verify",
-  "/devices/pair-browser",
-  "/devices/browser-session",
   "/pos/pins/verify",
   "/pos/approvals/verify",
   "/system/auth",

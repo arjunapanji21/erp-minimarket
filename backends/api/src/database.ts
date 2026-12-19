@@ -19,6 +19,7 @@ import {
 } from "./system/db-restore";
 import type { EpochGrace } from "./system/db-epoch";
 import { logEvent } from "./system/logger";
+import { snapshotInWorker } from "./system/offload";
 import { appVersion } from "./system/version";
 import {
   ackReplicaLog,
@@ -697,6 +698,17 @@ class SqliteStore implements DataStore {
   async snapshotTo(file: string): Promise<void> {
     await this.settled();
     mkdirSync(dirname(file), { recursive: true });
+    if (this.file !== ":memory:") {
+      // Worker thread + own read-only connection: a large VACUUM INTO no longer freezes the API.
+      try {
+        await snapshotInWorker(this.file, file);
+        return;
+      } catch (error) {
+        rmSync(file, { force: true });
+        logEvent("warn", "backup.snapshot_worker_failed", { detail: error instanceof Error ? error.message : String(error) });
+        await this.settled();
+      }
+    }
     this.db.exec(`VACUUM INTO '${file.replace(/'/g, "''")}'`);
   }
 

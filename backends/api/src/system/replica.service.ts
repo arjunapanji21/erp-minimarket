@@ -10,7 +10,7 @@ import { createReadStream, createWriteStream, mkdirSync, rmSync, statSync } from
 import { join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { DATA_STORE, type DataStore } from "../database";
-import { backupsDirOf, verifyBackupFile } from "./backups";
+import { backupsDirOf, verifyBackupFileAsync } from "./backups";
 import { logEvent } from "./logger";
 
 export type ReplicaSnapshot = {
@@ -65,7 +65,7 @@ export class ReplicaService {
     const cursor = String(await this.db.latestCursor());
     try {
       await this.db.snapshotTo(raw);
-      const check = verifyBackupFile(raw);
+      const check = await verifyBackupFileAsync(raw);
       if (!check.ok) throw new Error(`snapshot replika tidak sehat: ${check.detail}`);
       await pipeline(createReadStream(raw), createGzip({ level: 6 }), createWriteStream(gz));
       const hash = createHash("sha256");

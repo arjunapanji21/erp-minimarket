@@ -20,6 +20,7 @@ export const LOCAL_DEVICE_KEYS: readonly string[] = [
   "starter.license.last-verified", // slave: lisensi master terakhir yang terverifikasi di perangkat ini (lengket)
   "starter.license.publish-refused", // master: alasan publikasi license_status terakhir ditolak (diagnostik)
   "starter.sync.master-request-seen", // id permintaan "Sinkronkan sekarang" master terakhir yang sudah dijalankan perangkat ini
+  "starter.stock-taking.count-queue", // antrean hitungan stok opname yang belum terkirim ke master (perangkat ini)
   "starter.bridge.pending-ledger", // slave: id baris koleksi yang belum dikonfirmasi master (antrean perangkat ini)
 ]
 
@@ -57,6 +58,7 @@ export const UNREVIEWED_BASELINE: readonly string[] = [
   "starter.inventory.row.",
   "starter.inventory.stock-taking",
   "starter.lan.device-id",
+  "starter.lan.browser-id",
   "starter.lan.device-token",
   "starter.lan.master-host",
   "starter.lan.pairing-code",

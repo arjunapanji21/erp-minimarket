@@ -82,7 +82,9 @@ ok("error" in grs.createPurchaseReturn(grs.loadGrStore(), a.receipt.id, { reason
 ok("error" in grs.createPurchaseReturn(grs.loadGrStore(), a.receipt.id, { reason: " ", lines: [{ lineId: a.receipt.lines[0].id, qty: 1 }], billAmount: 100_000 }), "reason required")
 const reloaded = grs.loadGrStore().receipts.find((r) => r.id === a.receipt.id)!
 ok(reloaded.returns?.length === 1 && grs.returnableQty(reloaded, reloaded.lines[0].id) === 7, "return persisted on the GR")
-ok("error" in grs.reversePostedGoodsReceipt(grs.loadGrStore(), a.receipt.id), "GR with a return cannot be reversed wholesale")
+const { reverseGoodsReceiptFully } = await import("../src/lib/gr-reversal.ts")
+const wholesale = reverseGoodsReceiptFully(grs.loadGrStore(), a.receipt.id, { by: "Tester" })
+ok(!wholesale.ok && /retur pembelian/.test(wholesale.error), "GR with a return cannot be reversed wholesale")
 
 // --- Paid bill: supplier refunds cash ---
 const before = { inv: bal("gla_sys_inventory"), cash: bal("gla_sys_cash") }

@@ -13,7 +13,8 @@ export const AP_STORAGE_KEY = "starter.finance.ap"
 export const AP_UPDATED_EVENT = "ap-updated"
 
 export type ApVendorStatus = "active" | "inactive"
-export type ApBillStatus = "draft" | "received" | "partial" | "paid" | "overdue"
+/** `void` = tagihan dibatalkan (mis. GRN dibalik/direvisi): tetap tercatat, tidak lagi utang. */
+export type ApBillStatus = "draft" | "received" | "partial" | "paid" | "overdue" | "void"
 
 export type ApVendor = {
   id: string
@@ -37,6 +38,9 @@ export type ApBill = {
   dueDate: string
   memo?: string
   updatedAt: string
+  /** Hanya untuk `status: "void"`: kapan dibatalkan dan alasannya. */
+  voidedAt?: string
+  voidNote?: string
 }
 
 export type ApPayment = {
@@ -95,6 +99,7 @@ export const AP_BILL_STATUSES: {
   { label: "Sebagian", value: "partial" },
   { label: "Lunas", value: "paid" },
   { label: "Lewat jatuh tempo", value: "overdue" },
+  { label: "Dibatalkan", value: "void" },
 ]
 
 export const AP_AGING_BUCKETS: {
@@ -179,7 +184,8 @@ function isStoredBillStatus(
     value === "draft" ||
     value === "received" ||
     value === "partial" ||
-    value === "paid"
+    value === "paid" ||
+    value === "void"
   )
 }
 
@@ -196,6 +202,7 @@ export function daysPastDue(dueDate: string, asOf = today()): number {
 }
 
 export function billOutstanding(bill: ApBill): number {
+  if (bill.status === "void") return 0
   return Math.max(0, roundMoney(bill.amount - bill.amountPaid, {
     code: bill.currency,
     locale: "",
@@ -206,6 +213,7 @@ export function deriveBillStatus(
   bill: ApBill,
   asOf = today(),
 ): ApBillStatus {
+  if (bill.status === "void") return "void"
   if (bill.status === "draft") return "draft"
   if (bill.status === "paid" || billOutstanding(bill) <= 0) {
     return "paid"
@@ -430,9 +438,11 @@ function normalizeBill(
   )
     ? raw.status
     : "received"
-  if (amountPaid <= 0 && status === "partial") status = "received"
-  if (amountPaid > 0 && amountPaid < amount) status = "partial"
-  if (amountPaid >= amount && amount > 0) status = "paid"
+  if (status !== "void") {
+    if (amountPaid <= 0 && status === "partial") status = "received"
+    if (amountPaid > 0 && amountPaid < amount) status = "partial"
+    if (amountPaid >= amount && amount > 0) status = "paid"
+  }
   if (status === "draft") {
     amountPaid = 0
   }
@@ -449,6 +459,12 @@ function normalizeBill(
     dueDate: String(raw.dueDate || today()).slice(0, 10),
     memo: raw.memo ? String(raw.memo).trim() : undefined,
     updatedAt: String(raw.updatedAt || today()).slice(0, 10),
+    ...(status === "void"
+      ? {
+          voidedAt: raw.voidedAt ? String(raw.voidedAt) : undefined,
+          voidNote: raw.voidNote ? String(raw.voidNote).trim() : undefined,
+        }
+      : {}),
   }
 }
 
@@ -651,6 +667,7 @@ export function updateApBill(
 ): ApStore | { error: string } {
   const existing = store.bills.find((item) => item.id === id)
   if (!existing) return { error: "Tagihan tidak ditemukan" }
+  if (existing.status === "void") return { error: "Tagihan sudah dibatalkan dan tidak bisa diubah" }
   if (patch.number !== undefined || patch.vendorId !== undefined) {
     const number = patch.number ?? existing.number
     if (isBillNumberTaken(store, patch.vendorId ?? existing.vendorId, number, id)) {
@@ -786,6 +803,7 @@ export function recordApPayment(
 ): ApStore | { error: string } {
   const bill = store.bills.find((item) => item.id === input.billId)
   if (!bill) return { error: "Tagihan tidak ditemukan" }
+  if (bill.status === "void") return { error: "Tagihan sudah dibatalkan" }
   if (bill.status === "draft") {
     return { error: "Tandai tagihan diterima sebelum mencatat pembayaran" }
   }

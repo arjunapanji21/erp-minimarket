@@ -16,46 +16,14 @@ export const USER_SESSIONS = "_user_sessions";
 const SESSION_PRUNE_GRACE_MS = 30 * 24 * 60 * 60_000;
 const SESSION_PRUNE_EVERY_MS = 24 * 60 * 60_000;
 /**
- * Sesi pengguna master/slave: tidak kedaluwarsa otomatis.
- * Cabut hanya lewat `/auth/logout` (tombol Keluar di UI).
+ * Sesi pengguna (LAN maupun tunnel): tidak kedaluwarsa otomatis dan tanpa batas idle.
+ * Cabut hanya lewat `/auth/logout` (tombol Keluar di UI), saat perangkat dicabut di PC master,
+ * atau bila barisnya dihapus dari database.
  * `expiresAt` kosong = tanpa batas; nilai ISO lama (≤ now) tetap ditolak agar
  * sesi 24 jam yang sudah terbit sebelum perubahan ini bisa diganti login ulang.
  */
 
 export type AuthedUser = { accountId: string; role: string };
-
-/**
- * #78 (B4): batas sesi untuk pemakaian lewat akses online (listener tunnel).
- * Sesi LAN tetap tanpa kedaluwarsa (perilaku lama); sesi yang dipakai/diterbitkan
- * lewat tunnel dibatasi umur absolut + idle.
- */
-export type RemoteSessionPolicy = { maxAgeMs: number; idleMs: number; touchEveryMs: number };
-
-function positiveMs(raw: string | undefined, fallback: number): number {
-  const n = Number(raw);
-  return Number.isFinite(n) && n > 0 ? Math.floor(n) : fallback;
-}
-
-export function remoteSessionPolicy(env: NodeJS.ProcessEnv = process.env): RemoteSessionPolicy {
-  return {
-    maxAgeMs: positiveMs(env.KIT_REMOTE_SESSION_MAX_AGE_MS, 7 * 24 * 60 * 60_000),
-    idleMs: positiveMs(env.KIT_REMOTE_SESSION_IDLE_MS, 12 * 60 * 60_000),
-    touchEveryMs: positiveMs(env.KIT_REMOTE_SESSION_TOUCH_MS, 5 * 60_000),
-  };
-}
-
-/** Sesi masih sah untuk request remote? (murni, untuk test). */
-export function remoteSessionAllowed(
-  row: { createdAt?: unknown; lastSeenAt?: unknown },
-  now: number,
-  policy: RemoteSessionPolicy,
-): boolean {
-  const created = Date.parse(String(row.createdAt ?? ""));
-  if (!Number.isFinite(created) || now - created > policy.maxAgeMs) return false;
-  const seen = Date.parse(String(row.lastSeenAt ?? row.createdAt ?? ""));
-  if (!Number.isFinite(seen) || now - seen > policy.idleMs) return false;
-  return true;
-}
 
 const ROLE_ALIASES: Record<string, string> = {
   kasir: "cashier",
@@ -134,9 +102,8 @@ export class UserSessionsService implements OnModuleInit, OnModuleDestroy {
     }
     const token = randomBytes(32).toString("base64url");
     const now = new Date();
-    // Kosong = no-expiry (client & resolve menganggap tidak ada batas waktu).
-    // #78: sesi yang terbit lewat akses online punya umur absolut.
-    const expiresAt = opts?.remote ? new Date(now.getTime() + remoteSessionPolicy().maxAgeMs).toISOString() : "";
+    // Kosong = no-expiry (client & resolve menganggap tidak ada batas waktu), juga untuk sesi tunnel.
+    const expiresAt = "";
     await this.db.put(USER_SESSIONS, {
       id: hashToken(token),
       createdAt: now.toISOString(),
@@ -176,38 +143,31 @@ export class UserSessionsService implements OnModuleInit, OnModuleDestroy {
     });
   }
 
-  /** Sesi valid → user; token asing/kedaluwarsa/perangkat lain/akun hilang → null. */
-  async resolve(
-    token: string | undefined,
-    deviceId: string,
-    opts?: { remote?: boolean; now?: number },
-  ): Promise<AuthedUser | null> {
+  /**
+   * Sesi valid → user + perangkat pemilik sesi; token asing/kedaluwarsa/dicabut/akun hilang → null.
+   * Dipakai guard untuk klien browser, yang identitas perangkatnya diturunkan dari sesi.
+   */
+  async resolveWithDevice(token: string | undefined): Promise<{ user: AuthedUser; deviceId: string } | null> {
     if (!token || token.length > 200) return null;
     const row = await this.db.get(USER_SESSIONS, hashToken(token));
     if (!row || row.deletedAt) return null;
-    if (row.deviceId !== deviceId) return null;
     const expRaw = String(row.expiresAt ?? "").trim();
     if (expRaw) {
       const expMs = Date.parse(expRaw);
       if (Number.isFinite(expMs) && expMs <= Date.now()) return null;
     }
-    if (opts?.remote) {
-      // #78: request lewat tunnel — sesi apa pun (termasuk yang terbit di LAN) dibatasi umur + idle.
-      const policy = remoteSessionPolicy();
-      const now = opts.now ?? Date.now();
-      if (!remoteSessionAllowed(row, now, policy)) return null;
-      const seen = Date.parse(String(row.lastSeenAt ?? row.createdAt ?? ""));
-      if (!Number.isFinite(seen) || now - seen >= policy.touchEveryMs) {
-        await this.db.put(USER_SESSIONS, {
-          ...row,
-          lastSeenAt: new Date(now).toISOString(),
-          version: Number(row.version ?? 1) + 1,
-        });
-      }
-    }
     const account = await this.db.get("auth_accounts", String(row.accountId ?? ""));
     if (!account || account.deletedAt) return null;
-    return { accountId: String(account.id), role: normalizeRole(account.role ?? "cashier") };
+    return {
+      user: { accountId: String(account.id), role: normalizeRole(account.role ?? "cashier") },
+      deviceId: String(row.deviceId ?? ""),
+    };
+  }
+
+  /** Sesi valid untuk perangkat ini → user; sesi perangkat lain → null. */
+  async resolve(token: string | undefined, deviceId: string): Promise<AuthedUser | null> {
+    const resolved = await this.resolveWithDevice(token);
+    return resolved && resolved.deviceId === deviceId ? resolved.user : null;
   }
 
   async revoke(token: string | undefined): Promise<void> {

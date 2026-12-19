@@ -22,6 +22,8 @@ export type CompanyProfile = {
   taxId: string
   email: string
   phone: string
+  /** Nomor WhatsApp owner untuk kirim PO; kosong = pakai `phone`. */
+  ownerWhatsapp: string
   address: string
   website: string
 }
@@ -32,6 +34,7 @@ export const DEFAULT_COMPANY_PROFILE: CompanyProfile = {
   taxId: "",
   email: "",
   phone: "",
+  ownerWhatsapp: "",
   address: "",
   website: "",
 }
@@ -46,6 +49,7 @@ export type CompanyInfo = {
   logoUrl: string
   address: string
   phone: string
+  ownerWhatsapp: string
   email: string
   taxId: string
   website: string
@@ -67,6 +71,7 @@ export function loadCompanyProfile(): CompanyProfile {
       taxId: clean(parsed.taxId),
       email: clean(parsed.email),
       phone: clean(parsed.phone),
+      ownerWhatsapp: clean(parsed.ownerWhatsapp),
       address: clean(parsed.address),
       website: clean(parsed.website),
     }
@@ -82,6 +87,7 @@ export function saveCompanyProfile(profile: CompanyProfile): CompanyProfile {
     taxId: clean(profile.taxId),
     email: clean(profile.email),
     phone: clean(profile.phone),
+    ownerWhatsapp: clean(profile.ownerWhatsapp),
     address: clean(profile.address),
     website: clean(profile.website),
   }
