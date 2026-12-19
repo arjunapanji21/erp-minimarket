@@ -11,8 +11,7 @@ import {
   CircleCheckIcon,
   InfoIcon,
   KeyboardIcon,
-  LockIcon,
-  MinusIcon,
+    MinusIcon,
   PauseIcon,
   PlayIcon,
   PlusIcon,
@@ -1223,8 +1222,8 @@ export function PosPage() {
   const [foreignShift, setForeignShift] = React.useState<PosShiftRecord | null>(() =>
     resolveShiftAccess(getCurrentActor().username).foreign,
   )
-  const [locked, setLocked] = React.useState(false)
-  const [lockPin, setLockPin] = React.useState("")
+  // Register masih dipegang shift kasir lain → transaksi diblokir. Diturunkan dari data, bukan state.
+  const blockedByForeignShift = Boolean(foreignShift) && !shift
   const [openCashier, setOpenCashier] = React.useState(() => {
     const self = loadPosOperators().find((o) => o.username === getCurrentActor().username)
     return self?.username ?? loadPosOperators()[0]?.username ?? ""
@@ -1450,7 +1449,6 @@ export function PosPage() {
       if (prev?.id === foreign?.id) return prev
       return foreign
     })
-    if (foreign) setLocked(true)
     setOpenCashier(actor.username)
   })
 
@@ -1561,7 +1559,7 @@ export function PosPage() {
   /** Kembalikan fokusur ke kotak cari (setelah klik kartu / scan / Enter) — defer agar menang dari fokus tombol. */
   const refocusCatalogSearch = React.useCallback(() => {
     const run = () => {
-      if (locked) return
+      if (blockedByForeignShift) return
       if (checkoutOpen || paymentSuccess || heldOpen || scannerOpen) return
       const el = searchInputRef.current
       if (!el) return
@@ -1570,24 +1568,24 @@ export function PosPage() {
     window.requestAnimationFrame(() => {
       window.requestAnimationFrame(run)
     })
-  }, [locked, checkoutOpen, paymentSuccess, heldOpen, scannerOpen])
+  }, [blockedByForeignShift, checkoutOpen, paymentSuccess, heldOpen, scannerOpen])
 
   React.useEffect(() => {
-    if (anyPosDialogOpen || locked) return
+    if (anyPosDialogOpen || blockedByForeignShift) return
     const timer = window.setTimeout(() => {
       if (!isTypingTarget(document.activeElement)) searchInputRef.current?.focus()
     }, 150)
     return () => window.clearTimeout(timer)
-  }, [anyPosDialogOpen, locked])
+  }, [anyPosDialogOpen, blockedByForeignShift])
 
   // Setelah kotak cari di-remount (searchEpoch), fokusur harus ikut pindah ke input baru.
   React.useEffect(() => {
-    if (searchEpoch === 0 || locked || anyPosDialogOpen) return
+    if (searchEpoch === 0 || blockedByForeignShift || anyPosDialogOpen) return
     const timer = window.setTimeout(() => {
       searchInputRef.current?.focus({ preventScroll: true })
     }, 0)
     return () => window.clearTimeout(timer)
-  }, [searchEpoch, locked, anyPosDialogOpen])
+  }, [searchEpoch, blockedByForeignShift, anyPosDialogOpen])
 
   // E18: scanner keyboard-wedge ditangkap global (fokus di luar kolom cari).
   const handleScanRef = React.useRef<(code: string) => boolean>(() => false)
@@ -1595,7 +1593,7 @@ export function PosPage() {
     handleScanRef.current = handleScan
   })
   React.useEffect(() => {
-    if (locked) return
+    if (blockedByForeignShift) return
     const wedge = createWedgeBuffer()
     function onKey(event: KeyboardEvent) {
       if (event.ctrlKey || event.metaKey || event.altKey) return
@@ -1613,10 +1611,10 @@ export function PosPage() {
     }
     window.addEventListener("keydown", onKey, true)
     return () => window.removeEventListener("keydown", onKey, true)
-  }, [locked])
+  }, [blockedByForeignShift])
 
   React.useEffect(() => {
-    if (locked) return
+    if (blockedByForeignShift) return
     return bindPosShortcuts({
       showHelp: () => setShortcutsHelpOpen(true),
       focusSearch: () => {
@@ -1678,7 +1676,7 @@ export function PosPage() {
     })
     // Intentional: bind stable window listener; handlers close over latest state.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [locked, shift, cart.length, sales, tx])
+  }, [blockedByForeignShift, shift, cart.length, sales, tx])
 
   React.useEffect(() => {
     const refresh = () => {
@@ -2235,7 +2233,6 @@ export function PosPage() {
       saveActiveShift(record)
       setForeignShift(record)
       setShift(null)
-      setLocked(true)
       toast.error(
         `Register ini masih punya shift terbuka milik ${snap.cashierName} di master (${snap.id}). Minta pemiliknya atau supervisor menutupnya dulu.`,
       )
@@ -2277,18 +2274,6 @@ export function PosPage() {
       metadata: { shiftId: opened.id, openingCash: opened.openingCash },
     })
     toast.success(`Shift dibuka untuk ${operator.name}`)
-  }
-
-  async function unlockShift() {
-    const owned = requireOwnedShift()
-    if (!owned) return
-    const okPin = await verifyPosPin(owned.cashierUsername, lockPin)
-    if (!okPin) {
-      toast.error("PIN kasir pemilik shift tidak valid.")
-      return
-    }
-    setLockPin("")
-    setLocked(false)
   }
 
   async function forceCloseForeignShift() {
@@ -2352,7 +2337,6 @@ export function PosPage() {
     saveActiveShift(null)
     setForeignShift(null)
     setTakeoverPin("")
-    setLocked(false)
     toast.success(`Shift ${foreignShift.id} milik ${foreignShift.cashierName} ditutup`)
   }
 
@@ -3464,8 +3448,8 @@ export function PosPage() {
 
   function addToCart(productId: string, unit?: string) {
     if (!ensureShift()) return false
-    if (locked) {
-      toast.error("Shift terkunci. Buka kunci untuk bertransaksi.")
+    if (blockedByForeignShift) {
+      toast.error("Register ini masih dipakai shift kasir lain.")
       return false
     }
     const product = catalogIndex.byId.get(productId)
@@ -4021,26 +4005,34 @@ export function PosPage() {
             <div className="flex min-w-0 flex-1 items-start gap-3">
               <ProductAvatar
                 product={line.product}
-                className="size-10"
+                className="size-8 shrink-0 sm:size-10"
                 fallbackClassName="text-xs"
               />
               <div className="min-w-0">
-                <p className="truncate font-medium">
+                <p
+                  className="font-medium leading-snug break-words [overflow-wrap:anywhere]"
+                  data-testid="cart-line-name"
+                  title={line.product.name}
+                >
                   {line.product.name}
-                  {promoLineIds.has(line.productId) ? (
-                    <Badge variant="secondary" className="ml-1.5 align-middle">Promo</Badge>
-                  ) : null}
-                  {shortStock.has(line.productId) ? (
-                    <Badge
-                      variant="outline"
-                      data-testid="cart-line-short"
-                      className="ml-1.5 border-amber-500/40 bg-amber-500/10 align-middle text-amber-700 dark:text-amber-400"
-                      title={tx("Exceeds system stock — will be recorded as negative stock", "Melebihi stok sistem — akan tercatat stok minus")}
-                    >
-                      {tx("Low stock", "Stok kurang")} ({shortStock.get(line.productId)?.onHand})
-                    </Badge>
-                  ) : null}
                 </p>
+                {promoLineIds.has(line.productId) || shortStock.has(line.productId) ? (
+                  <div className="mt-0.5 flex flex-wrap gap-1">
+                    {promoLineIds.has(line.productId) ? (
+                      <Badge variant="secondary">Promo</Badge>
+                    ) : null}
+                    {shortStock.has(line.productId) ? (
+                      <Badge
+                        variant="outline"
+                        data-testid="cart-line-short"
+                        className="border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-400"
+                        title={tx("Exceeds system stock — will be recorded as negative stock", "Melebihi stok sistem — akan tercatat stok minus")}
+                      >
+                        {tx("Low stock", "Stok kurang")} ({shortStock.get(line.productId)?.onHand})
+                      </Badge>
+                    ) : null}
+                  </div>
+                ) : null}
                 {sellableUnits(line.product).length > 1 ? (
                   <Select
                     value={line.unit}
@@ -4085,7 +4077,7 @@ export function PosPage() {
                 </button>
               </div>
             </div>
-            <div className="flex flex-col items-end gap-2">
+            <div className="flex shrink-0 flex-col items-end gap-2">
               <div className="flex items-center gap-1">
                 <Button
                   type="button"
@@ -4284,9 +4276,6 @@ export function PosPage() {
                     <Button type="button" size="sm" variant="outline" onClick={() => setHeldOpen(true)}>
                       <PauseIcon /> Nota Simpan ({activeHeldBills.length})
                     </Button>
-                    <Button type="button" size="sm" variant="outline" onClick={() => setLocked(true)}>
-                      <LockIcon /> Kunci
-                    </Button>
                     <Button type="button" size="sm" variant="outline" onClick={() => setCashMoveKind("cash-in")}>
                       Kas Masuk
                     </Button>
@@ -4466,19 +4455,6 @@ export function PosPage() {
                 <Button type="button" className="sm:self-end" onClick={() => void openShift()}>
                   <PlayIcon /> Buka Shift
                 </Button>
-              </CardContent>
-            </Card>
-          ) : null}
-
-          {shift && locked ? (
-            <Card className="shrink-0">
-              <CardHeader>
-                <CardTitle>Shift Terkunci</CardTitle>
-                <CardDescription>Shift {shift.id} milik {shift.cashierName}. Masukkan PIN kasir untuk melanjutkan.</CardDescription>
-              </CardHeader>
-              <CardContent className="flex max-w-md gap-2">
-                <Input type="password" autoComplete="off" inputMode="numeric" maxLength={6} value={lockPin} onChange={(e) => setLockPin(e.target.value.replace(/\D/g, ""))} placeholder="PIN kasir" />
-                <Button type="button" onClick={() => void unlockShift()}>Buka Kunci</Button>
               </CardContent>
             </Card>
           ) : null}
@@ -5473,8 +5449,14 @@ export function PosPage() {
                 const remaining = remainingReturnable(returnTarget, idx)
                 return (
                   <div key={`${line.productId}-${idx}`} className="flex items-center justify-between gap-3 rounded-lg border p-2">
-                    <div className="min-w-0">
-                      <p className="truncate text-sm font-medium">{line.name}</p>
+                    <div className="min-w-0 flex-1">
+                      <p
+                        className="text-sm font-medium leading-snug break-words [overflow-wrap:anywhere]"
+                        data-testid={`return-line-name-${idx}`}
+                        title={line.name}
+                      >
+                        {line.name}
+                      </p>
                       <p className="text-xs text-muted-foreground">
                         Terjual {line.quantity} {line.unit ?? ""} · sisa bisa diretur {remaining}
                       </p>
@@ -5482,7 +5464,7 @@ export function PosPage() {
                     <Input
                       aria-label={`Qty retur ${line.name}`}
                       data-testid={`return-qty-${idx}`}
-                      className="w-20"
+                      className="w-20 shrink-0"
                       type="number"
                       min={0}
                       max={remaining}
