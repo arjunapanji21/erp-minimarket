@@ -191,6 +191,19 @@ function deps(over: Partial<SystemCheckDeps> = {}): SystemCheckDeps & { calls: s
   ok(!unsupported.some((s) => s.id === "lan_access"), "bukan Windows → langkah dilewati")
 }
 
+// 7b) Penerimaan barang dibatalkan tanpa jurnal pembalik: tawarkan perbaikan, jangan otomatis.
+{
+  const withGr = await runSystemCheck(deps({ grReversalCheck: () => ({ count: 2, numbers: ["GRN-1", "GRN-2"] }) }), () => {})
+  const gr = withGr.find((s) => s.id === "gr_reversal")
+  ok(gr?.status === "warn" && gr.fix?.action === "repair-gr-reversal" && gr.fix.needsPin && /GRN-1, GRN-2/.test(gr.message), "GRN batal tanpa pembalik → kuning + tombol konfirmasi PIN")
+  ok(autoFixSteps(withGr).every((s) => s.id !== "gr_reversal"), "posting jurnal pembalik tidak otomatis")
+  ok(!autoFixSteps([{ id: "gr_reversal", status: "warn" as const, fix: { action: "repair-gr-reversal", label: "x", needsPin: false } }]).length, "aksi pembalik tidak pernah dianggap aman, bahkan tanpa PIN")
+  const clean = await runSystemCheck(deps({ grReversalCheck: () => ({ count: 0, numbers: [] }) }), () => {})
+  ok(clean.find((s) => s.id === "gr_reversal")?.status === "ok", "tidak ada yang perlu dibalik → hijau")
+  const none = await runSystemCheck(deps(), () => {})
+  ok(!none.some((s) => s.id === "gr_reversal"), "tanpa dependensi (PC kasir) langkah dilewati")
+}
+
 // 8) Selisih jam kasir vs master.
 ok(computeClockSkew("2026-10-29T08:10:00.000Z", Date.parse("2026-10-29T08:00:00.000Z"), Date.parse("2026-10-29T08:00:00.200Z")) === 599_900, "skew dihitung dengan koreksi waktu tempuh")
 ok(computeClockSkew("bukan", 0, 0) === null, "waktu server tidak valid → null")

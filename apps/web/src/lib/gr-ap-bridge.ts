@@ -15,11 +15,11 @@ import {
   type ApStore,
 } from "@/lib/ap-store"
 import { loadCurrencySettings, roundMoney } from "@/lib/currency-settings"
-import type { GoodsReceipt, GrInvoiceStatus, GrReturn } from "@/lib/gr-store"
+import { grTagNumber, type GoodsReceipt, type GrInvoiceStatus, type GrReturn } from "@/lib/gr-store"
 import { computeGrPurchaseTaxTotals, grCreditableVat } from "@/lib/gr-purchase-tax"
 import { grNetCostLines } from "@/lib/gr-discount"
 import { loadTaxSettings } from "@/lib/tax-settings"
-import { postCashBankMovement } from "@/lib/cash-bank-posting"
+import { hasCashBankMovement, postCashBankMovement } from "@/lib/cash-bank-posting"
 import { loadPoStore } from "@/lib/po-store"
 import { businessDate } from "@/lib/business-day"
 import {
@@ -28,7 +28,6 @@ import {
   postGrInventoryApToGl,
   postGrNoBillToGl,
   postGrPaidToGl,
-  postGrReversalToGl,
   postPurchaseReturnToGl,
   postedAmountOnSystemAccount,
   reverseTaggedJournalToGl,
@@ -171,6 +170,7 @@ export function postGrToAccountsPayable(
   | { ok: false; skipped: true; reason: string }
   | { ok: false; error: string } {
   const invoiceStatus = effectiveInvoiceStatus(receipt)
+  const tagNo = grTagNumber(receipt.number, receipt.revision)
   if (invoiceStatus === "none") {
     const booked = postGrNoBillJournal(receipt)
     if (!booked.ok) return { ok: false, error: `Stok masuk, tetapi jurnal GL gagal: ${booked.error}` }
@@ -219,7 +219,7 @@ export function postGrToAccountsPayable(
       currency,
       issueDate,
       dueDate,
-      memo: `Dari GRN ${receipt.number}${receipt.poNumber && receipt.poNumber !== "—" ? ` · PO ${receipt.poNumber}` : ""} · invoice ${invoiceStatus}`,
+      memo: `Dari GRN ${receipt.number}${receipt.poNumber && receipt.poNumber !== "—" ? ` · PO ${receipt.poNumber}` : ""} · invoice ${invoiceStatus}${(receipt.revision ?? 1) > 1 ? ` · revisi ${receipt.revision}` : ""}`,
     })
     const bill: ApBill = { ...base, amountPaid, status: billStatus }
 
@@ -237,7 +237,7 @@ export function postGrToAccountsPayable(
     // Jurnal persediaan/utang hanya untuk yang masih terbuka (unpaid/partial).
     if (billStatus === "received" || billStatus === "partial") {
       // Untuk partial: jurnal nilai penuh persediaan vs utang (pembayaran terpisah di AP).
-      const gl = postGrInventoryApToGl({ grNumber: receipt.number, amount, vatAmount })
+      const gl = postGrInventoryApToGl({ grNumber: tagNo, amount, vatAmount })
       if (!gl.ok) {
         return {
           ok: false,
@@ -247,7 +247,7 @@ export function postGrToAccountsPayable(
     } else if (billStatus === "paid") {
       // Barang masuk tetap perlu Dr Persediaan; offset bisa dianggap sudah dibayar tunai → Cr Kas.
       // Tetap pakai AP/GL inventory path nilai penuh agar stok valuasi konsisten; pembayaran tercatat di AP.
-      const gl = postGrInventoryApToGl({ grNumber: receipt.number, amount, vatAmount })
+      const gl = postGrInventoryApToGl({ grNumber: tagNo, amount, vatAmount })
       if (!gl.ok) {
         return {
           ok: false,
@@ -259,7 +259,7 @@ export function postGrToAccountsPayable(
     // #194: the part already paid at receipt (DP / lunas) settles Utang against Kas or Bank (default: cash drawer/hand).
     if (amountPaid > 0) {
       const paidFromKind = receipt.paidFromKind ?? "cash"
-      const paid = postGrPaidToGl({ grNumber: receipt.number, amount: amountPaid, paidFromKind, date: issueDate })
+      const paid = postGrPaidToGl({ grNumber: tagNo, amount: amountPaid, paidFromKind, date: issueDate })
       if (!paid.ok) {
         return {
           ok: false,
@@ -269,7 +269,7 @@ export function postGrToAccountsPayable(
       // #226: mirror the payment in Kas & Bank.
       postCashBankMovement({
         kind: paidFromKind, direction: "out", amount: amountPaid,
-        ref: `GRN-PAID ${receipt.number}`, memo: `Bayar penerimaan barang ${receipt.number}`, date: issueDate,
+        ref: `GRN-PAID ${tagNo}`, memo: `Bayar penerimaan barang ${receipt.number}`, date: issueDate,
       })
     }
 
@@ -289,6 +289,7 @@ export function postGrToAccountsPayable(
  */
 export function postGrNoBillJournal(receipt: GoodsReceipt): { ok: true; note: string } | { ok: false; error: string } {
   const treatment = receipt.noBillTreatment ?? "cash"
+  const tagNo = grTagNumber(receipt.number, receipt.revision)
   if (treatment === "consignment") return { ok: true, note: "barang titipan, tanpa jurnal." }
   const amount = resolveGrInvoiceAmount(receipt)
   if (amount <= 0) return { ok: true, note: "nilai barang 0, tanpa jurnal." }
@@ -299,12 +300,12 @@ export function postGrNoBillJournal(receipt: GoodsReceipt): { ok: true; note: st
         loadTaxSettings().pkp,
       )
     : 0
-  const gl = postGrNoBillToGl({ grNumber: receipt.number, amount, treatment, vatAmount, date: receipt.date || today() })
+  const gl = postGrNoBillToGl({ grNumber: tagNo, amount, treatment, vatAmount, date: receipt.date || today() })
   if (!gl.ok) return { ok: false, error: gl.error }
   if (treatment === "cash") {
     postCashBankMovement({
       kind: "cash", direction: "out", amount,
-      ref: `GRN-NB ${receipt.number}`, memo: `Penerimaan barang tunai ${receipt.number}`, date: receipt.date || today(),
+      ref: `GRN-NB ${tagNo}`, memo: `Penerimaan barang tunai ${receipt.number}`, date: receipt.date || today(),
     })
   }
   return {
@@ -320,58 +321,144 @@ export function grNumberHasJournal(number: string): boolean {
   return isGrPostedToGl(number) || isGrNoBillPostedToGl(number)
 }
 
-function billsOfReceipt(store: ApStore, receipt: GoodsReceipt): ApBill[] {
+/** Bills generated by this receipt, including cancelled (void) ones of earlier revisions. */
+function allBillsOfReceipt(store: ApStore, receipt: GoodsReceipt): ApBill[] {
   const prefix = `Dari GRN ${receipt.number} `.toLowerCase()
   return store.bills.filter((bill) => (bill.memo ?? "").toLowerCase().startsWith(prefix))
 }
 
+/** Live (not cancelled) bills of this receipt. */
+function billsOfReceipt(store: ApStore, receipt: GoodsReceipt): ApBill[] {
+  return allBillsOfReceipt(store, receipt).filter((bill) => bill.status !== "void")
+}
+
+/** What the receipt itself paid when it was received (DP / paid on receipt) — not AP payments made later. */
+export function grPaidAtReceipt(receipt: GoodsReceipt): number {
+  const status = effectiveInvoiceStatus(receipt)
+  if (status === "paid") return resolveGrInvoiceAmount(receipt)
+  if (status === "partial") return Math.min(money(Number(receipt.invoiceAmountPaid) || 0), resolveGrInvoiceAmount(receipt))
+  return 0
+}
+
 /**
- * #217: a posted GR whose bill already has payments cannot simply be voided — the supplier
- * payment must be cancelled or settled through a purchase return first.
+ * #217: a receipt can be reversed while its bill only carries the DP / payment made at receipt
+ * (that payment is reversed too). A payment made later in Utang Usaha must be cancelled first,
+ * or settled through a purchase return.
  */
 export function canReverseGrAccountsPayable(
   receipt: GoodsReceipt,
 ): { ok: true } | { ok: false; error: string } {
-  const paid = billsOfReceipt(loadApStore(), receipt).find((bill) => bill.amountPaid > 0)
-  if (paid) {
-    return {
-      ok: false,
-      error: `Tagihan ${paid.number} sudah dibayar sebagian/lunas. Batalkan pembayarannya atau buat retur pembelian dulu.`,
+  const store = loadApStore()
+  const atReceipt = grPaidAtReceipt(receipt)
+  for (const bill of billsOfReceipt(store, receipt)) {
+    const separate = store.payments.some((payment) => payment.billId === bill.id)
+    if (separate || bill.amountPaid > atReceipt + 0.005) {
+      return {
+        ok: false,
+        error: `Tagihan ${bill.number} sudah dibayar lewat Utang Usaha setelah penerimaan. Batalkan pembayarannya atau buat retur pembelian dulu.`,
+      }
     }
   }
   return { ok: true }
 }
 
-/** #217: remove the unpaid bill(s) of a reversed GR and reverse the Persediaan/Utang journal. */
+export type GrAccountsPayableReversal = {
+  /** Human-readable list of what was posted (empty when everything was already reversed). */
+  done: string[]
+  billsVoided: number
+}
+
+/**
+ * Reverse every money effect of a posted receipt with counter-entries — nothing is deleted:
+ * (a) `[GRN-AP-REV n]` mirror of the Persediaan/Utang journal whenever `[GRN-AP n]` exists
+ * (whether or not a bill can still be found), (b) `[GRN-NB-REV n]` for a receipt without bill,
+ * (c) `[GRN-PAID-REV n]` + Kas & Bank mirror for the DP / payment made at receipt,
+ * (d) the AP bill becomes `void`. Every step checks its own tag, so running it again after an
+ * interruption continues where it stopped.
+ */
 export function reverseGrAccountsPayable(
   receipt: GoodsReceipt,
-): { ok: true; removed: number } | { ok: false; error: string } {
+  opts: { date?: string; reason?: string } = {},
+): ({ ok: true } & GrAccountsPayableReversal) | { ok: false; error: string; done: string[] } {
   const guard = canReverseGrAccountsPayable(receipt)
-  if (!guard.ok) return guard
-  // #223: undo the no-bill journal (cash / bonus) if one was posted.
-  const noBill = reverseTaggedJournalToGl({
-    tag: `[GRN-NB ${receipt.number}]`,
-    reversalTag: `[GRN-NB-REV ${receipt.number}]`,
-    memo: "Pembatalan penerimaan tanpa tagihan",
-    date: today(),
+  if (!guard.ok) return { ok: false, error: guard.error, done: [] }
+  const tagNo = grTagNumber(receipt.number, receipt.revision)
+  const date = opts.date || today()
+  const done: string[] = []
+  const fail = (error: string) => ({ ok: false as const, error, done })
+
+  // (a) Persediaan / Utang.
+  const ap = reverseTaggedJournalToGl({
+    tag: `[GRN-AP ${tagNo}]`,
+    reversalTag: `[GRN-AP-REV ${tagNo}]`,
+    memo: "Pembatalan penerimaan barang",
+    date,
   })
-  if (!noBill.ok) return { ok: false, error: `Jurnal pembatalan GL gagal: ${noBill.error}` }
-  if (!("skipped" in noBill) && (receipt.noBillTreatment ?? "cash") === "cash") {
-    postCashBankMovement({
-      kind: "cash", direction: "in", amount: resolveGrInvoiceAmount(receipt),
-      ref: `GRN-NB-REV ${receipt.number}`, memo: `Pembatalan penerimaan tunai ${receipt.number}`, date: today(),
-    })
+  if (!ap.ok) return fail(`Jurnal pembalik Persediaan/Utang gagal: ${ap.error}`)
+  if (!("skipped" in ap)) done.push("jurnal Persediaan/Utang dibalik")
+
+  // (b) Receipt without bill (#223): journal + the cash it paid.
+  const noBill = reverseTaggedJournalToGl({
+    tag: `[GRN-NB ${tagNo}]`,
+    reversalTag: `[GRN-NB-REV ${tagNo}]`,
+    memo: "Pembatalan penerimaan tanpa tagihan",
+    date,
+  })
+  if (!noBill.ok) return fail(`Jurnal pembalik penerimaan tanpa tagihan gagal: ${noBill.error}`)
+  if (!("skipped" in noBill)) done.push("jurnal penerimaan tanpa tagihan dibalik")
+  if ((receipt.noBillTreatment ?? "cash") === "cash" && hasCashBankMovement(`GRN-NB ${tagNo}`)) {
+    const nbCash = -postedAmountOnSystemAccount(`[GRN-NB ${tagNo}]`, "cash")
+    if (nbCash > 0) {
+      const moved = postCashBankMovement({
+        kind: "cash", direction: "in", amount: nbCash,
+        ref: `GRN-NB-REV ${tagNo}`, memo: `Pembatalan penerimaan tunai ${receipt.number}`, date,
+      })
+      if (!moved.ok) return fail(`Mutasi Kas & Bank pembalik gagal: ${moved.error}`)
+      if (!moved.skipped) done.push("mutasi Kas & Bank dikembalikan")
+    }
   }
+
+  // (c) DP / payment made at receipt: Dr Kas/Bank, Cr Utang + money back in Kas & Bank.
+  const paid = reverseTaggedJournalToGl({
+    tag: `[GRN-PAID ${tagNo}]`,
+    reversalTag: `[GRN-PAID-REV ${tagNo}]`,
+    memo: "Pembatalan pembayaran penerimaan barang",
+    date,
+  })
+  if (!paid.ok) return fail(`Jurnal pembalik pembayaran gagal: ${paid.error}`)
+  if (!("skipped" in paid)) done.push("jurnal pembayaran dibalik")
+  if (hasCashBankMovement(`GRN-PAID ${tagNo}`)) {
+    const kind = receipt.paidFromKind ?? "cash"
+    const paidAmount = -postedAmountOnSystemAccount(`[GRN-PAID ${tagNo}]`, kind)
+    const amount = paidAmount > 0 ? paidAmount : grPaidAtReceipt(receipt)
+    if (amount > 0) {
+      const moved = postCashBankMovement({
+        kind, direction: "in", amount,
+        ref: `GRN-PAID-REV ${tagNo}`, memo: `Pembatalan bayar penerimaan barang ${receipt.number}`, date,
+      })
+      if (!moved.ok) return fail(`Mutasi Kas & Bank pembalik gagal: ${moved.error}`)
+      if (!moved.skipped) done.push("mutasi Kas & Bank dikembalikan")
+    }
+  }
+
+  // (d) Bills: void, never delete.
   const store = loadApStore()
-  const bills = billsOfReceipt(store, receipt)
-  if (bills.length === 0) return { ok: true, removed: 0 }
-  const amount = bills.reduce((sum, bill) => sum + bill.amount, 0)
-  persistApStore({ ...store, bills: store.bills.filter((bill) => !bills.includes(bill)) })
-  if (isGrPostedToGl(receipt.number) && amount > 0) {
-    const gl = postGrReversalToGl({ grNumber: receipt.number, amount: money(amount), date: today() })
-    if (!gl.ok) return { ok: false, error: `Tagihan dihapus, tetapi jurnal GL gagal: ${gl.error}` }
+  const live = billsOfReceipt(store, receipt)
+  if (live.length > 0) {
+    const ids = new Set(live.map((bill) => bill.id))
+    const voidedAt = new Date().toISOString()
+    const note = `Dibatalkan: penerimaan ${receipt.number} dibalik${opts.reason?.trim() ? ` (${opts.reason.trim()})` : ""}`
+    persistApStore({
+      ...store,
+      bills: store.bills.map((bill) =>
+        ids.has(bill.id)
+          ? { ...bill, status: "void" as const, voidedAt, voidNote: note, updatedAt: date }
+          : bill,
+      ),
+    })
+    done.push(`${live.length} tagihan utang dibatalkan (void)`)
   }
-  return { ok: true, removed: bills.length }
+  return { ok: true, done, billsVoided: live.length }
 }
 
 /**
@@ -390,7 +477,8 @@ export function postPurchaseReturnToAp(
   const treatment = receipt.noBillTreatment ?? "cash"
   if (invoiceStatus === "none" && treatment === "consignment") return { ok: true, apReduced: 0, cashRefund: 0 }
 
-  const originalTag = invoiceStatus === "none" ? `[GRN-NB ${receipt.number}]` : `[GRN-AP ${receipt.number}]`
+  const tagNo = grTagNumber(receipt.number, receipt.revision)
+  const originalTag = invoiceStatus === "none" ? `[GRN-NB ${tagNo}]` : `[GRN-AP ${tagNo}]`
   const billAmount = resolveGrInvoiceAmount(receipt)
   const originalVat = postedAmountOnSystemAccount(originalTag, "vat_in")
   const vatAmount = billAmount > 0 && originalVat > 0 ? money((originalVat * value) / billAmount) : 0

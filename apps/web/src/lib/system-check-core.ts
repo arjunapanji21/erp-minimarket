@@ -59,6 +59,8 @@ export type SystemCheckDeps = {
   flushOutbox(): Promise<number>
   /** Rekonsiliasi ledger kasir (opsional — dilewati bila tidak diisi). */
   posLedger?: () => Promise<PosLedgerReport>
+  /** PC master: penerimaan barang yang dibatalkan tetapi jurnalnya belum dibalik (opsional). */
+  grReversalCheck?: () => { count: number; numbers: string[] }
   licence(): { status: "ok" | "warn" | "error"; message: string }
   now(): Date
 }
@@ -88,6 +90,7 @@ export const STEP_TITLES: Record<string, string> = {
   sync_batch: "Sync penerimaan barang",
   queue: "Antrean kirim ke master",
   pos_ledger: "Nota kasir vs master",
+  gr_reversal: "Jurnal pembalik penerimaan barang (GRN)",
   licence: "Lisensi",
 }
 
@@ -105,7 +108,14 @@ export function lanCauses(masterHost: string): string[] {
 export function isSafeFix(fix: StepFix): boolean {
   // repair-sync-batch hanya diklik manual: jangan restart/antre ulang tiap cek.
   // fix-firewall membuka jendela izin Windows (UAC): hanya bila pemilik menekan tombolnya.
-  return !fix.needsPin && fix.action !== "restore" && fix.action !== "repair-sync-batch" && fix.action !== "fix-firewall"
+  // repair-gr-reversal memposting jurnal keuangan: hanya setelah pemilik mengonfirmasi.
+  return (
+    !fix.needsPin &&
+    fix.action !== "restore" &&
+    fix.action !== "repair-sync-batch" &&
+    fix.action !== "fix-firewall" &&
+    fix.action !== "repair-gr-reversal"
+  )
 }
 
 /** Steps whose fix runs automatically after a check: only safe fixes on yellow/red steps. */
@@ -307,6 +317,26 @@ export async function runSystemCheck(deps: SystemCheckDeps, onUpdate: (steps: Ch
       set(ledger, { status: view.status, message: view.message, fix: view.fix })
     } catch (error) {
       set(ledger, { status: "warn", message: `Pemeriksaan nota kasir gagal: ${errText(error)}` })
+    }
+  }
+
+  // 4c) Penerimaan barang dibatalkan tanpa jurnal pembalik (data lama).
+  if (deps.grReversalCheck) {
+    const gr = add("gr_reversal")
+    try {
+      const found = deps.grReversalCheck()
+      set(
+        gr,
+        found.count > 0
+          ? {
+              status: "warn",
+              message: `${found.count} penerimaan barang dibatalkan, tetapi jurnal Persediaan/Utang-nya belum dibalik (${found.numbers.slice(0, 5).join(", ")}${found.count > 5 ? ", …" : ""}). Neraca masih menghitung barang & utang itu.`,
+              fix: { action: "repair-gr-reversal", label: "Posting jurnal pembalik", needsPin: true },
+            }
+          : { status: "ok", message: "Semua penerimaan barang yang dibatalkan sudah punya jurnal pembalik." },
+      )
+    } catch (error) {
+      set(gr, { status: "warn", message: `Pemeriksaan jurnal pembalik gagal: ${errText(error)}` })
     }
   }
 

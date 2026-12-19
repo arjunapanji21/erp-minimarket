@@ -100,6 +100,11 @@ export function isGrPostedToGl(grNumber: string): boolean {
   return alreadyPosted(loadGlStore(), `[GRN-AP ${grNumber}]`)
 }
 
+/** True when a journal carrying this exact tag (e.g. `[GRN-AP-REV GRN-1]`) already exists. */
+export function isGlTagPosted(tag: string): boolean {
+  return alreadyPosted(loadGlStore(), tag)
+}
+
 export function isGrNoBillPostedToGl(grNumber: string): boolean {
   return alreadyPosted(loadGlStore(), `[GRN-NB ${grNumber}]`)
 }
@@ -975,40 +980,6 @@ export function postArReceiptToGl(input: {
     amount: input.amount,
     date: input.date,
   })
-  if (!posted.ok) return { ok: false, error: posted.error }
-  persistGlStore(posted.store)
-  markPostedTag(tag)
-  return { ok: true }
-}
-
-/** #217: GR dibatalkan → Dr Utang Usaha, Cr Persediaan (balik jurnal penerimaan, idempoten per GR). */
-export function postGrReversalToGl(input: {
-  grNumber: string
-  amount: number
-  date?: string
-}): { ok: true } | { ok: false; error: string } | { ok: true; skipped: true } {
-  const tag = `[GRN-AP-REV ${input.grNumber}]`
-  const store = loadGlStore()
-  if (alreadyPosted(store, tag)) return { ok: true, skipped: true }
-  // #222: mirror the PPN Masukan the original GR journal booked (if any).
-  const vat = vatPart(input.amount, postedAmountOnSystemAccount(`[GRN-AP ${input.grNumber}]`, "vat_in"))
-  const posted = vat > 0
-    ? postSplit(store, {
-        memo: `${tag} Pembatalan penerimaan barang`,
-        date: input.date,
-        lines: [
-          { key: "ap", debit: money(input.amount) },
-          { key: "inventory", credit: money(input.amount) - vat },
-          { key: "vat_in", credit: vat },
-        ],
-      })
-    : postBalanced(store, {
-        memo: `${tag} Pembatalan penerimaan barang`,
-        debitKey: "ap",
-        creditKey: "inventory",
-        amount: input.amount,
-        date: input.date,
-      })
   if (!posted.ok) return { ok: false, error: posted.error }
   persistGlStore(posted.store)
   markPostedTag(tag)

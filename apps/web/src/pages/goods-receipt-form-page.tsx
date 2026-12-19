@@ -61,20 +61,19 @@ import {
   postGoodsReceipt,
   postedQtyByPoLine,
   remainingQtyForPoLine,
-  reversePostedGoodsReceipt,
   updateGoodsReceipt,
   type GoodsReceipt,
   type GrStore,
 } from "@/lib/gr-store"
 import { GR_PAY_MODES, grPayModeOf, resolveGrPayment } from "@/lib/gr-payment"
 import {
-  canReverseGrAccountsPayable,
   resolveGrInvoiceAmount,
   listOpenApBillsForVendorName,
   grNumberHasJournal,
   postGrToAccountsPayable,
-  reverseGrAccountsPayable,
 } from "@/lib/gr-ap-bridge"
+import { reverseGoodsReceiptFully } from "@/lib/gr-reversal"
+import { GrReverseDialog } from "@/components/goods-receipt/gr-reverse-dialog"
 import {
   emptyGrForm,
   GR_NONE_PO,
@@ -133,11 +132,11 @@ function StatusBadge({ status }: { status: GoodsReceipt["status"] }) {
       </Badge>
     )
   }
-  if (status === "cancelled") {
+  if (status === "cancelled" || status === "reversed") {
     return (
       <Badge variant="outline" className="gap-1 border-destructive/30 bg-destructive/10 px-1.5 text-destructive">
         <XCircleIcon className="size-3.5" />
-        {tx("Cancelled", "Dibatalkan")}
+        {status === "reversed" ? tx("Reversed", "Dibalik") : tx("Cancelled", "Dibatalkan")}
       </Badge>
     )
   }
@@ -167,6 +166,7 @@ export function GoodsReceiptFormPage() {
   const [hydrated, setHydrated] = useState(false)
   const [labelDialogOpen, setLabelDialogOpen] = useState(false)
   const [returnDialogOpen, setReturnDialogOpen] = useState(false)
+  const [reverseDialogOpen, setReverseDialogOpen] = useState(false)
   const [labelLines, setLabelLines] = useState<ItemBarcodeLabelLine[]>([])
   const [navigateAfterLabels, setNavigateAfterLabels] = useState(false)
 
@@ -836,26 +836,24 @@ export function GoodsReceiptFormPage() {
 
   function onReverse() {
     if (!editingId) return
-    const receipt = store.receipts.find((r) => r.id === editingId)
-    if (receipt) {
-      const guard = canReverseGrAccountsPayable(receipt)
-      if (!guard.ok) {
-        toast.error(guard.error)
-        return
-      }
-    }
-    const result = reversePostedGoodsReceipt(store, editingId)
-    if ("error" in result) {
-      toast.error(result.error)
+    setReverseDialogOpen(true)
+  }
+
+  function confirmReverse(reason: string) {
+    setReverseDialogOpen(false)
+    if (!editingId) return
+    const result = reverseGoodsReceiptFully(store, editingId, { reason })
+    if (!result.ok) {
+      toast.error(result.error, {
+        description: result.summary.length > 0 ? result.summary.join("; ") : undefined,
+      })
       return
     }
     commitStore(result.store)
-    if (receipt) {
-      const ap = reverseGrAccountsPayable(receipt)
-      if (!ap.ok) toast.error(ap.error)
-    }
     void refreshInventory()
-    toast.success(tx("Posted receipt reversed", "Penerimaan ter-post dibatalkan"))
+    toast.success(tx("Receipt reversed", "Penerimaan dibalik"), {
+      description: result.summary.join("; ") || undefined,
+    })
     navigate("/procurement/goods-receipt")
   }
 
@@ -929,7 +927,7 @@ export function GoodsReceiptFormPage() {
               {editingId && canReverseGr(form.status) ? (
                 <Button type="button" variant="outline" onClick={onReverse}>
                   <XCircleIcon />
-                  {tx("Reverse & void", "Batalkan & reverse")}
+                  {tx("Reverse receipt", "Batalkan & balik penerimaan")}
                 </Button>
               ) : null}
               {editingId && form.status === "posted" ? (
@@ -953,6 +951,23 @@ export function GoodsReceiptFormPage() {
               ) : null}
             </div>
           </div>
+
+          {editingReceipt?.status === "reversed" ? (
+            <div className="rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-sm" data-testid="gr-reversal-info">
+              <p className="font-medium">{tx("This receipt was reversed", "Penerimaan ini sudah dibalik")}</p>
+              <p className="text-muted-foreground">
+                {editingReceipt.reversedAt ? formatTanggal(editingReceipt.reversedAt.slice(0, 10)) : "—"}
+                {editingReceipt.reversedBy ? ` · ${editingReceipt.reversedBy}` : ""}
+                {editingReceipt.reversalReason ? ` · ${editingReceipt.reversalReason}` : ""}
+              </p>
+              <p className="text-muted-foreground">
+                {tx(
+                  "Stock, journals, payment and the supplier bill have counter-entries. The document stays for audit.",
+                  "Stok, jurnal, pembayaran, dan tagihan pemasok sudah punya catatan pembalik. Dokumen tetap ada sebagai jejak audit.",
+                )}
+              </p>
+            </div>
+          ) : null}
 
           {editingReceipt?.returns?.length ? (
             <div className="rounded-lg border p-3 text-sm" data-testid="gr-returns">
@@ -1401,6 +1416,13 @@ export function GoodsReceiptFormPage() {
           }}
         />
       ) : null}
+
+      <GrReverseDialog
+        receipt={editingReceipt ?? null}
+        open={reverseDialogOpen}
+        onOpenChange={setReverseDialogOpen}
+        onConfirm={confirmReverse}
+      />
 
       <ItemBarcodeLabelDialog
         open={labelDialogOpen}

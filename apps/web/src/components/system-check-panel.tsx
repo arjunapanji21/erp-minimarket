@@ -207,6 +207,18 @@ export function SystemCheckPanel({
         notify(
           `Retur ditautkan ke laci ${out.linked} (shift berjalan ${out.toOpenShift}, penyesuaian shift tertutup ${out.adjustments}) · belum bisa ditentukan ${out.unresolved} · tanggal retur lama dicatat ${out.returnDatesLinked ?? 0}`,
         )
+      } else if (fix.action === "repair-gr-reversal") {
+        // Posts finance journals: re-verify the owner PIN typed in the confirmation box first.
+        if (!ownerPin || !authed) throw new Error("Ketik PIN pemilik untuk memposting jurnal pembalik")
+        await api.auth(authed, ownerPin)
+        const { repairCancelledGrReversals } = await import("@/lib/gr-reversal")
+        const out = repairCancelledGrReversals()
+        if (out.failed.length > 0) {
+          throw new Error(
+            `Sebagian gagal: ${out.failed.map((f) => `${f.number} (${f.error})`).join("; ")}${out.repaired.length ? `. Berhasil: ${out.repaired.join(", ")}` : ""}`,
+          )
+        }
+        notify(`Jurnal pembalik diposting untuk ${out.repaired.length} penerimaan: ${out.repaired.join(", ") || "—"}`)
       } else if (fix.action === "repair-sync-batch") {
         const { repairOversizedCollectionSync } = await import("@/lib/repair-sync-batch")
         const out = await repairOversizedCollectionSync()
@@ -217,7 +229,7 @@ export function SystemCheckPanel({
         )
       }
     },
-    [api, restoreName, refreshDiagnostics],
+    [api, restoreName, refreshDiagnostics, authed],
   )
 
   async function runPruneSyncLog() {

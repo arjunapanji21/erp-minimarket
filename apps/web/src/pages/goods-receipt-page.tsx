@@ -65,19 +65,15 @@ import {
   loadGrStore,
   persistGrStore,
   postGoodsReceipt,
-  reversePostedGoodsReceipt,
   sortReceiptsNewestFirst,
   summarizeGr,
   type GoodsReceipt,
   type GrStatus,
   type GrStore,
 } from "@/lib/gr-store"
-import {
-  canReverseGrAccountsPayable,
-  grNumberHasJournal,
-  postGrToAccountsPayable,
-  reverseGrAccountsPayable,
-} from "@/lib/gr-ap-bridge"
+import { grNumberHasJournal, postGrToAccountsPayable } from "@/lib/gr-ap-bridge"
+import { reverseGoodsReceiptFully } from "@/lib/gr-reversal"
+import { GrReverseDialog } from "@/components/goods-receipt/gr-reverse-dialog"
 import { formatMoney, loadCurrencySettings } from "@/lib/currency-settings"
 import { loadInventory } from "@/lib/inventory-store"
 import { loadPoStore, PO_STORAGE_KEY } from "@/lib/po-store"
@@ -85,12 +81,18 @@ import { useLatestHandlers } from "@/lib/use-latest-handlers"
 
 const columnHelper = createResourceColumnHelper<GoodsReceipt>()
 
+/** A cancelled receipt that already has journals keeps its audit trail (cannot be deleted). */
+function hasGrPostings(receipt: GoodsReceipt): boolean {
+  return receipt.status === "cancelled" && grNumberHasJournal(receipt.number)
+}
+
 function statusLabelTx(
   status: GrStatus,
   tx: (en: string, id: string) => string,
 ): string {
   if (status === "posted") return tx("Posted", "Diposting")
   if (status === "cancelled") return tx("Cancelled", "Dibatalkan")
+  if (status === "reversed") return tx("Reversed", "Dibalik")
   return tx("Draft", "Draft")
 }
 
@@ -108,7 +110,7 @@ function StatusBadge({ status }: { status: GrStatus }) {
       </Badge>
     )
   }
-  if (status === "cancelled") {
+  if (status === "cancelled" || status === "reversed") {
     return (
       <Badge
         variant="outline"
@@ -140,6 +142,7 @@ export function GoodsReceiptPage() {
   const [pagination, setPagination] = useState({ pageIndex: 0, pageSize: 25 })
   const [labelDialogOpen, setLabelDialogOpen] = useState(false)
   const [labelLines, setLabelLines] = useState<ItemBarcodeLabelLine[]>([])
+  const [reverseTargetId, setReverseTargetId] = useState<string | null>(null)
 
   function openLabelPrint(receipt: GoodsReceipt) {
     let inventory: ReturnType<typeof loadInventory> = []
@@ -244,7 +247,8 @@ export function GoodsReceiptPage() {
   }
 
   function onDelete(id: string) {
-    const result = deleteGoodsReceipt(store, id)
+    const target = store.receipts.find((r) => r.id === id)
+    const result = deleteGoodsReceipt(store, id, { hasPostings: target ? hasGrPostings(target) : false })
     if ("error" in result) {
       toast.error(result.error)
       return
@@ -257,7 +261,8 @@ export function GoodsReceiptPage() {
     let next = store
     let removed = 0
     for (const id of ids) {
-      const result = deleteGoodsReceipt(next, id)
+      const target = next.receipts.find((r) => r.id === id)
+      const result = deleteGoodsReceipt(next, id, { hasPostings: target ? hasGrPostings(target) : false })
       if ("error" in result) continue
       next = result
       removed += 1
@@ -319,29 +324,23 @@ export function GoodsReceiptPage() {
   }
 
   function onReverse(id: string) {
-    const receipt = store.receipts.find((r) => r.id === id)
-    if (receipt) {
-      const guard = canReverseGrAccountsPayable(receipt)
-      if (!guard.ok) {
-        toast.error(guard.error)
-        return
-      }
-    }
-    const result = reversePostedGoodsReceipt(store, id)
-    if ("error" in result) {
-      toast.error(result.error)
+    setReverseTargetId(id)
+  }
+
+  function confirmReverse(reason: string) {
+    const id = reverseTargetId
+    setReverseTargetId(null)
+    if (!id) return
+    const result = reverseGoodsReceiptFully(store, id, { reason })
+    if (!result.ok) {
+      toast.error(result.error, {
+        description: result.summary.length > 0 ? result.summary.join("; ") : undefined,
+      })
       return
     }
     commitStore(result.store)
-    if (receipt) {
-      const ap = reverseGrAccountsPayable(receipt)
-      if (!ap.ok) toast.error(ap.error)
-    }
-    toast.success(tx("Posted receipt reversed", "Penerimaan ter-post dibatalkan"), {
-      description: tx(
-        `Stock reversed for ${result.stockLines} item(s).`,
-        `Stok dikembalikan untuk ${result.stockLines} item.`,
-      ),
+    toast.success(tx("Receipt reversed", "Penerimaan dibalik"), {
+      description: result.summary.join("; ") || undefined,
     })
   }
 
@@ -459,7 +458,7 @@ export function GoodsReceiptPage() {
                   {canReverseGr(item.status) ? (
                     <DropdownMenuItem onClick={() => rowActions.onReverse(item.id)}>
                       <XCircleIcon className="size-3.5" />
-                      {tx("Reverse & void", "Batalkan & reverse stok")}
+                      {tx("Reverse receipt", "Batalkan & balik penerimaan")}
                     </DropdownMenuItem>
                   ) : null}
                   {canCancelGr(item.status) ? (
@@ -471,7 +470,7 @@ export function GoodsReceiptPage() {
                   <DropdownMenuSeparator />
                   <DropdownMenuItem
                     variant="destructive"
-                    disabled={!canDeleteGr(item.status)}
+                    disabled={!canDeleteGr(item.status, { hasPostings: hasGrPostings(item) })}
                     onClick={() => rowActions.onDelete(item.id)}
                   >
                     {tx("Delete", "Hapus")}
@@ -614,6 +613,15 @@ export function GoodsReceiptPage() {
           </div>
         </div>
       </ShellMainContent>
+
+      <GrReverseDialog
+        receipt={store.receipts.find((r) => r.id === reverseTargetId) ?? null}
+        open={reverseTargetId !== null}
+        onOpenChange={(open) => {
+          if (!open) setReverseTargetId(null)
+        }}
+        onConfirm={confirmReverse}
+      />
 
       <ItemBarcodeLabelDialog
         open={labelDialogOpen}

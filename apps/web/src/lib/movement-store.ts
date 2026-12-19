@@ -86,6 +86,12 @@ export type StockMovement = {
    * turns it into a FIFO cost layer for this receipt.
    */
   unitCost?: number
+  /**
+   * `purchase_out` only: the movement this one reverses (a `purchase_in` of the same goods
+   * receipt), or `gr:<receiptId>…` when the original rows are gone. Marks counter-entries so
+   * the ledger shows "Pembalik GRN-xxx" and a retried reversal never runs twice.
+   */
+  reversalOf?: string
 }
 
 export type MovementStore = {
@@ -337,6 +343,8 @@ type PurchaseLine = {
   quantity: number
   /** Receipts: purchase cost per base unit (FIFO layer cost). */
   unitCost?: number
+  /** Reversals (`purchase_out`): id of the movement this line reverses. */
+  reversalOf?: string
 }
 
 function purchaseMovementsFor(
@@ -369,6 +377,7 @@ function purchaseMovementsFor(
       ...(type === "purchase_in" && line.unitCost !== undefined && Number.isFinite(line.unitCost)
         ? { unitCost: Math.max(0, line.unitCost) }
         : {}),
+      ...(type === "purchase_out" && line.reversalOf ? { reversalOf: line.reversalOf } : {}),
     }))
 }
 
@@ -553,6 +562,7 @@ export function normalizeMovement(raw: Partial<StockMovement> & { id: string }):
     ...(raw.unitCost !== undefined && raw.unitCost !== null && Number.isFinite(Number(raw.unitCost))
       ? { unitCost: Math.max(0, Number(raw.unitCost)) }
       : {}),
+    ...(raw.reversalOf ? { reversalOf: String(raw.reversalOf) } : {}),
   }
 }
 

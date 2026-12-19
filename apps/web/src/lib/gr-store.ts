@@ -51,7 +51,12 @@ import {
 
 export const GR_STORAGE_KEY = "starter.procurement.gr"
 
-export type GrStatus = "draft" | "posted" | "cancelled"
+/**
+ * `cancelled` = a draft that was cancelled (no stock/ledger effect).
+ * `reversed` = a posted receipt that was reversed: stock, GL, payment and AP bill are all reversed
+ * with counter-entries; the document stays as the audit trail and can never be deleted.
+ */
+export type GrStatus = "draft" | "posted" | "cancelled" | "reversed"
 
 /** Status invoice pembelian terkait GR — menggerakkan posting ke Utang Usaha. */
 export type GrInvoiceStatus = "none" | "unpaid" | "partial" | "paid"
@@ -157,6 +162,12 @@ export type GoodsReceipt = {
   notes?: string
   /** #224: purchase returns posted against this receipt. */
   returns?: GrReturn[]
+  /** Revision counter (absent = 1). Journals of revision n ≥ 2 are tagged `#rn` (see `grTagNumber`). */
+  revision?: number
+  /** Set when `status` is `reversed`. */
+  reversedAt?: string
+  reversedBy?: string
+  reversalReason?: string
   updatedAt: string
 }
 
@@ -177,6 +188,7 @@ export const GR_STATUSES: {
   { label: "Draft", value: "draft" },
   { label: "Terposting", value: "posted" },
   { label: "Dibatalkan", value: "cancelled" },
+  { label: "Dibalik (dibatalkan)", value: "reversed" },
 ]
 
 export function grStatusLabel(status: GrStatus): string {
@@ -200,7 +212,7 @@ function createLineId(): string {
 }
 
 function isGrStatus(value: unknown): value is GrStatus {
-  return value === "draft" || value === "posted" || value === "cancelled"
+  return value === "draft" || value === "posted" || value === "cancelled" || value === "reversed"
 }
 
 function isGrInvoiceStatus(value: unknown): value is GrInvoiceStatus {
@@ -519,6 +531,14 @@ function normalizeReceipt(
     notes: raw.notes ? String(raw.notes).trim() : undefined,
     ...(Array.isArray(raw.returns) && raw.returns.length > 0
       ? { returns: raw.returns.map(normalizeReturn).filter((r): r is GrReturn => Boolean(r)) }
+      : {}),
+    ...(Number(raw.revision) > 1 ? { revision: Math.floor(Number(raw.revision)) } : {}),
+    ...(raw.status === "reversed"
+      ? {
+          reversedAt: raw.reversedAt ? String(raw.reversedAt) : undefined,
+          reversedBy: raw.reversedBy ? String(raw.reversedBy) : undefined,
+          reversalReason: raw.reversalReason ? String(raw.reversalReason) : undefined,
+        }
       : {}),
     updatedAt: String(raw.updatedAt || nowIso()),
   }
@@ -863,11 +883,18 @@ export function updateGoodsReceipt(
 export function deleteGoodsReceipt(
   store: GrStore,
   id: string,
+  opts: { hasPostings?: boolean } = {},
 ): GrStore | { error: string } {
   const existing = store.receipts.find((item) => item.id === id)
   if (!existing) return { error: "Penerimaan barang tidak ditemukan" }
   if (existing.status === "posted") {
     return { error: "Penerimaan yang sudah diposting tidak bisa dihapus" }
+  }
+  if (existing.status === "reversed") {
+    return { error: "Penerimaan yang sudah dibalik tidak bisa dihapus — dokumennya adalah jejak jurnal pembalik." }
+  }
+  if (existing.status === "cancelled" && opts.hasPostings) {
+    return { error: "Penerimaan ini sudah punya jurnal — tidak bisa dihapus agar jejak audit tetap ada." }
   }
   return {
     receipts: store.receipts.filter((item) => item.id !== id),
@@ -890,7 +917,7 @@ function grNetUnitCostByLine(receipt: GoodsReceipt): Map<string, number | undefi
 function applyStockFromReceipt(
   receipt: GoodsReceipt,
   direction: 1 | -1,
-  outNotes?: string,
+  opts: { notes?: string; reversalOf?: string } = {},
 ): { error?: string; stockLines: number; baseUnits: number } {
   const inventory = loadInventory()
   // Indeks id sekali + perubahan dikumpulkan lalu diterapkan sekali (katalog 25k SKU:
@@ -907,6 +934,7 @@ function applyStockFromReceipt(
     unit: string
     quantity: number
     unitCost?: number
+    reversalOf?: string
   }> = []
   const pkp = direction > 0 ? loadTaxSettings().pkp : false
   // FIFO layer cost is net of the line discount and the line's share of the final discount.
@@ -946,6 +974,7 @@ function applyStockFromReceipt(
       unit: item.unit,
       quantity: baseQty,
       ...(unitCost !== undefined ? { unitCost } : {}),
+      ...(direction < 0 && opts.reversalOf ? { reversalOf: opts.reversalOf } : {}),
     })
   }
 
@@ -964,7 +993,7 @@ function applyStockFromReceipt(
             date: today(),
             refNumber: receipt.number,
             refId: receipt.id,
-            notes: outNotes ?? `Reverse goods receipt ${receipt.number}`,
+            notes: opts.notes ?? `Pembalik ${receipt.number}`,
             lines: movementLines,
           })
     persistMovementStore({
@@ -1165,41 +1194,117 @@ export function cancelGoodsReceipt(
 }
 
 /**
- * Batalkan GRN yang sudah diposting: stok dikembalikan, PO dihitung ulang.
- * Pola production (erp-master): void posted receipt dengan reverse stock.
+ * Tag number of the journals/bills of a receipt revision: the receipt number for revision 1
+ * (`[GRN-AP GRN-1]`), `GRN-1#r2` from revision 2 on (`[GRN-AP GRN-1#r2]`), so a revised receipt
+ * posts new idempotent journals next to the reversed ones instead of colliding with them.
  */
-export function reversePostedGoodsReceipt(
+export function grTagNumber(number: string, revision?: number): string {
+  const rev = Math.floor(Number(revision) || 1)
+  return rev > 1 ? `${number}#r${rev}` : number
+}
+
+export type GrStockReversalResult =
+  | { ok: true; stockLines: number; baseUnits: number; alreadyDone: boolean }
+  | { ok: false; error: string }
+
+/**
+ * Take a posted receipt's stock and moving-average cost back out, once. Idempotent: every
+ * counter movement carries `reversalOf` (the `purchase_in` it reverses), so a run that is repeated
+ * after an interruption only reverses what is still pending. Does not touch status, AP or GL.
+ */
+export function reverseGrStockAndCost(receipt: GoodsReceipt): GrStockReversalResult {
+  const marker = `gr:${receipt.id}#${Math.floor(Number(receipt.revision) || 1)}`
+  const movementStore = loadMovementStore()
+  const own = movementStore.movements.filter((m) => m.transferId === receipt.id)
+  const ins = own.filter((m) => m.type === "purchase_in")
+  const reversedIds = new Set(own.filter((m) => m.type === "purchase_out" && m.reversalOf).map((m) => m.reversalOf))
+  const pending = ins.filter((m) => !reversedIds.has(m.id))
+
+  if (ins.length === 0) {
+    // Original rows are gone (old data): reverse from the receipt lines once, marked by `marker`.
+    if (reversedIds.has(marker)) return { ok: true, stockLines: 0, baseUnits: 0, alreadyDone: true }
+    const stock = applyStockFromReceipt(receipt, -1, { notes: `Pembalik ${receipt.number}`, reversalOf: marker })
+    if (stock.error) return { ok: false, error: stock.error }
+    unwindReceiptCost(receipt)
+    return { ok: true, stockLines: stock.stockLines, baseUnits: stock.baseUnits, alreadyDone: false }
+  }
+  if (pending.length === 0) return { ok: true, stockLines: 0, baseUnits: 0, alreadyDone: true }
+
+  const inventory = loadInventory()
+  const byId = new Map(inventory.map((row) => [row.id, row]))
+  const changed = new Map<string, InventoryItem>()
+  let baseUnits = 0
+  for (const move of pending) {
+    const item = changed.get(move.itemId) ?? byId.get(move.itemId)
+    if (!item) {
+      return {
+        ok: false,
+        error: `Item "${move.name}" tidak ditemukan di Item Master — pulihkan item itu dulu sebelum membalik penerimaan.`,
+      }
+    }
+    const qty = Math.max(0, Number(move.quantity) || 0)
+    if (qty <= 0) continue
+    // Stock may go negative when the goods were already sold (same as before).
+    changed.set(item.id, adjustInventoryQuantity(item, -qty))
+    baseUnits += qty
+  }
+  const next = changed.size > 0 ? inventory.map((row) => changed.get(row.id) ?? row) : inventory
+  if (changed.size > 0 && !persistInventory(next, { dirtyIds: [...changed.keys()] })) {
+    return { ok: false, error: "Gagal menyimpan persediaan setelah pembalikan penerimaan barang." }
+  }
+  const entries = pending
+    .filter((m) => Number(m.quantity) > 0)
+    .flatMap((move) =>
+      purchaseOutMovementsFor({
+        date: today(),
+        refNumber: receipt.number,
+        refId: receipt.id,
+        notes: `Pembalik ${receipt.number}`,
+        lines: [
+          {
+            itemId: move.itemId,
+            sku: move.sku,
+            name: move.name,
+            unit: move.unit,
+            quantity: Number(move.quantity),
+            reversalOf: move.id,
+          },
+        ],
+      }),
+    )
+  const latest = loadMovementStore()
+  persistMovementStore({ ...latest, movements: [...entries, ...latest.movements] })
+  unwindReceiptCost(receipt)
+  return { ok: true, stockLines: changed.size, baseUnits, alreadyDone: false }
+}
+
+/** Last step of a full reversal: the document becomes `reversed` (never deletable) and keeps who/why/when. */
+export function markGoodsReceiptReversed(
   store: GrStore,
   id: string,
-): PostGoodsReceiptResult {
+  info: { by: string; reason?: string },
+): GrStore | { error: string } {
   const existing = store.receipts.find((item) => item.id === id)
   if (!existing) return { error: "Penerimaan barang tidak ditemukan" }
   if (existing.status !== "posted") {
     return { error: "Hanya penerimaan terposting yang bisa dibalik" }
   }
-  if ((existing.returns ?? []).length > 0) {
-    return { error: "Penerimaan ini sudah punya retur pembelian — batalkan lewat retur, bukan pembalikan." }
-  }
-
-  const stock = applyStockFromReceipt(existing, -1)
-  if (stock.error) return { error: stock.error }
-  unwindReceiptCost(existing)
-
   const nextGr: GrStore = {
     receipts: store.receipts.map((item) =>
       item.id === id
-        ? { ...item, status: "cancelled" as const, updatedAt: nowIso() }
+        ? {
+            ...item,
+            status: "reversed" as const,
+            reversedAt: nowIso(),
+            reversedBy: info.by,
+            reversalReason: info.reason?.trim() || undefined,
+            updatedAt: nowIso(),
+          }
         : item,
     ),
   }
-
   if (existing.poId) syncPoAfterGr(nextGr, existing.poId)
-
-  return {
-    store: nextGr,
-    stockLines: stock.stockLines,
-    baseUnitsAdded: -stock.baseUnits,
-  }
+  return nextGr
 }
 
 /* ------------------------------------------------------------------ */
@@ -1287,7 +1392,7 @@ export function createPurchaseReturn(
     number,
     lines: lines.map((l) => ({ ...existing.lines.find((x) => x.id === l.lineId)!, receivedQty: l.qty })),
   }
-  const stock = applyStockFromReceipt(stockReceipt, -1, `Retur pembelian ${number} (GR ${existing.number})`)
+  const stock = applyStockFromReceipt(stockReceipt, -1, { notes: `Retur pembelian ${number} (GR ${existing.number})` })
   if (stock.error) return { error: stock.error }
 
   const ret: GrReturn = {
@@ -1469,6 +1574,13 @@ export function canReverseGr(status: GrStatus): boolean {
   return status === "posted"
 }
 
-export function canDeleteGr(status: GrStatus): boolean {
-  return status === "draft" || status === "cancelled"
+/**
+ * Only a draft, or a cancelled draft, may be deleted. A `reversed` receipt is the source of
+ * journals and counter-entries, and an older cancelled receipt that already has journals
+ * (`hasPostings`, e.g. cancelled before reversals were journaled) keeps its audit trail too.
+ */
+export function canDeleteGr(status: GrStatus, opts: { hasPostings?: boolean } = {}): boolean {
+  if (status === "draft") return true
+  if (status === "cancelled") return !opts.hasPostings
+  return false
 }
