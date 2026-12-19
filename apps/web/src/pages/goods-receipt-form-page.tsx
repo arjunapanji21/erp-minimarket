@@ -51,7 +51,6 @@ import {
   cancelGoodsReceipt,
   createGoodsReceipt,
   createManualGrLine,
-  GR_INVOICE_STATUSES,
   GR_NO_BILL_TREATMENTS,
   GR_STORAGE_KEY,
   linesFromPo,
@@ -67,9 +66,10 @@ import {
   type GoodsReceipt,
   type GrStore,
 } from "@/lib/gr-store"
+import { GR_PAY_MODES, grPayModeOf, resolveGrPayment } from "@/lib/gr-payment"
 import {
   canReverseGrAccountsPayable,
-  estimateGrBillAmount,
+  resolveGrInvoiceAmount,
   listOpenApBillsForVendorName,
   grNumberHasJournal,
   postGrToAccountsPayable,
@@ -251,7 +251,7 @@ export function GoodsReceiptFormPage() {
             poKey: poKeyFor(po),
             vendorId: matched?.id ?? "",
             vendor: po.vendor,
-            invoiceStatus: "unpaid",
+            payMode: "credit",
             lines: seeded.map((line) =>
               toLineFormState({
                 ...line,
@@ -284,7 +284,8 @@ export function GoodsReceiptFormPage() {
       vendor: receipt.vendor,
       date: receipt.date,
       status: receipt.status,
-      invoiceStatus: receipt.invoiceStatus ?? (receipt.poId ? "unpaid" : "none"),
+      payMode: grPayModeOf(receipt.invoiceStatus, Boolean(receipt.poId)),
+      paidFromKind: receipt.paidFromKind ?? "cash",
       invoiceAmount:
         receipt.invoiceAmount != null && receipt.invoiceAmount > 0
           ? String(receipt.invoiceAmount)
@@ -340,20 +341,17 @@ export function GoodsReceiptFormPage() {
     : undefined
   const formReadOnly = Boolean(editingReceipt && !canEditGr(editingReceipt.status))
   const isDirectReceipt = form.poKey === GR_NONE_PO
-  const linksToAp =
-    form.invoiceStatus === "unpaid" ||
-    form.invoiceStatus === "partial" ||
-    form.invoiceStatus === "paid"
+  const linksToAp = form.payMode !== "none"
 
   const openApBills = useMemo(
     () => (form.vendor.trim() ? listOpenApBillsForVendorName(form.vendor) : []),
     [form.vendor],
   )
 
-  const estimatedPoAmount = useMemo(() => {
-    if (isDirectReceipt || !form.vendor) return 0
+  // Total tagihan = nilai GRN yang sama persis dengan yang dipakai saat posting (resolveGrInvoiceAmount).
+  const grTotal = useMemo(() => {
     const { poId, poNumber } = resolvePoLink(form.poKey)
-    if (!poId) return 0
+    const docDiscount = parseDiscountInput(form.discountValue)
     const draftReceipt: GoodsReceipt = {
       id: "tmp",
       number: form.number || "TMP",
@@ -363,22 +361,38 @@ export function GoodsReceiptFormPage() {
       vendorId: form.vendorId || undefined,
       date: form.date,
       status: "draft",
-      invoiceStatus: form.invoiceStatus,
       invoiceAmount: Number(form.invoiceAmount) || undefined,
-      lines: form.lines.map((line) => ({
-        id: line.id || line.key,
-        poLineId: line.poLineId,
-        description: line.description,
-        unit: line.unit,
-        orderedQty: Number(line.orderedQty) || 0,
-        receivedQty: Number(line.receivedQty) || 0,
-        itemId: line.itemId || undefined,
-        sku: line.sku || undefined,
-      })),
+      purchaseTaxMode: form.purchaseTaxMode,
+      purchaseTaxPercent: Number(form.purchaseTaxPercent) || 11,
+      ...(docDiscount !== undefined
+        ? { discountKind: form.discountKind, discountValue: docDiscount }
+        : {}),
+      lines: form.lines.map((line) => {
+        const lineDiscount = parseDiscountInput(line.discountValue)
+        return {
+          id: line.id || line.key,
+          poLineId: line.poLineId,
+          description: line.description,
+          unit: line.unit,
+          orderedQty: Number(line.orderedQty) || 0,
+          receivedQty: Number(line.receivedQty) || 0,
+          itemId: line.itemId || undefined,
+          sku: line.sku || undefined,
+          ...(line.unitCost.trim() !== "" ? { unitCost: parseMoneyInput(line.unitCost) } : {}),
+          ...(lineDiscount !== undefined
+            ? { discountKind: line.discountKind, discountValue: lineDiscount }
+            : {}),
+        }
+      }),
       updatedAt: form.date,
     }
-    return estimateGrBillAmount(draftReceipt)
-  }, [isDirectReceipt, form])
+    return resolveGrInvoiceAmount(draftReceipt)
+  }, [form])
+  const downPaymentInput = Number(form.invoiceAmountPaid) || 0
+  const payment = useMemo(
+    () => resolveGrPayment({ mode: form.payMode, total: grTotal, downPayment: downPaymentInput }),
+    [form.payMode, grTotal, downPaymentInput],
+  )
 
   const totalReceived = useMemo(
     () => form.lines.reduce((sum, l) => sum + (Number(l.receivedQty) || 0), 0),
@@ -505,7 +519,7 @@ export function GoodsReceiptFormPage() {
         poKey: value,
         vendorId: matched?.id ?? "",
         vendor: po.vendor,
-        invoiceStatus: prev.invoiceStatus === "none" ? "unpaid" : prev.invoiceStatus,
+        payMode: prev.payMode === "none" ? "credit" : prev.payMode,
         lines: seeded.map((line) => {
           const posted = already.get(line.poLineId) ?? 0
           return toLineFormState({
@@ -659,29 +673,21 @@ export function GoodsReceiptFormPage() {
     const docDiscountValue = parseDiscountInput(form.discountValue)
     const docDiscount =
       docDiscountValue !== undefined ? { discountKind: form.discountKind, discountValue: docDiscountValue } : {}
+    // Nilai tagihan lama (GRN lama) hanya dipertahankan; form tidak lagi menulis nilai invoice.
     const invoiceAmount = Number(form.invoiceAmount) || 0
-    const invoiceAmountPaid = Number(form.invoiceAmountPaid) || 0
-    if (
-      (form.invoiceStatus === "unpaid" ||
-        form.invoiceStatus === "partial" ||
-        form.invoiceStatus === "paid") &&
-      !poId &&
-      invoiceAmount <= 0
-    ) {
-      toast.error(
-        tx(
-          "Enter invoice amount to link Accounts Payable.",
-          "Isi nilai invoice agar terhubung ke Utang Usaha.",
-        ),
-      )
+    const resolvedPayment = resolveGrPayment({
+      mode: form.payMode,
+      total: grTotal,
+      downPayment: Number(form.invoiceAmountPaid) || 0,
+    })
+    if (!resolvedPayment.ok) {
+      toast.error(resolvedPayment.error)
       return null
     }
-    if (form.invoiceStatus === "partial" && invoiceAmountPaid <= 0) {
-      toast.error(
-        tx("Enter amount already paid for partial invoices.", "Isi jumlah sudah dibayar untuk invoice sebagian."),
-      )
-      return null
-    }
+    const invoiceStatus = resolvedPayment.invoiceStatus
+    // "Lunas" memakai total saat posting; hanya DP sebagian yang disimpan.
+    const invoiceAmountPaid = invoiceStatus === "partial" ? resolvedPayment.amountPaid : 0
+    const paidFromKind = form.payMode === "none" ? undefined : form.paidFromKind
 
     const purchaseTaxMode = form.purchaseTaxMode
     const purchaseTaxPercent = Number(form.purchaseTaxPercent) || 11
@@ -694,9 +700,10 @@ export function GoodsReceiptFormPage() {
         vendor: form.vendor,
         vendorId: form.vendorId || undefined,
         date: form.date,
-        invoiceStatus: form.invoiceStatus,
+        invoiceStatus,
         invoiceAmount,
         invoiceAmountPaid,
+        paidFromKind,
         noBillTreatment: form.noBillTreatment,
         purchaseTaxMode,
         purchaseTaxPercent,
@@ -721,9 +728,10 @@ export function GoodsReceiptFormPage() {
       vendorId: form.vendorId || undefined,
       date: form.date,
       status: "draft",
-      invoiceStatus: form.invoiceStatus,
+      invoiceStatus,
       invoiceAmount,
       invoiceAmountPaid,
+      paidFromKind,
       noBillTreatment: form.noBillTreatment,
       purchaseTaxMode,
       purchaseTaxPercent,
@@ -1028,36 +1036,38 @@ export function GoodsReceiptFormPage() {
                   />
                 </div>
                 <div className="grid gap-1.5">
-                  <Label>{tx("Purchase invoice", "Invoice pembelian")}</Label>
+                  <Label>{tx("Payment method", "Cara bayar")}</Label>
                   <Select
-                    value={form.invoiceStatus}
+                    value={form.payMode}
                     onValueChange={(v) =>
                       setForm((p) => ({
                         ...p,
-                        invoiceStatus: v as GrFormState["invoiceStatus"],
+                        payMode: v as GrFormState["payMode"],
+                        invoiceAmountPaid: v === "credit" ? p.invoiceAmountPaid : "",
                       }))
                     }
                     disabled={formReadOnly}
                   >
-                    <SelectTrigger>
+                    <SelectTrigger id="gr-pay-mode">
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
-                      {GR_INVOICE_STATUSES.map((s) => (
-                        <SelectItem key={s.value} value={s.value}>
-                          {s.value === "none"
-                            ? tx("No AP bill", "Tanpa tagihan utang")
-                            : s.value === "unpaid"
-                              ? tx("Unpaid", "Belum dibayar")
-                              : s.value === "partial"
-                                ? tx("Partial", "Sebagian")
-                                : tx("Paid", "Lunas")}
+                      {GR_PAY_MODES.map((m) => (
+                        <SelectItem key={m.value} value={m.value}>
+                          {m.value === "credit"
+                            ? tx("Credit (payable)", "Tempo (utang)")
+                            : m.value === "paid"
+                              ? tx("Paid on receipt", "Lunas saat terima")
+                              : tx("No bill", "Tanpa tagihan")}
                         </SelectItem>
                       ))}
                     </SelectContent>
                   </Select>
+                  <p className="text-xs text-muted-foreground">
+                    {GR_PAY_MODES.find((m) => m.value === form.payMode)?.hint}
+                  </p>
                 </div>
-                {form.invoiceStatus === "none" ? (
+                {form.payMode === "none" ? (
                   <div className="grid gap-1.5">
                     <Label>{tx("Booked as", "Dicatat sebagai")}</Label>
                     <Select
@@ -1148,48 +1158,91 @@ export function GoodsReceiptFormPage() {
               ) : null}
 
               {linksToAp ? (
-                <div className="grid gap-3 sm:grid-cols-2">
+                <div className="grid gap-3 rounded-lg border p-3 sm:grid-cols-2 lg:grid-cols-4" data-testid="gr-payment-panel">
                   <div className="grid gap-1.5">
-                    <Label htmlFor="gr-inv-amt">{tx("Invoice amount", "Nilai invoice")}</Label>
-                    <Input
-                      id="gr-inv-amt"
-                      type="number"
-                      min={0}
-                      step="any"
-                      value={form.invoiceAmount}
-                      onChange={(e) => setForm((p) => ({ ...p, invoiceAmount: e.target.value }))}
-                      disabled={formReadOnly}
-                      placeholder={
-                        !isDirectReceipt && estimatedPoAmount > 0
-                          ? String(estimatedPoAmount)
-                          : undefined
-                      }
-                    />
-                    {!isDirectReceipt && estimatedPoAmount > 0 ? (
-                      <p className="text-xs text-muted-foreground">
-                        {tx("Est. from PO", "Perkiraan dari PO")}:{" "}
-                        {formatMoney(estimatedPoAmount, loadCurrencySettings())}
-                      </p>
-                    ) : null}
+                    <Label>{tx("Receipt total", "Total penerimaan")}</Label>
+                    <p className="text-lg font-semibold tabular-nums" data-testid="gr-total">
+                      {formatMoney(grTotal, loadCurrencySettings())}
+                    </p>
+                    <p className="text-xs text-muted-foreground">
+                      {tx("Calculated from the lines (discount + VAT).", "Dihitung dari baris (diskon + PPN).")}
+                    </p>
                   </div>
-                  {form.invoiceStatus === "partial" ? (
+                  {form.payMode === "credit" ? (
                     <div className="grid gap-1.5">
-                      <Label htmlFor="gr-inv-paid">{tx("Already paid", "Sudah dibayar")}</Label>
+                      <Label htmlFor="gr-inv-paid">{tx("Down payment (DP)", "DP / bayar dimuka")}</Label>
                       <Input
                         id="gr-inv-paid"
                         type="number"
                         min={0}
                         step="any"
+                        inputMode="decimal"
+                        placeholder="0"
                         value={form.invoiceAmountPaid}
                         onChange={(e) =>
                           setForm((p) => ({ ...p, invoiceAmountPaid: e.target.value }))
                         }
                         disabled={formReadOnly}
                       />
+                      {!payment.ok && grTotal > 0 ? (
+                        <p className="text-xs text-destructive">{payment.error}</p>
+                      ) : null}
+                    </div>
+                  ) : null}
+                  {(form.payMode === "paid" || downPaymentInput > 0) ? (
+                    <div className="grid gap-1.5">
+                      <Label>{tx("Paid from", "Dibayar dari")}</Label>
+                      <Select
+                        value={form.paidFromKind}
+                        onValueChange={(v) =>
+                          setForm((p) => ({ ...p, paidFromKind: v as GrFormState["paidFromKind"] }))
+                        }
+                        disabled={formReadOnly}
+                      >
+                        <SelectTrigger id="gr-paid-from">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="cash">{tx("Cash (store / drawer)", "Kas (toko / laci)")}</SelectItem>
+                          <SelectItem value="bank">{tx("Bank", "Bank")}</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </div>
+                  ) : null}
+                  <div className="grid gap-1.5">
+                    <Label>{tx("Remaining payable", "Sisa bayar")}</Label>
+                    <p className="text-lg font-semibold tabular-nums" data-testid="gr-remaining">
+                      {formatMoney(payment.ok ? payment.remaining : Math.max(0, grTotal - downPaymentInput), loadCurrencySettings())}
+                    </p>
+                    <p className="text-xs text-muted-foreground">
+                      {tx("Total − DP. Becomes the supplier payable.", "Total − DP. Menjadi utang ke pemasok.")}
+                    </p>
+                  </div>
+                  {Number(form.invoiceAmount) > 0 ? (
+                    <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground sm:col-span-2 lg:col-span-4">
+                      <span>
+                        {tx("Supplier bill amount (legacy)", "Nilai tagihan pemasok (lama)")}:{" "}
+                        <span className="tabular-nums font-medium">
+                          {formatMoney(Number(form.invoiceAmount), loadCurrencySettings())}
+                        </span>
+                        {" · "}
+                        {tx("this older value is used as the total.", "nilai lama ini dipakai sebagai total.")}
+                      </span>
+                      {!formReadOnly ? (
+                        <Button
+                          type="button"
+                          variant="link"
+                          size="sm"
+                          className="h-auto p-0 text-xs"
+                          onClick={() => setForm((p) => ({ ...p, invoiceAmount: "" }))}
+                        >
+                          {tx("Use total from lines", "Pakai total dari baris")}
+                        </Button>
+                      ) : null}
                     </div>
                   ) : null}
                   {openApBills.length > 0 ? (
-                    <p className="text-xs text-muted-foreground sm:col-span-2">
+                    <p className="text-xs text-muted-foreground sm:col-span-2 lg:col-span-4">
                       {tx(
                         `${openApBills.length} open AP bill(s) for this vendor`,
                         `${openApBills.length} tagihan utang terbuka untuk vendor ini`,
@@ -1331,14 +1384,6 @@ export function GoodsReceiptFormPage() {
                     {formatMoney(purchaseTaxTotals.total, loadCurrencySettings())}
                   </span>
                 </div>
-                {linksToAp && purchaseTaxTotals.total > 0 && !form.invoiceAmount ? (
-                  <p className="text-xs text-muted-foreground">
-                    {tx(
-                      "Used as AP amount when invoice amount is empty.",
-                      "Dipakai sebagai nilai utang bila nilai invoice kosong.",
-                    )}
-                  </p>
-                ) : null}
               </div>
             </CardContent>
           </Card>

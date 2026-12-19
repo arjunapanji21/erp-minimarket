@@ -58,6 +58,13 @@ export type GrInvoiceStatus = "none" | "unpaid" | "partial" | "paid"
 
 export type { GrPurchaseTaxMode }
 
+/** Sumber dana untuk DP / pelunasan saat penerimaan barang. */
+export type GrPaidFromKind = "cash" | "bank"
+
+export function isGrPaidFromKind(value: unknown): value is GrPaidFromKind {
+  return value === "cash" || value === "bank"
+}
+
 /**
  * #223: how a receipt without an AP bill (invoiceStatus `none`) is booked.
  * - cash: paid in cash outside a bill → Dr Persediaan / Cr Kas
@@ -130,8 +137,10 @@ export type GoodsReceipt = {
   invoiceStatus?: GrInvoiceStatus
   /** Nilai tagihan (wajib untuk langsung tanpa harga PO, atau override). */
   invoiceAmount?: number
-  /** Sudah dibayar (untuk status partial/paid). */
+  /** DP / sudah dibayar saat terima (status partial/paid). */
   invoiceAmountPaid?: number
+  /** Dibayar dari Kas atau Bank untuk DP / pelunasan saat terima (default kas). */
+  paidFromKind?: GrPaidFromKind
   /** #223: booking for `invoiceStatus: none` (default cash). */
   noBillTreatment?: GrNoBillTreatment
   /**
@@ -501,6 +510,7 @@ function normalizeReceipt(
       Number.isFinite(invoiceAmountPaid) && invoiceAmountPaid > 0
         ? invoiceAmountPaid
         : undefined,
+    paidFromKind: isGrPaidFromKind(raw.paidFromKind) ? raw.paidFromKind : undefined,
     noBillTreatment: isGrNoBillTreatment(raw.noBillTreatment) ? raw.noBillTreatment : undefined,
     purchaseTaxMode,
     purchaseTaxPercent: purchaseTaxMode === "none" ? undefined : purchaseTaxPercent,
@@ -655,6 +665,7 @@ export function createGoodsReceipt(input: {
   invoiceStatus?: GrInvoiceStatus
   invoiceAmount?: number
   invoiceAmountPaid?: number
+  paidFromKind?: GrPaidFromKind
   noBillTreatment?: GrNoBillTreatment
   purchaseTaxMode?: GrPurchaseTaxMode
   purchaseTaxPercent?: number
@@ -721,6 +732,7 @@ export function createGoodsReceipt(input: {
     invoiceStatus: isGrInvoiceStatus(input.invoiceStatus) ? input.invoiceStatus : "none",
     invoiceAmount: invoiceAmount > 0 ? invoiceAmount : undefined,
     invoiceAmountPaid: invoiceAmountPaid > 0 ? invoiceAmountPaid : undefined,
+    paidFromKind: isGrPaidFromKind(input.paidFromKind) ? input.paidFromKind : undefined,
     noBillTreatment: isGrNoBillTreatment(input.noBillTreatment) ? input.noBillTreatment : undefined,
     purchaseTaxMode,
     purchaseTaxPercent: purchaseTaxMode === "none" ? undefined : purchaseTaxPercent,
@@ -744,6 +756,7 @@ export function updateGoodsReceipt(
     invoiceStatus?: GrInvoiceStatus
     invoiceAmount?: number
     invoiceAmountPaid?: number
+    paidFromKind?: GrPaidFromKind
     noBillTreatment?: GrNoBillTreatment
     purchaseTaxMode?: GrPurchaseTaxMode
     purchaseTaxPercent?: number
@@ -828,6 +841,7 @@ export function updateGoodsReceipt(
               : item.invoiceStatus ?? "none",
             invoiceAmount: invoiceAmount > 0 ? invoiceAmount : undefined,
             invoiceAmountPaid: invoiceAmountPaid > 0 ? invoiceAmountPaid : undefined,
+            paidFromKind: isGrPaidFromKind(input.paidFromKind) ? input.paidFromKind : undefined,
             noBillTreatment: isGrNoBillTreatment(input.noBillTreatment)
               ? input.noBillTreatment
               : item.noBillTreatment,

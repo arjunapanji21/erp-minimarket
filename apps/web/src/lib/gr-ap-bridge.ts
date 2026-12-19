@@ -2,7 +2,8 @@
  * Bridge GRN → AP + Buku Besar.
  * - Vendor GR ditautkan ke Manajemen Vendor, lalu disinkron ke pemasok Utang Usaha.
  * - Tagihan dibuat bila status invoice unpaid/partial (atau paid).
- * - Nilai dari invoiceAmount GR, atau qty × harga PO bila ada.
+ * - Nilai tagihan = total GRN dari baris (diskon + PPN); `invoiceAmount` hanya dihormati bila
+ *   ada pada GRN lama. Dari PO tanpa harga di baris: qty × harga PO.
  */
 
 import {
@@ -182,8 +183,8 @@ export function postGrToAccountsPayable(
       ok: false,
       skipped: true,
       reason: receipt.poId
-        ? "Nilai tagihan 0 (isi nilai invoice atau harga PO) — AP tidak dibuat."
-        : "Nilai invoice wajib diisi untuk penerimaan langsung agar utang tercatat.",
+        ? "Nilai tagihan 0 (isi harga modal pada baris atau harga PO) — AP tidak dibuat."
+        : "Nilai penerimaan 0 (isi harga modal pada baris) — utang tidak tercatat.",
     }
   }
 
@@ -235,7 +236,6 @@ export function postGrToAccountsPayable(
     )
     // Jurnal persediaan/utang hanya untuk yang masih terbuka (unpaid/partial).
     if (billStatus === "received" || billStatus === "partial") {
-      const glAmount = money(amount - (billStatus === "partial" ? amountPaid : 0))
       // Untuk partial: jurnal nilai penuh persediaan vs utang (pembayaran terpisah di AP).
       const gl = postGrInventoryApToGl({ grNumber: receipt.number, amount, vatAmount })
       if (!gl.ok) {
@@ -244,7 +244,6 @@ export function postGrToAccountsPayable(
           error: `Tagihan AP ${bill.number} dibuat, tetapi jurnal GL gagal: ${gl.error}`,
         }
       }
-      void glAmount
     } else if (billStatus === "paid") {
       // Barang masuk tetap perlu Dr Persediaan; offset bisa dianggap sudah dibayar tunai → Cr Kas.
       // Tetap pakai AP/GL inventory path nilai penuh agar stok valuasi konsisten; pembayaran tercatat di AP.
@@ -257,9 +256,10 @@ export function postGrToAccountsPayable(
       }
     }
 
-    // #194: the part already paid at receipt settles Utang against Kas (default: cash drawer/hand).
+    // #194: the part already paid at receipt (DP / lunas) settles Utang against Kas or Bank (default: cash drawer/hand).
     if (amountPaid > 0) {
-      const paid = postGrPaidToGl({ grNumber: receipt.number, amount: amountPaid, paidFromKind: "cash", date: issueDate })
+      const paidFromKind = receipt.paidFromKind ?? "cash"
+      const paid = postGrPaidToGl({ grNumber: receipt.number, amount: amountPaid, paidFromKind, date: issueDate })
       if (!paid.ok) {
         return {
           ok: false,
@@ -268,7 +268,7 @@ export function postGrToAccountsPayable(
       }
       // #226: mirror the payment in Kas & Bank.
       postCashBankMovement({
-        kind: "cash", direction: "out", amount: amountPaid,
+        kind: paidFromKind, direction: "out", amount: amountPaid,
         ref: `GRN-PAID ${receipt.number}`, memo: `Bayar penerimaan barang ${receipt.number}`, date: issueDate,
       })
     }
