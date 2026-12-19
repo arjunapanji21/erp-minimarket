@@ -451,7 +451,7 @@ type PendingPosAction = {
     approverUsername: string | null
     approvalSource: ApprovalSource
     approvalId?: string | null
-  }) => void
+  }) => void | Promise<void>
 }
 
 /** Alasan cepat per jenis aksi — jangan campur (mis. "Salah scan" untuk diskon). */
@@ -2460,7 +2460,7 @@ export function PosPage() {
       return
     }
     if (requirement === "allow") {
-      input.execute({
+      void input.execute({
         reason: "",
         approverUsername: null,
         approvalSource: "allow",
@@ -2553,7 +2553,7 @@ export function PosPage() {
       }
     }
     setPinAttempts(0)
-    pendingAction.execute({
+    void pendingAction.execute({
       reason: actionReason,
       approverUsername: approver,
       approvalSource,
@@ -2870,7 +2870,28 @@ export function PosPage() {
       amount: sale.total,
       // Void (uang belum keluar dari laci berbeda) boleh offline; refund tetap wajib master.
       offlineAllowed: status === "voided",
-      execute: (ctx) => {
+      execute: async (ctx) => {
+        const statusItem = {
+          kind: "sale-status" as const,
+          saleId: sale.id,
+          status,
+          ...(ctx.approvalId ? { approvalId: ctx.approvalId } : {}),
+          ...(shift?.id ? { refundShiftId: shift.id } : {}),
+          ...(ctx.approvalSource === "offline-local" && ctx.approverUsername
+            ? { offlineApproval: { approverUsername: ctx.approverUsername, reason: ctx.reason, approvedAt: new Date().toISOString() } }
+            : {}),
+        }
+        const direct = posWritesDirect()
+        if (direct) {
+          // Master / browser: the server decides first; refused or unreachable → nothing changes locally.
+          if (shift && !(await announceShiftDirect(shift))) return
+          try {
+            await commitPosAction(statusItem)
+          } catch (error) {
+            toast.error(`${error instanceof Error ? error.message : String(error)} Nota tidak berubah — coba lagi.`)
+            return
+          }
+        }
         // Refund date = the day omzet drops (the receipt's own day is not rewritten).
         setSales(patchPosSale(sale.id, { status, statusUpdatedAt: new Date().toISOString() }))
         // Uang refund keluar dari laci shift yang sedang aktif, termasuk untuk
@@ -2901,15 +2922,17 @@ export function PosPage() {
             }
           }
         }
-        pushSaleStatusToMaster(
-          sale.id,
-          status,
-          ctx.approvalId ?? undefined,
-          shift?.id,
-          ctx.approvalSource === "offline-local" && ctx.approverUsername
-            ? { approverUsername: ctx.approverUsername, reason: ctx.reason, approvedAt: new Date().toISOString() }
-            : undefined,
-        )
+        if (!direct) {
+          pushSaleStatusToMaster(
+            sale.id,
+            status,
+            ctx.approvalId ?? undefined,
+            shift?.id,
+            ctx.approvalSource === "offline-local" && ctx.approverUsername
+              ? { approverUsername: ctx.approverUsername, reason: ctx.reason, approvedAt: new Date().toISOString() }
+              : undefined,
+          )
+        }
         if (sale.memberId) {
           const reversed = reverseSaleFromMember(loadMembers(), sale.memberId, {
             total: sale.total,
@@ -2980,13 +3003,42 @@ export function PosPage() {
       toast.error("Buka shift dulu — uang retur tunai keluar dari laci shift aktif.")
       return
     }
-    const returnId = `RET-${Date.now().toString(36).toUpperCase()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`
+    // Direct mode: a retry after a timeout reuses the id (the server may have stored it; it dedups by id).
+    const returnKey = `${sale.id}|${plan.lines.map((l) => `${l.lineIndex}:${l.quantity}`).join(",")}`
+    const reusedReturnId = posWritesDirect() && directReturnAttemptRef.current?.key === returnKey ? directReturnAttemptRef.current.id : null
+    const returnId =
+      reusedReturnId ?? `RET-${Date.now().toString(36).toUpperCase()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`
+    if (posWritesDirect()) directReturnAttemptRef.current = { key: returnKey, id: returnId }
     guardAction({
       kind: "refundSale",
       targetId: sale.id,
       title: `Retur ${plan.lines.reduce((s, l) => s + l.quantity, 0)} item dari ${sale.saleNo}`,
       amount: plan.amount,
-      execute: (ctx) => {
+      execute: async (ctx) => {
+        const refundMethod: RefundMethod =
+          returnRefundMethod === "exchange" ? "exchange" : refundIsCash(sale.paymentMethod, returnRefundMethod) ? "cash" : "original"
+        const returnPayload = {
+          id: returnId,
+          lines: plan.lines.map((l) => ({ lineIndex: l.lineIndex, quantity: l.quantity })),
+          reason: `${returnReason.trim()}${ctx.reason ? ` · ${ctx.reason}` : ""}`,
+          ...(ctx.approvalId ? { approvalId: ctx.approvalId } : {}),
+          ...(shift?.id ? { refundShiftId: shift.id } : {}),
+          cashierUsername: shift?.cashierUsername ?? actor.username,
+          refundMethod,
+        }
+        const direct = posWritesDirect()
+        if (direct) {
+          // Master / browser: the server decides first; refused or unreachable → nothing changes locally.
+          if (shift && !(await announceShiftDirect(shift))) return
+          try {
+            await commitPosAction({ kind: "sale-return", saleId: sale.id, payload: returnPayload })
+          } catch (error) {
+            if (error instanceof PosWriteError && error.kind === "rejected") directReturnAttemptRef.current = null
+            toast.error(`${error instanceof Error ? error.message : String(error)} Retur belum tercatat — coba lagi.`)
+            return
+          }
+          directReturnAttemptRef.current = null
+        }
         const updatedSale: PosSaleRecord = {
           ...sale,
           returnMode: "lines",
@@ -3012,8 +3064,6 @@ export function PosPage() {
         setSales(patchPosSale(sale.id, () => updatedSale))
         setOlderSales((prev) => prev.map((s) => (s.id === sale.id ? updatedSale : s)))
         // Uang retur tunai keluar dari laci shift aktif (B24/E12); non-tunai bisa kembali ke kartu/QR.
-        const refundMethod: RefundMethod =
-          returnRefundMethod === "exchange" ? "exchange" : refundIsCash(sale.paymentMethod, returnRefundMethod) ? "cash" : "original"
         // Tukar barang lewat laci seperti tunai: nota pengganti tunai menerima nilai ini kembali.
         if ((refundMethod === "cash" || refundMethod === "exchange") && shift) {
           setShift((prev) => (prev ? { ...prev, cashRefundTotal: (prev.cashRefundTotal ?? 0) + plan.amount } : prev))
@@ -3036,15 +3086,7 @@ export function PosPage() {
             )
           }
         }
-        pushSaleReturnToMaster(sale.id, {
-          id: returnId,
-          lines: plan.lines.map((l) => ({ lineIndex: l.lineIndex, quantity: l.quantity })),
-          reason: `${returnReason.trim()}${ctx.reason ? ` · ${ctx.reason}` : ""}`,
-          ...(ctx.approvalId ? { approvalId: ctx.approvalId } : {}),
-          ...(shift?.id ? { refundShiftId: shift.id } : {}),
-          cashierUsername: shift?.cashierUsername ?? actor.username,
-          refundMethod,
-        })
+        if (!direct) pushSaleReturnToMaster(sale.id, returnPayload)
         if (sale.memberId) {
           // Retur sebagian: poin diperoleh dibalik proporsional; penuh: semua + poin ditukar.
           const effect = memberReturnEffect({
@@ -3279,15 +3321,19 @@ export function PosPage() {
       return
     }
     if (check.warning) toast.warning(check.warning)
+    // Direct mode: a retry after a timeout reuses the id (the server dedups by movement id).
+    const cashKey = `${owned.id}|${cashMoveKind}|${amount}|${cashMoveReason.trim()}`
+    const priorCash = posWritesDirect() && directCashAttemptRef.current?.key === cashKey ? directCashAttemptRef.current : null
     const movement: PosCashMovement = {
-      id: `CASH-${Date.now().toString(36).toUpperCase()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`,
+      id: priorCash?.id ?? `CASH-${Date.now().toString(36).toUpperCase()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`,
       shiftId: owned.id,
       kind: cashMoveKind,
       amount,
       reason: cashMoveReason.trim(),
       actorUsername: actor.username,
-      at: new Date().toISOString(),
+      at: priorCash?.at ?? new Date().toISOString(),
     }
+    if (posWritesDirect()) directCashAttemptRef.current = { key: cashKey, id: movement.id, at: movement.at }
     if (check.needsApproval) {
       const approvers = operators.filter((o) => isPrivilegedRole(o.role))
       setApproverUsername(
@@ -3302,17 +3348,31 @@ export function PosPage() {
         targetId: movement.id,
         amount,
         requirement: "supervisor",
-        execute: (ctx) => commitCashMovement(owned.id, { ...movement, ...(ctx.approvalId ? { approvalId: ctx.approvalId } : {}) }, ctx.approverUsername),
+        execute: (ctx) => commitCashMovement(owned, { ...movement, ...(ctx.approvalId ? { approvalId: ctx.approvalId } : {}) }, ctx.approverUsername),
       })
       return
     }
-    commitCashMovement(owned.id, movement, null)
+    void commitCashMovement(owned, movement, null)
   }
 
-  function commitCashMovement(shiftId: string, movement: PosCashMovement & { approvalId?: string }, approver: string | null) {
+  async function commitCashMovement(owned: PosShiftRecord, movement: PosCashMovement & { approvalId?: string }, approver: string | null) {
+    const shiftId = owned.id
     const { kind, amount } = movement
+    const direct = posWritesDirect()
+    if (direct) {
+      // Master / browser: the server must accept the movement first; otherwise the drawer is not touched.
+      if (!(await announceShiftDirect(owned))) return
+      try {
+        await commitPosAction({ kind: "cash-movement", movement })
+      } catch (error) {
+        if (error instanceof PosWriteError && error.kind === "rejected") directCashAttemptRef.current = null
+        toast.error(`${error instanceof Error ? error.message : String(error)} Pergerakan kas belum tercatat — coba lagi.`)
+        return
+      }
+      directCashAttemptRef.current = null
+    }
     setMovements(appendCashMovement(movement))
-    if (posMasterEnabled()) pushCashMovementToMaster(movement)
+    if (!direct && posMasterEnabled()) pushCashMovementToMaster(movement)
     const ledger =
       kind === "cash-in"
         ? postPosCashInToLedger({
@@ -3880,6 +3940,8 @@ export function PosPage() {
   // Kunci sinkron (ref, bukan state): dua klik dalam satu frame membaca closure lama yang sama.
   const completingSaleRef = React.useRef(false)
   // Direct mode: identity of the last sale whose send failed/timed out (kept for an idempotent retry).
+  const directReturnAttemptRef = React.useRef<{ key: string; id: string } | null>(null)
+  const directCashAttemptRef = React.useRef<{ key: string; id: string; at: string } | null>(null)
   const directSaleAttemptRef = React.useRef<{ key: string; id: string; saleNo: string; completedAt: string } | null>(null)
   async function completeSale() {
     if (completingSaleRef.current) return
