@@ -24,6 +24,7 @@ import {
 } from "@/lib/lan-role-store"
 import { getLanStatus, LAN_RECONNECTED_EVENT, noteMasterReachable, noteMasterUnreachable, probeMaster } from "@/lib/lan-status"
 import { lanUserSessionHeaders } from "@/lib/lan-user-session"
+import { isBrowserServerOnly } from "@/lib/runtime-mode"
 import { isCashierMidSale } from "@/lib/cashier-presence"
 import { limitsSyncToCashierData } from "@/lib/sync-scope"
 import {
@@ -72,10 +73,13 @@ import {
 /**
  * Dorongan data POS ke NestJS+SQLite (master lokal atau master jarak jauh).
  *
- * Lokal tetap sumber operasional perangkat (offline-first): penjualan dan
- * shift ditulis lokal dulu, lalu dimasukkan outbox dan didorong ke API
- * (loopback master / IP slave). Kegagalan jaringan tidak menggagalkan
- * transaksi — antrean dicoba lagi pada penjualan berikutnya atau saat POS dibuka.
+ * PC kasir (slave EXE): lokal tetap sumber operasional perangkat (offline-first) — penjualan dan
+ * shift ditulis lokal dulu, lalu dimasukkan outbox dan didorong ke API. Kegagalan jaringan tidak
+ * menggagalkan transaksi; antrean dicoba lagi pada penjualan berikutnya atau saat POS dibuka.
+ *
+ * PC master dan browser (ADR-013): transaksi ditulis LANGSUNG ke API lokal (`commitPosAction`) dan
+ * baru dianggap selesai bila server menjawab OK — tanpa outbox. Outbox lama di master tetap
+ * dikuras oleh `startPosAutoFlush` (titik rollback), tetapi master tidak menambah item baru.
  */
 
 const OUTBOX_KEY = "starter.pos.master-outbox"
@@ -201,6 +205,23 @@ function rememberAckedSale(id: string): void {
   ids.add(id)
   try {
     localStorage.setItem(OUTBOX_ACK_KEY, JSON.stringify([...ids].slice(-8000)))
+  } catch {
+    /* ignore */
+  }
+}
+
+/** Tandai banyak nota sebagai sudah ada di master dengan satu tulis (hidrasi nota dari server). */
+function rememberAckedSales(ids: string[]): void {
+  const acked = loadAckedSaleIds()
+  let changed = false
+  for (const id of ids) {
+    if (!id || acked.has(id)) continue
+    acked.add(id)
+    changed = true
+  }
+  if (!changed) return
+  try {
+    localStorage.setItem(OUTBOX_ACK_KEY, JSON.stringify([...acked].slice(-8000)))
   } catch {
     /* ignore */
   }
@@ -472,7 +493,9 @@ function rememberShiftOpenAck(id: string): void {
  * it as open, or cannot be reached.
  */
 async function ensureActiveShiftAnnounced(): Promise<void> {
-  if (!isLanSlaveDevice()) return
+  // Browser writes directly (`ensureShiftOpenOnMaster` announces it before the first receipt); only
+  // the cashier PC (slave EXE) announces through the outbox.
+  if (!isLanSlaveDevice() || posWritesDirect()) return
   const active = peekActiveShift()
   if (!active?.id || loadShiftOpenAcks().includes(active.id)) return
   const queue = loadOutbox()
@@ -1650,6 +1673,9 @@ export async function hydratePosSalesFromMaster(opts?: { limit?: number }): Prom
       return 0
     }
     const merged = mergePosSalesFromMaster(sales)
+    // Every receipt the master listed is already on the master: never re-send another cashier's
+    // receipts from `reconcileLocalSalesToOutbox` (S5).
+    rememberAckedSales(sales.map((sale) => sale.id))
     // Slave tidak menulis ledger keuangan; master merekonsiliasi setelah merge.
     await reconcileHydratedSalesToFinance(merged)
     return sales.length
@@ -1736,6 +1762,171 @@ export function listLocalArchiveSalesForPublish(): PosSaleRecord[] {
         s.id.startsWith("sale_mig_") ||
         Boolean((s as { archive?: boolean }).archive)),
   )
+}
+
+/* ── Direct write (master PC + browser, ADR-013): write → wait for the server OK → then local effects ── */
+
+/** Master PC (local sidecar) and browser clients write straight to the API; only the cashier PC (slave EXE) queues. */
+export function posWritesDirect(): boolean {
+  if (!posMasterEnabled()) return false
+  return isBrowserServerOnly() || resolveLanDeviceRole() === "master"
+}
+
+/** A direct write must answer quickly: the cashier is waiting at the counter. */
+export const DIRECT_WRITE_TIMEOUT_MS = 10_000
+
+const DIRECT_WRITE_LABEL: Record<OutboxItem["kind"], string> = {
+  sale: "Penjualan",
+  "sale-status": "Perubahan status nota",
+  "sale-return": "Retur",
+  "cash-movement": "Kas masuk/keluar",
+  "shift-open": "Pembukaan shift",
+  "shift-close": "Penutupan shift",
+}
+
+/** A direct write that did not reach / was refused by the server; nothing was stored. */
+export class PosWriteError extends Error {
+  /** `unreachable` = no answer (network / timeout); `rejected` = the server answered with an error. */
+  readonly kind: "unreachable" | "rejected"
+  readonly status: number | null
+  readonly itemKind: OutboxItem["kind"]
+  readonly original: unknown
+  constructor(kind: "unreachable" | "rejected", message: string, itemKind: OutboxItem["kind"], status: number | null, original: unknown) {
+    super(message)
+    this.name = "PosWriteError"
+    this.kind = kind
+    this.status = status
+    this.itemKind = itemKind
+    this.original = original
+  }
+}
+
+function serverRejectionDetail(error: MasterHttpError): string {
+  const body = error.body as { message?: unknown } | null
+  if (body && typeof body === "object") {
+    const m = body.message
+    if (typeof m === "string" && m.trim()) return m.trim()
+    if (Array.isArray(m)) {
+      const joined = m.filter((x): x is string => typeof x === "string").join("; ")
+      if (joined) return joined
+    }
+  }
+  return error.message.replace(/^HTTP \d+\s*/, "").trim() || `HTTP ${error.status}`
+}
+
+function toPosWriteError(item: OutboxItem, error: unknown): PosWriteError {
+  const label = DIRECT_WRITE_LABEL[item.kind]
+  if (error instanceof MasterHttpError) {
+    noteMasterReachable()
+    return new PosWriteError(
+      "rejected",
+      `${label} BELUM tersimpan — ditolak server: ${serverRejectionDetail(error)}`,
+      item.kind,
+      error.status,
+      error,
+    )
+  }
+  noteMasterUnreachable()
+  return new PosWriteError(
+    "unreachable",
+    `${label} BELUM tersimpan — server toko tidak terjangkau atau tidak menjawab. Periksa koneksi/aplikasi server, lalu coba lagi.`,
+    item.kind,
+    null,
+    error,
+  )
+}
+
+let directRefreshPending = false
+
+/** Refresh the read mirror (stock, receipts) in the background after a direct write (what the flush did for the outbox). */
+function scheduleDirectWriteRefresh(item: OutboxItem): void {
+  if (directRefreshPending) return
+  directRefreshPending = true
+  const touchesStock = item.kind === "sale" || item.kind === "sale-status" || item.kind === "sale-return"
+  void import("@/lib/heavy-work")
+    .then(({ scheduleBackgroundTask }) => {
+      scheduleBackgroundTask("pos-direct-refresh", async () => {
+        directRefreshPending = false
+        if (touchesStock) {
+          try {
+            const { refreshLiveCollections } = await import("@/lib/live-refresh")
+            await refreshLiveCollections()
+          } catch {
+            /* best-effort */
+          }
+        }
+        if (!limitsSyncToCashierData()) {
+          try {
+            await hydratePosSalesFromMaster({ limit: 50 })
+          } catch {
+            /* best-effort */
+          }
+        }
+      })
+    })
+    .catch(() => {
+      directRefreshPending = false
+    })
+}
+
+/**
+ * Commit one POS action.
+ * - master PC / browser: POST straight to the API and wait for the server OK (10 s). Throws
+ *   `PosWriteError` (nothing stored; the caller must keep the cart and apply NO local effects).
+ *   Idempotent by client id, so the same item may be retried after a timeout.
+ * - cashier PC (slave EXE): queued in the outbox as before (`queued`).
+ */
+export async function commitPosAction(item: OutboxItem): Promise<SendPosItemOutcome | "queued"> {
+  if (!posWritesDirect()) {
+    enqueue(item)
+    return "queued"
+  }
+  let outcome: SendPosItemOutcome
+  try {
+    await ensureLanDeviceToken()
+    outcome = await sendPosItem(item, { timeoutMs: DIRECT_WRITE_TIMEOUT_MS })
+  } catch (error) {
+    throw toPosWriteError(item, error)
+  }
+  noteMasterReachable()
+  scheduleDirectWriteRefresh(item)
+  return outcome
+}
+
+/**
+ * Before the pay dialog (direct mode): is the server answering? True = continue.
+ * Skips the probe when the last contact was fine.
+ */
+export async function preflightDirectWrite(): Promise<boolean> {
+  if (!posWritesDirect()) return true
+  if (getLanStatus() === "online") return true
+  return probeMaster()
+}
+
+const shiftAnnounceInFlight = new Map<string, Promise<void>>()
+
+/** True when this PC already knows the master has this shift open (acknowledged open). */
+export function isShiftOpenAcked(shiftId: string): boolean {
+  return loadShiftOpenAcks().includes(shiftId)
+}
+
+/**
+ * Direct mode: make sure the master has the shift before a receipt / cash movement / close that
+ * refers to it (an auto-opened shift is only local until now). Idempotent; throws `PosWriteError`
+ * (a 409 `REGISTER_SHIFT_OPEN` keeps its body: read it with `registerShiftConflict(error.original)`).
+ */
+export async function ensureShiftOpenOnMaster(shift: Extract<OutboxItem, { kind: "shift-open" }>["shift"]): Promise<void> {
+  if (!posWritesDirect() || isShiftOpenAcked(shift.id)) return
+  let run = shiftAnnounceInFlight.get(shift.id)
+  if (!run) {
+    run = commitPosAction({ kind: "shift-open", shift })
+      .then(() => undefined)
+      .finally(() => {
+        shiftAnnounceInFlight.delete(shift.id)
+      })
+    shiftAnnounceInFlight.set(shift.id, run)
+  }
+  await run
 }
 
 function enqueue(item: OutboxItem): void {
