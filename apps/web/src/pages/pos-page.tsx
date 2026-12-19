@@ -210,6 +210,8 @@ import {
   POS_SHIFT_RECONCILED_EVENT,
   shiftRecordFromMaster,
   commitPosAction,
+  commitShiftClose,
+  isShiftGoneOnMaster,
   ensureShiftOpenOnMaster,
   isShiftOpenAcked,
   posWritesDirect,
@@ -2194,20 +2196,25 @@ export function PosPage() {
       await ensureShiftOpenOnMaster(shiftOpenPayload(current))
       return true
     } catch (error) {
-      const original = error instanceof PosWriteError ? error.original : error
-      const active = registerShiftConflict(original)
-      if (active) {
-        if (await resumeMasterShiftDirect().catch(() => false)) {
-          toast.message(`Shift ${active.id} masih terbuka di master — dilanjutkan. Ulangi transaksi.`)
-        } else {
-          toast.error(
-            `Register ini masih punya shift terbuka milik ${active.cashierName} di master (${active.id}). Minta pemiliknya atau supervisor menutupnya dulu.`,
-          )
-        }
-      } else {
-        toast.error(error instanceof Error ? error.message : String(error))
-      }
+      await explainDirectShiftOpenFailure(error, "Ulangi transaksi.")
       return false
+    }
+  }
+
+  /** Direct mode: the server did not take a shift-open. Shows why (conflict with another open shift, or no answer); nothing is queued. */
+  async function explainDirectShiftOpenFailure(error: unknown, resumeHint: string): Promise<void> {
+    const original = error instanceof PosWriteError ? error.original : error
+    const active = registerShiftConflict(original)
+    if (!active) {
+      toast.error(error instanceof Error ? error.message : String(error))
+      return
+    }
+    if (await resumeMasterShiftDirect().catch(() => false)) {
+      toast.message(`Shift ${active.id} masih terbuka di master — dilanjutkan. ${resumeHint}`)
+    } else {
+      toast.error(
+        `Register ini masih punya shift terbuka milik ${active.cashierName} di master (${active.id}). Minta pemiliknya atau supervisor menutupnya dulu.`,
+      )
     }
   }
 
@@ -2319,18 +2326,21 @@ export function PosPage() {
       return
     }
     const opened = createShiftRecord(operator.username, operator.name, Number.isFinite(openingCash) ? openingCash : policy.defaultOpeningCash, false)
+    const directOpen = posWritesDirect()
+    if (directOpen) {
+      // Master / browser: the server must accept the shift first; refused → no local shift at all.
+      try {
+        await commitPosAction({ kind: "shift-open", shift: shiftOpenPayload(opened) })
+      } catch (error) {
+        await explainDirectShiftOpenFailure(error, "Silakan lanjutkan transaksi.")
+        return
+      }
+    }
     // Persist dulu agar pembaca storage (refreshShiftAccess) langsung melihat shift baru (B04).
     persistOwnedShift(opened, actor.username)
     setShift(opened)
     setForeignShift(null)
-    pushShiftOpenToMaster({
-      id: opened.id,
-      registerCode: getRegisterCode(),
-      cashierUsername: opened.cashierUsername,
-      cashierName: opened.cashierName,
-      openingCash: opened.openingCash,
-      openedAt: opened.openedAt,
-    })
+    if (!directOpen) pushShiftOpenToMaster(shiftOpenPayload(opened))
     recordAudit({
       action: "create",
       module: "Point of Sale",
@@ -2358,6 +2368,37 @@ export function PosPage() {
       return
     }
     const expected = expectedShiftCash(foreignShift, movements)
+    // Owner PIN → tutup atas nama pemilik (bukan forceClose). Supervisor PIN → forceClose + pin ke Nest.
+    const closeInput = okSelf
+      ? {
+          shiftId: foreignShift.id,
+          countedCash: null,
+          expectedCash: expected,
+          variance: null,
+          closedByUsername: actor.username,
+          forceClose: true,
+          forceClosePin: takeoverPin,
+        }
+      : {
+          shiftId: foreignShift.id,
+          countedCash: null,
+          expectedCash: expected,
+          variance: null,
+          closedByUsername: foreignShift.cashierUsername,
+          forceClose: false,
+        }
+    const directClose = posWritesDirect()
+    if (directClose) {
+      // Master / browser: the server must accept the close first (a wrong PIN etc. leaves everything as it was).
+      try {
+        await commitShiftClose(closeInput)
+      } catch (error) {
+        if (!isShiftGoneOnMaster(error)) {
+          toast.error(error instanceof Error ? error.message : String(error))
+          return
+        }
+      }
+    }
     appendShiftHistory({
       ...foreignShift,
       closedAt: new Date().toISOString(),
@@ -2366,27 +2407,7 @@ export function PosPage() {
       variance: null,
       closedBy: actor.username,
     })
-    // Owner PIN → tutup atas nama pemilik (bukan forceClose). Supervisor PIN → forceClose + pin ke Nest.
-    if (okSelf) {
-      pushShiftCloseToMaster({
-        shiftId: foreignShift.id,
-        countedCash: null,
-        expectedCash: expected,
-        variance: null,
-        closedByUsername: actor.username,
-        forceClose: true,
-        forceClosePin: takeoverPin,
-      })
-    } else {
-      pushShiftCloseToMaster({
-        shiftId: foreignShift.id,
-        countedCash: null,
-        expectedCash: expected,
-        variance: null,
-        closedByUsername: foreignShift.cashierUsername,
-        forceClose: false,
-      })
-    }
+    if (!directClose) pushShiftCloseToMaster(closeInput)
     recordAudit({
       action: "status-change",
       module: "Point of Sale",
@@ -3443,15 +3464,7 @@ export function PosPage() {
         }
       }
     }
-    appendShiftHistory({
-      ...owned,
-      closedAt: new Date().toISOString(),
-      countedCash,
-      expectedCash,
-      variance: closeVariance,
-      closedBy: actor.username,
-    })
-    pushShiftCloseToMaster({
+    const ownCloseInput = {
       shiftId: owned.id,
       countedCash,
       expectedCash,
@@ -3461,7 +3474,29 @@ export function PosPage() {
       ...(varianceApprovalId ? { varianceApprovalId } : {}),
       ...(varianceOfflineApproval ? { varianceOfflineApproval } : {}),
       ...(outboxException ? { ledgerIncomplete: true } : {}),
+    }
+    const directOwnClose = posWritesDirect()
+    if (directOwnClose) {
+      // Master / browser: the server must accept the close before the shift is closed locally.
+      if (!(await announceShiftDirect(owned))) return
+      try {
+        await commitShiftClose(ownCloseInput)
+      } catch (error) {
+        if (!isShiftGoneOnMaster(error)) {
+          toast.error(`${error instanceof Error ? error.message : String(error)} Shift tetap terbuka — coba lagi.`)
+          return
+        }
+      }
+    }
+    appendShiftHistory({
+      ...owned,
+      closedAt: new Date().toISOString(),
+      countedCash,
+      expectedCash,
+      variance: closeVariance,
+      closedBy: actor.username,
     })
+    if (!directOwnClose) pushShiftCloseToMaster(ownCloseInput)
     recordAudit({
       action: "status-change",
       module: "Point of Sale",

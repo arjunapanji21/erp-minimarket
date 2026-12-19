@@ -1893,6 +1893,19 @@ export async function commitPosAction(item: OutboxItem): Promise<SendPosItemOutc
   return outcome
 }
 
+type ShiftCloseInput = Parameters<typeof pushShiftCloseToMaster>[0]
+
+/** Direct mode counterpart of `pushShiftCloseToMaster` (throws `PosWriteError`; the close time is taken now). */
+export async function commitShiftClose(input: ShiftCloseInput): Promise<SendPosItemOutcome | "queued"> {
+  return commitPosAction({ kind: "shift-close", closedAt: new Date().toISOString(), ...input })
+}
+
+/** The master no longer has this shift open (unknown or already closed): a local close has nothing left to send. */
+export function isShiftGoneOnMaster(error: unknown): boolean {
+  if (!(error instanceof PosWriteError) || error.kind !== "rejected") return false
+  return error.status === 404 || (error.status === 409 && /sudah tertutup/i.test(error.message))
+}
+
 /**
  * Before the pay dialog (direct mode): is the server answering? True = continue.
  * Skips the probe when the last contact was fine.
