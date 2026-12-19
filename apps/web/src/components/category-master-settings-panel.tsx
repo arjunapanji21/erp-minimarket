@@ -116,16 +116,27 @@ export function CategoryMasterSettingsPanel() {
     void scanUsedCategoryCodes().then(setUsedCategories)
   }
 
-  function onAddGroup(event: React.FormEvent) {
+  /** Server menolak / tidak terjangkau: pesan jelas, tidak ada yang tersimpan lokal. */
+  function failMessage(fallback: string, error: unknown): string {
+    const reason = error instanceof Error ? error.message : ""
+    return reason ? `${fallback}: ${reason}` : fallback
+  }
+
+  async function onAddGroup(event: React.FormEvent) {
     event.preventDefault()
     const name = newGroupName.trim()
     if (!name) {
       toast.error(tx("Group name is required", "Nama grup wajib diisi"))
       return
     }
-    const created = upsertProductGroup({ name, active: true })
-    if (!created) {
-      toast.error(tx("Could not add group", "Gagal menambah grup"))
+    try {
+      const created = await upsertProductGroup({ name, active: true })
+      if (!created) {
+        toast.error(tx("Could not add group", "Gagal menambah grup"))
+        return
+      }
+    } catch (error) {
+      toast.error(failMessage(tx("Could not add group", "Gagal menambah grup"), error))
       return
     }
     setNewGroupName("")
@@ -133,7 +144,7 @@ export function CategoryMasterSettingsPanel() {
     toast.success(tx("Group added", "Grup ditambahkan"))
   }
 
-  function onAddCategory(event: React.FormEvent) {
+  async function onAddCategory(event: React.FormEvent) {
     event.preventDefault()
     const name = newCatName.trim()
     if (!name) {
@@ -144,9 +155,14 @@ export function CategoryMasterSettingsPanel() {
       toast.error(tx("Select a group", "Pilih grup"))
       return
     }
-    const created = upsertProductCategory({ name, groupId: newCatGroupId, active: true })
-    if (!created) {
-      toast.error(tx("Could not add category", "Gagal menambah kategori"))
+    try {
+      const created = await upsertProductCategory({ name, groupId: newCatGroupId, active: true })
+      if (!created) {
+        toast.error(tx("Could not add category", "Gagal menambah kategori"))
+        return
+      }
+    } catch (error) {
+      toast.error(failMessage(tx("Could not add category", "Gagal menambah kategori"), error))
       return
     }
     setNewCatName("")
@@ -228,10 +244,17 @@ export function CategoryMasterSettingsPanel() {
                     <Input
                       defaultValue={group.name}
                       className="h-8 max-w-[14rem]"
-                      onBlur={(e) => {
-                        const next = e.target.value.trim() || group.name
+                      onBlur={async (e) => {
+                        const input = e.target
+                        const next = input.value.trim() || group.name
                         if (next === group.name) return
-                        upsertProductGroup({ ...group, name: next })
+                        try {
+                          await upsertProductGroup({ ...group, name: next })
+                        } catch (error) {
+                          input.value = group.name
+                          toast.error(failMessage(tx("Could not update group", "Gagal memperbarui grup"), error))
+                          return
+                        }
                         refresh()
                         toast.success(tx("Group updated", "Grup diperbarui"))
                       }}
@@ -240,8 +263,12 @@ export function CategoryMasterSettingsPanel() {
                   <TableCell>
                     <Switch
                       checked={group.active}
-                      onCheckedChange={(checked) => {
-                        setProductGroupActive(group.id, checked)
+                      onCheckedChange={async (checked) => {
+                        try {
+                          await setProductGroupActive(group.id, checked)
+                        } catch (error) {
+                          toast.error(failMessage(tx("Could not update group", "Gagal memperbarui grup"), error))
+                        }
                         refresh()
                       }}
                       aria-label={tx("Active", "Aktif")}
@@ -254,7 +281,7 @@ export function CategoryMasterSettingsPanel() {
                         size="icon-sm"
                         variant="ghost"
                         aria-label={tx("Delete", "Hapus")}
-                        onClick={() => {
+                        onClick={async () => {
                           if (usedGroups.has(group.id)) {
                             toast.error(
                               tx(
@@ -264,8 +291,13 @@ export function CategoryMasterSettingsPanel() {
                             )
                             return
                           }
-                          if (!removeProductGroup(group.id)) {
-                            toast.error(tx("Could not delete group", "Gagal menghapus grup"))
+                          try {
+                            if (!(await removeProductGroup(group.id))) {
+                              toast.error(tx("Could not delete group", "Gagal menghapus grup"))
+                              return
+                            }
+                          } catch (error) {
+                            toast.error(failMessage(tx("Could not delete group", "Gagal menghapus grup"), error))
                             return
                           }
                           refresh()
@@ -349,10 +381,17 @@ export function CategoryMasterSettingsPanel() {
                     <Input
                       defaultValue={cat.name}
                       className="h-8 max-w-[12rem]"
-                      onBlur={(e) => {
-                        const next = e.target.value.trim() || cat.name
+                      onBlur={async (e) => {
+                        const input = e.target
+                        const next = input.value.trim() || cat.name
                         if (next === cat.name) return
-                        upsertProductCategory({ ...cat, name: next })
+                        try {
+                          await upsertProductCategory({ ...cat, name: next })
+                        } catch (error) {
+                          input.value = cat.name
+                          toast.error(failMessage(tx("Could not update category", "Gagal memperbarui kategori"), error))
+                          return
+                        }
                         refresh()
                         toast.success(tx("Category updated", "Kategori diperbarui"))
                       }}
@@ -361,8 +400,12 @@ export function CategoryMasterSettingsPanel() {
                   <TableCell>
                     <SearchableSelect
                       value={cat.groupId}
-                      onValueChange={(gid) => {
-                        upsertProductCategory({ ...cat, groupId: gid })
+                      onValueChange={async (gid) => {
+                        try {
+                          await upsertProductCategory({ ...cat, groupId: gid })
+                        } catch (error) {
+                          toast.error(failMessage(tx("Could not update category", "Gagal memperbarui kategori"), error))
+                        }
                         refresh()
                       }}
                       className="w-[10rem]"
@@ -372,7 +415,7 @@ export function CategoryMasterSettingsPanel() {
                   <TableCell>
                     <Switch
                       checked={cat.active}
-                      onCheckedChange={(checked) => {
+                      onCheckedChange={async (checked) => {
                         if (!checked && usedCategories.has(cat.code)) {
                           toast.message(
                             tx(
@@ -381,7 +424,11 @@ export function CategoryMasterSettingsPanel() {
                             ),
                           )
                         }
-                        setProductCategoryActive(cat.id, checked)
+                        try {
+                          await setProductCategoryActive(cat.id, checked)
+                        } catch (error) {
+                          toast.error(failMessage(tx("Could not update category", "Gagal memperbarui kategori"), error))
+                        }
                         refresh()
                       }}
                       aria-label={tx("Active", "Aktif")}
@@ -394,7 +441,7 @@ export function CategoryMasterSettingsPanel() {
                         size="icon-sm"
                         variant="ghost"
                         aria-label={tx("Delete", "Hapus")}
-                        onClick={() => {
+                        onClick={async () => {
                           if (usedCategories.has(cat.code)) {
                             toast.error(
                               tx(
@@ -404,8 +451,13 @@ export function CategoryMasterSettingsPanel() {
                             )
                             return
                           }
-                          if (!removeProductCategory(cat.id)) {
-                            toast.error(tx("Could not delete category", "Gagal menghapus kategori"))
+                          try {
+                            if (!(await removeProductCategory(cat.id))) {
+                              toast.error(tx("Could not delete category", "Gagal menghapus kategori"))
+                              return
+                            }
+                          } catch (error) {
+                            toast.error(failMessage(tx("Could not delete category", "Gagal menghapus kategori"), error))
                             return
                           }
                           refresh()
