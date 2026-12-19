@@ -55,6 +55,38 @@ function stripBase(input: Record<string, unknown>): Record<string, unknown> {
   return out;
 }
 
+/**
+ * Kolom tanggal yang boleh dipakai untuk filter `from`/`to` pada GET /collections/:name.
+ * Daftar putih (bukan sekadar regex) — nama lain ditolak 400 sebelum menyentuh SQL.
+ */
+export const COLLECTION_DATE_FIELDS: ReadonlySet<string> = new Set([
+  "date",
+  "issueDate",
+  "dueDate",
+  "payDate",
+  "runDate",
+  "startDate",
+  "endDate",
+  "createdAt",
+  "updatedAt",
+  "completedAt",
+  "joinedAt",
+  "hiredAt",
+  "acquisitionDate",
+  "businessDate",
+]);
+
+export function resolveDateField(query: { from?: string; to?: string; dateField?: string }): string | undefined {
+  const requested = query.dateField?.trim();
+  if (requested) {
+    if (!COLLECTION_DATE_FIELDS.has(requested)) {
+      throw new BadRequestException(`dateField tidak diizinkan: ${requested.slice(0, 40)}`);
+    }
+    return requested;
+  }
+  return query.from || query.to ? "date" : undefined;
+}
+
 @Injectable()
 export class EntitiesService {
   constructor(
@@ -172,7 +204,7 @@ export class EntitiesService {
     const where: Record<string, string | number | boolean | null> = {};
     const kind = query.kind?.trim();
     if (kind) where._kind = kind;
-    const dateField = query.dateField?.trim() || (query.from || query.to ? "date" : undefined);
+    const dateField = resolveDateField(query);
     let rows = (await this.db.find(collection, where, {
       includeDeleted: query.includeDeleted,
       search: query.search?.trim() || undefined,
@@ -203,7 +235,7 @@ export class EntitiesService {
     const where: Record<string, string | number | boolean | null> = {};
     const kind = query.kind?.trim();
     if (kind) where._kind = kind;
-    const dateField = query.dateField?.trim() || (query.from || query.to ? "date" : undefined);
+    const dateField = resolveDateField(query);
     return this.db.count(collection, where, {
       includeDeleted: query.includeDeleted,
       search: query.search?.trim() || undefined,
