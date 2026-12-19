@@ -282,3 +282,18 @@ Indeks:
 - **Form GRN.** Input "Nilai invoice" dihapus: total = nilai GRN dari baris (`resolveGrInvoiceAmount`). Pengguna memilih Cara bayar (Tempo / Lunas saat terima / Tanpa tagihan) dan mengisi DP; status turunan: DP 0 → `unpaid`, 0 < DP < total → `partial`, DP ≥ total → `paid`; sisa = total − DP (read-only); DP > total ditolak. "Dibayar dari" = Kas atau Bank (`paidFromKind`). GRN lama dengan `invoiceAmount` tetap dihormati.
 
 **Konsekuensi.** Pembatalan/revisi tidak atomik antar penyimpanan klien (stok, GL, AP, Kas & Bank); keandalan datang dari langkah idempoten + guard di muka, bukan dari transaksi. Pindah ke penulisan server tetap menjadi jalan jangka panjang.
+
+## ADR-016 — Kas keluar POS dengan tujuan setor/transfer ke rekening pemilik
+
+**Status.** Accepted.
+
+**Konteks.** Kasir menarik tunai dari laci, mencatat kas keluar, lalu pemilik mencatat kas masuk di Kas & Bank. Semua kas keluar POS dibukukan sebagai beban (Dr Beban lain-lain, Cr Kas), jadi setoran ke rekening pemilik membuat laba rugi salah dan kerja ganda.
+
+**Keputusan.**
+
+- `PosCashMovement` / `pos_cash_movements` punya `destination` opsional `{ kind: "bank", accountId, accountLabel }`. `kind` tetap `cash-out`: ekspektasi kas tutup shift, batas laci, dan ambang PIN supervisor memakai aturan kas keluar yang sama (tanpa aturan baru).
+- Rekening tujuan hanya dari `cashOutTransferAccounts` (pengaturan POS, `PUT /pos/settings`, owner/admin di PC master). Server menolak 400 bila `accountId` tidak ada di daftar; label yang tersimpan diambil dari daftar pemilik, bukan dari kiriman kasir. Dedup per id tetap (id sama + tujuan berbeda → 409).
+- Pembukuan (master): transfer laci → bank di Kas & Bank (`allowOverdraft`) dan jurnal `[POS-CASH-TRF id]` Dr Bank, Cr Kas — bukan beban. Kas & Bank dan GL dicek terpisah sehingga percobaan ulang hanya melengkapi yang kurang. Rekening tujuan hilang/ditutup → gagal dengan pesan jelas, tidak jatuh ke beban.
+- Laporan: Z-report, riwayat shift, dan ringkasan server menampilkan "Transfer ke <rekening>" sebagai rincian dari total kas keluar.
+
+**Data lama.** Tidak ada konversi otomatis (pasangan kas keluar lama dan kas masuk pemilik tidak bisa dipastikan). Setelah fitur aktif, pemilik berhenti mencatat kas masuk manual di Kas & Bank untuk setoran kasir; teks bantuan ada di dialog setoran Kas & Bank dan Pengaturan → Kebijakan & Keamanan Toko. Laporan "Kemungkinan dobel" (kas keluar beralasan setor vs kas masuk bank sama nominal pada hari yang sama) belum dibuat — lanjutan.

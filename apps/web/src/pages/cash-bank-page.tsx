@@ -1265,7 +1265,9 @@ export function CashBankPage() {
             <DialogDescription>
               {movementMode === "transfer"
                 ? "Pindahkan dana antar dua akun dengan mata uang yang sama."
-                : "Memperbarui saldo akun dan menambah baris mutasi."}
+                : movementMode === "deposit"
+                  ? "Memperbarui saldo akun dan menambah baris mutasi. Setoran kasir dari POS (kas keluar \"Setor/transfer ke rekening\") sudah masuk otomatis ke saldo rekening — jangan dicatat lagi di sini agar tidak dobel. Setoran yang dicatat kasir sebelum fitur ini aktif tetap perlu dicatat manual."
+                  : "Memperbarui saldo akun dan menambah baris mutasi."}
             </DialogDescription>
           </DialogHeader>
           <form className="grid gap-4" onSubmit={onConfirmMovement}>

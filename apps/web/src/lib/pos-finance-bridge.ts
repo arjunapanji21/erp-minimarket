@@ -11,6 +11,7 @@ import {
   loadCashBankStore,
   persistCashBankStore,
   recordDeposit,
+  recordTransfer,
   recordWithdrawal,
   type CashBankAccount,
   type CashBankStore,
@@ -27,7 +28,9 @@ import {
   isPosSalePostedToGl,
   postFifoDeficitCorrectionToGl,
   postPosCashInToGl,
+  isGlTagPosted,
   postPosCashOutToGl,
+  postPosCashTransferToGl,
   postPosCogsReversalToGl,
   postShiftVarianceToGl,
   postedCogsReturnCents,
@@ -35,7 +38,7 @@ import {
   postPosRefundToGl,
   postPosSaleToGl,
 } from "@/lib/ops-gl-bridge"
-import type { PosSaleRecord } from "@/lib/pos-sales-store"
+import type { CashOutDestination, PosSaleRecord } from "@/lib/pos-sales-store"
 import { saleCostCents } from "@/lib/pos-cogs"
 
 export const POS_DRAWER_ACCOUNT_ID = "cba_pos_drawer"
@@ -193,6 +196,8 @@ export function postPosCashOutToLedger(input: {
   reason: string
   movementId: string
   shiftId: string
+  /** Setor/transfer ke rekening bank pemilik (bukan beban). */
+  destination?: CashOutDestination | null
 }): { ok: true } | { ok: false; error: string } {
   if (isLanSlaveDevice()) return { ok: true }
   return applyPosCashOutToLedger(input)
@@ -235,7 +240,10 @@ function applyPosCashOutToLedger(input: {
   shiftId: string
   /** Event time of the drawer movement; Kas & Bank + GL use its business date. */
   at?: string
+  destination?: CashOutDestination | null
 }): { ok: true } | { ok: false; error: string } {
+  // Setor/transfer ke rekening → jalur transfer (Dr Bank, Cr Kas); tanpa tujuan → jalur kas keluar lama.
+  if (input.destination) return applyPosCashTransferToLedger({ ...input, destination: input.destination })
   if (hasPosCashOutLedger(input.movementId)) return { ok: true }
   const account = ensurePosDrawerAccount()
   const err = persistOk(
@@ -254,6 +262,57 @@ function applyPosCashOutToLedger(input: {
     amount: input.amount,
     reason: input.reason,
     date: eventDate(input.at),
+  })
+  if (!gl.ok) return { ok: false, error: `Kas & Bank OK; GL gagal: ${gl.error}` }
+  return { ok: true }
+}
+
+/**
+ * Kas keluar laci → rekening bank pemilik: transfer laci → bank di Kas & Bank + jurnal Dr Bank, Cr Kas
+ * (bukan beban). Kas & Bank dan GL dicek terpisah, jadi percobaan ulang setelah salah satunya gagal
+ * hanya melengkapi yang kurang. Tanpa fallback ke beban: bila rekening tujuan tidak ada, gagal jelas.
+ */
+function applyPosCashTransferToLedger(input: {
+  amount: number
+  reason: string
+  movementId: string
+  shiftId: string
+  at?: string
+  destination: CashOutDestination
+}): { ok: true } | { ok: false; error: string } {
+  const date = eventDate(input.at)
+  const needCash = !hasPosCashTransferLedger(input.movementId) && !hasPosCashOutLedger(input.movementId)
+  const glTag = posCashTransferGlTag(input.movementId)
+  const destination = loadCashBankStore().accounts.find((a) => a.id === input.destination.accountId)
+  if (!destination || destination.status !== "active") {
+    return {
+      ok: false,
+      error: `Rekening tujuan "${input.destination.accountLabel}" tidak ditemukan atau sudah ditutup di Kas & Bank`,
+    }
+  }
+  if (needCash) {
+    const drawer = ensurePosDrawerAccount()
+    const err = persistOk(
+      recordTransfer(loadCashBankStore(), {
+        fromAccountId: drawer.id,
+        toAccountId: destination.id,
+        amount: input.amount,
+        memo: `POS setor/transfer · ${input.reason} · ${input.shiftId} · ${input.movementId}`,
+        date,
+        allowOverdraft: true,
+      }),
+    )
+    if (err) return { ok: false, error: err }
+    rememberPosCashTransferLedger(input.movementId)
+  }
+  if (isGlTagPosted(glTag)) return { ok: true }
+  const gl = postPosCashTransferToGl({
+    movementId: input.movementId,
+    amount: input.amount,
+    reason: input.reason,
+    destinationKind: destination.type === "bank" ? "bank" : "cash",
+    destinationLabel: destination.name,
+    date,
   })
   if (!gl.ok) return { ok: false, error: `Kas & Bank OK; GL gagal: ${gl.error}` }
   return { ok: true }
@@ -358,6 +417,14 @@ function posCashOutNeedle(movementId: string): string {
   return `pos-cash-out:${movementId}`.toLowerCase()
 }
 
+function posCashTransferNeedle(movementId: string): string {
+  return `pos-cash-trf:${movementId}`.toLowerCase()
+}
+
+function posCashTransferGlTag(movementId: string): string {
+  return `[POS-CASH-TRF ${movementId}]`
+}
+
 /** Index memo kas POS — O(1) idempotency reconcile (Phase 1 perf). */
 const CASH_POSTED_NEEDLES_KEY = "starter.finance.cash-posted-needles"
 let cashNeedleCache: Set<string> | null = null
@@ -385,6 +452,9 @@ function rebuildCashNeedles(store: CashBankStore): Set<string> {
     if (cashIn?.[1]) needles.add(posCashInNeedle(cashIn[1]))
     const cashOut = memo.match(/pos kas keluar\s+·\s+.*·\s+(\S+)\s*$/i)
     if (cashOut?.[1]) needles.add(posCashOutNeedle(cashOut[1]))
+    // Transfer laci → bank: Kas & Bank menambah " → <bank>" / " ← <laci>" di akhir memo.
+    const cashTrf = memo.match(/pos setor\/transfer\s+·\s+.*·\s+(\S+)\s+[→←]/i)
+    if (cashTrf?.[1]) needles.add(posCashTransferNeedle(cashTrf[1]))
   }
   persistCashNeedles(needles)
   return needles
@@ -465,6 +535,34 @@ export function hasPosCashOutLedger(movementId: string): boolean {
   return hasCashNeedle(posCashOutNeedle(movementId))
 }
 
+/**
+ * Sudah ada transfer laci → bank untuk kas keluar ini? Selain indeks, memo mutasi dipindai
+ * (indeks bisa hilang setelah reset cache) agar reconcile tidak memposting dobel.
+ */
+export function hasPosCashTransferLedger(movementId: string): boolean {
+  const needle = posCashTransferNeedle(movementId)
+  if (hasCashNeedle(needle)) return true
+  const tail = ` · ${movementId} `.toLowerCase()
+  const found = loadCashBankStore().movements.some((m) => {
+    const memo = (m.memo ?? "").toLowerCase()
+    return memo.startsWith("pos setor/transfer") && memo.includes(tail)
+  })
+  if (found) markCashNeedle(needle)
+  return found
+}
+
+export function rememberPosCashTransferLedger(movementId: string) {
+  markCashNeedle(posCashTransferNeedle(movementId))
+}
+
+/** Kas & Bank dan GL sudah lengkap untuk transfer ini (dipakai reconcile; GL dicek terpisah). */
+function isPosCashTransferFullyPosted(movementId: string): boolean {
+  return (
+    (hasPosCashTransferLedger(movementId) || hasPosCashOutLedger(movementId)) &&
+    isGlTagPosted(posCashTransferGlTag(movementId))
+  )
+}
+
 export function rememberPosCashInLedger(movementId: string) {
   markCashNeedle(posCashInNeedle(movementId))
 }
@@ -480,6 +578,8 @@ export type PosCashMovementLedgerInput = {
   amount: number
   reason: string
   at?: string
+  /** Hanya kas keluar: setor/transfer ke rekening bank (dari master, sudah divalidasi). */
+  destination?: CashOutDestination | null
 }
 
 /**
@@ -510,13 +610,19 @@ export function reconcilePosCashMovementToLedger(
     return { ok: true, posted: true }
   }
   if (kind === "cash-out" || kind === "out") {
-    if (hasPosCashOutLedger(id)) return { ok: true, posted: false }
+    const destination = movement.destination?.accountId ? movement.destination : null
+    if (destination) {
+      if (isPosCashTransferFullyPosted(id)) return { ok: true, posted: false }
+    } else if (hasPosCashOutLedger(id)) {
+      return { ok: true, posted: false }
+    }
     const result = applyPosCashOutToLedger({
       amount,
       reason,
       movementId: id,
       shiftId,
       at: movement.at,
+      destination,
     })
     if (!result.ok) return result
     return { ok: true, posted: true }

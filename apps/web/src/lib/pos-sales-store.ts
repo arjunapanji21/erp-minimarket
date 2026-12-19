@@ -114,14 +114,20 @@ export type PosSaleRecord = {
   fifoCorrections?: Array<{ key: string; amount: number; date?: string }>
 }
 
+/** Tujuan setor/transfer kas keluar: rekening bank pemilik dari daftar yang diizinkan di Pengaturan POS. */
+export type CashOutDestination = { kind: "bank"; accountId: string; accountLabel: string }
+
 export type PosCashMovement = {
   id: string
   shiftId: string
+  /** Setor/transfer tetap "cash-out" (laci berkurang) — rumus kas tutup shift tidak berubah. */
   kind: "cash-in" | "cash-out"
   amount: number
   reason: string
   actorUsername: string
   at: string
+  /** Hanya kas keluar: uang dipindah ke rekening bank, bukan beban. */
+  destination?: CashOutDestination
 }
 
 function readList<T>(key: string): T[] {
