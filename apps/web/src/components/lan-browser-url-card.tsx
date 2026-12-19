@@ -59,8 +59,8 @@ export function LanBrowserUrlCard({
         <Label>{tx("Open ERP in browser", "Buka ERP di browser")}</Label>
         <p className="text-xs text-muted-foreground">
           {tx(
-            "Same ERP UI without installing the EXE. Server-only client (not a cashier slave). Keep this master PC on; do not expose port 8787 to the internet.",
-            "UI ERP yang sama tanpa instal EXE. Klien server-only (bukan slave kasir). Biarkan PC master menyala; jangan buka port 8787 ke internet.",
+            "Open this address on a phone/laptop and sign in — no code needed. Server-only client (not a cashier slave). Keep this master PC on; do not expose port 8787 to the internet.",
+            "Buka alamat ini di HP/laptop lalu login. Tidak perlu kode. Klien server-only (bukan slave kasir). Biarkan PC master menyala; jangan buka port 8787 ke internet.",
           )}
         </p>
       </div>

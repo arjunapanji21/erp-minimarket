@@ -5,7 +5,6 @@ import { AppProviders } from '@/providers/app-providers'
 import { AppShell } from '@/pages/app-shell'
 import { LoginPage } from '@/pages/login-page'
 import { SetupWizardPage } from '@/pages/setup-wizard-page'
-import { BrowserPairPage } from '@/pages/browser-pair-page'
 import { getPlaceholderItems } from '@/lib/erp-modules'
 import { LicenseGate } from '@/components/licensing/license-gate'
 import { LanStatusBanner } from '@/components/lan-status-banner'
@@ -97,7 +96,8 @@ export default function App() {
       <Suspense fallback={<RouteFallback />}>
       <Routes>
         <Route path="/setup" element={<SetupWizardPage />} />
-        <Route path="/pair-browser" element={<BrowserPairPage />} />
+        {/* ADR-014: browser tidak lagi dipasangkan; tautan lama ke halaman klaim → login. */}
+        <Route path="/pair-browser" element={<Navigate to="/login" replace />} />
         <Route path="/login" element={<LoginPage />} />
         <Route element={<AppShell />}>
           <Route path="/dashboard" element={<DashboardPage />} />

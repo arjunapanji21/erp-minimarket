@@ -20,7 +20,6 @@ export type StackInfo = {
   dir: string
   masterToken: string
   ownerSession: string
-  claimCode: string
   skuCount: number
 }
 
@@ -143,12 +142,9 @@ export async function startStack(opts: SeedOptions): Promise<{ info: StackInfo; 
   })
   const verify = await json(base, "POST", "/auth/verify", masterToken, { login: OWNER.username, password: OWNER.password })
   const ownerSession = verify.body.sessionToken as string
-  const reg = await json(base, "POST", "/devices/browser-registers", masterToken, { label: "Kasir E2E" }, ownerSession)
-  if (reg.status >= 300) throw new Error(`browser-register gagal: ${reg.status} ${JSON.stringify(reg.body)}`)
-  const claimCode = (reg.body.claimCode ?? reg.body.claim ?? reg.body.code) as string
   return {
     child,
-    info: { base, pid: child.pid!, dir, masterToken, ownerSession, claimCode, skuCount: opts.skuCount },
+    info: { base, pid: child.pid!, dir, masterToken, ownerSession, skuCount: opts.skuCount },
   }
 }
 

@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   ForbiddenException,
   HttpException,
   HttpStatus,
@@ -12,6 +13,8 @@ import { createHash, randomBytes, randomInt, randomUUID, timingSafeEqual } from 
 import { DATA_STORE, putAndLog, storeHealthy, type DataStore, type EntityRow } from "../database";
 import { UserSessionsService, type AuthedUser } from "../auth/user-sessions.service";
 import { logEvent } from "../system/logger";
+import { BROWSER_ID_PATTERN } from "./browser-device";
+import type { AuthedDevice } from "./device-auth.guard";
 
 export function hashToken(token: string): string {
   return createHash("sha256").update(token).digest("hex");
@@ -25,8 +28,6 @@ export type DeviceRole = "master" | "slave";
  * bisa diakses lewat REST generik (koleksi berawalan "_" diblok).
  */
 export const DEVICE_META = "_device_meta";
-/** Klaim register tetap untuk klien browser server-only (#68). */
-export const BROWSER_REGISTERS = "_browser_registers";
 /**
  * Last authenticated request per device. Kept apart from `_device_meta` so the throttled
  * write never races a read-modify-write of the metadata (e.g. revoke clearing registerCode).
@@ -46,67 +47,9 @@ const PAIRING_CODE_TTL_MS = 10 * 60_000;
 const MAX_ACTIVE_PAIRING_CODES = 5;
 /** Batas token master aktif (nama berbeda, mis. webview + alat admin lokal). */
 const MAX_MASTER_TOKENS = 5;
-/** Klaim register browser: 30 menit, CSPRNG (bukan kode jam/sistem #20). */
-const BROWSER_CLAIM_TTL_MS = 30 * 60_000;
-const MAX_PENDING_BROWSER_REGISTERS = 20;
-/** 6 huruf kapital + angka — mudah diketik di HP; ~31 bit entropy (CSPRNG). */
-const BROWSER_CLAIM_LEN = 6;
-const BROWSER_CLAIM_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
-
-export type BrowserRegisterRow = {
-  id: string;
-  registerCode: string;
-  label: string;
-  status: "pending" | "claimed" | "revoked";
-  claimCodeHash: string;
-  expiresAt: string;
-  createdAt: string;
-  claimedAt?: string | null;
-  claimedByDeviceId?: string | null;
-};
-
 function nameKey(name: unknown): string {
   return String(name ?? "").trim().toLowerCase();
 }
-
-/** Klaim browser: hanya A–Z / 0–9, panjang tetap, huruf kecil dinormalkan. */
-export function normalizeBrowserClaimCode(raw: string): string {
-  return String(raw ?? "")
-    .trim()
-    .toUpperCase()
-    .replace(/[^A-Z0-9]/g, "")
-    .slice(0, BROWSER_CLAIM_LEN);
-}
-
-/** 6 karakter CSPRNG dari alfabet A–Z0–9 (mudah diketik di HP). */
-export function generateBrowserClaimCode(length = BROWSER_CLAIM_LEN): string {
-  const bytes = randomBytes(length);
-  let out = "";
-  for (let i = 0; i < length; i += 1) {
-    out += BROWSER_CLAIM_ALPHABET[bytes[i]! % BROWSER_CLAIM_ALPHABET.length]!;
-  }
-  return out;
-}
-
-/** Claim row shown in the list: soft-deleted rows are hidden. */
-function isListedBrowserRegister(row: EntityRow): boolean {
-  return !row.deletedAt;
-}
-
-/** Pending claim whose code can no longer be used (past `expiresAt` or unparsable). */
-export function isBrowserClaimExpired(row: { status?: unknown; expiresAt?: unknown }, now = Date.now()): boolean {
-  if (row.status !== "pending") return false;
-  const exp = Date.parse(String(row.expiresAt ?? ""));
-  return !Number.isFinite(exp) || exp <= now;
-}
-
-/** Bulk cleanup target: used (claimed), revoked, or expired pending. Active pending stays. */
-export function isStaleBrowserRegister(row: { status?: unknown; expiresAt?: unknown }, now = Date.now()): boolean {
-  if (row.status === "claimed" || row.status === "revoked") return true;
-  return isBrowserClaimExpired(row, now);
-}
-
-export type BrowserRegisterRemoval = { id: string; registerCode: string; label: string; status: string };
 
 type PairThrottle = { fails: number[]; lockUntil: number; level: number };
 
@@ -404,8 +347,8 @@ export class DevicesService implements OnModuleInit {
       throw new UnauthorizedException("Kode pairing salah atau sudah kedaluwarsa");
     }
     const active = await this.activeDevicesWithMeta();
-    // Kuota hanya untuk slave; token master tidak ikut dihitung.
-    const activeSlaves = active.filter((d) => d.role === "slave");
+    // Kuota hanya untuk slave EXE; token master dan perangkat browser tidak ikut dihitung.
+    const activeSlaves = active.filter((d) => d.role === "slave" && d.meta?.clientKind !== "browser");
     if (role === "slave" && activeSlaves.length >= this.maxDevices()) {
       throw new HttpException(
         `Batas perangkat tercapai (maks ${this.maxDevices()}). Cabut perangkat lama di master.`,
@@ -476,6 +419,86 @@ export class DevicesService implements OnModuleInit {
     };
   }
 
+  /** Note an authenticated request from a browser device (feeds "terakhir aktif" in the device list). */
+  noteSeen(deviceId: string): void {
+    this.touchDevice(deviceId);
+  }
+
+  private toAuthedBrowserDevice(device: { id: string; name: string; meta: EntityRow | null }): AuthedDevice {
+    return {
+      id: device.id,
+      name: device.name,
+      role: "slave",
+      registerCode: typeof device.meta?.registerCode === "string" ? device.meta.registerCode : null,
+      clientKind: "browser",
+    };
+  }
+
+  /**
+   * Active (not revoked) browser device by id, or null. Used by the guard to accept a login
+   * session under the browser marker: a session that belongs to an EXE device is never accepted.
+   */
+  async activeBrowserDevice(deviceId: string): Promise<AuthedDevice | null> {
+    const id = String(deviceId ?? "").trim();
+    if (!id) return null;
+    const meta = await this.getMeta(id);
+    if (meta?.clientKind !== "browser") return null;
+    const device = (await this.db.listDevices()).find((d) => d.id === id);
+    if (!device || device.revoked_at) return null;
+    return this.toAuthedBrowserDevice({ id: device.id, name: device.name, meta });
+  }
+
+  private browserLock: Promise<unknown> = Promise.resolve();
+
+  private async allocateBrowserRegisterCode(): Promise<string> {
+    const used = new Set((await this.db.all(DEVICE_META)).map((m) => String(m.registerCode ?? "")).filter(Boolean));
+    for (let n = 1; n < 1000; n += 1) {
+      const code = `B${n}`;
+      if (!used.has(code)) return code;
+    }
+    return `B${randomBytes(2).toString("hex").toUpperCase()}`;
+  }
+
+  /**
+   * Browser device for a login (ADR-014): one device per `browserId`, created on first login.
+   * An old browser device (paired with a claim code) is adopted when `browserId` equals its device
+   * id, so its register and open shift survive. Browser devices do not count toward the EXE quota.
+   * Serialized so two simultaneous first logins never share a register code.
+   */
+  async ensureBrowserDevice(browserId: unknown, label?: unknown): Promise<AuthedDevice> {
+    const id = String(browserId ?? "").trim();
+    if (!BROWSER_ID_PATTERN.test(id)) throw new BadRequestException("ID browser tidak valid — muat ulang halaman lalu coba lagi");
+    const run = this.browserLock.then(() => this.ensureBrowserDeviceLocked(id, label));
+    this.browserLock = run.catch(() => undefined);
+    return run;
+  }
+
+  private async ensureBrowserDeviceLocked(browserId: string, label?: unknown): Promise<AuthedDevice> {
+    const key = hashToken(`browser:${browserId}`);
+    const active = await this.activeDevicesWithMeta();
+    let found = active.find((d) => d.meta?.clientKind === "browser" && d.meta?.browserKey === key);
+    if (!found) {
+      const legacy = active.find((d) => d.id === browserId && d.meta?.clientKind === "browser" && !d.meta?.browserKey);
+      if (legacy) {
+        legacy.meta = await this.setMeta(legacy.id, { browserKey: key });
+        found = legacy;
+      }
+    }
+    if (found) {
+      this.touchDevice(found.id);
+      return this.toAuthedBrowserDevice(found);
+    }
+    const deviceId = randomUUID();
+    const registerCode = await this.allocateBrowserRegisterCode();
+    const cleanLabel = String(label ?? "").trim().replace(/\s+/g, " ").slice(0, 60);
+    const name = cleanLabel || `Browser ${registerCode}`;
+    // Nobody can present this token: browser requests authenticate with the marker + session instead.
+    await this.db.addDevice(deviceId, name, hashToken(randomBytes(32).toString("hex")));
+    const meta = await this.setMeta(deviceId, { role: "slave", clientKind: "browser", registerCode, name, browserKey: key });
+    this.touchDevice(deviceId);
+    return this.toAuthedBrowserDevice({ id: deviceId, name, meta });
+  }
+
   async list() {
     const devices = await this.db.listDevices();
     const metas = await this.db.all(DEVICE_META);
@@ -496,155 +519,6 @@ export class DevicesService implements OnModuleInit {
     }));
   }
 
-  private async allocateBrowserRegisterCode(hint?: string): Promise<string> {
-    const wanted = String(hint ?? "").trim().toUpperCase();
-    const metas = await this.db.all(DEVICE_META);
-    const pending = await this.db.all(BROWSER_REGISTERS);
-    const used = new Set<string>();
-    for (const m of metas) {
-      const code = String(m.registerCode ?? "").trim();
-      if (code) used.add(code);
-    }
-    for (const row of pending) {
-      if (row.status === "revoked") continue;
-      const code = String(row.registerCode ?? "").trim();
-      if (code) used.add(code);
-    }
-    if (/^B[0-9A-Z]{1,6}$/.test(wanted) && !used.has(wanted)) return wanted;
-    for (let n = 1; n < 1000; n += 1) {
-      const code = `B${n}`;
-      if (!used.has(code)) return code;
-    }
-    return `B${randomBytes(2).toString("hex").toUpperCase()}`;
-  }
-
-  private async assertRegisterFree(registerCode: string): Promise<void> {
-    const code = registerCode.trim().toUpperCase();
-    const devices = await this.db.listDevices();
-    const activeIds = new Set(devices.filter((d) => !d.revoked_at).map((d) => d.id));
-    const metas = await this.db.all(DEVICE_META);
-    const owner = metas.find(
-      (m) => String(m.registerCode ?? "").toUpperCase() === code && activeIds.has(String(m.id)),
-    );
-    if (owner) {
-      throw new HttpException(
-        `Register ${code} sudah dipakai perangkat aktif. Cabut perangkat lama atau pilih kode lain.`,
-        HttpStatus.CONFLICT,
-      );
-    }
-  }
-
-  /** Master: terbitkan register tetap + klaim sekali pakai untuk browser (#68). */
-  async createBrowserRegister(input: {
-    createdBy: string;
-    label?: string;
-    registerCode?: string;
-  }): Promise<{ id: string; registerCode: string; claimCode: string; expiresAt: string; label: string }> {
-    const rows = await this.db.all(BROWSER_REGISTERS);
-    const pendingCount = rows.filter((r) => r.status === "pending").length;
-    if (pendingCount >= MAX_PENDING_BROWSER_REGISTERS) {
-      throw new HttpException(
-        `Terlalu banyak klaim browser yang masih menunggu (maks ${MAX_PENDING_BROWSER_REGISTERS}).`,
-        HttpStatus.FORBIDDEN,
-      );
-    }
-    const registerCode = await this.allocateBrowserRegisterCode(input.registerCode);
-    await this.assertRegisterFree(registerCode);
-    const claimCode = generateBrowserClaimCode();
-    const now = new Date();
-    const expiresAt = new Date(now.getTime() + BROWSER_CLAIM_TTL_MS).toISOString();
-    const id = randomUUID();
-    const label = (input.label || `Browser ${registerCode}`).slice(0, 60);
-    await this.db.put(BROWSER_REGISTERS, {
-      id,
-      createdAt: now.toISOString(),
-      updatedAt: now.toISOString(),
-      version: 1,
-      deletedAt: null,
-      originDeviceId: input.createdBy,
-      registerCode,
-      label,
-      status: "pending",
-      claimCodeHash: hashToken(claimCode),
-      expiresAt,
-      claimedAt: null,
-      claimedByDeviceId: null,
-    });
-    return { id, registerCode, claimCode, expiresAt, label };
-  }
-
-  async listBrowserRegisters(): Promise<
-    Array<{
-      id: string;
-      registerCode: string;
-      label: string;
-      status: string;
-      expiresAt: string;
-      createdAt: string;
-      claimedAt: string | null;
-      claimedByDeviceId: string | null;
-      expired: boolean;
-    }>
-  > {
-    const rows = await this.db.all(BROWSER_REGISTERS);
-    const now = Date.now();
-    return rows
-      .filter(isListedBrowserRegister)
-      .map((r) => ({
-        id: String(r.id),
-        registerCode: String(r.registerCode ?? ""),
-        label: String(r.label ?? ""),
-        status: String(r.status ?? "pending"),
-        expired: isBrowserClaimExpired(r, now),
-        expiresAt: String(r.expiresAt ?? ""),
-        createdAt: String(r.createdAt ?? ""),
-        claimedAt: r.claimedAt ? String(r.claimedAt) : null,
-        claimedByDeviceId: r.claimedByDeviceId ? String(r.claimedByDeviceId) : null,
-      }))
-      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-  }
-
-  /** Soft-delete one claim row: the claim code becomes unusable and the row leaves the list. */
-  private async removeBrowserRegisterRow(row: EntityRow, at: string): Promise<BrowserRegisterRemoval> {
-    const status = String(row.status ?? "pending");
-    await this.db.put(BROWSER_REGISTERS, {
-      ...row,
-      // Pending → revoked so pairBrowser can never match it; claimed rows keep their history.
-      status: status === "pending" ? "revoked" : status,
-      claimCodeHash: "",
-      deletedAt: at,
-      updatedAt: at,
-      version: Number(row.version ?? 1) + 1,
-    });
-    return {
-      id: String(row.id),
-      registerCode: String(row.registerCode ?? ""),
-      label: String(row.label ?? ""),
-      status,
-    };
-  }
-
-  /**
-   * Master: delete one browser claim (revoke + hide). A device that already claimed it
-   * stays paired; revoke that device separately in the device list.
-   */
-  async deleteBrowserRegister(id: string): Promise<BrowserRegisterRemoval | null> {
-    const row = await this.db.get(BROWSER_REGISTERS, String(id ?? ""));
-    if (!row || row.deletedAt) return null;
-    return this.removeBrowserRegisterRow(row, new Date().toISOString());
-  }
-
-  /** Master: bulk cleanup of claimed, revoked and expired claims. Active pending claims stay. */
-  async cleanupBrowserRegisters(now = Date.now()): Promise<BrowserRegisterRemoval[]> {
-    const rows = (await this.db.all(BROWSER_REGISTERS)).filter(isListedBrowserRegister);
-    const at = new Date(now).toISOString();
-    const removed: BrowserRegisterRemoval[] = [];
-    for (const row of rows) {
-      if (isStaleBrowserRegister(row, now)) removed.push(await this.removeBrowserRegisterRow(row, at));
-    }
-    return removed;
-  }
-
   /** Append-only audit trail (same row shape as the other server audit writers). */
   async auditDeviceAction(
     user: AuthedUser | null,
@@ -652,7 +526,7 @@ export class DevicesService implements OnModuleInit {
     action: string,
     details: string,
     metadata: Record<string, unknown> = {},
-    entity = "Register browser",
+    entity = "Perangkat LAN",
   ): Promise<void> {
     const account = user ? await this.db.get("auth_accounts", user.accountId) : null;
     const actorName = String(account?.name ?? account?.username ?? "PC master");
@@ -688,93 +562,6 @@ export class DevicesService implements OnModuleInit {
     } catch (error) {
       logEvent("error", "audit.write_failed", { detail: error instanceof Error ? error.message : String(error) });
     }
-  }
-
-  /**
-   * #79 Safari: device behind a browser cookie/header token, only for browser clients
-   * (EXE master/slave tokens never get a cookie).
-   */
-  async authenticateBrowserDevice(token: string | null | undefined): Promise<{ id: string; registerCode: string | null } | null> {
-    if (!token || !this.tokenRequired) return null;
-    const device = await this.authenticate(token);
-    if (!device || device.role !== "slave" || device.clientKind !== "browser") return null;
-    return { id: device.id, registerCode: device.registerCode };
-  }
-
-  /**
-   * Pairing klien browser server-only (#68): klaim CSPRNG + register tetap.
-   * Tidak menerima PAIRING_CODE master / kode slave EXE.
-   */
-  async pairBrowser(
-    claimCode: string,
-    remoteAddress: string,
-  ): Promise<{
-    deviceId: string;
-    token: string;
-    role: DeviceRole;
-    registerCode: string;
-    clientKind: "browser";
-  }> {
-    this.assertPairNotThrottled(remoteAddress);
-    const supplied = normalizeBrowserClaimCode(claimCode);
-    if (!supplied || supplied.length !== BROWSER_CLAIM_LEN) {
-      this.recordPairFailure(remoteAddress);
-      throw new UnauthorizedException("Kode klaim browser tidak valid");
-    }
-    const hash = hashToken(supplied);
-    const rows = await this.db.all(BROWSER_REGISTERS);
-    const now = Date.now();
-    const match = rows.find((r) => {
-      if (r.status !== "pending") return false;
-      if (String(r.claimCodeHash ?? "") !== hash) return false;
-      const exp = Date.parse(String(r.expiresAt ?? ""));
-      return Number.isFinite(exp) && exp > now;
-    });
-    if (!match) {
-      this.recordPairFailure(remoteAddress);
-      throw new UnauthorizedException("Kode klaim salah atau sudah kedaluwarsa");
-    }
-    const registerCode = String(match.registerCode ?? "").trim().toUpperCase();
-    if (!registerCode) {
-      throw new UnauthorizedException("Register browser rusak — buat klaim baru di master");
-    }
-    await this.assertRegisterFree(registerCode);
-
-    const active = await this.activeDevicesWithMeta();
-    const activeSlaves = active.filter((d) => d.role === "slave");
-    if (activeSlaves.length >= this.maxDevices()) {
-      throw new HttpException(
-        `Batas perangkat tercapai (maks ${this.maxDevices()}). Cabut perangkat lama di master.`,
-        HttpStatus.FORBIDDEN,
-      );
-    }
-
-    const deviceId = randomUUID();
-    const token = randomBytes(32).toString("hex");
-    // Nama perangkat = label yang diisi admin di PC master (bukan input browser).
-    const deviceName = (String(match.label ?? "").trim() || `Browser ${registerCode}`).slice(0, 60);
-    await this.db.addDevice(deviceId, deviceName, hashToken(token));
-    await this.setMeta(deviceId, {
-      role: "slave",
-      registerCode,
-      name: deviceName,
-      clientKind: "browser",
-    });
-    const claimedAt = new Date().toISOString();
-    await this.db.put(BROWSER_REGISTERS, {
-      ...match,
-      status: "claimed",
-      claimedAt,
-      claimedByDeviceId: deviceId,
-      updatedAt: claimedAt,
-      version: Number(match.version ?? 1) + 1,
-      // Hapus hash klaim agar tidak bisa dipakai ulang.
-      claimCodeHash: "",
-    });
-    const state = this.throttleFor(remoteAddress);
-    state.level = 0;
-    state.fails = [];
-    return { deviceId, token, role: "slave", registerCode, clientKind: "browser" };
   }
 
   /**

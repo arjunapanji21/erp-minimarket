@@ -1,7 +1,6 @@
 import {
   Body,
   Controller,
-  ForbiddenException,
   HttpException,
   HttpStatus,
   Inject,
@@ -13,9 +12,11 @@ import {
 import { pbkdf2, timingSafeEqual } from "node:crypto";
 import { promisify } from "node:util";
 import { DATA_STORE, type DataStore } from "../database";
+import { BROWSER_ANON_DEVICE } from "../devices/browser-device";
 import { DeviceAuthGuard, requestDevice, requestOrigin, type AuthedRequest } from "../devices/device-auth.guard";
+import { DevicesService } from "../devices/devices.service";
 import { logEvent } from "../system/logger";
-import { MANAGER_ROLES, normalizeRole, UserSessionsService } from "./user-sessions.service";
+import { UserSessionsService } from "./user-sessions.service";
 
 const pbkdf2Async = promisify(pbkdf2);
 const MAX_FAILS = 5;
@@ -23,7 +24,6 @@ const LOCK_MS = 60_000;
 /** #78: backoff progresif lockout remote per (login, IP): 1 mnt → 5 mnt → 15 mnt. */
 const REMOTE_LOCK_STEPS_MS = [60_000, 5 * 60_000, 15 * 60_000];
 const MAX_FAIL_KEYS = 20_000;
-export const REMOTE_ROLE_DENIED = "Login lewat akses online hanya untuk owner/admin/manager";
 
 /**
  * Kunci lockout login (#78): LAN tetap per login (perilaku lama). Remote per
@@ -47,6 +47,7 @@ export class AuthController {
   constructor(
     @Inject(DATA_STORE) private readonly db: DataStore,
     private readonly sessions: UserSessionsService,
+    private readonly devices: DevicesService,
   ) {}
 
   /** Akhiri sesi pengguna perangkat ini (logout). */
@@ -81,7 +82,7 @@ export class AuthController {
   }
 
   @Post("verify")
-  async verify(@Req() request: AuthedRequest, @Body() body: { login?: string; password?: string }) {
+  async verify(@Req() request: AuthedRequest, @Body() body: { login?: string; password?: string; browserId?: string; deviceLabel?: string }) {
     const login = String(body?.login ?? "").trim().toLowerCase();
     const password = String(body?.password ?? "");
     if (!login || !password) throw new UnauthorizedException("Login atau kata sandi kosong");
@@ -114,17 +115,16 @@ export class AuthController {
       throw new UnauthorizedException("Username/email atau kata sandi salah");
     }
     this.fails.delete(lockKey);
-    if (origin.remote && !MANAGER_ROLES.has(normalizeRole(account.role ?? "cashier"))) {
-      // Diputuskan user (#75/#78): akses online hanya untuk owner/admin/manager.
-      logEvent("warn", "auth.remote_login_role_denied", { login: login.slice(0, 80), ip: origin.clientIp });
-      throw new ForbiddenException(REMOTE_ROLE_DENIED);
-    }
     if (origin.remote) {
       logEvent("info", "auth.remote_login", { login: login.slice(0, 80), ip: origin.clientIp });
     }
     // E14: sesi terikat perangkat → server tahu role pengguna untuk ACL data induk.
-    // Browser (#68): satu sesi per perangkat. Tauri slave/master: sesi bisa berdampingan.
-    const device = requestDevice(request);
+    // Browser (ADR-014): perangkat dibuat/dipakai ulang per browserId saat login; satu sesi per
+    // perangkat. Tauri slave/master: sesi bisa berdampingan.
+    let device = requestDevice(request);
+    if (device.id === BROWSER_ANON_DEVICE.id) {
+      device = await this.devices.ensureBrowserDevice(body?.browserId, body?.deviceLabel);
+    }
     const session = await this.sessions.issue(device.id, account, {
       exclusiveDevice: device.clientKind === "browser",
       remote: origin.remote,
@@ -138,6 +138,7 @@ export class AuthController {
       name: account.name ?? null,
       role: account.role ?? "cashier",
       createdAt: account.createdAt ?? null,
+      device: { id: device.id, registerCode: device.registerCode, clientKind: device.clientKind ?? null },
     };
   }
 }

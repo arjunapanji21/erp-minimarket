@@ -7,8 +7,12 @@
 
 import { scheduleCollectionSync } from "@/lib/collection-bridge"
 import {
+  browserDeviceLabel,
+  isBrowserServerOnly,
   isLanSlaveDevice,
   loadLanDeviceToken,
+  loadOrCreateBrowserId,
+  persistBrowserLoginDevice,
   resolveLanApiBaseUrl,
 } from "@/lib/lan-role-store"
 
@@ -144,6 +148,8 @@ function persistAuthAccounts(accounts: AuthAccount[]): void {
 
 /** Tarik akun dari Nest (master) — dipakai slave sebelum login / setelah pairing. */
 export async function refreshAuthAccountsFromMaster(): Promise<boolean> {
+  // Browser: the server checks the password at login; accounts are not readable before login.
+  if (isBrowserServerOnly()) return false
   try {
     const { hydrateBusinessCollection } = await import("@/lib/business-collections")
     return await hydrateBusinessCollection("auth_accounts")
@@ -317,7 +323,11 @@ async function verifyPasswordOnMaster(login: string, password: string): Promise<
       res = await getSafeFetch()(`${base}/auth/verify`, {
         method: "POST",
         headers: { "content-type": "application/json", "x-device-token": token },
-        body: JSON.stringify({ login, password }),
+        body: JSON.stringify(
+          isBrowserServerOnly()
+            ? { login, password, browserId: loadOrCreateBrowserId(), deviceLabel: browserDeviceLabel() }
+            : { login, password },
+        ),
         signal: controller.signal,
       })
     } finally {
@@ -326,7 +336,11 @@ async function verifyPasswordOnMaster(login: string, password: string): Promise<
     if (res.ok) {
       const profile = (await res.json()) as Record<string, unknown>
       // E14: token sesi master (terikat perangkat) — bukan bagian profil akun.
-      const { sessionToken, sessionExpiresAt, ...rest } = profile
+      const { sessionToken, sessionExpiresAt, device, ...rest } = profile
+      // Browser (ADR-014): the server created/reused this browser's device at login.
+      if (isBrowserServerOnly()) {
+        persistBrowserLoginDevice(device as { id?: unknown; registerCode?: unknown } | undefined)
+      }
       if (typeof sessionToken === "string" && sessionToken) {
         const { saveLanUserSession } = await import("@/lib/lan-user-session")
         saveLanUserSession({
@@ -338,7 +352,7 @@ async function verifyPasswordOnMaster(login: string, password: string): Promise<
       }
       return { status: "ok", profile: rest }
     }
-    // 403: master menolak login ini (mis. akses online hanya owner/admin/manager, #78) —
+    // 401/403/429: master menolak login ini (sandi salah, terkunci sementara) —
     // jangan jatuh ke verifier lokal.
     if (res.status === 401 || res.status === 403 || res.status === 429) return { status: "rejected" }
     return { status: "unreachable" }
@@ -373,6 +387,10 @@ export async function verifyAuthPassword(
   const remote = await verifyPasswordOnMaster(login.trim(), password)
   if (remote.status === "ok") return cacheLocalVerifier(remote.profile, password)
   if (remote.status === "rejected") return null
+  // Browser: tanpa sesi server tidak ada akses data, jadi tidak ada login offline.
+  if (isBrowserServerOnly()) {
+    throw new Error("Tidak dapat terhubung ke server toko. Periksa koneksi lalu coba lagi.")
+  }
   // Sidecar tak terjangkau → verifier lokal (offline / boot awal).
   if (isLanSlaveDevice()) {
     /* slave: hanya akun yang pernah login sukses di sini */

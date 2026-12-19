@@ -180,7 +180,7 @@ export function remoteDenyReason(method: string | undefined, rawUrl: string): st
   for (const prefix of DENY_PREFIXES) {
     if (underPrefix(path, prefix)) return `rute lokal ${prefix}`;
   }
-  // Pairing EXE/master (kode master atau kode slave) hanya di LAN. Browser pakai /devices/pair-browser.
+  // Pairing EXE/master (kode master atau kode slave) hanya di LAN. Browser tidak perlu pairing: cukup login.
   if (path === "/devices/pair" && String(method ?? "").toUpperCase() !== "GET") return "pairing perangkat EXE";
   return null;
 }

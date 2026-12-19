@@ -95,7 +95,9 @@ export function LanDevicesCard() {
   async function revoke(device: LanDeviceInfo) {
     if (!canManage) return
     const ok = window.confirm(
-      `Cabut perangkat "${device.name}"${device.registerCode ? ` (${device.registerCode})` : ""}? Perangkat itu harus dipasangkan ulang dengan kode pairing baru.`,
+      device.clientKind === "browser"
+        ? `Cabut perangkat "${device.name}"${device.registerCode ? ` (${device.registerCode})` : ""}? Browser itu langsung keluar (logout) dan harus login lagi.`
+        : `Cabut perangkat "${device.name}"${device.registerCode ? ` (${device.registerCode})` : ""}? Perangkat itu harus dipasangkan ulang dengan kode pairing baru.`,
     )
     if (!ok) return
     setBusyId(device.id)

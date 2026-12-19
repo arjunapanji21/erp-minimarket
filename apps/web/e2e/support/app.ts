@@ -8,14 +8,9 @@ export function stack(): StackInfo {
   return JSON.parse(readFileSync(join(tmpdir(), "kit-e2e-stack.json"), "utf8")) as StackInfo
 }
 
-/** Pairing browser (klaim) + login owner. Dipanggil sekali per konteks browser. */
-export async function pairAndLogin(page: Page, claimCode?: string) {
+/** Login owner di browser (tanpa pairing, ADR-014). Dipanggil sekali per konteks browser. */
+export async function pairAndLogin(page: Page) {
   const { base } = stack()
-  // Klaim sekali pakai: terbitkan yang baru per konteks browser.
-  if (!claimCode) {
-    const reg = await api("/devices/browser-registers", { method: "POST", body: JSON.stringify({ label: `Kasir ${Date.now()}` }) })
-    claimCode = reg.body.claimCode as string
-  }
   // Loopback butuh penanda eksplisit agar UI memakai mode browser (bukan wizard desktop).
   await page.addInitScript(() => {
     try {
@@ -24,20 +19,7 @@ export async function pairAndLogin(page: Page, claimCode?: string) {
       /* ignore */
     }
   })
-  await page.goto(`${base}/pair-browser`)
-  const code = claimCode
-  // B9: fill and submit as one retried step. The form can re-render while the app boots; a value
-  // lost before the click left the submit disabled and the test timed out "at pairing".
-  await expect(async () => {
-    if (!/\/pair-browser/.test(page.url())) return
-    const input = page.locator("#browser-claim-code")
-    await input.fill(code, { timeout: 5_000 })
-    await expect(input).toHaveValue(code, { timeout: 1_000 })
-    const submit = page.locator("form button[type=submit]").first()
-    await expect(submit).toBeEnabled({ timeout: 1_000 })
-    await submit.click({ timeout: 2_000 })
-    await page.waitForURL(/\/login/, { timeout: 10_000 })
-  }).toPass({ timeout: 45_000 })
+  await page.goto(`${base}/login`)
   await expect(async () => {
     if (!/\/login/.test(page.url())) return
     await page.locator("#login").fill(OWNER.username, { timeout: 5_000 })
@@ -45,7 +27,7 @@ export async function pairAndLogin(page: Page, claimCode?: string) {
     await expect(page.locator("#login")).toHaveValue(OWNER.username, { timeout: 1_000 })
     await expect(page.locator("#password")).toHaveValue(OWNER.password, { timeout: 1_000 })
     await page.locator("form button[type=submit]").first().click({ timeout: 2_000 })
-    await expect(page).not.toHaveURL(/\/login|\/pair-browser/, { timeout: 10_000 })
+    await expect(page).not.toHaveURL(/\/login/, { timeout: 10_000 })
   }).toPass({ timeout: 45_000 })
 }
 

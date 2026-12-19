@@ -243,3 +243,23 @@ Indeks:
 3. **Master lama kembali hidup** dengan DB lebih lama → harus ditolak/di-reset (runbook: hapus/arsipkan DB lama sebelum dinyalakan).
 
 **Konsekuensi.** Kehilangan data maksimum = interval snapshot (default 30 menit) dikurangi yang tertutup outbox/pull; RTO beberapa menit tanpa internet.
+
+
+---
+
+## ADR-014 — Browser tanpa pairing: cukup login (tunnel semua peran)
+
+**Supersedes.** Register/kode klaim browser (#68, #79) dan bagian "login & data lewat tunnel hanya owner/admin/manager" dari Addendum ADR-011 (#78). Batas sesi remote 7 hari/idle 12 jam di addendum yang sama juga dicabut (lihat Sesi).
+
+**Konteks.** HP/laptop klien membuka `http://<ip-master>:8787/` di Wi-Fi atau alamat tunnel (`https://<toko>.lnkrs.cloud`). Kode klaim dari PC master + halaman pairing membuat klien berhenti di langkah awal, dan di Safari penanda perangkat hilang saat penyimpanan dibersihkan. Prinsip produk: andal dan mudah dipakai, tidak terlalu ketat; database ada di toko klien dan halaman login sudah cukup sebagai pagar.
+
+**Keputusan.**
+- Klien browser mengirim penanda tetap `x-device-token: browser` (bukan rahasia) plus `x-user-session` hasil login. Identitas perangkat diturunkan dari sesi.
+- `POST /auth/verify` menerima `browserId` (UUID acak per profil browser) dan `deviceLabel`. Server membuat **satu perangkat browser per `browserId`** (peran slave, `clientKind: "browser"`, register `B<n>` bebas pertama). Login ulang memakai perangkat yang sama. Perangkat browser lama (hasil kode klaim) **diadopsi** bila `browserId` sama dengan id perangkat lamanya, jadi register dan shift terbuka tetap. Respons login memuat `device: { id, registerCode, clientKind }`.
+- Panggilan data wajib sesi yang valid dan milik perangkat browser aktif; sesi milik perangkat EXE ditolak di jalur ini. Tanpa sesi: halaman login dan `/devices/me` boleh; pembacaan GET level kasir hanya dari **LAN**; selain itu `401 LOGIN_REQUIRED` (klien membersihkan sesi lokal dan membuka `/login`). Lewat tunnel, semua data wajib sesi (peran apa pun); token EXE tanpa sesi tetap `403`.
+- Lewat tunnel **semua peran boleh login**. Tidak berubah: rute lokal/admin/darurat (`DENY_PREFIXES`, `POST /devices/pair`) tetap `403`; endpoint manager tetap `assertManagerUser`; rate limit kredensial per IP (`/auth/verify`, PIN) dan lockout per (login, IP) tetap.
+- Kuota `MAX_PAIRED_DEVICES` hanya untuk slave EXE; perangkat browser tidak dihitung. Mencabut perangkat browser di PC master = paksa logout; login lagi membuat perangkat baru.
+- **Sesi.** Sesi tunnel tersimpan tanpa umur maksimum dan tanpa idle timeout. Sesi hanya berakhir bila logout, perangkat dicabut di PC master, atau barisnya dihapus dari database.
+- Dihapus: endpoint `/devices/browser-registers*`, `/devices/pair-browser`, `/devices/browser-session`, cookie perangkat browser, halaman `/pair-browser` (kini redirect ke `/login`), kartu kode klaim di Pengaturan → Peran LAN.
+
+**Konsekuensi.** Siapa pun yang tahu alamat toko dan punya akun bisa masuk dari perangkat baru tanpa persetujuan master; pagar = login + rate limit + lockout, dan pemilik bisa mencabut perangkat kapan saja. Menghapus data situs di browser membuat perangkat `B<n>` baru pada login berikutnya (perangkat lama bisa dicabut). Data `_browser_registers` lama dibiarkan di database (tidak dipakai).
