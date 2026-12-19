@@ -51,7 +51,6 @@ import {
   cancelGoodsReceipt,
   createGoodsReceipt,
   createManualGrLine,
-  GR_INVOICE_STATUSES,
   GR_NO_BILL_TREATMENTS,
   GR_STORAGE_KEY,
   linesFromPo,
@@ -62,19 +61,23 @@ import {
   postGoodsReceipt,
   postedQtyByPoLine,
   remainingQtyForPoLine,
-  reversePostedGoodsReceipt,
   updateGoodsReceipt,
   type GoodsReceipt,
+  type GrEditInput,
   type GrStore,
 } from "@/lib/gr-store"
+import { GR_PAY_MODES, grPayModeOf, resolveGrPayment } from "@/lib/gr-payment"
 import {
-  canReverseGrAccountsPayable,
-  estimateGrBillAmount,
+  grPaidAtReceipt,
+  resolveGrInvoiceAmount,
   listOpenApBillsForVendorName,
   grNumberHasJournal,
   postGrToAccountsPayable,
-  reverseGrAccountsPayable,
 } from "@/lib/gr-ap-bridge"
+import { reverseGoodsReceiptFully } from "@/lib/gr-reversal"
+import { checkGrRevisable, reviseGoodsReceipt } from "@/lib/gr-revise"
+import { GrReviseDialog } from "@/components/goods-receipt/gr-revise-dialog"
+import { GrReverseDialog } from "@/components/goods-receipt/gr-reverse-dialog"
 import {
   emptyGrForm,
   GR_NONE_PO,
@@ -108,7 +111,7 @@ import {
 import { findVendorByIdOrName } from "@/lib/vendor-store"
 import { loadPoStore, PO_STORAGE_KEY, type PurchaseOrder } from "@/lib/po-store"
 import { formatTanggal } from "@/lib/format-date"
-import { FileTextIcon, PackageIcon, PrinterIcon } from "lucide-react"
+import { FileTextIcon, PackageIcon, PencilIcon, PrinterIcon } from "lucide-react"
 import { ItemBarcodeLabelDialog } from "@/components/item-barcode-labels/item-barcode-label-dialog"
 import {
   buildLabelLinesFromGr,
@@ -133,11 +136,11 @@ function StatusBadge({ status }: { status: GoodsReceipt["status"] }) {
       </Badge>
     )
   }
-  if (status === "cancelled") {
+  if (status === "cancelled" || status === "reversed") {
     return (
       <Badge variant="outline" className="gap-1 border-destructive/30 bg-destructive/10 px-1.5 text-destructive">
         <XCircleIcon className="size-3.5" />
-        {tx("Cancelled", "Dibatalkan")}
+        {status === "reversed" ? tx("Reversed", "Dibalik") : tx("Cancelled", "Dibatalkan")}
       </Badge>
     )
   }
@@ -147,6 +150,42 @@ function StatusBadge({ status }: { status: GoodsReceipt["status"] }) {
       {tx("Draft", "Draft")}
     </Badge>
   )
+}
+
+/** Form fields for an existing receipt (editing a draft, viewing, or revising a posted one). */
+function receiptToFormState(receipt: GoodsReceipt, receipts: GoodsReceipt[]): GrFormState {
+  const already = postedQtyByPoLine(receipts, receipt.poId, receipt.id)
+  return {
+    number: receipt.number,
+    poKey: receipt.poId && receipt.poNumber ? `${receipt.poId}::${receipt.poNumber}` : GR_NONE_PO,
+    vendorId: resolveVendorId(receipt.vendorId, receipt.vendor),
+    vendor: receipt.vendor,
+    date: receipt.date,
+    status: receipt.status,
+    payMode: grPayModeOf(receipt.invoiceStatus, Boolean(receipt.poId)),
+    paidFromKind: receipt.paidFromKind ?? "cash",
+    invoiceAmount:
+      receipt.invoiceAmount != null && receipt.invoiceAmount > 0 ? String(receipt.invoiceAmount) : "",
+    invoiceAmountPaid:
+      receipt.invoiceAmountPaid != null && receipt.invoiceAmountPaid > 0
+        ? String(receipt.invoiceAmountPaid)
+        : "",
+    noBillTreatment: receipt.noBillTreatment ?? "cash",
+    purchaseTaxMode: receipt.purchaseTaxMode ?? "none",
+    purchaseTaxPercent: String(receipt.purchaseTaxPercent ?? loadTaxSettings().ratePercent ?? 11),
+    discountKind: receipt.discountKind ?? "percent",
+    discountValue:
+      receipt.discountValue != null && receipt.discountValue > 0 ? String(receipt.discountValue) : "",
+    notes: receipt.notes ?? "",
+    lines: receipt.lines.map((line) => {
+      const posted = already.get(line.poLineId) ?? 0
+      return toLineFormState({
+        ...line,
+        key: line.id,
+        remainingHint: remainingQtyForPoLine(line.orderedQty, posted),
+      })
+    }),
+  }
 }
 
 export function GoodsReceiptFormPage() {
@@ -167,6 +206,9 @@ export function GoodsReceiptFormPage() {
   const [hydrated, setHydrated] = useState(false)
   const [labelDialogOpen, setLabelDialogOpen] = useState(false)
   const [returnDialogOpen, setReturnDialogOpen] = useState(false)
+  const [reverseDialogOpen, setReverseDialogOpen] = useState(false)
+  const [reviseMode, setReviseMode] = useState(false)
+  const [reviseDialogOpen, setReviseDialogOpen] = useState(false)
   const [labelLines, setLabelLines] = useState<ItemBarcodeLabelLine[]>([])
   const [navigateAfterLabels, setNavigateAfterLabels] = useState(false)
 
@@ -251,7 +293,7 @@ export function GoodsReceiptFormPage() {
             poKey: poKeyFor(po),
             vendorId: matched?.id ?? "",
             vendor: po.vendor,
-            invoiceStatus: "unpaid",
+            payMode: "credit",
             lines: seeded.map((line) =>
               toLineFormState({
                 ...line,
@@ -276,41 +318,7 @@ export function GoodsReceiptFormPage() {
       navigate("/procurement/goods-receipt", { replace: true })
       return
     }
-    const already = postedQtyByPoLine(nextStore.receipts, receipt.poId, receipt.id)
-    setForm({
-      number: receipt.number,
-      poKey: receipt.poId && receipt.poNumber ? `${receipt.poId}::${receipt.poNumber}` : GR_NONE_PO,
-      vendorId: resolveVendorId(receipt.vendorId, receipt.vendor),
-      vendor: receipt.vendor,
-      date: receipt.date,
-      status: receipt.status,
-      invoiceStatus: receipt.invoiceStatus ?? (receipt.poId ? "unpaid" : "none"),
-      invoiceAmount:
-        receipt.invoiceAmount != null && receipt.invoiceAmount > 0
-          ? String(receipt.invoiceAmount)
-          : "",
-      invoiceAmountPaid:
-        receipt.invoiceAmountPaid != null && receipt.invoiceAmountPaid > 0
-          ? String(receipt.invoiceAmountPaid)
-          : "",
-      noBillTreatment: receipt.noBillTreatment ?? "cash",
-      purchaseTaxMode: receipt.purchaseTaxMode ?? "none",
-      purchaseTaxPercent: String(
-        receipt.purchaseTaxPercent ?? loadTaxSettings().ratePercent ?? 11,
-      ),
-      discountKind: receipt.discountKind ?? "percent",
-      discountValue:
-        receipt.discountValue != null && receipt.discountValue > 0 ? String(receipt.discountValue) : "",
-      notes: receipt.notes ?? "",
-      lines: receipt.lines.map((line) => {
-        const posted = already.get(line.poLineId) ?? 0
-        return toLineFormState({
-          ...line,
-          key: line.id,
-          remainingHint: remainingQtyForPoLine(line.orderedQty, posted),
-        })
-      }),
-    })
+    setForm(receiptToFormState(receipt, nextStore.receipts))
     setHydrated(true)
   }, [editingId, isCreate, navigate, searchParams, tx])
 
@@ -338,22 +346,21 @@ export function GoodsReceiptFormPage() {
   const editingReceipt = editingId
     ? store.receipts.find((r) => r.id === editingId)
     : undefined
-  const formReadOnly = Boolean(editingReceipt && !canEditGr(editingReceipt.status))
+  // A posted receipt opens read-only; "Ubah GRN" unlocks it for a revision.
+  const formReadOnly = Boolean(editingReceipt && !canEditGr(editingReceipt.status)) && !reviseMode
+  const vendorLocked = reviseMode && Boolean(editingReceipt && grPaidAtReceipt(editingReceipt) > 0)
   const isDirectReceipt = form.poKey === GR_NONE_PO
-  const linksToAp =
-    form.invoiceStatus === "unpaid" ||
-    form.invoiceStatus === "partial" ||
-    form.invoiceStatus === "paid"
+  const linksToAp = form.payMode !== "none"
 
   const openApBills = useMemo(
     () => (form.vendor.trim() ? listOpenApBillsForVendorName(form.vendor) : []),
     [form.vendor],
   )
 
-  const estimatedPoAmount = useMemo(() => {
-    if (isDirectReceipt || !form.vendor) return 0
+  // Total tagihan = nilai GRN yang sama persis dengan yang dipakai saat posting (resolveGrInvoiceAmount).
+  const grTotal = useMemo(() => {
     const { poId, poNumber } = resolvePoLink(form.poKey)
-    if (!poId) return 0
+    const docDiscount = parseDiscountInput(form.discountValue)
     const draftReceipt: GoodsReceipt = {
       id: "tmp",
       number: form.number || "TMP",
@@ -363,22 +370,38 @@ export function GoodsReceiptFormPage() {
       vendorId: form.vendorId || undefined,
       date: form.date,
       status: "draft",
-      invoiceStatus: form.invoiceStatus,
       invoiceAmount: Number(form.invoiceAmount) || undefined,
-      lines: form.lines.map((line) => ({
-        id: line.id || line.key,
-        poLineId: line.poLineId,
-        description: line.description,
-        unit: line.unit,
-        orderedQty: Number(line.orderedQty) || 0,
-        receivedQty: Number(line.receivedQty) || 0,
-        itemId: line.itemId || undefined,
-        sku: line.sku || undefined,
-      })),
+      purchaseTaxMode: form.purchaseTaxMode,
+      purchaseTaxPercent: Number(form.purchaseTaxPercent) || 11,
+      ...(docDiscount !== undefined
+        ? { discountKind: form.discountKind, discountValue: docDiscount }
+        : {}),
+      lines: form.lines.map((line) => {
+        const lineDiscount = parseDiscountInput(line.discountValue)
+        return {
+          id: line.id || line.key,
+          poLineId: line.poLineId,
+          description: line.description,
+          unit: line.unit,
+          orderedQty: Number(line.orderedQty) || 0,
+          receivedQty: Number(line.receivedQty) || 0,
+          itemId: line.itemId || undefined,
+          sku: line.sku || undefined,
+          ...(line.unitCost.trim() !== "" ? { unitCost: parseMoneyInput(line.unitCost) } : {}),
+          ...(lineDiscount !== undefined
+            ? { discountKind: line.discountKind, discountValue: lineDiscount }
+            : {}),
+        }
+      }),
       updatedAt: form.date,
     }
-    return estimateGrBillAmount(draftReceipt)
-  }, [isDirectReceipt, form])
+    return resolveGrInvoiceAmount(draftReceipt)
+  }, [form])
+  const downPaymentInput = Number(form.invoiceAmountPaid) || 0
+  const payment = useMemo(
+    () => resolveGrPayment({ mode: form.payMode, total: grTotal, downPayment: downPaymentInput }),
+    [form.payMode, grTotal, downPaymentInput],
+  )
 
   const totalReceived = useMemo(
     () => form.lines.reduce((sum, l) => sum + (Number(l.receivedQty) || 0), 0),
@@ -505,7 +528,7 @@ export function GoodsReceiptFormPage() {
         poKey: value,
         vendorId: matched?.id ?? "",
         vendor: po.vendor,
-        invoiceStatus: prev.invoiceStatus === "none" ? "unpaid" : prev.invoiceStatus,
+        payMode: prev.payMode === "none" ? "credit" : prev.payMode,
         lines: seeded.map((line) => {
           const posted = already.get(line.poLineId) ?? 0
           return toLineFormState({
@@ -617,16 +640,8 @@ export function GoodsReceiptFormPage() {
     }))
   }
 
-  function persistDraft(): string | null {
-    const blocked = purchasePostingBlockedReason()
-    if (blocked) {
-      toast.error(blocked)
-      return null
-    }
-    if (formReadOnly) {
-      toast.error(tx("This receipt cannot be edited", "Penerimaan ini tidak bisa diedit"))
-      return null
-    }
+  /** Read the form into store input (validates payment); null after showing the error. */
+  function collectFormInput(): GrEditInput | null {
     const { poId, poNumber } = resolvePoLink(form.poKey)
     const lines = form.lines.map((line) => {
       const receivedQty = Number(line.receivedQty) || 0
@@ -659,51 +674,57 @@ export function GoodsReceiptFormPage() {
     const docDiscountValue = parseDiscountInput(form.discountValue)
     const docDiscount =
       docDiscountValue !== undefined ? { discountKind: form.discountKind, discountValue: docDiscountValue } : {}
+    // Nilai tagihan lama (GRN lama) hanya dipertahankan; form tidak lagi menulis nilai invoice.
     const invoiceAmount = Number(form.invoiceAmount) || 0
-    const invoiceAmountPaid = Number(form.invoiceAmountPaid) || 0
-    if (
-      (form.invoiceStatus === "unpaid" ||
-        form.invoiceStatus === "partial" ||
-        form.invoiceStatus === "paid") &&
-      !poId &&
-      invoiceAmount <= 0
-    ) {
-      toast.error(
-        tx(
-          "Enter invoice amount to link Accounts Payable.",
-          "Isi nilai invoice agar terhubung ke Utang Usaha.",
-        ),
-      )
+    const resolvedPayment = resolveGrPayment({
+      mode: form.payMode,
+      total: grTotal,
+      downPayment: Number(form.invoiceAmountPaid) || 0,
+    })
+    if (!resolvedPayment.ok) {
+      toast.error(resolvedPayment.error)
       return null
     }
-    if (form.invoiceStatus === "partial" && invoiceAmountPaid <= 0) {
-      toast.error(
-        tx("Enter amount already paid for partial invoices.", "Isi jumlah sudah dibayar untuk invoice sebagian."),
-      )
-      return null
-    }
+    const invoiceStatus = resolvedPayment.invoiceStatus
+    // "Lunas" memakai total saat posting; hanya DP sebagian yang disimpan.
+    const invoiceAmountPaid = invoiceStatus === "partial" ? resolvedPayment.amountPaid : 0
+    const paidFromKind = form.payMode === "none" ? undefined : form.paidFromKind
 
-    const purchaseTaxMode = form.purchaseTaxMode
-    const purchaseTaxPercent = Number(form.purchaseTaxPercent) || 11
+    return {
+      number: form.number,
+      poId,
+      poNumber,
+      vendor: form.vendor,
+      vendorId: form.vendorId || undefined,
+      date: form.date,
+      invoiceStatus,
+      invoiceAmount,
+      invoiceAmountPaid,
+      paidFromKind,
+      noBillTreatment: form.noBillTreatment,
+      purchaseTaxMode: form.purchaseTaxMode,
+      purchaseTaxPercent: Number(form.purchaseTaxPercent) || 11,
+      ...docDiscount,
+      lines,
+      notes: form.notes,
+    }
+  }
+
+  function persistDraft(): string | null {
+    const blocked = purchasePostingBlockedReason()
+    if (blocked) {
+      toast.error(blocked)
+      return null
+    }
+    if (formReadOnly) {
+      toast.error(tx("This receipt cannot be edited", "Penerimaan ini tidak bisa diedit"))
+      return null
+    }
+    const input = collectFormInput()
+    if (!input) return null
 
     if (editingId) {
-      const result = updateGoodsReceipt(store, editingId, {
-        number: form.number,
-        poId,
-        poNumber,
-        vendor: form.vendor,
-        vendorId: form.vendorId || undefined,
-        date: form.date,
-        invoiceStatus: form.invoiceStatus,
-        invoiceAmount,
-        invoiceAmountPaid,
-        noBillTreatment: form.noBillTreatment,
-        purchaseTaxMode,
-        purchaseTaxPercent,
-        ...docDiscount,
-        lines,
-        notes: form.notes,
-      })
+      const result = updateGoodsReceipt(store, editingId, input)
       if ("error" in result) {
         toast.error(result.error)
         return null
@@ -713,24 +734,7 @@ export function GoodsReceiptFormPage() {
       return editingId
     }
 
-    const created = createGoodsReceipt({
-      number: form.number,
-      poId,
-      poNumber,
-      vendor: form.vendor,
-      vendorId: form.vendorId || undefined,
-      date: form.date,
-      status: "draft",
-      invoiceStatus: form.invoiceStatus,
-      invoiceAmount,
-      invoiceAmountPaid,
-      noBillTreatment: form.noBillTreatment,
-      purchaseTaxMode,
-      purchaseTaxPercent,
-      ...docDiscount,
-      lines,
-      notes: form.notes,
-    })
+    const created = createGoodsReceipt({ ...input, status: "draft" })
     if ("error" in created) {
       toast.error(created.error)
       return null
@@ -745,6 +749,59 @@ export function GoodsReceiptFormPage() {
     commitStore({ receipts: [created, ...store.receipts] })
     toast.success(tx("Goods receipt created", "Penerimaan dibuat"))
     return created.id
+  }
+
+  function onStartRevise() {
+    if (!editingReceipt) return
+    const guard = checkGrRevisable(editingReceipt)
+    if (!guard.ok) {
+      toast.error(guard.error)
+      return
+    }
+    setReviseMode(true)
+    toast.info(
+      tx(
+        "Change the lines or payment, then press Save revision. The old version is reversed and the new one posted.",
+        "Ubah baris atau pembayaran, lalu tekan Simpan revisi. Versi lama dibalik dan versi baru diposting.",
+      ),
+    )
+  }
+
+  function onCancelRevise() {
+    setReviseMode(false)
+    setReviseDialogOpen(false)
+    const latest = loadGrStore()
+    const receipt = latest.receipts.find((r) => r.id === editingId)
+    if (receipt) setForm(receiptToFormState(receipt, latest.receipts))
+  }
+
+  function onOpenReviseDialog() {
+    if (collectFormInput()) setReviseDialogOpen(true)
+  }
+
+  function confirmRevise(reason: string) {
+    if (!editingId) return
+    const input = collectFormInput()
+    if (!input) {
+      setReviseDialogOpen(false)
+      return
+    }
+    const result = reviseGoodsReceipt(loadGrStore(), editingId, input, { reason })
+    if (!result.ok) {
+      toast.error(result.error, {
+        description: result.summary.length > 0 ? result.summary.join("; ") : undefined,
+      })
+      return
+    }
+    setReviseDialogOpen(false)
+    commitStore(result.store)
+    void refreshInventory()
+    setReviseMode(false)
+    setForm(receiptToFormState(result.receipt, result.store.receipts))
+    toast.success(
+      tx(`Revision ${result.receipt.revision} saved`, `Revisi ${result.receipt.revision} tersimpan`),
+      { description: result.summary.join("; ") || undefined },
+    )
   }
 
   function onSave(event: FormEvent) {
@@ -828,26 +885,24 @@ export function GoodsReceiptFormPage() {
 
   function onReverse() {
     if (!editingId) return
-    const receipt = store.receipts.find((r) => r.id === editingId)
-    if (receipt) {
-      const guard = canReverseGrAccountsPayable(receipt)
-      if (!guard.ok) {
-        toast.error(guard.error)
-        return
-      }
-    }
-    const result = reversePostedGoodsReceipt(store, editingId)
-    if ("error" in result) {
-      toast.error(result.error)
+    setReverseDialogOpen(true)
+  }
+
+  function confirmReverse(reason: string) {
+    setReverseDialogOpen(false)
+    if (!editingId) return
+    const result = reverseGoodsReceiptFully(store, editingId, { reason })
+    if (!result.ok) {
+      toast.error(result.error, {
+        description: result.summary.length > 0 ? result.summary.join("; ") : undefined,
+      })
       return
     }
     commitStore(result.store)
-    if (receipt) {
-      const ap = reverseGrAccountsPayable(receipt)
-      if (!ap.ok) toast.error(ap.error)
-    }
     void refreshInventory()
-    toast.success(tx("Posted receipt reversed", "Penerimaan ter-post dibatalkan"))
+    toast.success(tx("Receipt reversed", "Penerimaan dibalik"), {
+      description: result.summary.join("; ") || undefined,
+    })
     navigate("/procurement/goods-receipt")
   }
 
@@ -877,6 +932,16 @@ export function GoodsReceiptFormPage() {
                     {tx("Goods Receipt Note", "Nota Penerimaan Barang")}
                   </h2>
                   <StatusBadge status={form.status} />
+                  {(editingReceipt?.revision ?? 1) > 1 ? (
+                    <Badge variant="outline" className="px-1.5" data-testid="gr-revision-badge">
+                      {tx("Revision", "Revisi")} {editingReceipt?.revision}
+                    </Badge>
+                  ) : null}
+                  {reviseMode ? (
+                    <Badge variant="secondary" className="px-1.5">
+                      {tx("Revising", "Sedang direvisi")}
+                    </Badge>
+                  ) : null}
                 </div>
                 <p className="text-sm text-muted-foreground">
                   {isCreate
@@ -884,9 +949,16 @@ export function GoodsReceiptFormPage() {
                         "Scan barcode or type name in the add row — F2 / Alt+S like desktop GRN.",
                         "Scan barcode atau ketik nama di baris tambah — F2 / Alt+S seperti GRN desktop.",
                       )
-                    : formReadOnly
-                      ? tx("View only — posted/cancelled receipts cannot be edited.", "Hanya lihat — penerimaan ter-post/batal tidak bisa diedit.")
-                      : tx(`Editing ${form.number}`, `Mengedit ${form.number}`)}
+                    : reviseMode
+                      ? tx(
+                          `Revising ${form.number} — a reason is required when saving.`,
+                          `Merevisi ${form.number} — alasan wajib diisi saat menyimpan.`,
+                        )
+                      : formReadOnly
+                        ? editingReceipt?.status === "posted"
+                          ? tx("Posted — press Edit receipt to correct it.", "Sudah diposting — tekan Ubah GRN untuk memperbaikinya.")
+                          : tx("View only — cancelled/reversed receipts cannot be edited.", "Hanya lihat — penerimaan batal/dibalik tidak bisa diedit.")
+                        : tx(`Editing ${form.number}`, `Mengedit ${form.number}`)}
                 </p>
               </div>
             </div>
@@ -894,7 +966,24 @@ export function GoodsReceiptFormPage() {
               <Button type="button" variant="outline" asChild>
                 <Link to="/procurement/goods-receipt">{tx("Back to list", "Ke daftar")}</Link>
               </Button>
-              {!formReadOnly ? (
+              {reviseMode ? (
+                <>
+                  <Button type="button" data-testid="gr-save-revision-btn" onClick={onOpenReviseDialog}>
+                    <SaveIcon />
+                    {tx("Save revision", "Simpan revisi")}
+                  </Button>
+                  <Button type="button" variant="outline" onClick={onCancelRevise}>
+                    {tx("Discard changes", "Batal ubah")}
+                  </Button>
+                </>
+              ) : null}
+              {editingReceipt?.status === "posted" && !reviseMode ? (
+                <Button type="button" variant="outline" data-testid="gr-revise-btn" onClick={onStartRevise}>
+                  <PencilIcon />
+                  {tx("Edit receipt", "Ubah GRN")}
+                </Button>
+              ) : null}
+              {!formReadOnly && !reviseMode ? (
                 <>
                   <Button id="gr-save-draft-btn" type="submit" variant="outline">
                     <SaveIcon />
@@ -918,13 +1007,13 @@ export function GoodsReceiptFormPage() {
                   {tx("Cancel draft", "Batalkan draft")}
                 </Button>
               ) : null}
-              {editingId && canReverseGr(form.status) ? (
+              {editingId && canReverseGr(form.status) && !reviseMode ? (
                 <Button type="button" variant="outline" onClick={onReverse}>
                   <XCircleIcon />
-                  {tx("Reverse & void", "Batalkan & reverse")}
+                  {tx("Reverse receipt", "Batalkan & balik penerimaan")}
                 </Button>
               ) : null}
-              {editingId && form.status === "posted" ? (
+              {editingId && form.status === "posted" && !reviseMode ? (
                 <Button
                   type="button"
                   variant="outline"
@@ -937,7 +1026,7 @@ export function GoodsReceiptFormPage() {
                   {tx("Print labels", "Cetak label")}
                 </Button>
               ) : null}
-              {editingReceipt && editingReceipt.status === "posted" ? (
+              {editingReceipt && editingReceipt.status === "posted" && !reviseMode ? (
                 <Button type="button" variant="outline" onClick={() => setReturnDialogOpen(true)}>
                   <Undo2Icon />
                   Retur pembelian
@@ -945,6 +1034,49 @@ export function GoodsReceiptFormPage() {
               ) : null}
             </div>
           </div>
+
+          {editingReceipt?.status === "reversed" ? (
+            <div className="rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-sm" data-testid="gr-reversal-info">
+              <p className="font-medium">{tx("This receipt was reversed", "Penerimaan ini sudah dibalik")}</p>
+              <p className="text-muted-foreground">
+                {editingReceipt.reversedAt ? formatTanggal(editingReceipt.reversedAt.slice(0, 10)) : "—"}
+                {editingReceipt.reversedBy ? ` · ${editingReceipt.reversedBy}` : ""}
+                {editingReceipt.reversalReason ? ` · ${editingReceipt.reversalReason}` : ""}
+              </p>
+              <p className="text-muted-foreground">
+                {tx(
+                  "Stock, journals, payment and the supplier bill have counter-entries. The document stays for audit.",
+                  "Stok, jurnal, pembayaran, dan tagihan pemasok sudah punya catatan pembalik. Dokumen tetap ada sebagai jejak audit.",
+                )}
+              </p>
+            </div>
+          ) : null}
+
+          {editingReceipt?.revisions?.length ? (
+            <div className="rounded-lg border p-3 text-sm" data-testid="gr-revision-history">
+              <p className="mb-2 font-medium">{tx("Revision history", "Riwayat revisi")}</p>
+              <ul className="grid gap-2">
+                {[...editingReceipt.revisions].reverse().map((rev) => (
+                  <li key={`${rev.revision}-${rev.revisedAt}`} className="grid gap-0.5">
+                    <span className="font-medium">
+                      {tx("Revision", "Revisi")} {rev.revision} → {rev.revision + 1} · {formatTanggal(rev.revisedAt.slice(0, 10))}
+                      {rev.revisedBy ? ` · ${rev.revisedBy}` : ""}
+                    </span>
+                    <span className="text-muted-foreground">
+                      {tx("Reason", "Alasan")}: {rev.reason || "—"} · {tx("old total", "total lama")}{" "}
+                      {formatMoney(rev.total, loadCurrencySettings())}
+                      {rev.paid > 0 ? ` · DP ${formatMoney(rev.paid, loadCurrencySettings())}` : ""}
+                    </span>
+                    <span className="text-muted-foreground">
+                      {rev.lines
+                        .map((l) => `${l.description} ${l.qty} ${l.unit}${l.unitCost ? ` @ ${formatMoney(l.unitCost, loadCurrencySettings())}` : ""}`)
+                        .join("; ")}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
 
           {editingReceipt?.returns?.length ? (
             <div className="rounded-lg border p-3 text-sm" data-testid="gr-returns">
@@ -985,7 +1117,7 @@ export function GoodsReceiptFormPage() {
                     id="gr-number"
                     value={form.number}
                     onChange={(e) => setForm((p) => ({ ...p, number: e.target.value }))}
-                    disabled={formReadOnly}
+                    disabled={formReadOnly || reviseMode}
                     className="font-mono"
                   />
                 </div>
@@ -1004,7 +1136,7 @@ export function GoodsReceiptFormPage() {
                   <SearchableSelect
                     value={form.poKey}
                     onValueChange={onPoChange}
-                    disabled={formReadOnly}
+                    disabled={formReadOnly || reviseMode}
                     options={[{ value: GR_NONE_PO, label: tx("Direct receipt (no PO)", "Penerimaan langsung (tanpa PO)") }, ...poSelectOptions.map((po) => ({ value: poKeyFor(po), label: `${po.number} · ${po.vendor}` }))]}
                   />
                 </div>
@@ -1022,42 +1154,44 @@ export function GoodsReceiptFormPage() {
                         vendor: next.name,
                       }))
                     }
-                    disabled={formReadOnly}
-                    allowCreate={!formReadOnly}
+                    disabled={formReadOnly || vendorLocked}
+                    allowCreate={!formReadOnly && !vendorLocked}
                     placeholder={tx("Select or create supplier", "Pilih atau buat pemasok")}
                   />
                 </div>
                 <div className="grid gap-1.5">
-                  <Label>{tx("Purchase invoice", "Invoice pembelian")}</Label>
+                  <Label>{tx("Payment method", "Cara bayar")}</Label>
                   <Select
-                    value={form.invoiceStatus}
+                    value={form.payMode}
                     onValueChange={(v) =>
                       setForm((p) => ({
                         ...p,
-                        invoiceStatus: v as GrFormState["invoiceStatus"],
+                        payMode: v as GrFormState["payMode"],
+                        invoiceAmountPaid: v === "credit" ? p.invoiceAmountPaid : "",
                       }))
                     }
                     disabled={formReadOnly}
                   >
-                    <SelectTrigger>
+                    <SelectTrigger id="gr-pay-mode">
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
-                      {GR_INVOICE_STATUSES.map((s) => (
-                        <SelectItem key={s.value} value={s.value}>
-                          {s.value === "none"
-                            ? tx("No AP bill", "Tanpa tagihan utang")
-                            : s.value === "unpaid"
-                              ? tx("Unpaid", "Belum dibayar")
-                              : s.value === "partial"
-                                ? tx("Partial", "Sebagian")
-                                : tx("Paid", "Lunas")}
+                      {GR_PAY_MODES.map((m) => (
+                        <SelectItem key={m.value} value={m.value}>
+                          {m.value === "credit"
+                            ? tx("Credit (payable)", "Tempo (utang)")
+                            : m.value === "paid"
+                              ? tx("Paid on receipt", "Lunas saat terima")
+                              : tx("No bill", "Tanpa tagihan")}
                         </SelectItem>
                       ))}
                     </SelectContent>
                   </Select>
+                  <p className="text-xs text-muted-foreground">
+                    {GR_PAY_MODES.find((m) => m.value === form.payMode)?.hint}
+                  </p>
                 </div>
-                {form.invoiceStatus === "none" ? (
+                {form.payMode === "none" ? (
                   <div className="grid gap-1.5">
                     <Label>{tx("Booked as", "Dicatat sebagai")}</Label>
                     <Select
@@ -1148,48 +1282,91 @@ export function GoodsReceiptFormPage() {
               ) : null}
 
               {linksToAp ? (
-                <div className="grid gap-3 sm:grid-cols-2">
+                <div className="grid gap-3 rounded-lg border p-3 sm:grid-cols-2 lg:grid-cols-4" data-testid="gr-payment-panel">
                   <div className="grid gap-1.5">
-                    <Label htmlFor="gr-inv-amt">{tx("Invoice amount", "Nilai invoice")}</Label>
-                    <Input
-                      id="gr-inv-amt"
-                      type="number"
-                      min={0}
-                      step="any"
-                      value={form.invoiceAmount}
-                      onChange={(e) => setForm((p) => ({ ...p, invoiceAmount: e.target.value }))}
-                      disabled={formReadOnly}
-                      placeholder={
-                        !isDirectReceipt && estimatedPoAmount > 0
-                          ? String(estimatedPoAmount)
-                          : undefined
-                      }
-                    />
-                    {!isDirectReceipt && estimatedPoAmount > 0 ? (
-                      <p className="text-xs text-muted-foreground">
-                        {tx("Est. from PO", "Perkiraan dari PO")}:{" "}
-                        {formatMoney(estimatedPoAmount, loadCurrencySettings())}
-                      </p>
-                    ) : null}
+                    <Label>{tx("Receipt total", "Total penerimaan")}</Label>
+                    <p className="text-lg font-semibold tabular-nums" data-testid="gr-total">
+                      {formatMoney(grTotal, loadCurrencySettings())}
+                    </p>
+                    <p className="text-xs text-muted-foreground">
+                      {tx("Calculated from the lines (discount + VAT).", "Dihitung dari baris (diskon + PPN).")}
+                    </p>
                   </div>
-                  {form.invoiceStatus === "partial" ? (
+                  {form.payMode === "credit" ? (
                     <div className="grid gap-1.5">
-                      <Label htmlFor="gr-inv-paid">{tx("Already paid", "Sudah dibayar")}</Label>
+                      <Label htmlFor="gr-inv-paid">{tx("Down payment (DP)", "DP / bayar dimuka")}</Label>
                       <Input
                         id="gr-inv-paid"
                         type="number"
                         min={0}
                         step="any"
+                        inputMode="decimal"
+                        placeholder="0"
                         value={form.invoiceAmountPaid}
                         onChange={(e) =>
                           setForm((p) => ({ ...p, invoiceAmountPaid: e.target.value }))
                         }
                         disabled={formReadOnly}
                       />
+                      {!payment.ok && grTotal > 0 ? (
+                        <p className="text-xs text-destructive">{payment.error}</p>
+                      ) : null}
+                    </div>
+                  ) : null}
+                  {(form.payMode === "paid" || downPaymentInput > 0) ? (
+                    <div className="grid gap-1.5">
+                      <Label>{tx("Paid from", "Dibayar dari")}</Label>
+                      <Select
+                        value={form.paidFromKind}
+                        onValueChange={(v) =>
+                          setForm((p) => ({ ...p, paidFromKind: v as GrFormState["paidFromKind"] }))
+                        }
+                        disabled={formReadOnly}
+                      >
+                        <SelectTrigger id="gr-paid-from">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="cash">{tx("Cash (store / drawer)", "Kas (toko / laci)")}</SelectItem>
+                          <SelectItem value="bank">{tx("Bank", "Bank")}</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </div>
+                  ) : null}
+                  <div className="grid gap-1.5">
+                    <Label>{tx("Remaining payable", "Sisa bayar")}</Label>
+                    <p className="text-lg font-semibold tabular-nums" data-testid="gr-remaining">
+                      {formatMoney(payment.ok ? payment.remaining : Math.max(0, grTotal - downPaymentInput), loadCurrencySettings())}
+                    </p>
+                    <p className="text-xs text-muted-foreground">
+                      {tx("Total − DP. Becomes the supplier payable.", "Total − DP. Menjadi utang ke pemasok.")}
+                    </p>
+                  </div>
+                  {Number(form.invoiceAmount) > 0 ? (
+                    <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground sm:col-span-2 lg:col-span-4">
+                      <span>
+                        {tx("Supplier bill amount (legacy)", "Nilai tagihan pemasok (lama)")}:{" "}
+                        <span className="tabular-nums font-medium">
+                          {formatMoney(Number(form.invoiceAmount), loadCurrencySettings())}
+                        </span>
+                        {" · "}
+                        {tx("this older value is used as the total.", "nilai lama ini dipakai sebagai total.")}
+                      </span>
+                      {!formReadOnly ? (
+                        <Button
+                          type="button"
+                          variant="link"
+                          size="sm"
+                          className="h-auto p-0 text-xs"
+                          onClick={() => setForm((p) => ({ ...p, invoiceAmount: "" }))}
+                        >
+                          {tx("Use total from lines", "Pakai total dari baris")}
+                        </Button>
+                      ) : null}
                     </div>
                   ) : null}
                   {openApBills.length > 0 ? (
-                    <p className="text-xs text-muted-foreground sm:col-span-2">
+                    <p className="text-xs text-muted-foreground sm:col-span-2 lg:col-span-4">
                       {tx(
                         `${openApBills.length} open AP bill(s) for this vendor`,
                         `${openApBills.length} tagihan utang terbuka untuk vendor ini`,
@@ -1331,14 +1508,6 @@ export function GoodsReceiptFormPage() {
                     {formatMoney(purchaseTaxTotals.total, loadCurrencySettings())}
                   </span>
                 </div>
-                {linksToAp && purchaseTaxTotals.total > 0 && !form.invoiceAmount ? (
-                  <p className="text-xs text-muted-foreground">
-                    {tx(
-                      "Used as AP amount when invoice amount is empty.",
-                      "Dipakai sebagai nilai utang bila nilai invoice kosong.",
-                    )}
-                  </p>
-                ) : null}
               </div>
             </CardContent>
           </Card>
@@ -1356,6 +1525,22 @@ export function GoodsReceiptFormPage() {
           }}
         />
       ) : null}
+
+      <GrReviseDialog
+        key={reviseDialogOpen ? "open" : "closed"}
+        number={editingReceipt?.number ?? form.number}
+        nextRevision={(editingReceipt?.revision ?? 1) + 1}
+        open={reviseDialogOpen}
+        onOpenChange={setReviseDialogOpen}
+        onConfirm={confirmRevise}
+      />
+
+      <GrReverseDialog
+        receipt={editingReceipt ?? null}
+        open={reverseDialogOpen}
+        onOpenChange={setReverseDialogOpen}
+        onConfirm={confirmReverse}
+      />
 
       <ItemBarcodeLabelDialog
         open={labelDialogOpen}

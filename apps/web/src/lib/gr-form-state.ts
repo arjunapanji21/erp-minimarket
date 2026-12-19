@@ -1,5 +1,6 @@
 import { businessDate } from "@/lib/business-day"
-import type { GrInvoiceStatus, GrNoBillTreatment, GrPurchaseTaxMode, GrStatus } from "@/lib/gr-store"
+import type { GrNoBillTreatment, GrPaidFromKind, GrPurchaseTaxMode, GrStatus } from "@/lib/gr-store"
+import type { GrPayMode } from "@/lib/gr-payment"
 import { findVendorByIdOrName } from "@/lib/vendor-store"
 import type { PurchaseOrder } from "@/lib/po-store"
 import { isGrDiscountKind, type GrDiscountKind } from "@/lib/gr-discount"
@@ -36,9 +37,17 @@ export type GrFormState = {
   vendor: string
   date: string
   status: GrStatus
-  invoiceStatus: GrInvoiceStatus
+  /** Cara bayar; status invoice diturunkan darinya saat simpan (lihat gr-payment.ts). */
+  payMode: GrPayMode
+  /**
+   * Nilai tagihan pemasok LAMA (GRN lama). Tidak bisa diketik; hanya dipertahankan bila ada
+   * dan bisa dilepas ke total dari baris. Kosong = total dihitung dari baris.
+   */
   invoiceAmount: string
+  /** DP / bayar dimuka (hanya untuk Tempo). */
   invoiceAmountPaid: string
+  /** Dibayar dari Kas atau Bank. */
+  paidFromKind: GrPaidFromKind
   /** #223: booking when there is no AP bill. */
   noBillTreatment: GrNoBillTreatment
   /** Default none — PPN pembelian hanya di form GR. */
@@ -59,9 +68,10 @@ export function emptyGrForm(number = ""): GrFormState {
     vendor: "",
     date: businessDate(new Date()),
     status: "draft",
-    invoiceStatus: "none",
+    payMode: "none",
     invoiceAmount: "",
     invoiceAmountPaid: "",
+    paidFromKind: "cash",
     noBillTreatment: "cash",
     purchaseTaxMode: "none",
     purchaseTaxPercent: "11",

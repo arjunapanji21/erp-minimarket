@@ -238,6 +238,13 @@ function BillStatusBadge({ status }: { status: ApBillStatus }) {
       </Badge>
     )
   }
+  if (status === "void") {
+    return (
+      <Badge variant="outline" className="gap-1 px-1.5 text-muted-foreground line-through">
+        {billStatusLabel(status)}
+      </Badge>
+    )
+  }
   if (status === "partial") {
     return (
       <Badge
@@ -1497,7 +1504,7 @@ export function AccountsPayablePage() {
                 </SelectTrigger>
                 <SelectContent>
                   {AP_BILL_STATUSES.filter(
-                    (status) => status.value !== "overdue",
+                    (status) => status.value !== "overdue" && status.value !== "void",
                   ).map((status) => (
                     <SelectItem key={status.value} value={status.value}>
                       {status.label}

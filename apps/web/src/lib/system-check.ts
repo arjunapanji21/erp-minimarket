@@ -21,6 +21,7 @@ import {
   summarizeOutboxFailures,
 } from "@/lib/pos-outbox-failure-log"
 import { getRegisterCode, loadPosSales } from "@/lib/pos-sales-store"
+import { listGrsMissingReversal } from "@/lib/gr-reversal"
 import type { CheckStep, LanFirewallStatus, ProbeResult, ServerCheckResult, SystemCheckDeps } from "@/lib/system-check-core"
 
 export { isDesktopRuntime, saveBlob } from "@/lib/save-blob"
@@ -377,6 +378,14 @@ export function buildDeps(api: SystemApi, licence: SystemCheckDeps["licence"]): 
     // Cek & Perbaiki is a manual run: retry held items now.
     flushOutbox: () => flushPosOutbox({ force: true }),
     posLedger: () => collectPosLedgerReport(),
+    // Journals live in this PC's store: only the master PC posts the counter-journals.
+    grReversalCheck:
+      role === "master"
+        ? () => {
+            const found = listGrsMissingReversal()
+            return { count: found.length, numbers: found.map((r) => r.number) }
+          }
+        : undefined,
     licence,
     now: () => new Date(),
   }

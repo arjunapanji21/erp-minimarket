@@ -62,8 +62,9 @@ const mvs = (await import("../src/lib/movement-store.ts")).loadMovementStore().m
 const grIn = mvs.find((m) => m.type === "purchase_in" && m.refNumber === "GR-WA1")
 ok(grIn?.unitCost === 12_000, `purchase_in carries the actual GR cost for the FIFO layer (got ${grIn?.unitCost})`)
 
-const reversed = grs.reversePostedGoodsReceipt(posted.store, created.id)
-assert.ok(!("error" in reversed), JSON.stringify(reversed))
+const { reverseGoodsReceiptFully } = await import("../src/lib/gr-reversal.ts")
+const reversed = reverseGoodsReceiptFully(posted.store, created.id, { by: "Tester" })
+assert.ok(reversed.ok, JSON.stringify(reversed))
 ok(costOf() === 10_000, `reversal restores previous HPP (got ${costOf()})`)
 
 console.log(`gr-weighted-average self-check: ${n} checks passed`)
