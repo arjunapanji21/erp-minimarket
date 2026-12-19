@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react"
+import { useEffect, useMemo, useState } from "react"
 import { Link } from "react-router-dom"
 import { LockIcon, ShieldIcon } from "lucide-react"
 import { toast } from "sonner"
@@ -12,6 +12,7 @@ import { Label } from "@starter/ui/label"
 import { Separator } from "@starter/ui/separator"
 import { Switch } from "@starter/ui/switch"
 import { getCurrentActor, recordAudit } from "@/lib/audit-store"
+import { loadCashBankStore } from "@/lib/cash-bank-store"
 import { isLanSlaveDevice } from "@/lib/lan-role-store"
 import { DEFAULT_STORE_POLICY, HARD_MAX_CASH_MOVEMENT, STRICT_STORE_POLICY, rupiahText, type StorePolicy } from "@/lib/pos-cash-rules"
 import {
@@ -29,6 +30,7 @@ const LABELS: Record<keyof StorePolicy, string> = {
   voidStrictOrigin: "Void hanya di register asal",
   requireApprovalVoidRefund: "Refund/void butuh approval manager",
   allowNegativeStock: "Izinkan stok minus",
+  cashOutTransferAccounts: "Rekening setoran kas keluar",
 }
 
 type AmountKey = "cashVarianceTolerance" | "cashOutApprovalThreshold" | "cashMovementMax"
@@ -40,6 +42,7 @@ function canEditRole(role: string | undefined): boolean {
 }
 
 function describe(value: StorePolicy[keyof StorePolicy]): string {
+  if (Array.isArray(value)) return value.length === 0 ? "kosong" : value.map((a) => a.label).join(", ")
   if (typeof value === "boolean") return value ? "aktif" : "nonaktif"
   if (value === null) return "kosong"
   return rupiahText(Number(value))
@@ -96,6 +99,30 @@ export function StorePolicySettingsPanel() {
     setAmounts(amountText(p))
   }
 
+  /** Preset longgar/ketat tidak menghapus daftar rekening setoran yang sudah dipilih. */
+  function applyPreset(p: StorePolicy) {
+    applyAll({ ...p, cashOutTransferAccounts: draft.cashOutTransferAccounts })
+  }
+
+  // Rekening bank aktif di Kas & Bank; yang sudah terpilih tapi kini tidak ada tetap tampil agar bisa dilepas.
+  const bankAccounts = useMemo(() => {
+    const live = loadCashBankStore().accounts.filter((a) => a.type === "bank" && a.status === "active")
+    const known = new Set(live.map((a) => a.id))
+    return [
+      ...live.map((a) => ({ accountId: a.id, label: a.name })),
+      ...draft.cashOutTransferAccounts.filter((a) => !known.has(a.accountId)),
+    ]
+  }, [draft.cashOutTransferAccounts])
+
+  function toggleTransferAccount(account: { accountId: string; label: string }, on: boolean) {
+    setDraft((d) => ({
+      ...d,
+      cashOutTransferAccounts: on
+        ? [...d.cashOutTransferAccounts.filter((a) => a.accountId !== account.accountId), account]
+        : d.cashOutTransferAccounts.filter((a) => a.accountId !== account.accountId),
+    }))
+  }
+
   async function save() {
     const next: StorePolicy = { ...draft }
     for (const key of ["cashVarianceTolerance", "cashOutApprovalThreshold", "cashMovementMax"] as AmountKey[]) {
@@ -115,7 +142,7 @@ export function StorePolicySettingsPanel() {
       }
       next[key] = n
     }
-    const changed = (Object.keys(LABELS) as (keyof StorePolicy)[]).filter((k) => next[k] !== saved[k])
+    const changed = (Object.keys(LABELS) as (keyof StorePolicy)[]).filter((k) => JSON.stringify(next[k]) !== JSON.stringify(saved[k]))
     if (changed.length === 0) {
       toast.message("Tidak ada perubahan kebijakan.")
       return
@@ -221,6 +248,35 @@ export function StorePolicySettingsPanel() {
           )}
         </div>
 
+        <div className="space-y-3" data-testid="store-policy-transfer-accounts">
+          <h4 className="text-sm font-medium">Setor/transfer kas keluar ke rekening</h4>
+          <p className="text-xs text-muted-foreground">
+            Kasir bisa memilih "Setor/transfer ke rekening" saat kas keluar. Satu transaksi langsung mengurangi laci dan
+            menambah saldo rekening bank (bukan dicatat sebagai beban). Kasir hanya bisa memilih rekening yang dicentang
+            di sini. Ambang PIN supervisor mengikuti "Ambang PIN kas keluar" di atas. Setelah ini aktif, jangan lagi
+            mencatat kas masuk manual di Kas &amp; Bank untuk setoran kasir agar saldo tidak dobel.
+          </p>
+          {bankAccounts.length === 0 ? (
+            <p className="rounded-lg border border-dashed p-3 text-xs text-muted-foreground">
+              Belum ada rekening bank aktif. Buat rekening di menu Kas &amp; Bank terlebih dahulu.
+            </p>
+          ) : (
+            bankAccounts.map((account) => {
+              const on = draft.cashOutTransferAccounts.some((a) => a.accountId === account.accountId)
+              return (
+                <div key={account.accountId} className="flex items-center justify-between gap-4 rounded-lg border p-3">
+                  <Label htmlFor={`store-policy-trf-${account.accountId}`}>{account.label}</Label>
+                  <Switch
+                    id={`store-policy-trf-${account.accountId}`}
+                    checked={on}
+                    onCheckedChange={(checked) => toggleTransferAccount(account, checked)}
+                  />
+                </div>
+              )
+            })
+          )}
+        </div>
+
         <div className="space-y-3">
           <h4 className="text-sm font-medium">Void, refund &amp; retur</h4>
           <p className="text-xs text-muted-foreground">
@@ -248,10 +304,10 @@ export function StorePolicySettingsPanel() {
           <Button type="button" onClick={() => void save()} data-testid="store-policy-save">
             Simpan kebijakan
           </Button>
-          <Button type="button" variant="outline" onClick={() => applyAll(STRICT_STORE_POLICY)} data-testid="store-policy-strict">
+          <Button type="button" variant="outline" onClick={() => applyPreset(STRICT_STORE_POLICY)} data-testid="store-policy-strict">
             Isi semua mode ketat
           </Button>
-          <Button type="button" variant="ghost" onClick={() => applyAll(DEFAULT_STORE_POLICY)} data-testid="store-policy-loose">
+          <Button type="button" variant="ghost" onClick={() => applyPreset(DEFAULT_STORE_POLICY)} data-testid="store-policy-loose">
             Kembali ke bawaan longgar
           </Button>
         </div>

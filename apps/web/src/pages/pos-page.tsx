@@ -221,11 +221,13 @@ import {
   type ShiftConflict,
 } from "@/lib/pos-master-sync"
 import {
+  cashOutTransferBreakdown,
   drawerBreakdown,
   evaluateCashMovement,
   isSpuriousZeroCountAgainstOpening,
   refundIsCash,
   saleActionBlockedReason,
+  transferToLabel,
   varianceNeedsApproval,
   type RefundMethod,
 } from "@/lib/pos-cash-rules"
@@ -261,6 +263,7 @@ import {
   loadRecentPosSales,
   patchPosSale,
   POS_SALES_UI_WINDOW,
+  type CashOutDestination,
   type PosCashMovement,
   type PosSaleRecord,
 } from "@/lib/pos-sales-store"
@@ -1339,6 +1342,22 @@ export function PosPage() {
   const [cashMoveKind, setCashMoveKind] = React.useState<"cash-in" | "cash-out" | null>(null)
   const [cashMoveAmount, setCashMoveAmount] = React.useState("")
   const [cashMoveReason, setCashMoveReason] = React.useState("")
+  /** Kas keluar: "expense" = pengeluaran tunai (beban); "transfer" = setor ke rekening bank pemilik. */
+  const [cashMoveMode, setCashMoveMode] = React.useState<"expense" | "transfer">("expense")
+  const [cashMoveAccountId, setCashMoveAccountId] = React.useState("")
+  // Dialog kas keluar: mulai dari "Pengeluaran tunai"; daftar rekening setoran disegarkan saat dibuka.
+  React.useEffect(() => {
+    setCashMoveMode("expense")
+    setCashMoveAccountId("")
+    if (cashMoveKind !== "cash-out") return
+    let alive = true
+    void refreshCashLimits().then((limits) => {
+      if (alive) setCashLimits(limits)
+    })
+    return () => {
+      alive = false
+    }
+  }, [cashMoveKind])
   const [promos, setPromos] = React.useState<Promo[]>(() => loadPromos())
   const [members, setMembers] = React.useState<Member[]>(() => loadMembers())
   const [selectedMemberId, setSelectedMemberId] = React.useState<string | null>(null)
@@ -3301,10 +3320,47 @@ export function PosPage() {
     }
   }
 
+  /** Alasan otomatis "Setor ke <rekening>" — hanya menimpa alasan kosong atau alasan otomatis sebelumnya. */
+  function isAutoTransferReason(reason: string): boolean {
+    return reason.trim() === "" || reason.startsWith("Setor ke ")
+  }
+
+  function chooseCashMoveAccount(accountId: string) {
+    setCashMoveAccountId(accountId)
+    const account = cashLimits.cashOutTransferAccounts.find((a) => a.accountId === accountId)
+    if (account && isAutoTransferReason(cashMoveReason)) setCashMoveReason(`Setor ke ${account.label}`)
+  }
+
+  function changeCashMoveMode(mode: "expense" | "transfer") {
+    setCashMoveMode(mode)
+    if (mode === "expense") {
+      setCashMoveAccountId("")
+      if (cashMoveReason.startsWith("Setor ke ")) setCashMoveReason("")
+      return
+    }
+    // Hanya satu rekening diizinkan → langsung dipilih agar kasir tidak perlu klik lagi.
+    const only = cashLimits.cashOutTransferAccounts.length === 1 ? cashLimits.cashOutTransferAccounts[0] : null
+    if (only) chooseCashMoveAccount(only.accountId)
+  }
+
   function submitCashMovement() {
     const owned = requireOwnedShift()
     if (!owned || !cashMoveKind) return
     const amount = parseNominalInput(cashMoveAmount, currencySettings)
+    // Setor/transfer: rekening hanya dari daftar yang diizinkan pemilik (server memeriksa ulang).
+    let destination: CashOutDestination | undefined
+    if (cashMoveKind === "cash-out" && cashMoveMode === "transfer") {
+      const account = cashLimits.cashOutTransferAccounts.find((a) => a.accountId === cashMoveAccountId)
+      if (cashLimits.cashOutTransferAccounts.length === 0) {
+        toast.error("Belum ada rekening setoran. Minta pemilik mengatur rekening setoran di Pengaturan POS.")
+        return
+      }
+      if (!account) {
+        toast.error("Pilih rekening tujuan setoran.")
+        return
+      }
+      destination = { kind: "bank", accountId: account.accountId, accountLabel: account.label }
+    }
     if (!cashMoveReason.trim()) {
       toast.error("Alasan pergerakan kas wajib diisi.")
       return
@@ -3322,7 +3378,7 @@ export function PosPage() {
     }
     if (check.warning) toast.warning(check.warning)
     // Direct mode: a retry after a timeout reuses the id (the server dedups by movement id).
-    const cashKey = `${owned.id}|${cashMoveKind}|${amount}|${cashMoveReason.trim()}`
+    const cashKey = `${owned.id}|${cashMoveKind}|${amount}|${cashMoveReason.trim()}|${destination?.accountId ?? ""}`
     const priorCash = posWritesDirect() && directCashAttemptRef.current?.key === cashKey ? directCashAttemptRef.current : null
     const movement: PosCashMovement = {
       id: priorCash?.id ?? `CASH-${Date.now().toString(36).toUpperCase()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`,
@@ -3332,6 +3388,7 @@ export function PosPage() {
       reason: cashMoveReason.trim(),
       actorUsername: actor.username,
       at: priorCash?.at ?? new Date().toISOString(),
+      ...(destination ? { destination } : {}),
     }
     if (posWritesDirect()) directCashAttemptRef.current = { key: cashKey, id: movement.id, at: movement.at }
     if (check.needsApproval) {
@@ -3386,6 +3443,7 @@ export function PosPage() {
             reason: movement.reason,
             movementId: movement.id,
             shiftId,
+            destination: movement.destination ?? null,
           })
     if (!ledger.ok) {
       toast.message(
@@ -3396,15 +3454,24 @@ export function PosPage() {
       action: "create",
       module: "Point of Sale",
       entity: `Pergerakan kas ${movement.id}`,
-      details: `${kind === "cash-in" ? "Kas masuk" : "Kas keluar"} ${amount} pada shift ${shiftId}. Alasan: ${movement.reason}.${approver ? ` Disetujui ${approver}.` : ""}${ledger.ok ? " · Posting Kas & Bank OK." : ` · Kas & Bank: ${ledger.error}`}`,
-      metadata: { movementId: movement.id, kind, amount, approverUsername: approver, ledgerOk: ledger.ok },
+      details: `${kind === "cash-in" ? "Kas masuk" : "Kas keluar"} ${amount} pada shift ${shiftId}.${movement.destination ? ` ${transferToLabel(movement.destination)} (${movement.destination.accountId}).` : ""} Alasan: ${movement.reason}.${approver ? ` Disetujui ${approver}.` : ""}${ledger.ok ? " · Posting Kas & Bank OK." : ` · Kas & Bank: ${ledger.error}`}`,
+      metadata: {
+        movementId: movement.id,
+        kind,
+        amount,
+        approverUsername: approver,
+        ledgerOk: ledger.ok,
+        ...(movement.destination ? { destinationAccountId: movement.destination.accountId, destinationLabel: movement.destination.accountLabel } : {}),
+      },
     })
     setCashMoveKind(null)
     setCashMoveAmount("")
     setCashMoveReason("")
     toast.success(
       ledger.ok
-        ? "Pergerakan kas tercatat di POS dan Kas & Bank"
+        ? movement.destination
+          ? `Setoran ke ${movement.destination.accountLabel} tercatat di POS dan Kas & Bank`
+          : "Pergerakan kas tercatat di POS dan Kas & Bank"
         : "Pergerakan kas tercatat di POS",
     )
   }
@@ -3576,6 +3643,7 @@ export function PosPage() {
         cashRefunds: breakdown.cashRefunds,
         cashIn: breakdown.cashIn,
         cashOut: breakdown.cashOut,
+        cashOutTransfers: cashOutTransferBreakdown(movements, owned.id),
         expectedCash,
         countedCash,
         variance: closeVariance,
@@ -5733,6 +5801,48 @@ export function PosPage() {
             </DialogDescription>
           </DialogHeader>
           <div className="grid gap-3">
+            {cashMoveKind === "cash-out" ? (
+              <div className="grid gap-2" data-testid="pos-cash-move-mode">
+                <Label>Tujuan uang</Label>
+                <div className="grid grid-cols-2 gap-2">
+                  <Button
+                    type="button"
+                    variant={cashMoveMode === "expense" ? "default" : "outline"}
+                    onClick={() => changeCashMoveMode("expense")}
+                  >
+                    Pengeluaran tunai
+                  </Button>
+                  <Button
+                    type="button"
+                    variant={cashMoveMode === "transfer" ? "default" : "outline"}
+                    onClick={() => changeCashMoveMode("transfer")}
+                    data-testid="pos-cash-move-mode-transfer"
+                  >
+                    Setor/transfer ke rekening
+                  </Button>
+                </div>
+                {cashMoveMode === "transfer" ? (
+                  cashLimits.cashOutTransferAccounts.length === 0 ? (
+                    <p className="rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:bg-amber-950/40 dark:text-amber-200">
+                      Minta pemilik mengatur rekening setoran di Pengaturan POS.
+                    </p>
+                  ) : (
+                    <Select value={cashMoveAccountId} onValueChange={chooseCashMoveAccount}>
+                      <SelectTrigger id="pos-cash-move-account" aria-label="Rekening tujuan">
+                        <SelectValue placeholder="Pilih rekening tujuan" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {cashLimits.cashOutTransferAccounts.map((account) => (
+                          <SelectItem key={account.accountId} value={account.accountId}>
+                            {account.label}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  )
+                ) : null}
+              </div>
+            ) : null}
             <div className="grid gap-2">
               <Label htmlFor="pos-cash-move-amount">Nominal</Label>
               <AmountInput
@@ -5745,7 +5855,7 @@ export function PosPage() {
             </div>
             <div className="grid gap-2">
               <Label htmlFor="pos-cash-move-reason">Alasan (wajib)</Label>
-              <Input id="pos-cash-move-reason" value={cashMoveReason} onChange={(e) => setCashMoveReason(e.target.value)} placeholder="Mis. tambah modal kecil / bayar kurir" />
+              <Input id="pos-cash-move-reason" value={cashMoveReason} onChange={(e) => setCashMoveReason(e.target.value)} placeholder={cashMoveMode === "transfer" ? "Mis. Setor ke BCA" : "Mis. tambah modal kecil / bayar kurir"} />
             </div>
           </div>
           <DialogFooter>
