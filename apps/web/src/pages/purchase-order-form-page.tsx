@@ -8,7 +8,9 @@ import {
   CircleDotIcon,
   PackageCheckIcon,
   PlusIcon,
+  PrinterIcon,
   SendIcon,
+  Share2Icon,
   Trash2Icon,
   XCircleIcon,
 } from "lucide-react"
@@ -23,6 +25,7 @@ import { FormSkeleton } from "@/components/loading-skeletons"
 import { InventoryProductPicker } from "@/components/inventory-product-picker"
 import { InventoryQuickAddDialog } from "@/components/inventory-quick-add-dialog"
 import { PoStatusBadge } from "@/components/po-status-badge"
+import { usePoPrintShare } from "@/components/use-po-print-share"
 import { ShellMainContent } from "@/components/shell-main-content"
 import { Button } from "@starter/ui/button"
 import { Card, CardContent } from "@starter/ui/card"
@@ -229,6 +232,11 @@ export function PurchaseOrderFormPage() {
     }, 0)
   }, [form.lines])
 
+  const poPrint = usePoPrintShare()
+  const savedOrder = editingId
+    ? store.orders.find((item) => item.id === editingId) ?? null
+    : null
+
   const formReadOnly = Boolean(
     editingId &&
       store.orders.find((item) => item.id === editingId) &&
@@ -425,7 +433,7 @@ export function PurchaseOrderFormPage() {
 
   return (
     <div className="flex flex-1 flex-col">
-      <ShellMainContent className="@container/main flex flex-1 flex-col gap-2">
+      <ShellMainContent className={cn("@container/main flex flex-1 flex-col gap-2", poPrint.printingOrder && "print:hidden")}>
         <form
           id="po-form"
           className="flex flex-col gap-4 py-4 md:gap-5 md:py-6"
@@ -468,6 +476,29 @@ export function PurchaseOrderFormPage() {
                   {formReadOnly ? "Tutup" : "Batal"}
                 </Link>
               </Button>
+              {savedOrder ? (
+                <>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    title="Memakai data PO yang sudah disimpan"
+                    onClick={() => void poPrint.onPrint(savedOrder)}
+                  >
+                    <PrinterIcon />
+                    Cetak
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    title="Memakai data PO yang sudah disimpan"
+                    disabled={poPrint.sharing}
+                    onClick={() => void poPrint.onShare(savedOrder)}
+                  >
+                    <Share2Icon />
+                    Kirim ke owner
+                  </Button>
+                </>
+              ) : null}
               {!formReadOnly ? (
                 <Button type="submit">
                   <PlusIcon />
@@ -842,6 +873,7 @@ export function PurchaseOrderFormPage() {
           </Card>
         </form>
       </ShellMainContent>
+      {poPrint.printDocument}
 
       <InventoryQuickAddDialog
         open={quickAddOpen}
