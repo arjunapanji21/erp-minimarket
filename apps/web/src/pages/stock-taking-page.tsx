@@ -36,7 +36,8 @@ import {
 import { formatMoney } from "@/lib/currency-settings"
 import { useTx } from "@/lib/i18n"
 import { locationLabel } from "@/lib/movement-store"
-import { completeAndPostStockTaking } from "@/lib/stock-taking-complete"
+import { completeAndPostStockTaking, loadStockTakingForPosting } from "@/lib/stock-taking-complete"
+import { STOCK_TAKING_UPDATED_EVENT } from "@/lib/stock-count-queue"
 import {
   canCancelSession, canCompleteSession, canDeleteSession, canEditSession, canStartCounting,
   cancelStockTakingSession, deleteStockTakingSession,
@@ -89,9 +90,12 @@ export function StockTakingPage() {
     const onStorage = (e: StorageEvent) => {
       if (e.key === STOCK_TAKING_STORAGE_KEY || e.key === null) setStore(loadStockTakingStore())
     }
+    const onUpdated = () => setStore(loadStockTakingStore())
     window.addEventListener("storage", onStorage)
+    window.addEventListener(STOCK_TAKING_UPDATED_EVENT, onUpdated)
     return () => {
       window.removeEventListener("storage", onStorage)
+      window.removeEventListener(STOCK_TAKING_UPDATED_EVENT, onUpdated)
     }
   }, [])
 
@@ -178,8 +182,11 @@ export function StockTakingPage() {
   }
 
   /** Post a counting session: adjust global inventory + book ledger adjustments. */
-  function onComplete(id: string) {
-    const posted = completeAndPostStockTaking(store, id, tx)
+  async function onComplete(id: string) {
+    // Counts must be at the master and the session reloaded from it before posting.
+    const fresh = await loadStockTakingForPosting(id, tx)
+    if (!fresh) return
+    const posted = completeAndPostStockTaking(fresh, id, tx)
     if (posted) setStore(posted.store)
   }
 

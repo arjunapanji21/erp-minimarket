@@ -45,6 +45,8 @@ export type StockTakingLine = {
   countedQty: number | null
   /** Optional unit cost snapshot; 0 = cost not available. */
   unitCost: number
+  /** Catatan hitung dari master (event hitungan); dipertahankan agar cache = baris di master. */
+  notes?: string
 }
 
 export type StockTakingSession = {
@@ -337,6 +339,7 @@ function normalizeLine(raw: Partial<StockTakingLine> & { id?: string }): StockTa
         ? null
         : Math.max(0, Number(countedRaw) || 0),
     unitCost: Math.max(0, Number(raw.unitCost) || 0),
+    ...(raw.notes ? { notes: String(raw.notes) } : {}),
   }
 }
 
@@ -710,6 +713,8 @@ export function createAndStartStockTakingSession(
 
 /**
  * Upsert baris hitung (pola SO: scan → input qty fisik).
+ * Jalur hitung di halaman TIDAK memakai fungsi ini lagi: hitungan dikirim sebagai event lewat
+ * `stock-count-queue.ts` (tidak menulis/mengirim seluruh sesi). Dipertahankan untuk tes & alat lain.
  * Jika item sudah ada: timpa countedQty (atau akumulasi bila `accumulate`).
  */
 export function upsertStockTakingCount(

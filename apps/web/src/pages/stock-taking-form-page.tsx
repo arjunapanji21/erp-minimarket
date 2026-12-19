@@ -1,12 +1,13 @@
 "use client"
 
-import { useEffect, useRef, useState, type FormEvent } from "react"
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react"
 import { Link, useNavigate, useParams } from "react-router-dom"
 import {
   ArrowLeftIcon,
   CheckCircle2Icon,
   ChevronDownIcon,
   ClipboardCheckIcon,
+  CloudUploadIcon,
   PlayIcon,
   SaveIcon,
   Trash2Icon,
@@ -24,15 +25,19 @@ import { useTx } from "@/lib/i18n"
 import type { InventoryItem } from "@/lib/inventory-store"
 import { loadLanDeviceId } from "@/lib/lan-role-store"
 import { locationLabel } from "@/lib/movement-store"
-import { completeAndPostStockTaking } from "@/lib/stock-taking-complete"
+import {
+  getCountQueueState, OUTDATED_MASTER_MESSAGE, pendingCountEvents, recordLineCount, recordLineRemoval,
+  recordStockCount, retryCountQueueNow, startStockCountAutoFlush, STOCK_COUNT_NOTICE_EVENT,
+  STOCK_COUNT_QUEUE_EVENT, STOCK_TAKING_UPDATED_EVENT, withPendingCounts, type StockCountNotice,
+} from "@/lib/stock-count-queue"
+import { completeAndPostStockTaking, loadStockTakingForPosting } from "@/lib/stock-taking-complete"
 import { currentActorName, defaultCountLocationId } from "@/lib/stock-locations"
 import {
   canCancelSession, canCompleteSession, canDeleteSession, canEditSession, canStartCounting,
   cancelStockTakingSession, claimStockTakingSession, createAndStartStockTakingSession,
   deleteStockTakingSession, isStockTakingClaimHeldByOther, loadStockTakingStore,
-  nextStockTakingNumber, persistStockTakingStore, releaseStockTakingClaim, removeStockTakingLine,
-  startCountingSession, STOCK_TAKING_STORAGE_KEY, updateStockTakingLineCount,
-  updateStockTakingSession, upsertStockTakingCount,
+  nextStockTakingNumber, persistStockTakingStore, releaseStockTakingClaim,
+  startCountingSession, STOCK_TAKING_STORAGE_KEY, updateStockTakingSession,
   type StockTakingActor, type StockTakingSession, type StockTakingStatus, type StockTakingStore,
 } from "@/lib/stock-taking-store"
 import { businessDate } from "@/lib/business-day"
@@ -147,15 +152,45 @@ export function StockTakingFormPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [editingId])
 
+  // Counts are sent as events through a durable queue (stock-count-queue.ts): the page shows the
+  // cached session + whatever is still waiting to be sent, and reacts to the queue and cache changing.
+  const [queueTick, setQueueTick] = useState(0)
   useEffect(() => {
+    startStockCountAutoFlush()
+    const reload = () => setStore(loadStockTakingStore())
     const onStorage = (e: StorageEvent) => {
-      if (e.key === STOCK_TAKING_STORAGE_KEY || e.key === null) setStore(loadStockTakingStore())
+      if (e.key === STOCK_TAKING_STORAGE_KEY || e.key === null) reload()
+    }
+    const onQueue = () => setQueueTick((n) => n + 1)
+    const onNotice = (e: Event) => {
+      const notice = (e as CustomEvent<StockCountNotice>).detail
+      if (!notice || (editingId && notice.sessionId !== editingId)) return
+      toast.error(notice.message, { duration: 12_000 })
     }
     window.addEventListener("storage", onStorage)
-    return () => window.removeEventListener("storage", onStorage)
-  }, [])
+    window.addEventListener(STOCK_TAKING_UPDATED_EVENT, reload)
+    window.addEventListener(STOCK_COUNT_QUEUE_EVENT, onQueue)
+    window.addEventListener(STOCK_COUNT_NOTICE_EVENT, onNotice)
+    return () => {
+      window.removeEventListener("storage", onStorage)
+      window.removeEventListener(STOCK_TAKING_UPDATED_EVENT, reload)
+      window.removeEventListener(STOCK_COUNT_QUEUE_EVENT, onQueue)
+      window.removeEventListener(STOCK_COUNT_NOTICE_EVENT, onNotice)
+    }
+  }, [editingId])
 
-  const editingSession = editingId ? store.sessions.find((s) => s.id === editingId) : undefined
+  const storedSession = editingId ? store.sessions.find((s) => s.id === editingId) : undefined
+  const pendingEvents = useMemo(
+    () => (editingId ? pendingCountEvents(editingId) : []),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [editingId, queueTick],
+  )
+  const pendingCount = pendingEvents.length
+  const queueState = getCountQueueState()
+  const editingSession = useMemo(
+    () => (storedSession ? withPendingCounts(storedSession, pendingEvents) : undefined),
+    [storedSession, pendingEvents],
+  )
   const formReadOnly = Boolean(editingSession && !canEditSession(editingSession.status))
   const claimHeldByOther = Boolean(
     editingSession &&
@@ -216,14 +251,14 @@ export function StockTakingFormPage() {
   /** Save session header (location, notes, …) and return to the list. */
   function onSaveHeader(event: FormEvent) {
     event.preventDefault()
-    if (!editingId || !editingSession || formReadOnly) return
+    if (!editingId || !editingSession || !storedSession || formReadOnly) return
     const result = updateStockTakingSession(store, editingId, {
       number: form.number,
       date: form.date,
       locationId: form.locationId,
       countedBy: form.countedBy,
       notes: form.notes,
-      lines: editingSession.lines.map((l) => ({
+      lines: storedSession.lines.map((l) => ({
         id: l.id,
         itemId: l.itemId,
         sku: l.sku,
@@ -247,43 +282,23 @@ export function StockTakingFormPage() {
     return false
   }
 
-  function applyCountMutation(result: StockTakingStore | { error: string }) {
-    if ("error" in result) { toast.error(result.error); return }
-    commitStore(result, undefined, editingId ? { upsertIds: [editingId] } : undefined)
-    syncForm(result)
+  function afterRecord(result: { ok: true } | { ok: false; error: string }) {
+    if (!result.ok) toast.error(result.error)
   }
 
   function onCountItem(item: InventoryItem, quantity: number, opts?: { accumulate?: boolean }) {
     if (!editingId || !editingSession || !guardClaim()) return
-    applyCountMutation(
-      upsertStockTakingCount(store, editingId, {
-        item,
-        countedQty: quantity,
-        accumulate: opts?.accumulate,
-        actor: actorFor(),
-        expectedUpdatedAt: editingSession.updatedAt,
-      }),
-    )
+    afterRecord(recordStockCount(editingSession, actorFor(), { item, countedQty: quantity, accumulate: opts?.accumulate }))
   }
 
   function onUpdateCountedLine(lineId: string, quantity: number) {
     if (!editingId || !editingSession || !guardClaim()) return
-    applyCountMutation(
-      updateStockTakingLineCount(store, editingId, lineId, quantity, {
-        actor: actorFor(),
-        expectedUpdatedAt: editingSession.updatedAt,
-      }),
-    )
+    afterRecord(recordLineCount(editingSession, actorFor(), lineId, quantity))
   }
 
   function onRemoveCountedLine(lineId: string) {
     if (!editingId || !editingSession || !guardClaim()) return
-    applyCountMutation(
-      removeStockTakingLine(store, editingId, lineId, {
-        actor: actorFor(),
-        expectedUpdatedAt: editingSession.updatedAt,
-      }),
-    )
+    afterRecord(recordLineRemoval(editingSession, actorFor(), lineId))
   }
 
   function onTakeOverClaim() {
@@ -314,11 +329,21 @@ export function StockTakingFormPage() {
     navigate(LIST_PATH)
   }
 
-  function onComplete(id: string) {
-    const posted = completeAndPostStockTaking(store, id, tx)
-    if (!posted) return
-    setStore(posted.store)
-    navigate(LIST_PATH)
+  const [posting, setPosting] = useState(false)
+  async function onComplete(id: string) {
+    if (posting) return
+    setPosting(true)
+    try {
+      // All counts must be at the master; the session is reloaded from it before posting.
+      const fresh = await loadStockTakingForPosting(id, tx)
+      if (!fresh) return
+      const posted = completeAndPostStockTaking(fresh, id, tx)
+      if (!posted) return
+      setStore(posted.store)
+      navigate(LIST_PATH)
+    } finally {
+      setPosting(false)
+    }
   }
 
   if (!hydrated) {
@@ -413,6 +438,33 @@ export function StockTakingFormPage() {
             </div>
           </div>
 
+          {editingSession && pendingCount > 0 ? (
+            <div
+              role="status"
+              data-testid="st-unsent-counts"
+              className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-sm"
+            >
+              <div className="min-w-0">
+                <p className="flex items-center gap-1.5 font-medium text-amber-900 dark:text-amber-200">
+                  <CloudUploadIcon className="size-4 shrink-0" />
+                  {tx(`${pendingCount} counts not sent yet`, `${pendingCount} hitungan belum terkirim`)}
+                </p>
+                <p className="text-xs text-muted-foreground">
+                  {queueState.blocked === "outdated-master"
+                    ? OUTDATED_MASTER_MESSAGE
+                    : queueState.blocked === "needs-login"
+                      ? tx("Sign in again to send the counts. They stay saved on this device.", "Login ulang untuk mengirim hitungan. Hitungan tetap tersimpan di perangkat ini.")
+                      : queueState.blocked === "offline"
+                        ? tx("Master unreachable — counts are saved on this device and will be sent automatically.", "Master belum terjangkau — hitungan tersimpan di perangkat ini dan dikirim otomatis saat tersambung.")
+                        : tx("Sending to the master…", "Sedang dikirim ke master…")}
+                </p>
+              </div>
+              <Button type="button" size="sm" variant="outline" onClick={() => void retryCountQueueNow()}>
+                {tx("Send now", "Kirim sekarang")}
+              </Button>
+            </div>
+          ) : null}
+
           {editingSession ? (
             <div className="grid min-w-0 gap-4 lg:grid-cols-[minmax(0,1fr)_20rem] lg:items-start lg:gap-6">
               <div className="min-w-0">
@@ -474,9 +526,11 @@ export function StockTakingFormPage() {
                       <Button
                         type="button"
                         className="h-12 bg-emerald-600 text-white hover:bg-emerald-600/90 sm:h-9"
-                        onClick={() => onComplete(editingSession.id)}
+                        disabled={pendingCount > 0 || posting}
+                        title={pendingCount > 0 ? tx(`${pendingCount} counts not sent yet`, `${pendingCount} hitungan belum terkirim`) : undefined}
+                        onClick={() => void onComplete(editingSession.id)}
                       >
-                        <CheckCircle2Icon />{tx("Complete & Post", "Selesai & Posting")}
+                        <CheckCircle2Icon />{pendingCount > 0 ? tx(`Waiting to send (${pendingCount})`, `Menunggu terkirim (${pendingCount})`) : tx("Complete & Post", "Selesai & Posting")}
                       </Button>
                     ) : null}
                   </>

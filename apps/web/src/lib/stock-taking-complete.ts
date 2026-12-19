@@ -3,8 +3,10 @@ import { loadInventory, persistInventory } from "@/lib/inventory-store"
 import { loadMovementStore, persistMovementStore } from "@/lib/movement-store"
 import { flushFifoJournals, queueFifoJournal } from "@/lib/fifo-cost-client"
 import { businessDate } from "@/lib/business-day"
+import { postingBlockedReason, refreshSessionFromMaster } from "@/lib/stock-count-queue"
 import {
   completeStockTakingSession,
+  loadStockTakingStore,
   persistStockTakingStore,
   sessionTotals,
   type StockTakingSession,
@@ -12,6 +14,30 @@ import {
 } from "@/lib/stock-taking-store"
 
 type Tx = (en: string, id: string) => string
+
+/**
+ * Before posting: every count of the session must have reached the master, then the session is
+ * reloaded from the master so the posted lines are exactly what the master holds (counts from
+ * other phones included). Returns the fresh store, or null (with a toast) when posting must wait.
+ */
+export async function loadStockTakingForPosting(id: string, tx: Tx): Promise<StockTakingStore | null> {
+  const blocked = postingBlockedReason(id)
+  if (blocked) { toast.error(blocked); return null }
+  try {
+    const row = await refreshSessionFromMaster(id)
+    if (!row) { toast.error(tx("Session not found on the master", "Sesi tidak ditemukan di master")); return null }
+  } catch {
+    toast.error(tx(
+      "Could not load the latest session from the master — check the connection and try again",
+      "Tidak bisa memuat sesi terbaru dari master — periksa koneksi lalu coba lagi",
+    ))
+    return null
+  }
+  // Counts may have been added while the session was loading.
+  const late = postingBlockedReason(id)
+  if (late) { toast.error(late); return null }
+  return loadStockTakingStore()
+}
 
 /**
  * Post a counting session: adjust global inventory, book movement ledger
@@ -23,6 +49,8 @@ export function completeAndPostStockTaking(
   id: string,
   tx: Tx,
 ): { store: StockTakingStore; session: StockTakingSession } | null {
+  const pending = postingBlockedReason(id)
+  if (pending) { toast.error(pending); return null }
   const freshInventory = loadInventory()
   const freshMovements = loadMovementStore()
   const result = completeStockTakingSession(store, id, freshInventory, freshMovements)

@@ -44,6 +44,8 @@ export const EPOCH_KEEP_KEYS = [
   "starter.pos.pin-credentials",
   "starter.pos.outbox-close-exceptions",
   "starter.pos.shift-conflict",
+  // Hitungan stok opname belum terkirim: id event idempoten, dikirim ulang aman (sesi hilang → ditolak dengan pesan).
+  "starter.stock-taking.count-queue",
   "starter.auth.session",
   "starter.lan.master-host",
   "starter.lan.device-token",
