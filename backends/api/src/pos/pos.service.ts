@@ -120,7 +120,32 @@ type ServerSettings = {
   voidStrictOrigin: boolean;
   /** true = void/refund/retur dari kasir wajib approval supervisor diverifikasi master. */
   requireApprovalVoidRefund: boolean;
+  /**
+   * Rekening bank yang boleh dipilih kasir sebagai tujuan "setor/transfer" pada kas keluar.
+   * Hanya diatur owner/admin; kasir tidak bisa mengetik rekening bebas.
+   */
+  cashOutTransferAccounts: CashOutTransferAccount[];
 };
+
+export type CashOutTransferAccount = { accountId: string; label: string };
+
+const MAX_TRANSFER_ACCOUNTS = 20;
+
+/** Daftar rekening setoran dari baris pengaturan: buang entri rusak, dedup per accountId. */
+export function parseTransferAccounts(raw: unknown): CashOutTransferAccount[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const out: CashOutTransferAccount[] = [];
+  for (const item of raw) {
+    const accountId = String((item as { accountId?: unknown } | null)?.accountId ?? "").trim();
+    if (!accountId || accountId.length > 100 || seen.has(accountId)) continue;
+    const label = String((item as { label?: unknown } | null)?.label ?? "").trim().slice(0, 80) || accountId;
+    seen.add(accountId);
+    out.push({ accountId, label });
+    if (out.length >= MAX_TRANSFER_ACCOUNTS) break;
+  }
+  return out;
+}
 
 /** Revisi skema kebijakan: baris tanpa revisi berasal dari default ketat lama (commit sebelum r8). */
 export const STORE_POLICY_REVISION = 2;
@@ -665,6 +690,7 @@ export class PosService {
       blockCashOutOverDrawer: row.blockCashOutOverDrawer === true,
       voidStrictOrigin: row.voidStrictOrigin === true,
       requireApprovalVoidRefund: row.requireApprovalVoidRefund === true,
+      cashOutTransferAccounts: parseTransferAccounts(row.cashOutTransferAccounts),
     };
   }
 
@@ -1158,6 +1184,8 @@ export class PosService {
       actorUsername?: string;
       at?: string;
       approvalId?: string;
+      /** Kas keluar yang disetor/ditransfer ke rekening bank pemilik (bukan beban). */
+      destination?: { kind?: string; accountId?: string; accountLabel?: string } | null;
     },
   ): Promise<EntityRow> {
     return this.exclusiveRegister(async () => {
@@ -1170,7 +1198,9 @@ export class PosService {
           (existing.shiftId === shiftId || existing.localShiftId === shiftId) &&
           existing.deviceId === device.id &&
           String(existing.kind) === String(input.kind ?? "") &&
-          Math.abs((Number(existing.amount) || 0) - (Number(input.amount) || 0)) < 0.005;
+          Math.abs((Number(existing.amount) || 0) - (Number(input.amount) || 0)) < 0.005 &&
+          String((existing.destination as { accountId?: unknown } | null | undefined)?.accountId ?? "") ===
+            String(input.destination?.accountId ?? "").trim();
         if (same) return existing;
         // Same id, different content: never overwrite; record the conflict once for review.
         const excId = `exc-conflict-cash-${id}`;
@@ -1200,6 +1230,23 @@ export class PosService {
       if (!Number.isFinite(amount) || amount <= 0) throw new BadRequestException("Nominal tidak valid");
       const reason = String(input.reason ?? "").trim();
       if (!reason) throw new BadRequestException("Alasan wajib diisi");
+      // Setor/transfer ke rekening: hanya kas keluar, dan hanya rekening yang diizinkan owner/admin.
+      let destination: { kind: "bank"; accountId: string; accountLabel: string } | null = null;
+      if (input.destination !== undefined && input.destination !== null) {
+        if (kind !== "cash-out") throw new BadRequestException("Tujuan rekening hanya untuk kas keluar");
+        if (String(input.destination.kind ?? "") !== "bank") {
+          throw new BadRequestException("Tujuan kas keluar harus berupa rekening bank");
+        }
+        const accountId = String(input.destination.accountId ?? "").trim();
+        const allowed = (await this.settings()).cashOutTransferAccounts.find((a) => a.accountId === accountId);
+        if (!accountId || !allowed) {
+          throw new BadRequestException(
+            "Rekening tujuan tidak ada di daftar yang diizinkan. Minta pemilik mengatur rekening setoran di Pengaturan POS.",
+          );
+        }
+        // Label resmi dari daftar pemilik, bukan dari kiriman kasir.
+        destination = { kind: "bank", accountId, accountLabel: allowed.label };
+      }
       const { shift, linkedFrom } = await this.resolveLocalShift(device, shiftId, {
         registerCode: device.registerCode ?? null,
         cashierUsername: input.actorUsername,
@@ -1253,6 +1300,7 @@ export class PosService {
         reason: reason.slice(0, 200),
         approvalId: approverUsername ? input.approvalId : null,
         approverUsername,
+        ...(destination ? { destination } : {}),
         // Mode longgar: kas keluar melebihi perkiraan isi laci dicatat sebagai tanda tinjau.
         ...(overDrawer ? { overDrawer: true } : {}),
         ...(late
@@ -3616,6 +3664,19 @@ export class PosService {
     for (const key of ["allowNegativeStock", "blockCashOutOverDrawer", "voidStrictOrigin", "requireApprovalVoidRefund"] as const) {
       if (typeof patch[key] === "boolean") next[key] = patch[key];
     }
+    if ("cashOutTransferAccounts" in patch) {
+      const raw = patch.cashOutTransferAccounts;
+      if (!Array.isArray(raw) || raw.length > MAX_TRANSFER_ACCOUNTS) {
+        throw new BadRequestException(`cashOutTransferAccounts harus daftar (maks ${MAX_TRANSFER_ACCOUNTS} rekening)`);
+      }
+      for (const item of raw) {
+        const accountId = String((item as { accountId?: unknown } | null)?.accountId ?? "").trim();
+        if (!accountId || accountId.length > 100) {
+          throw new BadRequestException("Setiap rekening setoran wajib punya accountId");
+        }
+      }
+      next.cashOutTransferAccounts = parseTransferAccounts(raw);
+    }
     if (Number.isFinite(Number(patch.currencyFractionDigits))) {
       next.currencyFractionDigits = Math.max(0, Math.min(4, Number(patch.currencyFractionDigits)));
     }
@@ -3624,7 +3685,9 @@ export class PosService {
     next.updatedAt = new Date().toISOString();
     await this.save(SETTINGS, next, "update", device.id);
     const after = await this.settings();
-    const changed = (Object.keys(after) as Array<keyof ServerSettings>).filter((k) => after[k] !== before[k]);
+    const changed = (Object.keys(after) as Array<keyof ServerSettings>).filter(
+      (k) => JSON.stringify(after[k]) !== JSON.stringify(before[k]),
+    );
     if (changed.length > 0) {
       // Jejak audit server (append-only) untuk setiap perubahan kebijakan.
       const actor = sessionUser ? await this.db.get("auth_accounts", sessionUser.accountId) : null;
