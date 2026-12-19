@@ -209,6 +209,13 @@ import {
   POS_SHIFT_REMAP_EVENT,
   POS_SHIFT_RECONCILED_EVENT,
   shiftRecordFromMaster,
+  commitPosAction,
+  ensureShiftOpenOnMaster,
+  isShiftOpenAcked,
+  posWritesDirect,
+  preflightDirectWrite,
+  registerShiftConflict,
+  PosWriteError,
   type ShiftConflict,
 } from "@/lib/pos-master-sync"
 import {
@@ -1637,7 +1644,7 @@ export function PosPage() {
           toast.message(tx("Cart is empty", "Keranjang kosong"))
           return
         }
-        openCheckout()
+        void openCheckout()
       },
       openShift: () => {
         if (shift) {
@@ -1668,10 +1675,11 @@ export function PosPage() {
           toast.message(tx("Cart is empty", "Keranjang kosong"))
           return
         }
-        openCheckout()
-        window.setTimeout(() => {
-          document.getElementById("pos-discount")?.focus()
-        }, 50)
+        void openCheckout().then(() => {
+          window.setTimeout(() => {
+            document.getElementById("pos-discount")?.focus()
+          }, 50)
+        })
       },
     })
     // Intentional: bind stable window listener; handlers close over latest state.
@@ -2145,6 +2153,64 @@ export function PosPage() {
     return access.owned
   }
 
+  function shiftOpenPayload(opened: PosShiftRecord) {
+    return {
+      id: opened.id,
+      registerCode: getRegisterCode(),
+      cashierUsername: opened.cashierUsername,
+      cashierName: opened.cashierName,
+      openingCash: opened.openingCash,
+      openedAt: opened.openedAt,
+    }
+  }
+
+  /** Direct mode: continue this register's shift that is still open on the master (same cashier). */
+  async function resumeMasterShiftDirect(): Promise<boolean> {
+    const master = await fetchMasterOpenShift(getRegisterCode())
+    if (master.status !== "open") return false
+    const record = shiftRecordFromMaster(master.summary)
+    if (normalizePosUsername(master.summary.shift.cashierUsername) !== normalizePosUsername(actor.username)) return false
+    persistOwnedShift(record, actor.username)
+    setShift(record)
+    setForeignShift(null)
+    setMovements(loadCashMovements())
+    recordAudit({
+      action: "update",
+      module: "Point of Sale",
+      entity: `Shift ${record.id}`,
+      details: `Shift ${record.id} dilanjutkan dari master (modal ${record.openingCash}).`,
+      metadata: { shiftId: record.id, resumedFromMaster: true },
+    })
+    return true
+  }
+
+  /**
+   * Direct mode (master PC / browser): make sure the server has this shift before a transaction that
+   * depends on it. False = stop (message shown, nothing stored, nothing queued).
+   */
+  async function announceShiftDirect(current: PosShiftRecord): Promise<boolean> {
+    if (!posWritesDirect() || isShiftOpenAcked(current.id)) return true
+    try {
+      await ensureShiftOpenOnMaster(shiftOpenPayload(current))
+      return true
+    } catch (error) {
+      const original = error instanceof PosWriteError ? error.original : error
+      const active = registerShiftConflict(original)
+      if (active) {
+        if (await resumeMasterShiftDirect().catch(() => false)) {
+          toast.message(`Shift ${active.id} masih terbuka di master — dilanjutkan. Ulangi transaksi.`)
+        } else {
+          toast.error(
+            `Register ini masih punya shift terbuka milik ${active.cashierName} di master (${active.id}). Minta pemiliknya atau supervisor menutupnya dulu.`,
+          )
+        }
+      } else {
+        toast.error(error instanceof Error ? error.message : String(error))
+      }
+      return false
+    }
+  }
+
   function ensureShift(): PosShiftRecord | null {
     const access = resolveShiftAccess(actor.username)
     if (access.foreign) {
@@ -2168,14 +2234,13 @@ export function PosPage() {
     persistOwnedShift(opened, actor.username)
     setShift(opened)
     setForeignShift(null)
-    pushShiftOpenToMaster({
-      id: opened.id,
-      registerCode: getRegisterCode(),
-      cashierUsername: opened.cashierUsername,
-      cashierName: opened.cashierName,
-      openingCash: opened.openingCash,
-      openedAt: opened.openedAt,
-    })
+    if (posWritesDirect()) {
+      // Master / browser: no outbox. Announce early; every transaction re-checks before it is sent
+      // (`announceShiftDirect`), so a failure here is harmless.
+      void ensureShiftOpenOnMaster(shiftOpenPayload(opened)).catch(() => undefined)
+    } else {
+      pushShiftOpenToMaster(shiftOpenPayload(opened))
+    }
     recordAudit({
       action: "create",
       module: "Point of Sale",
@@ -3744,7 +3809,14 @@ export function PosPage() {
     })
   }
 
-  function openCheckout() {
+  async function openCheckout() {
+    // Master / browser write straight to the server: do not start a payment the server cannot take.
+    if (posWritesDirect() && !(await preflightDirectWrite())) {
+      toast.error(
+        "Server toko tidak menjawab — penjualan belum bisa disimpan. Periksa aplikasi server/koneksi, lalu coba lagi.",
+      )
+      return
+    }
     setCartOpen(false)
     refreshPaymentOptions()
     setTendered("")
@@ -3772,6 +3844,8 @@ export function PosPage() {
 
   // Kunci sinkron (ref, bukan state): dua klik dalam satu frame membaca closure lama yang sama.
   const completingSaleRef = React.useRef(false)
+  // Direct mode: identity of the last sale whose send failed/timed out (kept for an idempotent retry).
+  const directSaleAttemptRef = React.useRef<{ key: string; id: string; saleNo: string; completedAt: string } | null>(null)
   async function completeSale() {
     if (completingSaleRef.current) return
     completingSaleRef.current = true
@@ -3828,14 +3902,36 @@ export function PosPage() {
         ? ` · Ref ${paymentReference.trim()}`
         : ""
     const registerCode = getRegisterCode()
+    // Master PC / browser: write straight to the server, wait for its OK, then apply local effects.
+    const direct = posWritesDirect()
+    if (direct && !(await announceShiftDirect(ownedShift))) return
+    // A retry of the SAME sale after a timeout must reuse id + number: the server may have stored it
+    // already and dedups by id (never a double receipt).
+    const attemptKey = direct
+      ? JSON.stringify({
+          shift: ownedShift.id,
+          account: paymentOption.accountId,
+          total,
+          tendered: tenderedValue + exchangeCredit,
+          member: selectedMember?.id ?? null,
+          promo: activePromo?.eligible ? activePromo.promo.id : null,
+          discount: totalDiscount,
+          redeem: redeemPoints,
+          exchange: pendingExchange?.returnId ?? null,
+          reference: referenceFilled ? paymentReference.trim() : null,
+          lines: cartDetails.map((l) => [l.productId, l.unit, l.quantity, l.unitPrice]),
+        })
+      : ""
+    const prior =
+      direct && directSaleAttemptRef.current?.key === attemptKey ? directSaleAttemptRef.current : null
     const sale: PosSaleRecord = {
-      id: `sale-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
-      saleNo: allocateSaleNo(registerCode),
+      id: prior?.id ?? `sale-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+      saleNo: prior?.saleNo ?? allocateSaleNo(registerCode),
       registerCode,
       shiftId: ownedShift.id,
       cashierUsername: ownedShift.cashierUsername,
       cashierName: ownedShift.cashierName,
-      completedAt: new Date().toISOString(),
+      completedAt: prior?.completedAt ?? new Date().toISOString(),
       lines: cartDetails.map((l) => {
         // No cost snapshot here: HPP is the FIFO actual cost the master draws from the purchase
         // layers when it accepts the sale (owner policy); the average helper never feeds COGS.
@@ -3880,8 +3976,9 @@ export function PosPage() {
       discount: totalDiscount,
       discountApproval: promoDiscount === 0 && manualDiscountAmount > 0 ? discountApproval : null,
     }
-    // Poin diperoleh dihitung dari tier member sebelum transaksi ini.
+    // Poin diperoleh dihitung dari tier member sebelum transaksi ini (murni: belum ada efek samping).
     let earnedPoints = 0
+    let membersAfterSale: Member[] | null = null
     if (selectedMember) {
       const applied = applySaleToMember(members, selectedMember.id, {
         total,
@@ -3889,8 +3986,7 @@ export function PosPage() {
       })
       earnedPoints = applied.pointsEarned
       sale.pointsEarned = earnedPoints
-      setMembers(applied.members)
-      persistMembers(applied.members)
+      membersAfterSale = applied.members
     }
     let promosAfterSale = promos
     if (activePromo?.eligible) {
@@ -3906,12 +4002,31 @@ export function PosPage() {
         sale.issuedVoucherExpiresAt = issued.voucher.expiresAt
       }
     }
+    if (direct) {
+      directSaleAttemptRef.current = { key: attemptKey, id: sale.id, saleNo: sale.saleNo, completedAt: sale.completedAt }
+      try {
+        await commitPosAction({ kind: "sale", sale })
+      } catch (error) {
+        // Not stored: no local effect, the cart stays. A refusal is final for this attempt; a
+        // timeout may still have been stored, so the retry keeps the same id.
+        if (error instanceof PosWriteError && error.kind === "rejected") directSaleAttemptRef.current = null
+        toast.error(
+          `${error instanceof Error ? error.message : "Penjualan BELUM tersimpan."} Keranjang tidak berubah — coba lagi.`,
+        )
+        return
+      }
+      directSaleAttemptRef.current = null
+    }
+    if (membersAfterSale) {
+      setMembers(membersAfterSale)
+      persistMembers(membersAfterSale)
+    }
     if (promosAfterSale !== promos) {
       setPromos(promosAfterSale)
       persistPromos(promosAfterSale)
     }
     setSales(appendPosSale(sale).slice(0, POS_SALES_UI_WINDOW))
-    pushSaleToMaster(sale)
+    if (!direct) pushSaleToMaster(sale)
     const deducted = adjustStockForLines(sale.lines, -1)
     const ledger = postPosSaleToLedger({
       accountId: paymentOption.accountId,
