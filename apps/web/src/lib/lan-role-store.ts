@@ -16,6 +16,10 @@ export { isBrowserLanOrigin, isBrowserServerOnly }
 export const LAN_MASTER_HOST_KEY = "starter.lan.master-host"
 export const LAN_DEVICE_TOKEN_KEY = "starter.lan.device-token"
 export const LAN_DEVICE_ID_KEY = "starter.lan.device-id"
+/** Browser: fixed `x-device-token` value; identity comes from the login session (ADR-014). */
+export const BROWSER_DEVICE_MARKER = "browser"
+/** Browser: random id sent at login so the server keeps one device (register) per browser. */
+export const LAN_BROWSER_ID_KEY = "starter.lan.browser-id"
 /** Cache lokal kode pairing (fallback browser; sumber otoritatif di Tauri = pairing-code.txt). */
 export const LAN_PAIRING_CODE_KEY = "starter.lan.pairing-code"
 export const LAN_ROLE_EVENT = "starter:lan-role-updated"
@@ -175,6 +179,8 @@ export function isLanSlaveDevice(): boolean {
 }
 
 export function loadLanDeviceToken(): string | null {
+  // Browser: no pairing — the marker identifies the client kind, the login session identifies the user.
+  if (isBrowserServerOnly()) return BROWSER_DEVICE_MARKER
   try {
     return localStorage.getItem(LAN_DEVICE_TOKEN_KEY)
   } catch {
@@ -187,6 +193,68 @@ export function loadLanDeviceId(): string | null {
     return localStorage.getItem(LAN_DEVICE_ID_KEY)
   } catch {
     return null
+  }
+}
+
+const BROWSER_ID_PATTERN = /^[A-Za-z0-9-]{8,64}$/
+
+/**
+ * Stable id of this browser profile. A browser that was paired with an old claim code starts
+ * from its old device id, so the server adopts that device (register + open shift stay).
+ */
+export function loadOrCreateBrowserId(): string {
+  try {
+    const stored = localStorage.getItem(LAN_BROWSER_ID_KEY)?.trim()
+    if (stored && BROWSER_ID_PATTERN.test(stored)) return stored
+    const legacy = localStorage.getItem(LAN_DEVICE_ID_KEY)?.trim()
+    const next = legacy && BROWSER_ID_PATTERN.test(legacy) ? legacy : crypto.randomUUID()
+    localStorage.setItem(LAN_BROWSER_ID_KEY, next)
+    return next
+  } catch {
+    // Storage blocked: a per-page id still lets this tab log in.
+    return crypto.randomUUID()
+  }
+}
+
+/** Short device name shown in the master's device list, e.g. "Android Chrome". */
+export function browserDeviceLabel(): string {
+  const ua = typeof navigator === "undefined" ? "" : navigator.userAgent
+  const os = /Android/i.test(ua)
+    ? "Android"
+    : /iPhone|iPad|iPod/i.test(ua)
+      ? "iPhone"
+      : /Windows/i.test(ua)
+        ? "Windows"
+        : /Mac/i.test(ua)
+          ? "Mac"
+          : "Perangkat"
+  const browser = /Edg\//i.test(ua)
+    ? "Edge"
+    : /Firefox|FxiOS/i.test(ua)
+      ? "Firefox"
+      : /Chrome|CriOS/i.test(ua)
+        ? "Chrome"
+        : /Safari/i.test(ua)
+          ? "Safari"
+          : "Browser"
+  return `${os} ${browser}`
+}
+
+/** Browser: remember the device the server assigned at login (id for the device list, register for receipts). */
+export function persistBrowserLoginDevice(device: { id?: unknown; registerCode?: unknown } | null | undefined): void {
+  if (!device) return
+  try {
+    if (typeof device.id === "string" && device.id) localStorage.setItem(LAN_DEVICE_ID_KEY, device.id)
+    if (typeof device.registerCode === "string" && device.registerCode) {
+      localStorage.setItem(REGISTER_CODE_KEY, device.registerCode)
+    }
+    localStorage.setItem(LAN_SERVER_ROLE_KEY, "slave")
+    // Mark the master host so the role is clear in the UI (this is not a local master).
+    if (typeof window !== "undefined") {
+      persistLanMasterHost(`${window.location.hostname}:${window.location.port || "8787"}`)
+    }
+  } catch {
+    /* ignore */
   }
 }
 
@@ -394,26 +462,8 @@ export async function ensureLanDeviceToken(options?: {
 }): Promise<string | null> {
   const existing = loadLanDeviceToken()
 
-  // Browser server-only: jangan auto-pair sebagai master; wajib klaim register (#68).
-  if (isBrowserServerOnly()) {
-    if (!existing) return null
-    if (!options?.forceValidate) return existing
-    try {
-      const base = resolveLanApiBaseUrl()
-      if (!base) return existing
-      const { getSafeFetch } = await import("@starter/client-sdk")
-      const res = await getSafeFetch()(`${base}/devices/me`, {
-        headers: { "x-device-token": existing },
-      })
-      if (res.status === 401) {
-        clearLanDeviceCredentials()
-        return null
-      }
-      return existing
-    } catch {
-      return existing
-    }
-  }
+  // Browser server-only: never a master and never paired — the marker is always available.
+  if (isBrowserServerOnly()) return BROWSER_DEVICE_MARKER
 
   if (existing) {
     if (isLanSlaveDevice()) return existing
@@ -472,173 +522,6 @@ export type LanDeviceInfo = {
   lastSeenAt?: string | null
 }
 
-export type BrowserRegisterInfo = {
-  id: string
-  registerCode: string
-  label: string
-  status: string
-  expiresAt: string
-  createdAt: string
-  claimedAt: string | null
-  claimedByDeviceId: string | null
-  /** Pending claim past its expiry (older masters omit this field). */
-  expired?: boolean
-}
-
-export type BrowserRegisterIssue = {
-  id: string
-  registerCode: string
-  claimCode: string
-  expiresAt: string
-  label: string
-}
-
-/** Master: terbitkan register tetap + klaim untuk HP/laptop browser (#68). */
-export async function createBrowserRegister(input?: {
-  label?: string
-  registerCode?: string
-}): Promise<BrowserRegisterIssue> {
-  const res = await masterDeviceRequest("/devices/browser-registers", {
-    method: "POST",
-    body: JSON.stringify({
-      label: input?.label,
-      registerCode: input?.registerCode,
-    }),
-  })
-  if (!res.ok) {
-    throw new Error(await readErrorMessage(res, `Gagal menerbitkan register (HTTP ${res.status})`))
-  }
-  return (await res.json()) as BrowserRegisterIssue
-}
-
-export async function listBrowserRegisters(): Promise<BrowserRegisterInfo[]> {
-  const res = await masterDeviceRequest("/devices/browser-registers")
-  if (!res.ok) {
-    throw new Error(await readErrorMessage(res, `Gagal memuat register browser (HTTP ${res.status})`))
-  }
-  return (await res.json()) as BrowserRegisterInfo[]
-}
-
-/** Master (owner/admin/manager): delete one claim code — revoked and removed from the list. */
-export async function deleteBrowserRegister(id: string): Promise<void> {
-  const res = await masterDeviceRequest(`/devices/browser-registers/${encodeURIComponent(id)}`, {
-    method: "DELETE",
-  })
-  if (!res.ok) {
-    throw new Error(await readErrorMessage(res, `Gagal menghapus kode klaim (HTTP ${res.status})`))
-  }
-}
-
-/** Master (owner/admin/manager): remove claim codes that are used, expired or revoked. */
-export async function cleanupBrowserRegisters(): Promise<{ removed: number }> {
-  const res = await masterDeviceRequest("/devices/browser-registers/cleanup", { method: "POST", body: "{}" })
-  if (!res.ok) {
-    throw new Error(await readErrorMessage(res, `Gagal membersihkan kode klaim (HTTP ${res.status})`))
-  }
-  return (await res.json()) as { removed: number }
-}
-
-/** Browser: tukar klaim menjadi token perangkat + register tetap (nama dari label master). */
-export async function pairBrowserDevice(input: {
-  claimCode: string
-}): Promise<{
-  deviceId: string
-  token: string
-  role: "slave"
-  registerCode: string
-  clientKind: "browser"
-}> {
-  const base = resolveLanApiBaseUrl()
-  if (!base) throw new Error("URL API master tidak tersedia")
-  const { getSafeFetch } = await import("@starter/client-sdk")
-  const res = await getSafeFetch()(`${base}/devices/pair-browser`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({
-      claimCode: input.claimCode.trim(),
-    }),
-  })
-  if (!res.ok) {
-    throw new Error(await readErrorMessage(res, `Pairing browser gagal (HTTP ${res.status})`))
-  }
-  const data = (await res.json()) as {
-    deviceId: string
-    token: string
-    role: "slave"
-    registerCode: string
-    clientKind: "browser"
-  }
-  persistBrowserPairing(data)
-  return data
-}
-
-function persistBrowserPairing(data: { deviceId: string; token: string; registerCode?: string | null }): void {
-  persistLanDeviceCredentials(data.deviceId, data.token)
-  try {
-    localStorage.setItem(LAN_SERVER_ROLE_KEY, "slave")
-    if (data.registerCode) localStorage.setItem(REGISTER_CODE_KEY, data.registerCode)
-    // Tandai host master agar peran jelas di UI (bukan master lokal).
-    if (typeof window !== "undefined") {
-      const host = window.location.hostname
-      const port = window.location.port || "8787"
-      persistLanMasterHost(`${host}:${port}`)
-    }
-  } catch {
-    /* ignore */
-  }
-}
-
-export type BrowserDeviceSessionResult = "restored" | "refreshed" | "none"
-
-let browserSessionSync: Promise<BrowserDeviceSessionResult> | null = null
-
-/**
- * #79 Safari: the master mirrors the browser device token in a first-party HttpOnly
- * cookie. Safari ITP wipes localStorage after 7 days without a visit, but keeps that
- * cookie, so the token is restored here instead of asking for a new claim code.
- * With a token present the call only renews the cookie (also migrates older pairings).
- * Never clears local credentials; runs once per page load.
- */
-export function syncBrowserDeviceSession(): Promise<BrowserDeviceSessionResult> {
-  if (!isBrowserServerOnly()) return Promise.resolve("none")
-  browserSessionSync ??= (async (): Promise<BrowserDeviceSessionResult> => {
-    const base = resolveLanApiBaseUrl()
-    if (!base) return "none"
-    const existing = loadLanDeviceToken()
-    try {
-      const { getSafeFetch } = await import("@starter/client-sdk")
-      const res = await getSafeFetch()(`${base}/devices/browser-session`, {
-        method: "POST",
-        credentials: "same-origin",
-        headers: {
-          "content-type": "application/json",
-          ...(existing ? { "x-device-token": existing } : {}),
-        },
-        body: "{}",
-      })
-      if (!res.ok) return "none"
-      const data = (await res.json()) as {
-        deviceId?: string
-        token?: string
-        registerCode?: string | null
-      }
-      if (typeof data.token === "string" && data.token && typeof data.deviceId === "string") {
-        persistBrowserPairing({ deviceId: data.deviceId, token: data.token, registerCode: data.registerCode })
-        return "restored"
-      }
-      return "refreshed"
-    } catch {
-      return "none"
-    }
-  })()
-  return browserSessionSync
-}
-
-/** True bila klien browser belum punya token perangkat. */
-export function needsBrowserPairing(): boolean {
-  return isBrowserServerOnly() && !loadLanDeviceToken()
-}
-
 async function masterDeviceRequest(path: string, init: RequestInit = {}): Promise<Response> {
   const base = resolveLanApiBaseUrl()
   if (!base) throw new Error("URL API master tidak tersedia")
@@ -668,7 +551,7 @@ export async function setLanDeviceReplica(id: string, enabled: boolean): Promise
   if (!res.ok) throw new Error(await readErrorMessage(res, `Gagal mengatur replika (HTTP ${res.status})`))
 }
 
-/** Master (owner/manager): cabut token perangkat — perangkat itu harus pairing ulang. */
+/** Master (owner/manager): cabut perangkat — EXE harus pairing ulang, browser harus login lagi. */
 export async function revokeLanDevice(id: string): Promise<void> {
   const res = await masterDeviceRequest(`/devices/${encodeURIComponent(id)}`, { method: "DELETE" })
   if (!res.ok) throw new Error(await readErrorMessage(res, `Gagal mencabut perangkat (HTTP ${res.status})`))

@@ -49,7 +49,7 @@ export function isSetupCompleted(): boolean {
 
 /** True bila belum ada akun pemilik — wizard wajib sebelum login. */
 export function needsSetup(): boolean {
-  // Browser server-only: pairing di /pair-browser, bukan wizard EXE (#68).
+  // Browser server-only: cukup login (tanpa pairing), bukan wizard EXE (ADR-014).
   if (isBrowserServerOnly()) return false
   // Slave yang sudah pair (atau ditandai selesai) → login akun master, bukan wizard owner.
   if (isLanSlaveDevice()) {

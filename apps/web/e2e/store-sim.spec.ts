@@ -57,7 +57,6 @@ async function seedMasterData() {
 
 async function pairAs(ctx: BrowserContext, page: Page, username: string, label: string) {
   const { base } = stack()
-  const reg = await api("/devices/browser-registers", { method: "POST", body: JSON.stringify({ label }) })
   await page.addInitScript(() => {
     try {
       sessionStorage.setItem("starter.runtime.force-browser-server-only", "1")
@@ -65,15 +64,14 @@ async function pairAs(ctx: BrowserContext, page: Page, username: string, label: 
       /* ignore */
     }
   })
-  await page.goto(`${base}/pair-browser`)
-  await page.locator("#browser-claim-code").fill(reg.body.claimCode as string)
-  await page.getByRole("button", { name: /pasang|hubungkan|daftar|pair|lanjut/i }).first().click()
+  await page.goto(`${base}/login`)
   await page.locator("#login").waitFor({ state: "visible", timeout: 60_000 })
   await page.locator("#login").fill(username)
   await page.locator("#password").fill(PASSWORD)
   await page.locator("form button[type=submit]").first().click()
-  await expect(page).not.toHaveURL(/\/login|\/pair-browser/, { timeout: 60_000 })
+  await expect(page).not.toHaveURL(/\/login/, { timeout: 60_000 })
   void ctx
+  void label
 }
 
 test.describe.serial("simulasi toko", () => {

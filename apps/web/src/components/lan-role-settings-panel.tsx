@@ -10,7 +10,6 @@ import { useTx } from "@/lib/i18n"
 import { LanDevicesCard } from "@/components/lan-devices-card"
 import { ReplicaFailoverPanel } from "@/components/replica-failover-panel"
 import { LanBrowserUrlCard } from "@/components/lan-browser-url-card"
-import { LanBrowserRegistersCard } from "@/components/lan-browser-registers-card"
 import { resetKitDataClient } from "@/lib/kit-data-client"
 import {
   LAN_ROLE_EVENT,
@@ -578,7 +577,6 @@ export function LanRoleSettingsPanel() {
             </p>
           </div>
           <LanBrowserUrlCard addresses={masterAddresses} />
-          <LanBrowserRegistersCard />
           <div className="grid gap-2 rounded-lg border p-3">
             <Label>{tx("Slave pairing code", "Kode pairing slave")}</Label>
             <div className="flex flex-wrap items-center gap-2">

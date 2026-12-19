@@ -49,12 +49,11 @@ export const HELP_DOC_SECTIONS: HelpDocSection[] = [
     moduleId: null,
     title: "Akses online: buka ERP toko dari HP di luar toko",
     summary:
-      "PC master bisa membuka alamat toko (mis. toko1.lnkrs.cloud) lewat internet tanpa ubah router atau firewall. Hanya untuk pemilik/admin/manager.",
+      "PC master bisa membuka alamat toko (mis. toko1.lnkrs.cloud) lewat internet tanpa ubah router atau firewall. Semua peran bisa login dari HP; sesi tersimpan sampai keluar atau perangkat dicabut.",
     steps: [
       "Di PC master: Pengaturan → Akses Online. Minta kode aktivasi sekali pakai ke vendor LUNAKERAS (berlaku 24 jam).",
       "Masukkan kode lalu tekan Aktifkan. Status berubah menjadi Online dalam sekitar setengah menit.",
-      "Buat register browser di Pengaturan → Peran LAN, lalu pasangkan HP dengan kode klaim sekali pakai.",
-      "Buka alamat toko di HP, login dengan akun owner/admin/manager.",
+      "Buka alamat toko di HP lalu login dengan akun Anda. Tidak perlu kode pairing atau kode klaim.",
     ],
     tips: [
       "Pakai kata sandi yang kuat; alamat toko dapat dijangkau dari internet.",

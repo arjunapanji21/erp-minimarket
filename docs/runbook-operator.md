@@ -137,10 +137,12 @@ instal EXE — asalkan **PC master** menyala dan aplikasi desktop-nya berjalan.
 
 1. Di PC master: **Pengaturan → Peran LAN** → pastikan peran **Master** → **Cek koneksi**.
 2. Salin URL `http://<ip-master>:8787/` atau pindai QR di kartu *Buka ERP di browser*.
-3. **Pairing perangkat browser (sekali):** di master, kartu *Register browser* →
-   **Terbitkan register** → salin **kode klaim**. Di HP/laptop buka URL → layar
-   *Pasangkan browser* → isi nama + kode klaim. Register (mis. `B1`) tetap setelah
-   refresh. Login user seperti biasa (izin mengikuti peran akun, bukan karena browser).
+3. **Tanpa pairing:** buka URL di HP/laptop lalu **login** seperti biasa — tidak ada kode
+   klaim. Saat login pertama server membuat perangkat browser (register `B1`, `B2`, …) yang
+   tetap dipakai browser itu di login berikutnya. Izin mengikuti peran akun. Perangkat
+   terlihat di **Pengaturan → Peran LAN → Perangkat terpasang**; **Cabut** = browser itu
+   langsung logout. Lewat alamat tunnel semua peran (termasuk kasir) boleh login; sesi
+   tersimpan sampai keluar sendiri atau dicabut.
 4. Firewall tetap hanya TCP **8787** di profil **Private/Domain** — **jangan** port-forward
    ke internet / WAN.
 5. Printer: pasang di **perangkat yang mencetak**. Cetak thermal senyap (ESC/POS) hanya di

@@ -37,7 +37,7 @@ const TONE_CLASS: Record<StatusTone, string> = {
 }
 
 type Props = {
-  /** Buka tab "Peran LAN" (kartu register browser #68). */
+  /** Buka tab "Peran LAN" (daftar perangkat). */
   onOpenLanTab?: () => void
 }
 
@@ -336,8 +336,8 @@ export function OnlineAccessSettingsPanel({ onOpenLanTab }: Props) {
           </li>
           <li>
             {tx(
-              "A phone must be paired first: create a browser register and enter its one-time claim code on the phone.",
-              "HP harus dipasangkan dulu: buat register browser lalu masukkan kode klaim sekali pakai di HP.",
+              "A phone only needs the store address and a login. Any role (cashier, manager, owner) can sign in; the session stays until you sign out or revoke the device in Settings → LAN role.",
+              "HP cukup membuka alamat toko lalu login. Semua peran (kasir, manajer, pemilik) boleh masuk; sesi tersimpan sampai keluar sendiri atau perangkatnya dicabut di Pengaturan → Peran LAN.",
             )}{" "}
             {onOpenLanTab ? (
               <button type="button" className="font-medium text-foreground underline underline-offset-2" onClick={onOpenLanTab}>

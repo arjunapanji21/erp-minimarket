@@ -92,6 +92,10 @@ check("restore non-darurat tidak diblokir kebijakan (401, bukan 403)", restore.s
 const noAuth = await call("GET", "/sync/changes?since=0");
 check("data tanpa token perangkat ditolak (401/403/404)", [401, 403, 404].includes(noAuth.status), `status ${noAuth.status}`);
 
+// 4b) Penanda browser tanpa sesi login: data ditolak (401 LOGIN_REQUIRED), tanpa pairing.
+const noSession = await call("GET", "/collections/inventory", { headers: { "x-device-token": "browser" } });
+check("data dengan penanda browser tanpa sesi → 401", noSession.status === 401, `status ${noSession.status}`);
+
 // 5) SPA + header keamanan + kompresi.
 const spa = await call("GET", "/", { headers: { "accept-encoding": "gzip, br" } });
 check("SPA / → 200", spa.status === 200, `status ${spa.status}`);
@@ -105,14 +109,17 @@ const lat = [];
 for (let i = 0; i < SAMPLES; i += 1) { const r = await call("GET", "/health"); if (r.status === 200) lat.push(r.ms); }
 check(`latensi /health (${lat.length}/${SAMPLES} sukses)`, lat.length >= Math.ceil(SAMPLES * 0.9), lat.length ? `p50 ${pct(lat, 50).toFixed(0)} ms, p95 ${pct(lat, 95).toFixed(0)} ms, maks ${Math.max(...lat).toFixed(0)} ms` : "tidak ada sampel");
 
-// 7) Brute force pairing browser → 429 (opsional, mengunci IP pemanggil sementara).
+// 7) Brute force login (penanda browser) → 429 (opsional, mengunci IP pemanggil sementara).
 if (flag("--bruteforce")) {
   let got429 = false;
   for (let i = 0; i < 15 && !got429; i += 1) {
-    const r = await call("POST", "/devices/pair-browser", { body: { claimCode: "ZZZZZZ" } });
+    const r = await call("POST", "/auth/verify", {
+      headers: { "x-device-token": "browser" },
+      body: { login: "uji-tunnel", password: "salah", browserId: "tunnel-e2e-check-0001" },
+    });
     if (r.status === 429) got429 = true;
   }
-  check("brute force kode klaim → 429", got429, got429 ? "ok" : "tidak pernah 429");
+  check("brute force login → 429", got429, got429 ? "ok" : "tidak pernah 429");
 }
 
 const failed = results.filter((r) => r.required && !r.ok);

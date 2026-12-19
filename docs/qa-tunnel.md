@@ -27,7 +27,7 @@ kode aktivasi dari `add <toko>`, EXE rilis kandidat.
 
 - [ ] **Instal bersih & upgrade dari v1.0.56** di Windows 10 dan 11 (installer per-user, tanpa admin), Defender aktif. Catat deteksi AV (nama + versi definisi). Upgrade saat frpc berjalan **tidak** gagal "file in use".
 - [ ] **Aktivasi**: Pengaturan → Akses Online → kode → status **Online ≤ 30 dtk**. Jalankan `pnpm qa:tunnel https://<toko>.lnkrs.cloud` dari jaringan lain (HP tethering): semua ✔.
-- [ ] **HP 4G**: buka alamat toko → pairing browser (register browser #68) → login owner → dashboard → transaksi tulis (mis. input pengeluaran) → muncul di master.
+- [ ] **HP 4G**: buka alamat toko → login owner (tanpa kode klaim) →  dashboard → transaksi tulis (mis. input pengeluaran) → muncul di master. Ulangi dengan akun **kasir** (harus bisa login), tutup tab lalu buka lagi (tetap login, tanpa idle timeout), lalu **Cabut** perangkat itu di master → HP kembali ke halaman login.
 - [ ] **Restore non-darurat via tunnel**: dari HP owner `POST /system/restore` dengan token sesi + PIN → berhasil pada backup uji; `/system/emergency/restore` dan `/system/factory-reset` tetap 403. (Rute baru di #75 review — belum ada tombol UI; uji via API/skrip.)
 - [ ] **Reboot PC** → autostart tray → Online tanpa interaksi.
 - [ ] **Putus internet 5 menit** → alamat toko menampilkan halaman offline → pulih otomatis; **LAN/POS tetap normal** selama putus (uji transaksi kasir slave).
