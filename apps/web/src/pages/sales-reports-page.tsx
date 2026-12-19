@@ -58,6 +58,7 @@ import {
 } from "@/lib/sales-report"
 import { buildAnalyticsSummary, summaryFromReportDigest } from "@/lib/analytics-metrics"
 import { POS_SALES_KEY, POS_SALES_UPDATED_EVENT, loadPosSales, type PosSaleRecord } from "@/lib/pos-sales-store"
+import { useMasterChangedTick } from "@/hooks/use-master-changed"
 import { fetchSalesReportDigest, type SalesReportDigest } from "@/lib/pos-master-sync"
 import { SALES_ORDER_STORAGE_KEY } from "@/lib/sales-order-store"
 import { downloadCsv } from "@/lib/valuation-store"
@@ -118,6 +119,7 @@ export function SalesReportsPage() {
   const [localReady, setLocalReady] = useState(false)
   const [categoryMap, setCategoryMap] = useState<Map<string, string> | null>(null)
 
+  const masterChangedTick = useMasterChangedTick()
   useEffect(() => {
     const bump = () => setTick((n) => n + 1)
     const onStorage = (e: StorageEvent) => {
@@ -147,7 +149,7 @@ export function SalesReportsPage() {
     return () => {
       cancelled = true
     }
-  }, [period, allTime, tick])
+  }, [period, allTime, tick, masterChangedTick])
 
   // Heavy local ledger: defer to idle — never block first paint / filter chrome.
   useEffect(() => {

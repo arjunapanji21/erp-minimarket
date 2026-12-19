@@ -12,6 +12,7 @@ import {
   TableHeader,
   TableRow,
 } from "@starter/ui/table"
+import { useMasterChangedTick } from "@/hooks/use-master-changed"
 import { loadEntries, type AuditEntry } from "@/lib/audit-store"
 import { posExceptionLabel } from "@/lib/review-reasons"
 import { formatMoney, loadCurrencySettings } from "@/lib/currency-settings"
@@ -84,6 +85,7 @@ export function PosExceptionsPanel() {
   // E16: data lintas register dari master (stok kurang, selisih kas, review penjualan).
   const [master, setMaster] = useState<{ exceptions: MasterPosException[]; closedShifts: MasterClosedShift[] } | null>(null)
   const [masterState, setMasterState] = useState<"loading" | "ok" | "offline">("loading")
+  const masterChangedTick = useMasterChangedTick()
   useEffect(() => {
     let alive = true
     void fetchMasterExceptionData().then((data) => {
@@ -94,7 +96,7 @@ export function PosExceptionsPanel() {
     return () => {
       alive = false
     }
-  }, [])
+  }, [masterChangedTick])
   // Shift reconcile reports (read-only): per shift, expected cash from the complete data vs count.
   const [reconcileReports, setReconcileReports] = useState<ShiftReconcileReportRow[]>([])
   const [reportsReload, setReportsReload] = useState(0)
@@ -434,6 +436,7 @@ export function PosExceptionInboxCard() {
   const currency = loadCurrencySettings()
   const [data, setData] = useState<MasterPosException[] | null>(null)
   const [offline, setOffline] = useState(false)
+  const masterChangedTick = useMasterChangedTick()
   useEffect(() => {
     let alive = true
     void fetchMasterExceptionData()
@@ -447,7 +450,7 @@ export function PosExceptionInboxCard() {
     return () => {
       alive = false
     }
-  }, [])
+  }, [masterChangedTick])
   const rows = (data ?? []).slice(0, 20)
   return (
     <div className="space-y-3 rounded-lg border p-4" data-testid="inbox-pos-exceptions">
