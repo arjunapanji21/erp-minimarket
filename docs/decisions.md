@@ -243,3 +243,25 @@ Indeks:
 3. **Master lama kembali hidup** dengan DB lebih lama → harus ditolak/di-reset (runbook: hapus/arsipkan DB lama sebelum dinyalakan).
 
 **Konsekuensi.** Kehilangan data maksimum = interval snapshot (default 30 menit) dikurangi yang tertutup outbox/pull; RTO beberapa menit tanpa internet.
+
+
+---
+
+## ADR-015 — Pembalik dan revisi penerimaan barang (GRN)
+
+**Status.** Accepted (bagian GRN; bagian kas keluar transfer ditambahkan oleh PR lain).
+
+**Konteks.** Pembatalan GRN hanya membalik stok; jurnal Persediaan/Utang tidak dibalik bila tagihan tidak ditemukan, GRN dengan DP tidak bisa dibatalkan, tagihan dihapus, dan dokumen hasil pembalikan bisa dihapus (jejak jurnal putus). Klien juga harus membatalkan lalu mengetik ulang seluruh GRN hanya untuk memperbaiki satu angka.
+
+**Keputusan.**
+
+- **Pembalik, bukan hapus.** `reverseGoodsReceiptFully` (`gr-reversal.ts`) menjalankan langkah berurutan yang masing-masing idempoten (tag jurnal / `reversalOf` mutasi): jurnal Persediaan/Utang `[GRN-AP-REV n]` selalu bila `[GRN-AP n]` ada (cermin jurnal asal, termasuk PPN Masukan), `[GRN-NB-REV n]` + mutasi Kas & Bank balik, `[GRN-PAID-REV n]` + mutasi Kas & Bank balik untuk DP/bayar saat terima, tagihan AP menjadi `void` (tetap tercatat, tidak dihapus), stok + HPP rata-rata. Status GRN menjadi `reversed` (bukan `cancelled`) dengan `reversedAt/By/Reason`, dan tidak bisa dihapus. Bila proses berhenti di tengah, menjalankannya lagi melanjutkan tanpa dobel.
+- **Pembayaran AP terpisah** (lewat Utang Usaha setelah penerimaan) tetap harus dibatalkan lebih dulu; DP yang dibayar saat terima ikut dibalik.
+- **Mutasi stok pembalik** diberi `reversalOf` (id mutasi masuk yang dibalik) dan catatan "Pembalik GRN-xxx".
+- **Revisi ("Ubah GRN")** untuk GRN `posted` tanpa retur dan tanpa pembayaran AP setelah penerimaan, oleh owner/admin/manager, alasan wajib: pembalik penuh revisi lama + posting isi baru sebagai revisi n+1. Dokumen tetap satu (id/nomor sama); `revision` naik dan `revisions[]` menyimpan ringkasan versi lama. Tag jurnal: revisi 1 memakai `[GRN-AP n]`, revisi k ≥ 2 memakai `[GRN-AP n#rk]` (juga `-REV`, `-NB`, `-PAID`); tagihan revisi k ≥ 2 bermemo "· revisi k"; mutasi masuk revisi k ≥ 2 bertanda `grRevision`. Vendor boleh diganti hanya bila belum ada DP/bayar.
+- **DP pada revisi dibalik lalu diposting ulang** (pasangan `[GRN-PAID-REV]` / `[GRN-PAID …#rk]` di GL dan Kas & Bank) — netto nol di kas bila DP sama. Melewati kedua jurnal itu ditolak: tag revisi berikutnya tidak akan punya pasangan kas untuk dibalik bila GRN dibatalkan kemudian.
+- **Ditolak: jurnal selisih saja.** Lebih kecil, tetapi lapisan FIFO per baris dan PPN per baris menjadi sulit benar.
+- **Data lama.** Cek & Perbaiki (master, perlu konfirmasi PIN pemilik) memposting jurnal pembalik untuk GRN `cancelled` yang masih punya `[GRN-AP n]` tanpa `[GRN-AP-REV n]` (sisi uang saja; stok GRN itu sudah dibalik oleh alur lama) lalu menandainya `reversed`.
+- **Form GRN.** Input "Nilai invoice" dihapus: total = nilai GRN dari baris (`resolveGrInvoiceAmount`). Pengguna memilih Cara bayar (Tempo / Lunas saat terima / Tanpa tagihan) dan mengisi DP; status turunan: DP 0 → `unpaid`, 0 < DP < total → `partial`, DP ≥ total → `paid`; sisa = total − DP (read-only); DP > total ditolak. "Dibayar dari" = Kas atau Bank (`paidFromKind`). GRN lama dengan `invoiceAmount` tetap dihormati.
+
+**Konsekuensi.** Pembatalan/revisi tidak atomik antar penyimpanan klien (stok, GL, AP, Kas & Bank); keandalan datang dari langkah idempoten + guard di muka, bukan dari transaksi. Pindah ke penulisan server tetap menjadi jalan jangka panjang.

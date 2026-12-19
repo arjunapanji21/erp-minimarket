@@ -128,6 +128,30 @@ export type GrReturn = {
   createdAt: string
 }
 
+/** Snapshot of a superseded revision (kept for the "Riwayat revisi" list). */
+export type GrRevisionRecord = {
+  /** The revision that was replaced (1 = the original posting). */
+  revision: number
+  revisedAt: string
+  revisedBy: string
+  reason: string
+  vendor: string
+  date: string
+  /** Receipt total (bill value) of the replaced revision. */
+  total: number
+  /** DP / paid at receipt of the replaced revision. */
+  paid: number
+  lines: Array<{
+    description: string
+    sku?: string
+    unit: string
+    qty: number
+    unitCost?: number
+    discountKind?: GrDiscountKind
+    discountValue?: number
+  }>
+}
+
 export type GoodsReceipt = {
   id: string
   number: string
@@ -164,6 +188,8 @@ export type GoodsReceipt = {
   returns?: GrReturn[]
   /** Revision counter (absent = 1). Journals of revision n ≥ 2 are tagged `#rn` (see `grTagNumber`). */
   revision?: number
+  /** Summaries of the revisions this one replaced, oldest first. */
+  revisions?: GrRevisionRecord[]
   /** Set when `status` is `reversed`. */
   reversedAt?: string
   reversedBy?: string
@@ -533,6 +559,9 @@ function normalizeReceipt(
       ? { returns: raw.returns.map(normalizeReturn).filter((r): r is GrReturn => Boolean(r)) }
       : {}),
     ...(Number(raw.revision) > 1 ? { revision: Math.floor(Number(raw.revision)) } : {}),
+    ...(Array.isArray(raw.revisions) && raw.revisions.length > 0
+      ? { revisions: raw.revisions.map(normalizeRevisionRecord).filter((r): r is GrRevisionRecord => Boolean(r)) }
+      : {}),
     ...(raw.status === "reversed"
       ? {
           reversedAt: raw.reversedAt ? String(raw.reversedAt) : undefined,
@@ -541,6 +570,30 @@ function normalizeReceipt(
         }
       : {}),
     updatedAt: String(raw.updatedAt || nowIso()),
+  }
+}
+
+function normalizeRevisionRecord(raw: Partial<GrRevisionRecord>): GrRevisionRecord | null {
+  if (!raw || !Number.isFinite(Number(raw.revision))) return null
+  return {
+    revision: Math.max(1, Math.floor(Number(raw.revision))),
+    revisedAt: String(raw.revisedAt || nowIso()),
+    revisedBy: String(raw.revisedBy || ""),
+    reason: String(raw.reason || ""),
+    vendor: String(raw.vendor || ""),
+    date: String(raw.date || today()).slice(0, 10),
+    total: Math.max(0, Number(raw.total) || 0),
+    paid: Math.max(0, Number(raw.paid) || 0),
+    lines: Array.isArray(raw.lines)
+      ? raw.lines.map((l) => ({
+          description: String(l?.description || ""),
+          ...(l?.sku ? { sku: String(l.sku) } : {}),
+          unit: String(l?.unit || "pcs"),
+          qty: Math.max(0, Number(l?.qty) || 0),
+          ...(l?.unitCost !== undefined && Number.isFinite(Number(l.unitCost)) ? { unitCost: Number(l.unitCost) } : {}),
+          ...normalizeGrDiscount(l?.discountKind, l?.discountValue),
+        }))
+      : [],
   }
 }
 
@@ -763,49 +816,47 @@ export function createGoodsReceipt(input: {
   }
 }
 
-export function updateGoodsReceipt(
-  store: GrStore,
-  id: string,
-  input: {
-    number: string
-    poId: string
-    poNumber: string
-    vendor: string
-    vendorId?: string
-    date: string
-    invoiceStatus?: GrInvoiceStatus
-    invoiceAmount?: number
-    invoiceAmountPaid?: number
-    paidFromKind?: GrPaidFromKind
-    noBillTreatment?: GrNoBillTreatment
-    purchaseTaxMode?: GrPurchaseTaxMode
-    purchaseTaxPercent?: number
-    lines: Array<{
-      id?: string
-      poLineId: string
-      description: string
-      unit: string
-      orderedQty: number
-      receivedQty: number
-      itemId?: string
-      sku?: string
-      unitCost?: number
-      marginPercent?: number
-      sellPrice?: number
-      discountKind?: GrDiscountKind
-      discountValue?: number
-    }>
+export type GrEditInput = {
+  number: string
+  poId: string
+  poNumber: string
+  vendor: string
+  vendorId?: string
+  date: string
+  invoiceStatus?: GrInvoiceStatus
+  invoiceAmount?: number
+  invoiceAmountPaid?: number
+  paidFromKind?: GrPaidFromKind
+  noBillTreatment?: GrNoBillTreatment
+  purchaseTaxMode?: GrPurchaseTaxMode
+  purchaseTaxPercent?: number
+  lines: Array<{
+    id?: string
+    poLineId: string
+    description: string
+    unit: string
+    orderedQty: number
+    receivedQty: number
+    itemId?: string
+    sku?: string
+    unitCost?: number
+    marginPercent?: number
+    sellPrice?: number
     discountKind?: GrDiscountKind
     discountValue?: number
-    notes?: string
-  },
-): GrStore | { error: string } {
-  const existing = store.receipts.find((item) => item.id === id)
-  if (!existing) return { error: "Penerimaan barang tidak ditemukan" }
-  if (existing.status !== "draft") {
-    return { error: "Hanya penerimaan draf yang bisa diubah" }
-  }
+  }>
+  discountKind?: GrDiscountKind
+  discountValue?: number
+  notes?: string
+}
 
+/** Validate edit input and return `existing` with the new content (status/revision untouched). */
+export function applyGrEditInput(
+  store: GrStore,
+  existing: GoodsReceipt,
+  input: GrEditInput,
+): GoodsReceipt | { error: string } {
+  const id = existing.id
   const number = input.number.trim()
   const vendor = input.vendor.trim()
   const poId = input.poId.trim()
@@ -846,38 +897,47 @@ export function updateGoodsReceipt(
     : "none"
   const purchaseTaxPercent = clampPurchaseTaxRate(Number(input.purchaseTaxPercent) || 11)
   return {
-    receipts: store.receipts.map((item) =>
-      item.id === id
-        ? {
-            ...item,
-            number,
-            poId,
-            poNumber: poId ? input.poNumber.trim() || "—" : "—",
-            vendor,
-            vendorId: input.vendorId?.trim() || undefined,
-            date: (input.date || today()).slice(0, 10),
-            invoiceStatus: isGrInvoiceStatus(input.invoiceStatus)
-              ? input.invoiceStatus
-              : item.invoiceStatus ?? "none",
-            invoiceAmount: invoiceAmount > 0 ? invoiceAmount : undefined,
-            invoiceAmountPaid: invoiceAmountPaid > 0 ? invoiceAmountPaid : undefined,
-            paidFromKind: isGrPaidFromKind(input.paidFromKind) ? input.paidFromKind : undefined,
-            noBillTreatment: isGrNoBillTreatment(input.noBillTreatment)
-              ? input.noBillTreatment
-              : item.noBillTreatment,
-            purchaseTaxMode,
-            purchaseTaxPercent:
-              purchaseTaxMode === "none" ? undefined : purchaseTaxPercent,
-            discountKind: undefined,
-            discountValue: undefined,
-            ...normalizeGrDiscount(input.discountKind, input.discountValue),
-            lines,
-            notes: input.notes?.trim() || undefined,
-            updatedAt: nowIso(),
-          }
-        : item,
-    ),
+    ...existing,
+    number,
+    poId,
+    poNumber: poId ? input.poNumber.trim() || "—" : "—",
+    vendor,
+    vendorId: input.vendorId?.trim() || undefined,
+    date: (input.date || today()).slice(0, 10),
+    invoiceStatus: isGrInvoiceStatus(input.invoiceStatus)
+      ? input.invoiceStatus
+      : existing.invoiceStatus ?? "none",
+    invoiceAmount: invoiceAmount > 0 ? invoiceAmount : undefined,
+    invoiceAmountPaid: invoiceAmountPaid > 0 ? invoiceAmountPaid : undefined,
+    paidFromKind: isGrPaidFromKind(input.paidFromKind) ? input.paidFromKind : undefined,
+    noBillTreatment: isGrNoBillTreatment(input.noBillTreatment)
+      ? input.noBillTreatment
+      : existing.noBillTreatment,
+    purchaseTaxMode,
+    purchaseTaxPercent:
+      purchaseTaxMode === "none" ? undefined : purchaseTaxPercent,
+    discountKind: undefined,
+    discountValue: undefined,
+    ...normalizeGrDiscount(input.discountKind, input.discountValue),
+    lines,
+    notes: input.notes?.trim() || undefined,
+    updatedAt: nowIso(),
   }
+}
+
+export function updateGoodsReceipt(
+  store: GrStore,
+  id: string,
+  input: GrEditInput,
+): GrStore | { error: string } {
+  const existing = store.receipts.find((item) => item.id === id)
+  if (!existing) return { error: "Penerimaan barang tidak ditemukan" }
+  if (existing.status !== "draft") {
+    return { error: "Hanya penerimaan draf yang bisa diubah" }
+  }
+  const next = applyGrEditInput(store, existing, input)
+  if ("error" in next) return next
+  return { receipts: store.receipts.map((item) => (item.id === id ? next : item)) }
 }
 
 export function deleteGoodsReceipt(
@@ -935,6 +995,7 @@ function applyStockFromReceipt(
     quantity: number
     unitCost?: number
     reversalOf?: string
+    grRevision?: number
   }> = []
   const pkp = direction > 0 ? loadTaxSettings().pkp : false
   // FIFO layer cost is net of the line discount and the line's share of the final discount.
@@ -975,6 +1036,7 @@ function applyStockFromReceipt(
       quantity: baseQty,
       ...(unitCost !== undefined ? { unitCost } : {}),
       ...(direction < 0 && opts.reversalOf ? { reversalOf: opts.reversalOf } : {}),
+      ...(direction > 0 && (receipt.revision ?? 1) > 1 ? { grRevision: receipt.revision } : {}),
     })
   }
 
@@ -986,7 +1048,7 @@ function applyStockFromReceipt(
             date: receipt.date,
             refNumber: receipt.number,
             refId: receipt.id,
-            notes: `Goods receipt ${receipt.number}`,
+            notes: opts.notes ?? `Goods receipt ${receipt.number}`,
             lines: movementLines,
           })
         : purchaseOutMovementsFor({
@@ -1036,6 +1098,11 @@ function hasAnyPostedQty(receipts: GoodsReceipt[], poId: string): boolean {
   return false
 }
 
+/** Re-count a PO's received/open state after a receipt of it changed (no-op without a PO). */
+export function syncPoAfterGrReceipts(store: GrStore, poId: string): void {
+  if (poId) syncPoAfterGr(store, poId)
+}
+
 function syncPoAfterGr(store: GrStore, poId: string): void {
   try {
     const poStore = loadPoStore()
@@ -1073,6 +1140,51 @@ export function isGrNumberTaken(store: GrStore, number: string, exceptId?: strin
   )
 }
 
+/** PO-linked receipts: received ≤ ordered and ≤ what is still open on the PO (excluding this receipt). */
+export function poQtyLimitError(store: GrStore, receipt: GoodsReceipt): string | null {
+  if (!receipt.poId) return null
+  for (const line of receipt.lines) {
+    if (line.orderedQty > 0 && line.receivedQty > line.orderedQty) {
+      return `Qty diterima "${line.description}" melebihi qty dipesan`
+    }
+  }
+  const already = postedQtyByPoLine(store.receipts, receipt.poId, receipt.id)
+  for (const line of receipt.lines) {
+    const posted = already.get(line.poLineId) ?? 0
+    const remaining = remainingQtyForPoLine(line.orderedQty, posted)
+    if (line.receivedQty > remaining) {
+      return `Qty diterima "${line.description}" melebihi sisa PO (${remaining})`
+    }
+  }
+  return null
+}
+
+/** Every received line must resolve to an Item Master row; stamps itemId/sku/unit on the lines. */
+export function stampLinesWithItems(
+  lines: GrLine[],
+  inventory: InventoryItem[],
+): { lines: GrLine[] } | { error: string } {
+  const stamped: GrLine[] = []
+  for (const line of lines) {
+    if (line.receivedQty <= 0) {
+      stamped.push(line)
+      continue
+    }
+    const item = resolveInventoryForGrLine(line, inventory)
+    if (!item) {
+      return { error: `Tautkan Item Master untuk "${line.description}" sebelum posting.` }
+    }
+    stamped.push({
+      ...line,
+      itemId: item.id,
+      sku: item.sku,
+      description: line.description || item.name,
+      unit: normalizeUnitCode(line.unit, item.unit),
+    })
+  }
+  return { lines: stamped }
+}
+
 export function postGoodsReceipt(
   store: GrStore,
   id: string,
@@ -1102,52 +1214,15 @@ export function postGoodsReceipt(
     }
   }
 
-  // Batas ordered/sisa PO hanya berlaku bila GRN tertaut PO.
-  if (existing.poId) {
-    for (const line of existing.lines) {
-      if (line.orderedQty > 0 && line.receivedQty > line.orderedQty) {
-        return {
-          error: `Qty diterima "${line.description}" melebihi qty dipesan`,
-        }
-      }
-    }
-
-    const already = postedQtyByPoLine(store.receipts, existing.poId, existing.id)
-    for (const line of existing.lines) {
-      const posted = already.get(line.poLineId) ?? 0
-      const remaining = remainingQtyForPoLine(line.orderedQty, posted)
-      if (line.receivedQty > remaining) {
-        return {
-          error: `Qty diterima "${line.description}" melebihi sisa PO (${remaining})`,
-        }
-      }
-    }
-  }
+  const limitError = poQtyLimitError(store, existing)
+  if (limitError) return { error: limitError }
 
   // Resolve & stamp item links before stock apply (persist on receipt).
   const inventory = loadInventory()
-  const stampedLines: GrLine[] = []
-  for (const line of existing.lines) {
-    if (line.receivedQty <= 0) {
-      stampedLines.push(line)
-      continue
-    }
-    const item = resolveInventoryForGrLine(line, inventory)
-    if (!item) {
-      return {
-        error: `Tautkan Item Master untuk "${line.description}" sebelum posting.`,
-      }
-    }
-    stampedLines.push({
-      ...line,
-      itemId: item.id,
-      sku: item.sku,
-      description: line.description || item.name,
-      unit: normalizeUnitCode(line.unit, item.unit),
-    })
-  }
+  const stampedLines = stampLinesWithItems(existing.lines, inventory)
+  if ("error" in stampedLines) return { error: stampedLines.error }
 
-  const stamped: GoodsReceipt = { ...existing, lines: stampedLines }
+  const stamped: GoodsReceipt = { ...existing, lines: stampedLines.lines }
   const stock = applyStockFromReceipt(stamped, 1)
   if (stock.error) return { error: stock.error }
 
@@ -1203,6 +1278,77 @@ export function grTagNumber(number: string, revision?: number): string {
   return rev > 1 ? `${number}#r${rev}` : number
 }
 
+/** `purchase_in` rows of one revision of a receipt (absent `grRevision` = revision 1). */
+function purchaseInsOfRevision(receiptId: string, revision: number) {
+  return loadMovementStore().movements.filter(
+    (m) => m.transferId === receiptId && m.type === "purchase_in" && (m.grRevision ?? 1) === revision,
+  )
+}
+
+/** Rows of this revision that were not yet reversed (= its stock is currently in). */
+function pendingPurchaseIns(receiptId: string, revision: number) {
+  const reversedIds = new Set(
+    loadMovementStore()
+      .movements.filter((m) => m.transferId === receiptId && m.type === "purchase_out" && m.reversalOf)
+      .map((m) => m.reversalOf),
+  )
+  return purchaseInsOfRevision(receiptId, revision).filter((m) => !reversedIds.has(m.id))
+}
+
+/** Base-unit quantity per item that a receipt's lines add to stock. */
+function expectedStockByItem(receipt: GoodsReceipt, inventory: InventoryItem[]): Map<string, number> {
+  const out = new Map<string, number>()
+  for (const line of receipt.lines) {
+    if (line.receivedQty <= 0) continue
+    const item = resolveInventoryForGrLine(line, inventory)
+    if (!item) continue
+    const qty = toBaseQuantity(item, line.receivedQty, line.unit)
+    if (qty > 0) out.set(item.id, (out.get(item.id) ?? 0) + qty)
+  }
+  return out
+}
+
+export type GrStockInResult =
+  | { ok: true; receipt: GoodsReceipt; stockLines: number; baseUnits: number; alreadyDone: boolean }
+  | { ok: false; error: string }
+
+/**
+ * Stock + cost + sell price of a revised receipt (the old revision was reversed first). Idempotent:
+ * when the receipt already has un-reversed `purchase_in` rows its new stock is in, so a retried
+ * revision does not add it twice.
+ */
+export function stockInRevisedReceipt(store: GrStore, receipt: GoodsReceipt): GrStockInResult {
+  const limitError = poQtyLimitError(store, receipt)
+  if (limitError) return { ok: false, error: limitError }
+  const inventory = loadInventory()
+  const stampedLines = stampLinesWithItems(receipt.lines, inventory)
+  if ("error" in stampedLines) return { ok: false, error: stampedLines.error }
+  const stamped: GoodsReceipt = { ...receipt, lines: stampedLines.lines }
+  const revision = receipt.revision ?? 1
+  const pendingIns = pendingPurchaseIns(receipt.id, revision)
+  if (pendingIns.length > 0) {
+    // An earlier, interrupted save already put this revision's stock in: only accept it when it
+    // is exactly what the lines say now (otherwise the content changed between the two saves).
+    const have = new Map<string, number>()
+    for (const move of pendingIns) have.set(move.itemId, (have.get(move.itemId) ?? 0) + (Number(move.quantity) || 0))
+    const want = expectedStockByItem(stamped, inventory)
+    const same = have.size === want.size && [...want].every(([itemId, qty]) => Math.abs((have.get(itemId) ?? 0) - qty) < 1e-6)
+    if (!same) {
+      return {
+        ok: false,
+        error: "Revisi sebelumnya terhenti dengan isi barang yang berbeda dari sekarang. Simpan ulang dengan isi yang sama seperti percobaan pertama, atau batalkan penerimaan ini.",
+      }
+    }
+    return { ok: true, receipt: stamped, stockLines: 0, baseUnits: 0, alreadyDone: true }
+  }
+  const stock = applyStockFromReceipt(stamped, 1, {
+    notes: `Goods receipt ${receipt.number} (revisi ${receipt.revision ?? 1})`,
+  })
+  if (stock.error) return { ok: false, error: stock.error }
+  applyPricingFromReceipt(stamped, inventory)
+  return { ok: true, receipt: stamped, stockLines: stock.stockLines, baseUnits: stock.baseUnits, alreadyDone: false }
+}
+
 export type GrStockReversalResult =
   | { ok: true; stockLines: number; baseUnits: number; alreadyDone: boolean }
   | { ok: false; error: string }
@@ -1213,12 +1359,12 @@ export type GrStockReversalResult =
  * after an interruption only reverses what is still pending. Does not touch status, AP or GL.
  */
 export function reverseGrStockAndCost(receipt: GoodsReceipt): GrStockReversalResult {
-  const marker = `gr:${receipt.id}#${Math.floor(Number(receipt.revision) || 1)}`
-  const movementStore = loadMovementStore()
-  const own = movementStore.movements.filter((m) => m.transferId === receipt.id)
-  const ins = own.filter((m) => m.type === "purchase_in")
+  const revision = Math.floor(Number(receipt.revision) || 1)
+  const marker = `gr:${receipt.id}#${revision}`
+  const own = loadMovementStore().movements.filter((m) => m.transferId === receipt.id)
+  const ins = purchaseInsOfRevision(receipt.id, revision)
   const reversedIds = new Set(own.filter((m) => m.type === "purchase_out" && m.reversalOf).map((m) => m.reversalOf))
-  const pending = ins.filter((m) => !reversedIds.has(m.id))
+  const pending = pendingPurchaseIns(receipt.id, revision)
 
   if (ins.length === 0) {
     // Original rows are gone (old data): reverse from the receipt lines once, marked by `marker`.

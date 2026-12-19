@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react"
+import { useState } from "react"
 import { Button } from "@starter/ui/button"
 import {
   Dialog,
@@ -30,12 +30,13 @@ export function GrReverseDialog({
 }) {
   const tx = useTx()
   const [reason, setReason] = useState("")
-  useEffect(() => {
-    if (open) setReason("")
-  }, [open])
+  function changeOpen(next: boolean) {
+    if (!next) setReason("")
+    onOpenChange(next)
+  }
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={changeOpen}>
       <DialogContent className="sm:max-w-md" data-testid="gr-reverse-dialog">
         <DialogHeader>
           <DialogTitle>
@@ -59,14 +60,18 @@ export function GrReverseDialog({
           />
         </div>
         <DialogFooter>
-          <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
+          <Button type="button" variant="outline" onClick={() => changeOpen(false)}>
             {tx("Cancel", "Batal")}
           </Button>
           <Button
             type="button"
             variant="destructive"
             data-testid="gr-reverse-confirm"
-            onClick={() => onConfirm(reason.trim())}
+            onClick={() => {
+              const text = reason.trim()
+              setReason("")
+              onConfirm(text)
+            }}
           >
             {tx("Reverse receipt", "Balik penerimaan")}
           </Button>

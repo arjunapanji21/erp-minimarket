@@ -211,6 +211,8 @@ export function postGrToAccountsPayable(
           ? ("partial" as const)
           : ("received" as const)
 
+    // A retried posting (after an interruption) reuses the bill it already created.
+    const existingBill = billsOfReceipt(store, receipt)[0]
     const base = createApBill({
       number: nextBillNumber(store, receipt.number),
       vendorId: linked.vendorId,
@@ -221,11 +223,27 @@ export function postGrToAccountsPayable(
       dueDate,
       memo: `Dari GRN ${receipt.number}${receipt.poNumber && receipt.poNumber !== "—" ? ` · PO ${receipt.poNumber}` : ""} · invoice ${invoiceStatus}${(receipt.revision ?? 1) > 1 ? ` · revisi ${receipt.revision}` : ""}`,
     })
-    const bill: ApBill = { ...base, amountPaid, status: billStatus }
+    const fresh: ApBill = { ...base, amountPaid, status: billStatus }
+    // Retried posting: refresh the bill it already created (same number/id) with the current values.
+    const bill: ApBill = existingBill
+      ? {
+          ...existingBill,
+          vendorId: fresh.vendorId,
+          status: fresh.status,
+          amount: fresh.amount,
+          amountPaid: fresh.amountPaid,
+          issueDate: fresh.issueDate,
+          dueDate: fresh.dueDate,
+          memo: fresh.memo,
+          updatedAt: fresh.updatedAt,
+        }
+      : fresh
 
     persistApStore({
       ...store,
-      bills: [bill, ...store.bills],
+      bills: existingBill
+        ? store.bills.map((item) => (item.id === existingBill.id ? bill : item))
+        : [bill, ...store.bills],
     })
 
     // #222: PKP stores book the creditable PPN as PPN Masukan instead of inventory.
@@ -327,9 +345,18 @@ function allBillsOfReceipt(store: ApStore, receipt: GoodsReceipt): ApBill[] {
   return store.bills.filter((bill) => (bill.memo ?? "").toLowerCase().startsWith(prefix))
 }
 
-/** Live (not cancelled) bills of this receipt. */
+/** Revision a bill belongs to: "· revisi N" at the end of its memo, otherwise the original (1). */
+function billRevision(bill: ApBill): number {
+  const match = /·\s*revisi\s+(\d+)\s*$/i.exec((bill.memo ?? "").trim())
+  return match ? Number(match[1]) : 1
+}
+
+/** Live (not cancelled) bills of THIS revision of the receipt. */
 function billsOfReceipt(store: ApStore, receipt: GoodsReceipt): ApBill[] {
-  return allBillsOfReceipt(store, receipt).filter((bill) => bill.status !== "void")
+  const revision = receipt.revision ?? 1
+  return allBillsOfReceipt(store, receipt).filter(
+    (bill) => bill.status !== "void" && billRevision(bill) === revision,
+  )
 }
 
 /** What the receipt itself paid when it was received (DP / paid on receipt) — not AP payments made later. */

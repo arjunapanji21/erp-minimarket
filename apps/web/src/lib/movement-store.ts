@@ -92,6 +92,8 @@ export type StockMovement = {
    * the ledger shows "Pembalik GRN-xxx" and a retried reversal never runs twice.
    */
   reversalOf?: string
+  /** `purchase_in` of a revised goods receipt (revision ≥ 2); absent = revision 1. */
+  grRevision?: number
 }
 
 export type MovementStore = {
@@ -345,6 +347,8 @@ type PurchaseLine = {
   unitCost?: number
   /** Reversals (`purchase_out`): id of the movement this line reverses. */
   reversalOf?: string
+  /** Receipts (`purchase_in`) of revision ≥ 2. */
+  grRevision?: number
 }
 
 function purchaseMovementsFor(
@@ -378,6 +382,7 @@ function purchaseMovementsFor(
         ? { unitCost: Math.max(0, line.unitCost) }
         : {}),
       ...(type === "purchase_out" && line.reversalOf ? { reversalOf: line.reversalOf } : {}),
+      ...(type === "purchase_in" && line.grRevision && line.grRevision > 1 ? { grRevision: line.grRevision } : {}),
     }))
 }
 
@@ -563,6 +568,7 @@ export function normalizeMovement(raw: Partial<StockMovement> & { id: string }):
       ? { unitCost: Math.max(0, Number(raw.unitCost)) }
       : {}),
     ...(raw.reversalOf ? { reversalOf: String(raw.reversalOf) } : {}),
+    ...(Number(raw.grRevision) > 1 ? { grRevision: Math.floor(Number(raw.grRevision)) } : {}),
   }
 }
 
