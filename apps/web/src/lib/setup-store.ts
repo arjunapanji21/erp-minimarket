@@ -143,6 +143,7 @@ export async function completeSetup(input: SetupWizardInput): Promise<void> {
     taxId: "",
     email: account.email,
     phone: (input.companyPhone ?? "").trim(),
+    ownerWhatsapp: "",
     address: (input.companyAddress ?? "").trim(),
     website: "",
   })
