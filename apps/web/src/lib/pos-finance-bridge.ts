@@ -278,17 +278,19 @@ export function postPosSaleToLedger(input: {
   amount: number
   saleNo: string
   paymentLabel: string
-  /** #222: the sale's PPN/total so a PKP store books PPN Keluaran. */
-  sale?: { tax?: number; total?: number }
+  /** #222: the sale's PPN/total so a PKP store books PPN Keluaran. `completedAt` sets the journal date. */
+  sale?: { tax?: number; total?: number; completedAt?: string }
 }): { ok: true } | { ok: false; error: string } {
   // Slave: nota ke Nest; master reconcile mengisi Kas & Bank + sync ke browser.
   if (isLanSlaveDevice()) return { ok: true }
+  // Same business date as reconcile: a sale completed after midnight must not land on another day.
+  const saleDate = eventDate(input.sale?.completedAt)
   const err = persistOk(
     recordDeposit(loadCashBankStore(), {
       accountId: input.accountId,
       amount: input.amount,
       memo: `POS penjualan ${input.saleNo} · ${input.paymentLabel}`,
-      date: today(),
+      date: saleDate,
     }),
   )
   if (err) return { ok: false, error: err }
@@ -299,6 +301,7 @@ export function postPosSaleToLedger(input: {
     amount: input.amount,
     paymentKind: kind,
     vatAmount: posVatPortion(input.amount, input.sale),
+    date: saleDate,
   })
   if (!gl.ok) return { ok: false, error: `Kas & Bank OK; GL gagal: ${gl.error}` }
   return { ok: true }
