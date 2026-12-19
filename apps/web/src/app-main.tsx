@@ -112,6 +112,9 @@ async function boot() {
       window.dispatchEvent(new Event('starter:hydrated'))
       const { startPosAutoFlush } = await import('@/lib/pos-master-sync')
       startPosAutoFlush()
+      // Hitungan stok opname yang belum terkirim (HP ditutup / sinyal putus) dikirim ulang otomatis.
+      const { startStockCountAutoFlush } = await import('@/lib/stock-count-queue')
+      startStockCountAutoFlush()
       const { startAutoStoreSync, scheduleUnifiedStoreSync } = await import(
         '@/lib/store-sync-now'
       )

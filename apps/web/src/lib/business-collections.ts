@@ -794,6 +794,7 @@ const HYDRATE_EVENTS: Record<string, string> = {
   "starter.product-groups": "starter:category-master-updated",
   "starter.product-categories": "starter:category-master-updated",
   "starter.outlets": "starter:outlets-updated",
+  "starter.inventory.stock-taking": "starter:stock-taking-updated",
 }
 
 /** Jumlah baris domain di cache lokal (array atau wrap `{ key: [] }`). */

@@ -55,6 +55,7 @@ import {
   type LedgerIds,
 } from "@/lib/collection-sync-ledger"
 import { isStaleEpochMessage } from "@/lib/db-epoch"
+import { guardStockTakingOps } from "@/lib/stock-taking-sync-guard"
 import { snapshotsMayPush } from "@/lib/db-epoch-client"
 import { onSnapshotGate, snapshotsMayDefer } from "@/lib/snapshot-push-gate"
 import {
@@ -813,6 +814,8 @@ export async function syncCollectionSnapshot(
       plannedBase = planned.base
       await yieldToUi()
     }
+    // Stok opname: hitungan berjalan lewat event (stock-count-queue); sinkron koleksi tidak menulis ulang `lines`.
+    if (name === "stock_taking") ops = guardStockTakingOps(name, ops, new Map(rows.map((r) => [r.id, r])))
     // Slave: every planned row is on the durable ledger until the master confirms it.
     trackLedger((l) => ledgerAdd(l, name, opIdsOf(ops), Date.now()))
     // Cashier login: purchasing ops it may send (deletes / item edits stay manager-only and are
