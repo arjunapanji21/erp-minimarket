@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react"
+import { toast } from "sonner"
 import { isBrowserServerOnly, isLanSlaveDevice } from "@/lib/lan-role-store"
 import {
   CLOCK_SKEW_EVENT,
@@ -9,7 +10,7 @@ import {
   type LanStatus,
 } from "@/lib/lan-status"
 import { getLastLiveRefreshOkAt, LIVE_REFRESH_EVENT, LIVE_STALE_AFTER_MS } from "@/lib/live-refresh"
-import { POS_OUTBOX_EVENT, posOutboxDeadCount, posOutboxPendingCount } from "@/lib/pos-master-sync"
+import { POS_OUTBOX_EVENT, POS_QUEUED_EVENT, posOutboxDeadCount, posOutboxPendingCount } from "@/lib/pos-master-sync"
 import {
   loadOutboxFailureSummary,
   outboxRejectionBannerText,
@@ -18,8 +19,8 @@ import {
 
 /**
  * Banner LAN (N04 / #69):
- * - Slave EXE: offline + antrean outbox + skew jam
- * - Browser server-only: offline = blok tulis (tanpa janji antrean lokal)
+ * - Klien jarak jauh (slave EXE & browser): offline + antrean kirim + skew jam. Transaksi tidak hilang:
+ *   tersimpan di perangkat ini dan dikirim otomatis saat master terhubung kembali.
  */
 export function LanStatusBanner() {
   const [status, setStatus] = useState<LanStatus>(() => getLanStatus())
@@ -44,6 +45,18 @@ export function LanStatusBanner() {
     }
   }, [])
   useEffect(() => {
+    // Transaksi baru yang belum diterima master: kasir diberi tahu bahwa datanya aman di perangkat ini.
+    let lastToastAt = 0
+    const onQueued = () => {
+      const at = Date.now()
+      if (at - lastToastAt < 3_000) return
+      lastToastAt = at
+      toast.message("Tersimpan di perangkat ini — dikirim otomatis saat master terhubung.")
+    }
+    window.addEventListener(POS_QUEUED_EVENT, onQueued)
+    return () => window.removeEventListener(POS_QUEUED_EVENT, onQueued)
+  }, [])
+  useEffect(() => {
     const refresh = () => {
       setStatus(getLanStatus())
       setPending(posOutboxPendingCount())
@@ -64,7 +77,7 @@ export function LanStatusBanner() {
   }, [])
   if (!isLanSlaveDevice() && !browserOnly) return null
   const clockWarning = status === "online" ? clockSkewMessage(skew) : null
-  const queued = !browserOnly && (pending > 0 || dead > 0)
+  const queued = pending > 0 || dead > 0
   const stale = lastOk > 0 && now - lastOk > LIVE_STALE_AFTER_MS
   const updatedAt = lastOk > 0
     ? new Date(lastOk).toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" })
@@ -72,14 +85,12 @@ export function LanStatusBanner() {
   if (status !== "offline" && status !== "connecting" && !clockWarning && !queued && !stale) return null
   const offline = status === "offline"
   const queueText = [
-    pending > 0 ? `${pending} nota belum ke master` : "",
-    dead > 0 ? `${dead} nota gagal` : "",
+    pending > 0 ? `${pending} transaksi menunggu dikirim${browserOnly ? " — jangan hapus data browser" : ""}` : "",
+    dead > 0 ? `${dead} transaksi ditolak master` : "",
   ].filter(Boolean).join(" · ")
   // Master reachable but refusing / failing to process an item: say so instead of "offline".
-  const rejection = !browserOnly && pending > 0 ? outboxRejectionBannerText(failure) : null
-  const offlineText = browserOnly
-    ? `Offline — master tidak terjangkau. Data tidak dapat diubah di browser. Tidak ada antrean lokal.${updatedAt ? ` Data terakhir diperbarui ${updatedAt}.` : ""}`
-    : `Offline — master tidak terjangkau. Penjualan disimpan di perangkat ini dan dikirim otomatis saat terhubung kembali.${queueText ? ` ${queueText}.` : ""}${updatedAt ? ` Data terakhir diperbarui ${updatedAt}.` : ""}`
+  const rejection = pending > 0 ? outboxRejectionBannerText(failure) : null
+  const offlineText = `Offline — master tidak terjangkau. Penjualan disimpan di perangkat ini${browserOnly ? " (jangan hapus data browser)" : ""} dan dikirim otomatis saat terhubung kembali.${queueText ? ` ${queueText}.` : ""}${updatedAt ? ` Data item terakhir diperbarui ${updatedAt}.` : ""}`
   return (
     <div
       role="status"
@@ -97,7 +108,7 @@ export function LanStatusBanner() {
             ? `Menghubungkan ke master…${queueText ? ` ${queueText}.` : ""}`
             : rejection
               ? `${queueText ? `${queueText} · ` : ""}${rejection}`
-              : queueText || `Data dari cache — terakhir diperbarui ${updatedAt}. Menunggu penyegaran dari master.`}
+              : queueText || `Data item dari cache — terakhir diperbarui ${updatedAt}. Menunggu penyegaran dari master.`}
     </div>
   )
 }

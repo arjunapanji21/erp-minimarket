@@ -44,14 +44,14 @@ test.describe.serial("siklus POS", () => {
 
     const ret = await api(`/pos/sales/${sale.id}/returns`, {
       method: "POST",
-      body: JSON.stringify({ lines: [{ lineIndex, quantity: 1 }], reason: "e2e retur", cashierUsername: "owner" }),
+      body: JSON.stringify({ id: `ret-e2e-${Date.now()}`, lines: [{ lineIndex, quantity: 1 }], reason: "e2e retur", cashierUsername: "owner" }),
     })
     expect(ret.status, JSON.stringify(ret.body).slice(0, 300)).toBeLessThan(300)
     await expect.poll(() => qty(p.id), { timeout: 30_000, message: "retur 1 mengembalikan 1 stok" }).toBe(before - 1)
 
     const over = await api(`/pos/sales/${sale.id}/returns`, {
       method: "POST",
-      body: JSON.stringify({ lines: [{ lineIndex, quantity: 2 }], reason: "e2e retur berlebih", cashierUsername: "owner" }),
+      body: JSON.stringify({ id: `ret-e2e-over-${Date.now()}`, lines: [{ lineIndex, quantity: 2 }], reason: "e2e retur berlebih", cashierUsername: "owner" }),
     })
     expect(over.status, "retur melebihi sisa harus ditolak").toBeGreaterThanOrEqual(400)
     expect(await qty(p.id), "stok tidak berubah oleh retur yang ditolak").toBe(before - 1)

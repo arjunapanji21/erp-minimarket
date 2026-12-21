@@ -1,9 +1,11 @@
-import { Body, Controller, NotFoundException, UnauthorizedException, Get, Param, Post, Put, Query, Req, Res, UseGuards } from "@nestjs/common";
+import { BadRequestException, Body, Controller, NotFoundException, UnauthorizedException, Get, Param, Post, Put, Query, Req, Res, UseGuards } from "@nestjs/common";
 import { DeviceAuthGuard, requestDevice, requestUser, type AuthedRequest } from "../devices/device-auth.guard";
 import type { EntityRow } from "../database";
 import { assertCollectionReadable, assertCollectionWritable } from "../access/collection-policy";
 import { requestOrigin } from "../net/request-origin";
 import { PosService } from "./pos.service";
+import type { MissingRecordsInput } from "./missing-records";
+import { BREAKDOWN_KINDS, type BreakdownBy } from "./sales-breakdown";
 import { describeRejection, pushRejectLog } from "./push-reject-log";
 
 /**
@@ -41,6 +43,13 @@ function pinOrigin(request: AuthedRequest): { remote: boolean; ip: string } {
     throw new UnauthorizedException("Login diperlukan");
   }
   return { remote: origin.remote, ip: origin.clientIp };
+}
+
+/** Klien wajib mengirim id sendiri: itulah kunci idempoten yang menjamin kiriman ulang tidak menggandakan. */
+export function requireClientId(value: unknown, what: string): string {
+  const id = typeof value === "string" ? value.trim() : "";
+  if (!id) throw new BadRequestException(`id ${what} wajib dikirim klien (kunci idempoten)`);
+  return id;
 }
 
 @Controller("pos")
@@ -92,7 +101,10 @@ export class PosController {
     @Body()
     body: { id?: string; registerCode: string; cashierUsername: string; cashierName: string; openingCash: number },
   ) {
-    return trackPush(request, "shift-open", body?.id, () => this.pos.openShift(requestDevice(request), body ?? ({} as never)));
+    return trackPush(request, "shift-open", body?.id, () => {
+      requireClientId(body?.id, "shift");
+      return this.pos.openShift(requestDevice(request), body ?? ({} as never));
+    });
   }
 
   @Post("shifts/:id/close")
@@ -129,9 +141,10 @@ export class PosController {
       destination?: { kind?: string; accountId?: string; accountLabel?: string } | null;
     },
   ) {
-    return trackPush(request, "cash-movement", body?.id, () =>
-      this.pos.recordCashMovement(requestDevice(request), id, body ?? {}),
-    );
+    return trackPush(request, "cash-movement", body?.id, () => {
+      requireClientId(body?.id, "pergerakan kas");
+      return this.pos.recordCashMovement(requestDevice(request), id, body ?? {});
+    });
   }
 
   /** Shift reconcile: comparison report against the cashier PC's snapshot. The answer is the ack. */
@@ -173,7 +186,10 @@ export class PosController {
 
   @Post("sales")
   submitSale(@Req() request: AuthedRequest, @Body() body: EntityRow) {
-    return trackPush(request, "sale", body?.saleNo ?? body?.id, () => this.pos.submitSale(requestDevice(request), body ?? {}));
+    return trackPush(request, "sale", body?.saleNo ?? body?.id, () => {
+      requireClientId(body?.id, "nota");
+      return this.pos.submitSale(requestDevice(request), body ?? {});
+    });
   }
 
   /** Arsip laporan (migrasi): tanpa potong stok — hanya PC master. */
@@ -231,7 +247,10 @@ export class PosController {
       refundMethod?: string;
     },
   ) {
-    return trackPush(request, "sale-return", id, () => this.pos.returnSaleLines(requestDevice(request), id, body ?? {}));
+    return trackPush(request, "sale-return", id, () => {
+      requireClientId(body?.id, "retur");
+      return this.pos.returnSaleLines(requestDevice(request), id, body ?? {});
+    });
   }
 
   @Get("returns")
@@ -257,6 +276,36 @@ export class PosController {
   }
 
   /**
+   * Rincian laporan: `by=product|category|cashier|payment`. Pengelompokan kategori → grup dilakukan klien
+   * dari master kategori. Total baris di `X-Total-Count`.
+   */
+  @Get("sales/report-breakdown")
+  async salesReportBreakdown(
+    @Res({ passthrough: true }) response: { setHeader(name: string, value: string): void },
+    @Query("by") by?: string,
+    @Query("from") from?: string,
+    @Query("to") to?: string,
+    @Query("cashier") cashier?: string,
+    @Query("paymentMethod") paymentMethod?: string,
+    @Query("limit") limit?: string,
+    @Query("offset") offset?: string,
+  ) {
+    const kind = (BREAKDOWN_KINDS as readonly string[]).includes(by ?? "") ? (by as BreakdownBy) : null;
+    if (!kind) throw new BadRequestException("Parameter by harus product, category, cashier, atau payment");
+    const result = await this.pos.salesReportBreakdown({
+      by: kind,
+      from,
+      to,
+      cashier,
+      paymentMethod,
+      limit: limit ? Number(limit) : undefined,
+      offset: offset ? Number(offset) : undefined,
+    });
+    response.setHeader("X-Total-Count", String(result.total));
+    return result;
+  }
+
+  /**
    * Terbaru dulu, berhalaman (`limit` default 500, `offset`), total di `X-Total-Count`.
    * Wave 3: `from`/`to` (hari completedAt), `memberId`, `status`, `q` (search).
    */
@@ -272,8 +321,12 @@ export class PosController {
     @Query("q") q?: string,
     @Query("limit") limit?: string,
     @Query("offset") offset?: string,
+    @Query("cashier") cashier?: string,
+    @Query("paymentMethod") paymentMethod?: string,
   ) {
     const { rows, total } = await this.pos.listSales({
+      cashier,
+      paymentMethod,
       registerCode,
       shiftId,
       memberId,
@@ -286,6 +339,15 @@ export class PosController {
     });
     response.setHeader("X-Total-Count", String(total));
     return rows;
+  }
+
+  /**
+   * Cek-id read-only untuk pemulihan failover: balasan = id yang BELUM ada di master. POST hanya agar daftar
+   * id bisa dikirim di body; tidak menulis apa pun. Akses sama dengan `GET /pos/sales` (perangkat terdaftar).
+   */
+  @Post("records/missing")
+  missingRecords(@Body() body: MissingRecordsInput) {
+    return this.pos.missingRecords(body);
   }
 
   /** Pencarian katalog (nama/sku/barcode) — pengganti salinan lokal 30k item di klien server-only. */

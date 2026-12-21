@@ -1,17 +1,24 @@
 "use client"
 
 import type { ReactNode } from "react"
+import { cn } from "@/lib/utils"
 import { Button } from "@starter/ui/button"
 import {
-  Sheet,
-  SheetContent,
-  SheetDescription,
-  SheetFooter,
-  SheetHeader,
-  SheetTitle,
-} from "@starter/ui/sheet"
-import { cn } from "@/lib/utils"
+  ResponsiveDialog,
+  ResponsiveDialogBody,
+  ResponsiveDialogContent,
+  ResponsiveDialogDescription,
+  ResponsiveDialogFooter,
+  ResponsiveDialogHeader,
+  ResponsiveDialogTitle,
+  type ResponsiveDialogSize,
+} from "@/components/responsive-dialog"
 
+/**
+ * Generic add/edit form container. Kept under its original name so callers are
+ * unchanged; it now renders a responsive modal dialog (full-screen on small
+ * screens, adaptive width on desktop) instead of a side sheet.
+ */
 export function CreateSheet({
   open,
   onOpenChange,
@@ -20,6 +27,7 @@ export function CreateSheet({
   children,
   footer,
   contentClassName,
+  size = "lg",
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
@@ -27,34 +35,30 @@ export function CreateSheet({
   description?: string
   children: ReactNode
   footer?: ReactNode
-  /** Override sheet width (e.g. wider counting panel on tablet). */
+  /** Extra classes for the dialog content (e.g. width override). */
   contentClassName?: string
+  /** Dialog width preset on sm+ screens. */
+  size?: ResponsiveDialogSize
 }) {
   return (
-    <Sheet open={open} onOpenChange={onOpenChange}>
-      <SheetContent
-        side="right"
-        className={cn(
-          "bg-background text-foreground w-full max-w-full gap-0 overflow-hidden border-l p-0",
-          contentClassName ?? "sm:max-w-md",
-        )}
-      >
-        <SheetHeader className="shrink-0 min-w-0 border-b p-4 pr-12">
-          <SheetTitle className="min-w-0 break-words">{title}</SheetTitle>
-          {description ? (
-            <SheetDescription className="min-w-0 break-words">
-              {description}
-            </SheetDescription>
-          ) : null}
-        </SheetHeader>
-        <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-4 overflow-x-hidden overflow-y-auto overscroll-contain p-4 [&>*]:min-w-0">
+    <ResponsiveDialog open={open} onOpenChange={onOpenChange}>
+      <ResponsiveDialogContent size={size} className={contentClassName}>
+        <ResponsiveDialogHeader>
+          <ResponsiveDialogTitle className="min-w-0 break-words">
+            {title}
+          </ResponsiveDialogTitle>
+          <ResponsiveDialogDescription
+            className={cn("min-w-0 break-words", description ? "" : "sr-only")}
+          >
+            {description ?? title}
+          </ResponsiveDialogDescription>
+        </ResponsiveDialogHeader>
+        <ResponsiveDialogBody className="flex flex-col gap-4 [&>*]:min-w-0">
           {children}
-        </div>
-        {footer ? (
-          <SheetFooter className="shrink-0 border-t">{footer}</SheetFooter>
-        ) : null}
-      </SheetContent>
-    </Sheet>
+        </ResponsiveDialogBody>
+        {footer ? <ResponsiveDialogFooter>{footer}</ResponsiveDialogFooter> : null}
+      </ResponsiveDialogContent>
+    </ResponsiveDialog>
   )
 }
 

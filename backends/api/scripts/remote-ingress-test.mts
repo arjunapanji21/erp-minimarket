@@ -58,6 +58,10 @@ const denied: Array<[string, string]> = [
   ["POST", "/Devices/Pair/"],
   ["POST", "/public/publish"],
   ["GET", "/%E0%A4%A"],
+  ["POST", "/system/finance-anomalies"],
+  ["POST", "/system/Finance-Anomalies/"],
+  ["POST", "/system/support-bundle"],
+  ["POST", "/system/Support-Bundle/"],
 ];
 for (const [m, p] of denied) check(`deny ${m} ${p}`, ro.remoteDenyReason(m, p) !== null);
 const allowed: Array<[string, string]> = [
@@ -184,6 +188,11 @@ try {
   check("lan xff spoof tetap lokal", lanSpoof.status === 200, lanSpoof);
   const lanPair = await raw(LAN, "POST", "/devices/pair", {}, { code: CODE, name: "Master" });
   check("lan pair master", (lanPair.status === 201 || lanPair.status === 200) && lanPair.body.role === "master", lanPair);
+  // Paket support lewat PC master/LAN: lolos kebijakan ingress (bukan 403 tunnel); tanpa sesi pemilik ditolak auth.
+  const lanBundle = await raw(LAN, "POST", "/system/support-bundle", {}, {});
+  check("lan support-bundle tidak diblokir kebijakan tunnel", lanBundle.status !== 403 && lanBundle.status !== 404, lanBundle);
+  const lanEmergBundle = await raw(LAN, "POST", "/system/emergency/support-bundle", {}, {});
+  check("lan emergency support-bundle tidak diblokir kebijakan tunnel", lanEmergBundle.status !== 403 && lanEmergBundle.status !== 404, lanEmergBundle);
 
   // b) Remote
   const rHealth = await raw(REMOTE, "GET", "/health", { "x-forwarded-for": "203.0.113.5, 172.18.0.5" });
@@ -200,6 +209,9 @@ try {
     ["POST", "/devices/pair", { "x-forwarded-for": "127.0.0.1" }, { code: CODE, name: "Master" }],
     ["POST", "/system/factory-reset", {}, {}],
     ["POST", "/public/publish", {}, {}],
+    ["POST", "/system/finance-anomalies", {}, {}],
+    ["POST", "/system/support-bundle", {}, { includeFinanceSnapshot: true }],
+    ["POST", "/system/emergency/support-bundle", {}, {}],
   ] as Array<[string, string, Record<string, string>, unknown]>) {
     const r = await raw(REMOTE, m, p, h, b);
     check(`remote 403 ${m} ${p}`, r.status === 403, r);

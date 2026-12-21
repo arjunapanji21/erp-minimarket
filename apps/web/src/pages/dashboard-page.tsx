@@ -14,6 +14,7 @@ import {
 } from '@/lib/access-control'
 import { getNavItemByPath } from '@/lib/navigation'
 import { monthToDateRange, type PeriodRange } from '@/lib/period-range'
+import { MasterOfflineState } from '@/components/master-offline-state'
 import { translateKnownLabel, useLanguage, useTx } from '@/lib/i18n'
 
 /** Shared workspace view — breadcrumbs/header reflect the active route. */
@@ -80,18 +81,28 @@ export function DashboardPage() {
             liquidity={overview.liquidity}
             liquidityReady={overview.liquidityReady}
             showLiquidity={showLiquidity}
+            salesOffline={overview.offline.sales}
+            liquidityOffline={overview.offline.liquidity}
+            onRetryOffline={overview.retryAll}
           />
-          <ChartAreaInteractive
-            timeRange={range}
-            data={overview.series}
-            loading={!overview.salesReady}
-          />
+          {overview.offline.sales ? (
+            <MasterOfflineState variant="card" kind={overview.offline.sales} onRetry={overview.retryAll} testId="dashboard-chart-offline" />
+          ) : (
+            <ChartAreaInteractive
+              timeRange={range}
+              data={overview.series}
+              loading={!overview.salesReady}
+            />
+          )}
           <DashboardOpsWidgets
             stock={overview.stock}
             recentSales={overview.recentSales}
             topItems={overview.topItems}
             topItemsReady={overview.topItemsReady}
             recentSalesReady={overview.recentSalesReady}
+            topItemsOffline={overview.offline.topItems}
+            recentSalesOffline={overview.offline.recentSales}
+            onRetryOffline={overview.retryAll}
           />
         </div>
       </ShellMainContent>

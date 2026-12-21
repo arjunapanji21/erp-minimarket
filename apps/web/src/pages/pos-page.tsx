@@ -184,6 +184,7 @@ import {
 } from "@/lib/member-store"
 import { getCurrentActor, recordAudit } from "@/lib/audit-store"
 import { loadCompanyInfo } from "@/lib/company-info"
+import { useVfdDisplay } from "@/hooks/use-vfd-display"
 import { printJob } from "@/lib/print-service"
 import { bindPosShortcuts, POS_SHORTCUTS } from "@/lib/pos-shortcuts"
 import {
@@ -252,6 +253,7 @@ import { LoadMoreFromMaster } from "@/components/load-more-from-master"
 import { averageCostForUnit, belowAverageCostWarning } from "@/lib/price-cost-guard"
 import { loadValuationStore, unitCostFor } from "@/lib/valuation-store"
 import { isLanSlaveDevice } from "@/lib/lan-role-store"
+import { newCashMovementId, newReturnId, newSaleId, newShiftId } from "@/lib/client-id"
 import {
   type PosApprovalMarker,
   allocateSaleNo,
@@ -292,7 +294,6 @@ import {
   type PosSecurityPolicy,
   type PosShiftRecord,
 } from "@/lib/pos-security-store"
-import { businessDate } from "@/lib/business-day"
 
 const CART_KEY = "starter.pos-cart"
 
@@ -2113,6 +2114,26 @@ export function PosPage() {
   const taxableSubtotal = roundCurrency(Math.max(0, subtotal - totalDiscount), currencySettings)
   const tax = computeTax(taxableSubtotal, taxSettings)
   const total = roundCurrency(taxableSubtotal + tax, currencySettings)
+
+  // Layar VFD pelanggan (hanya membaca state kasir; no-op bila VFD nonaktif).
+  const vfdCartLines = React.useMemo(
+    () =>
+      cartDetails.map((line) => ({
+        key: `${line.productId}|${line.unit}`,
+        name: line.product.name,
+        unitPrice: line.unitPrice,
+        quantity: line.quantity,
+      })),
+    [cartDetails],
+  )
+  const [vfdStoreName] = React.useState(() => loadCompanyInfo().name)
+  useVfdDisplay({
+    cart: vfdCartLines,
+    total,
+    paymentOpen: checkoutOpen,
+    saleDone: paymentSuccess !== null,
+    storeName: vfdStoreName,
+  })
   const pointsEarnedPreview = selectedMember
     ? pointsEarnedFor(total, memberTier(selectedMember), loyaltyConfig)
     : 0
@@ -2142,7 +2163,7 @@ export function PosPage() {
 
   function createShiftRecord(cashierUsername: string, cashierNameValue: string, openingCash: number, virtual: boolean): PosShiftRecord {
     return {
-      id: `SHF-${businessDate(new Date()).replace(/-/g, "")}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`,
+      id: newShiftId(getRegisterCode()),
       cashierUsername,
       cashierName: cashierNameValue,
       openedAt: new Date().toISOString(),
@@ -2952,19 +2973,20 @@ export function PosPage() {
               : undefined,
           )
         }
-        if (sale.memberId) {
+        // Nota klien jarak jauh: server sudah membalik poin (memberEffect), jangan dibalik lagi di sini.
+        if (sale.memberId && !sale.memberEffect?.applied) {
           const reversed = reverseSaleFromMember(loadMembers(), sale.memberId, {
             total: sale.total,
             pointsEarned: sale.pointsEarned ?? 0,
             pointsRedeemed: sale.pointsRedeemed ?? 0,
           })
           setMembers(reversed)
-          persistMembers(reversed)
+          if (!isLanSlaveDevice()) persistMembers(reversed)
         }
         if (sale.promoId) {
           const nextPromos = adjustPromoUsage(loadPromos(), sale.promoId, -1)
           setPromos(nextPromos)
-          persistPromos(nextPromos)
+          if (!isLanSlaveDevice()) persistPromos(nextPromos)
         }
         if (sale.issuedVoucherCode) {
           const voided = loadPromos().map((promo) =>
@@ -2973,7 +2995,7 @@ export function PosPage() {
               : promo,
           )
           setPromos(voided)
-          persistPromos(voided)
+          if (!isLanSlaveDevice()) persistPromos(voided)
         }
         const restored = adjustStockForLines(sale.lines, 1)
         recordAudit({
@@ -3026,7 +3048,7 @@ export function PosPage() {
     const returnKey = `${sale.id}|${plan.lines.map((l) => `${l.lineIndex}:${l.quantity}`).join(",")}`
     const reusedReturnId = posWritesDirect() && directReturnAttemptRef.current?.key === returnKey ? directReturnAttemptRef.current.id : null
     const returnId =
-      reusedReturnId ?? `RET-${Date.now().toString(36).toUpperCase()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`
+      reusedReturnId ?? newReturnId()
     if (posWritesDirect()) directReturnAttemptRef.current = { key: returnKey, id: returnId }
     guardAction({
       kind: "refundSale",
@@ -3106,7 +3128,8 @@ export function PosPage() {
           }
         }
         if (!direct) pushSaleReturnToMaster(sale.id, returnPayload)
-        if (sale.memberId) {
+        // Nota klien jarak jauh: server sudah membalik poin (memberEffect), jangan dibalik lagi di sini.
+        if (sale.memberId && !sale.memberEffect?.applied) {
           // Retur sebagian: poin diperoleh dibalik proporsional; penuh: semua + poin ditukar.
           const effect = memberReturnEffect({
             total: sale.total,
@@ -3119,21 +3142,21 @@ export function PosPage() {
           if (effect.pointsEarned || effect.pointsRedeemed || effect.total) {
             const reversed = reverseSaleFromMember(loadMembers(), sale.memberId, effect)
             setMembers(reversed)
-            persistMembers(reversed)
+            if (!isLanSlaveDevice()) persistMembers(reversed)
           }
         }
         // Kuota promo dihitung per transaksi: dilepas saat nota diretur penuh (sama seperti refund).
         if (plan.fully && sale.promoId) {
           const nextPromos = adjustPromoUsage(loadPromos(), sale.promoId, -1)
           setPromos(nextPromos)
-          persistPromos(nextPromos)
+          if (!isLanSlaveDevice()) persistPromos(nextPromos)
         }
         if (plan.fully && sale.issuedVoucherCode) {
           const voided = loadPromos().map((promo) =>
             promo.code === sale.issuedVoucherCode && promo.usedCount === 0 ? { ...promo, active: false } : promo,
           )
           setPromos(voided)
-          persistPromos(voided)
+          if (!isLanSlaveDevice()) persistPromos(voided)
         }
         const restored = adjustStockForLines(
           plan.lines.map((l) => ({ productId: l.productId, sku: l.sku, name: l.name, quantity: l.quantity, unit: l.unit, baseQuantity: l.baseQuantity })),
@@ -3381,7 +3404,7 @@ export function PosPage() {
     const cashKey = `${owned.id}|${cashMoveKind}|${amount}|${cashMoveReason.trim()}|${destination?.accountId ?? ""}`
     const priorCash = posWritesDirect() && directCashAttemptRef.current?.key === cashKey ? directCashAttemptRef.current : null
     const movement: PosCashMovement = {
-      id: priorCash?.id ?? `CASH-${Date.now().toString(36).toUpperCase()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`,
+      id: priorCash?.id ?? newCashMovementId(),
       shiftId: owned.id,
       kind: cashMoveKind,
       amount,
@@ -4090,7 +4113,7 @@ export function PosPage() {
     const prior =
       direct && directSaleAttemptRef.current?.key === attemptKey ? directSaleAttemptRef.current : null
     const sale: PosSaleRecord = {
-      id: prior?.id ?? `sale-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+      id: prior?.id ?? newSaleId(),
       saleNo: prior?.saleNo ?? allocateSaleNo(registerCode),
       registerCode,
       shiftId: ownedShift.id,
@@ -4165,6 +4188,8 @@ export function PosPage() {
         promosAfterSale = issued.promos
         sale.issuedVoucherCode = issued.voucher.code
         sale.issuedVoucherExpiresAt = issued.voucher.expiresAt
+        // Klien jarak jauh: master menyimpan voucher dari payload nota (tidak lewat sync koleksi promo).
+        sale.issuedVoucherPromo = issued.promos[0] as unknown as Record<string, unknown>
       }
     }
     if (direct) {
@@ -4182,13 +4207,15 @@ export function PosPage() {
       }
       directSaleAttemptRef.current = null
     }
+    // Klien jarak jauh: master yang menerapkan poin/voucher dari nota (sekali per nota); di sini hanya tampilan.
+    const masterAppliesSaleEffects = isLanSlaveDevice()
     if (membersAfterSale) {
       setMembers(membersAfterSale)
-      persistMembers(membersAfterSale)
+      if (!masterAppliesSaleEffects) persistMembers(membersAfterSale)
     }
     if (promosAfterSale !== promos) {
       setPromos(promosAfterSale)
-      persistPromos(promosAfterSale)
+      if (!masterAppliesSaleEffects) persistPromos(promosAfterSale)
     }
     setSales(appendPosSale(sale).slice(0, POS_SALES_UI_WINDOW))
     if (!direct) pushSaleToMaster(sale)

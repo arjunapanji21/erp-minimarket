@@ -11,7 +11,7 @@
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test": "node scripts/print-self-check.ts"
+    "test": "node scripts/print-self-check.ts && node scripts/vfd-self-check.ts"
   },
   "dependencies": {
     "@starter/contracts": "workspace:*"

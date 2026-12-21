@@ -1,0 +1,2203 @@
+{
+  "description": "POS posting parity fixture. `expected` is produced by the real web UI code (apps/web/src/lib/ops-gl-bridge.ts + pos-finance-bridge.ts); regenerate with UPDATE_FIXTURE=1 node --import ./scripts/register-alias.mjs scripts/pos-posting-parity-self-check.ts (from apps/web). Steps of one case run in order against the same ledger, so later steps only emit what is still missing.",
+  "context": {
+    "digits": 0,
+    "today": "2026-12-20",
+    "drawerAccountId": "cba_pos_drawer",
+    "accounts": [
+      {
+        "id": "cba_pos_drawer",
+        "name": "Kas Laci POS",
+        "type": "cash",
+        "status": "active"
+      },
+      {
+        "id": "cba_bca",
+        "name": "BCA 123",
+        "type": "bank",
+        "status": "active"
+      },
+      {
+        "id": "cba_qris",
+        "name": "QRIS",
+        "type": "bank",
+        "status": "active"
+      },
+      {
+        "id": "cba_old",
+        "name": "BRI Lama",
+        "type": "bank",
+        "status": "closed"
+      }
+    ]
+  },
+  "cases": [
+    {
+      "name": "cash sale, non-PKP (tax present but not split), fractional HPP, WIB day boundary",
+      "pkp": false,
+      "steps": [
+        {
+          "kind": "sale",
+          "input": {
+            "status": "completed",
+            "completedAt": "2026-12-17T20:30:00Z",
+            "paymentAccountId": "cba_pos_drawer",
+            "tax": 9009,
+            "lines": [
+              {
+                "quantity": 2,
+                "unitCost": 12345.5
+              },
+              {
+                "quantity": 1,
+                "unitCost": 30000
+              }
+            ],
+            "saleNo": "S-100",
+            "total": 100000
+          },
+          "expected": {
+            "journals": [
+              {
+                "number": "JE-POS-COGS-S-100",
+                "date": "2026-12-18",
+                "memo": "[POS-COGS S-100] HPP penjualan POS",
+                "status": "posted",
+                "lines": [
+                  {
+                    "accountId": "gla_sys_cogs",
+                    "debit": 54691,
+                    "credit": 0
+                  },
+                  {
+                    "accountId": "gla_sys_inventory",
+                    "debit": 0,
+                    "credit": 54691
+                  }
+                ]
+              },
+              {
+                "number": "JE-POS-SALE-S-100",
+                "date": "2026-12-18",
+                "memo": "[POS-SALE S-100] Penjualan POS",
+                "status": "posted",
+                "lines": [
+                  {
+                    "accountId": "gla_sys_cash",
+                    "debit": 100000,
+                    "credit": 0
+                  },
+                  {
+                    "accountId": "gla_sys_sales",
+                    "debit": 0,
+                    "credit": 100000
+                  }
+                ]
+              }
+            ],
+            "movements": [
+              {
+                "accountId": "cba_pos_drawer",
+                "type": "deposit",
+                "amount": 100000,
+                "memo": "POS penjualan S-100 · Kas Laci POS",
+                "date": "2026-12-18"
+              }
+            ],
+            "errors": []
+          }
+        },
+        {
+          "kind": "sale",
+          "input": {
+            "status": "completed",
+            "completedAt": "2026-12-17T20:30:00Z",
+            "paymentAccountId": "cba_pos_drawer",
+            "tax": 9009,
+            "lines": [
+              {
+                "quantity": 2,
+                "unitCost": 12345.5
+              },
+              {
+                "quantity": 1,
+                "unitCost": 30000
+              }
+            ],
+            "saleNo": "S-100",
+            "total": 100000
+          },
+          "expected": {
+            "journals": [],
+            "movements": [],
+            "errors": []
+          }
+        }
+      ]
+    },
+    {
+      "name": "bank sale, PKP (PPN Keluaran split)",
+      "pkp": true,
+      "steps": [
+        {
+          "kind": "sale",
+          "input": {
+            "status": "completed",
+            "completedAt": "2026-12-17T20:30:00Z",
+            "paymentAccountId": "cba_bca",
+            "tax": 11000,
+            "lines": [
+              {
+                "quantity": 3,
+                "unitCost": 25000
+              }
+            ],
+            "saleNo": "S-101",
+            "total": 111000
+          },
+          "expected": {
+            "journals": [
+              {
+                "number": "JE-POS-COGS-S-101",
+                "date": "2026-12-18",
+                "memo": "[POS-COGS S-101] HPP penjualan POS",
+                "status": "posted",
+                "lines": [
+                  {
+                    "accountId": "gla_sys_cogs",
+                    "debit": 75000,
+                    "credit": 0
+                  },
+                  {
+                    "accountId": "gla_sys_inventory",
+                    "debit": 0,
+                    "credit": 75000
+                  }
+                ]
+              },
+              {
+                "number": "JE-POS-SALE-S-101",
+                "date": "2026-12-18",
+                "memo": "[POS-SALE S-101] Penjualan POS",
+                "status": "posted",
+                "lines": [
+                  {
+                    "accountId": "gla_sys_bank",
+                    "debit": 111000,
+                    "credit": 0
+                  },
+                  {
+                    "accountId": "gla_sys_sales",
+                    "debit": 0,
+                    "credit": 100000
+                  },
+                  {
+                    "accountId": "gla_sys_vat_out",
+                    "debit": 0,
+                    "credit": 11000
+                  }
+                ]
+              }
+            ],
+            "movements": [
+              {
+                "accountId": "cba_bca",
+                "type": "deposit",
+                "amount": 111000,
+                "memo": "POS penjualan S-101 · BCA 123",
+                "date": "2026-12-18"
+              }
+            ],
+            "errors": []
+          }
+        }
+      ]
+    },
+    {
+      "name": "PKP sale with odd PPN rounding",
+      "pkp": true,
+      "steps": [
+        {
+          "kind": "sale",
+          "input": {
+            "status": "completed",
+            "completedAt": "2026-12-17T20:30:00Z",
+            "paymentAccountId": "cba_qris",
+            "tax": 5506,
+            "lines": [
+              {
+                "quantity": 1,
+                "unitCost": 33333.33
+              }
+            ],
+            "saleNo": "S-102",
+            "total": 55555
+          },
+          "expected": {
+            "journals": [
+              {
+                "number": "JE-POS-COGS-S-102",
+                "date": "2026-12-18",
+                "memo": "[POS-COGS S-102] HPP penjualan POS",
+                "status": "posted",
+                "lines": [
+                  {
+                    "accountId": "gla_sys_cogs",
+                    "debit": 33333,
+                    "credit": 0
+                  },
+                  {
+                    "accountId": "gla_sys_inventory",
+                    "debit": 0,
+                    "credit": 33333
+                  }
+                ]
+              },
+              {
+                "number": "JE-POS-SALE-S-102",
+                "date": "2026-12-18",
+                "memo": "[POS-SALE S-102] Penjualan POS",
+                "status": "posted",
+                "lines": [
+                  {
+                    "accountId": "gla_sys_bank",
+                    "debit": 55555,
+                    "credit": 0
+                  },
+                  {
+                    "accountId": "gla_sys_sales",
+                    "debit": 0,
+                    "credit": 50049
+                  },
+                  {
+                    "accountId": "gla_sys_vat_out",
+                    "debit": 0,
+                    "credit": 5506
+                  }
+                ]
+              }
+            ],
+            "movements": [
+              {
+                "accountId": "cba_qris",
+                "type": "deposit",
+                "amount": 55555,
+                "memo": "POS penjualan S-102 · QRIS",
+                "date": "2026-12-18"
+              }
+            ],
+            "errors": []
+          }
+        }
+      ]
+    },
+    {
+      "name": "PKP partial return twice (cumulative tags) then replay",
+      "pkp": true,
+      "steps": [
+        {
+          "kind": "sale",
+          "input": {
+            "status": "completed",
+            "completedAt": "2026-12-17T20:30:00Z",
+            "paymentAccountId": "cba_qris",
+            "tax": 22000,
+            "lines": [
+              {
+                "quantity": 4,
+                "unitCost": 40000
+              },
+              {
+                "quantity": 2,
+                "unitCost": 20000
+              }
+            ],
+            "saleNo": "S-110",
+            "total": 222000
+          },
+          "expected": {
+            "journals": [
+              {
+                "number": "JE-POS-COGS-S-110",
+                "date": "2026-12-18",
+                "memo": "[POS-COGS S-110] HPP penjualan POS",
+                "status": "posted",
+                "lines": [
+                  {
+                    "accountId": "gla_sys_cogs",
+                    "debit": 200000,
+                    "credit": 0
+                  },
+                  {
+                    "accountId": "gla_sys_inventory",
+                    "debit": 0,
+                    "credit": 200000
+                  }
+                ]
+              },
+              {
+                "number": "JE-POS-SALE-S-110",
+                "date": "2026-12-18",
+                "memo": "[POS-SALE S-110] Penjualan POS",
+                "status": "posted",
+                "lines": [
+                  {
+                    "accountId": "gla_sys_bank",
+                    "debit": 222000,
+                    "credit": 0
+                  },
+                  {
+                    "accountId": "gla_sys_sales",
+                    "debit": 0,
+                    "credit": 200000
+                  },
+                  {
+                    "accountId": "gla_sys_vat_out",
+                    "debit": 0,
+                    "credit": 22000
+                  }
+                ]
+              }
+            ],
+            "movements": [
+              {
+                "accountId": "cba_qris",
+                "type": "deposit",
+                "amount": 222000,
+                "memo": "POS penjualan S-110 · QRIS",
+                "date": "2026-12-18"
+              }
+            ],
+            "errors": []
+          }
+        },
+        {
+          "kind": "sale",
+          "input": {
+            "status": "completed",
+            "completedAt": "2026-12-17T20:30:00Z",
+            "paymentAccountId": "cba_qris",
+            "tax": 22000,
+            "lines": [
+              {
+                "quantity": 4,
+                "unitCost": 40000
+              },
+              {
+                "quantity": 2,
+                "unitCost": 20000
+              }
+            ],
+            "saleNo": "S-110",
+            "total": 222000,
+            "returnedAmount": 55500,
+            "returnedQuantities": [
+              1,
+              0
+            ],
+            "updatedAt": "2026-12-19T03:00:00Z"
+          },
+          "expected": {
+            "journals": [
+              {
+                "number": "JE-POS-COGS-REV-S-110-C4000000",
+                "date": "2026-12-19",
+                "memo": "[POS-COGS-REV S-110 c4000000] Balik HPP retur POS",
+                "status": "posted",
+                "lines": [
+                  {
+                    "accountId": "gla_sys_inventory",
+                    "debit": 40000,
+                    "credit": 0
+                  },
+                  {
+                    "accountId": "gla_sys_cogs",
+                    "debit": 0,
+                    "credit": 40000
+                  }
+                ]
+              },
+              {
+                "number": "JE-POS-REFUND-S-110-C5550000",
+                "date": "2026-12-19",
+                "memo": "[POS-REFUND S-110 c5550000] Retur/refund POS",
+                "status": "posted",
+                "lines": [
+                  {
+                    "accountId": "gla_sys_sales",
+                    "debit": 50000,
+                    "credit": 0
+                  },
+                  {
+                    "accountId": "gla_sys_vat_out",
+                    "debit": 5500,
+                    "credit": 0
+                  },
+                  {
+                    "accountId": "gla_sys_bank",
+                    "debit": 0,
+                    "credit": 55500
+                  }
+                ]
+              }
+            ],
+            "movements": [
+              {
+                "accountId": "cba_qris",
+                "type": "withdrawal",
+                "amount": 55500,
+                "memo": "POS retur/refund S-110",
+                "date": "2026-12-19"
+              }
+            ],
+            "errors": []
+          }
+        },
+        {
+          "kind": "sale",
+          "input": {
+            "status": "completed",
+            "completedAt": "2026-12-17T20:30:00Z",
+            "paymentAccountId": "cba_qris",
+            "tax": 22000,
+            "lines": [
+              {
+                "quantity": 4,
+                "unitCost": 40000
+              },
+              {
+                "quantity": 2,
+                "unitCost": 20000
+              }
+            ],
+            "saleNo": "S-110",
+            "total": 222000,
+            "returnedAmount": 111000,
+            "returnedQuantities": [
+              2,
+              0
+            ],
+            "updatedAt": "2026-12-20T05:00:00Z"
+          },
+          "expected": {
+            "journals": [
+              {
+                "number": "JE-POS-COGS-REV-S-110-C8000000",
+                "date": "2026-12-20",
+                "memo": "[POS-COGS-REV S-110 c8000000] Balik HPP retur POS",
+                "status": "posted",
+                "lines": [
+                  {
+                    "accountId": "gla_sys_inventory",
+                    "debit": 40000,
+                    "credit": 0
+                  },
+                  {
+                    "accountId": "gla_sys_cogs",
+                    "debit": 0,
+                    "credit": 40000
+                  }
+                ]
+              },
+              {
+                "number": "JE-POS-REFUND-S-110-C11100000",
+                "date": "2026-12-20",
+                "memo": "[POS-REFUND S-110 c11100000] Retur/refund POS",
+                "status": "posted",
+                "lines": [
+                  {
+                    "accountId": "gla_sys_sales",
+                    "debit": 50000,
+                    "credit": 0
+                  },
+                  {
+                    "accountId": "gla_sys_vat_out",
+                    "debit": 5500,
+                    "credit": 0
+                  },
+                  {
+                    "accountId": "gla_sys_bank",
+                    "debit": 0,
+                    "credit": 55500
+                  }
+                ]
+              }
+            ],
+            "movements": [
+              {
+                "accountId": "cba_qris",
+                "type": "withdrawal",
+                "amount": 55500,
+                "memo": "POS retur/refund S-110",
+                "date": "2026-12-20"
+              }
+            ],
+            "errors": []
+          }
+        },
+        {
+          "kind": "sale",
+          "input": {
+            "status": "completed",
+            "completedAt": "2026-12-17T20:30:00Z",
+            "paymentAccountId": "cba_qris",
+            "tax": 22000,
+            "lines": [
+              {
+                "quantity": 4,
+                "unitCost": 40000
+              },
+              {
+                "quantity": 2,
+                "unitCost": 20000
+              }
+            ],
+            "saleNo": "S-110",
+            "total": 222000,
+            "returnedAmount": 111000,
+            "returnedQuantities": [
+              2,
+              0
+            ],
+            "updatedAt": "2026-12-20T05:00:00Z"
+          },
+          "expected": {
+            "journals": [],
+            "movements": [],
+            "errors": []
+          }
+        }
+      ]
+    },
+    {
+      "name": "non-PKP cash partial return twice",
+      "pkp": false,
+      "steps": [
+        {
+          "kind": "sale",
+          "input": {
+            "status": "completed",
+            "completedAt": "2026-12-17T20:30:00Z",
+            "paymentAccountId": "cba_pos_drawer",
+            "tax": 0,
+            "lines": [
+              {
+                "quantity": 3,
+                "unitCost": 20000
+              }
+            ],
+            "saleNo": "S-111",
+            "total": 90000
+          },
+          "expected": {
+            "journals": [
+              {
+                "number": "JE-POS-COGS-S-111",
+                "date": "2026-12-18",
+                "memo": "[POS-COGS S-111] HPP penjualan POS",
+                "status": "posted",
+                "lines": [
+                  {
+                    "accountId": "gla_sys_cogs",
+                    "debit": 60000,
+                    "credit": 0
+                  },
+                  {
+                    "accountId": "gla_sys_inventory",
+                    "debit": 0,
+                    "credit": 60000
+                  }
+                ]
+              },
+              {
+                "number": "JE-POS-SALE-S-111",
+                "date": "2026-12-18",
+                "memo": "[POS-SALE S-111] Penjualan POS",
+                "status": "posted",
+                "lines": [
+                  {
+                    "accountId": "gla_sys_cash",
+                    "debit": 90000,
+                    "credit": 0
+                  },
+                  {
+                    "accountId": "gla_sys_sales",
+                    "debit": 0,
+                    "credit": 90000
+                  }
+                ]
+              }
+            ],
+            "movements": [
+              {
+                "accountId": "cba_pos_drawer",
+                "type": "deposit",
+                "amount": 90000,
+                "memo": "POS penjualan S-111 · Kas Laci POS",
+                "date": "2026-12-18"
+              }
+            ],
+            "errors": []
+          }
+        },
+        {
+          "kind": "sale",
+          "input": {
+            "status": "completed",
+            "completedAt": "2026-12-17T20:30:00Z",
+            "paymentAccountId": "cba_pos_drawer",
+            "tax": 0,
+            "lines": [
+              {
+                "quantity": 3,
+                "unitCost": 20000
+              }
+            ],
+            "saleNo": "S-111",
+            "total": 90000,
+            "returnedAmount": 30000,
+            "returnedQuantities": [
+              1
+            ],
+            "updatedAt": "2026-12-18T04:00:00Z"
+          },
+          "expected": {
+            "journals": [
+              {
+                "number": "JE-POS-COGS-REV-S-111-C2000000",
+                "date": "2026-12-18",
+                "memo": "[POS-COGS-REV S-111 c2000000] Balik HPP retur POS",
+                "status": "posted",
+                "lines": [
+                  {
+                    "accountId": "gla_sys_inventory",
+                    "debit": 20000,
+                    "credit": 0
+                  },
+                  {
+                    "accountId": "gla_sys_cogs",
+                    "debit": 0,
+                    "credit": 20000
+                  }
+                ]
+              },
+              {
+                "number": "JE-POS-REFUND-S-111-C3000000",
+                "date": "2026-12-18",
+                "memo": "[POS-REFUND S-111 c3000000] Retur/refund POS",
+                "status": "posted",
+                "lines": [
+                  {
+                    "accountId": "gla_sys_sales",
+                    "debit": 30000,
+                    "credit": 0
+                  },
+                  {
+                    "accountId": "gla_sys_cash",
+                    "debit": 0,
+                    "credit": 30000
+                  }
+                ]
+              }
+            ],
+            "movements": [
+              {
+                "accountId": "cba_pos_drawer",
+                "type": "withdrawal",
+                "amount": 30000,
+                "memo": "POS retur/refund S-111",
+                "date": "2026-12-18"
+              }
+            ],
+            "errors": []
+          }
+        },
+        {
+          "kind": "sale",
+          "input": {
+            "status": "completed",
+            "completedAt": "2026-12-17T20:30:00Z",
+            "paymentAccountId": "cba_pos_drawer",
+            "tax": 0,
+            "lines": [
+              {
+                "quantity": 3,
+                "unitCost": 20000
+              }
+            ],
+            "saleNo": "S-111",
+            "total": 90000,
+            "returnedAmount": 60000,
+            "returnedQuantities": [
+              2
+            ],
+            "updatedAt": "2026-12-18T09:00:00Z"
+          },
+          "expected": {
+            "journals": [
+              {
+                "number": "JE-POS-COGS-REV-S-111-C4000000",
+                "date": "2026-12-18",
+                "memo": "[POS-COGS-REV S-111 c4000000] Balik HPP retur POS",
+                "status": "posted",
+                "lines": [
+                  {
+                    "accountId": "gla_sys_inventory",
+                    "debit": 20000,
+                    "credit": 0
+                  },
+                  {
+                    "accountId": "gla_sys_cogs",
+                    "debit": 0,
+                    "credit": 20000
+                  }
+                ]
+              },
+              {
+                "number": "JE-POS-REFUND-S-111-C6000000",
+                "date": "2026-12-18",
+                "memo": "[POS-REFUND S-111 c6000000] Retur/refund POS",
+                "status": "posted",
+                "lines": [
+                  {
+                    "accountId": "gla_sys_sales",
+                    "debit": 30000,
+                    "credit": 0
+                  },
+                  {
+                    "accountId": "gla_sys_cash",
+                    "debit": 0,
+                    "credit": 30000
+                  }
+                ]
+              }
+            ],
+            "movements": [
+              {
+                "accountId": "cba_pos_drawer",
+                "type": "withdrawal",
+                "amount": 30000,
+                "memo": "POS retur/refund S-111",
+                "date": "2026-12-18"
+              }
+            ],
+            "errors": []
+          }
+        }
+      ]
+    },
+    {
+      "name": "PKP cash void (event date after midnight WIB)",
+      "pkp": true,
+      "steps": [
+        {
+          "kind": "sale",
+          "input": {
+            "status": "completed",
+            "completedAt": "2026-12-17T20:30:00Z",
+            "paymentAccountId": "cba_pos_drawer",
+            "tax": 11000,
+            "lines": [
+              {
+                "quantity": 1,
+                "unitCost": 70000
+              }
+            ],
+            "saleNo": "S-103",
+            "total": 111000
+          },
+          "expected": {
+            "journals": [
+              {
+                "number": "JE-POS-COGS-S-103",
+                "date": "2026-12-18",
+                "memo": "[POS-COGS S-103] HPP penjualan POS",
+                "status": "posted",
+                "lines": [
+                  {
+                    "accountId": "gla_sys_cogs",
+                    "debit": 70000,
+                    "credit": 0
+                  },
+                  {
+                    "accountId": "gla_sys_inventory",
+                    "debit": 0,
+                    "credit": 70000
+                  }
+                ]
+              },
+              {
+                "number": "JE-POS-SALE-S-103",
+                "date": "2026-12-18",
+                "memo": "[POS-SALE S-103] Penjualan POS",
+                "status": "posted",
+                "lines": [
+                  {
+                    "accountId": "gla_sys_cash",
+                    "debit": 111000,
+                    "credit": 0
+                  },
+                  {
+                    "accountId": "gla_sys_sales",
+                    "debit": 0,
+                    "credit": 100000
+                  },
+                  {
+                    "accountId": "gla_sys_vat_out",
+                    "debit": 0,
+                    "credit": 11000
+                  }
+                ]
+              }
+            ],
+            "movements": [
+              {
+                "accountId": "cba_pos_drawer",
+                "type": "deposit",
+                "amount": 111000,
+                "memo": "POS penjualan S-103 · Kas Laci POS",
+                "date": "2026-12-18"
+              }
+            ],
+            "errors": []
+          }
+        },
+        {
+          "kind": "sale",
+          "input": {
+            "status": "voided",
+            "completedAt": "2026-12-17T20:30:00Z",
+            "paymentAccountId": "cba_pos_drawer",
+            "tax": 11000,
+            "lines": [
+              {
+                "quantity": 1,
+                "unitCost": 70000
+              }
+            ],
+            "saleNo": "S-103",
+            "total": 111000,
+            "statusUpdatedAt": "2026-12-19T17:30:00Z",
+            "updatedAt": "2026-12-19T17:30:00Z"
+          },
+          "expected": {
+            "journals": [
+              {
+                "number": "JE-POS-COGS-REV-S-103-C7000000",
+                "date": "2026-12-20",
+                "memo": "[POS-COGS-REV S-103 c7000000] Balik HPP retur POS",
+                "status": "posted",
+                "lines": [
+                  {
+                    "accountId": "gla_sys_inventory",
+                    "debit": 70000,
+                    "credit": 0
+                  },
+                  {
+                    "accountId": "gla_sys_cogs",
+                    "debit": 0,
+                    "credit": 70000
+                  }
+                ]
+              },
+              {
+                "number": "JE-POS-REFUND-S-103-C11100000",
+                "date": "2026-12-20",
+                "memo": "[POS-REFUND S-103 c11100000] Retur/refund POS",
+                "status": "posted",
+                "lines": [
+                  {
+                    "accountId": "gla_sys_sales",
+                    "debit": 100000,
+                    "credit": 0
+                  },
+                  {
+                    "accountId": "gla_sys_vat_out",
+                    "debit": 11000,
+                    "credit": 0
+                  },
+                  {
+                    "accountId": "gla_sys_cash",
+                    "debit": 0,
+                    "credit": 111000
+                  }
+                ]
+              }
+            ],
+            "movements": [
+              {
+                "accountId": "cba_pos_drawer",
+                "type": "withdrawal",
+                "amount": 111000,
+                "memo": "POS retur/refund S-103",
+                "date": "2026-12-20"
+              }
+            ],
+            "errors": []
+          }
+        }
+      ]
+    },
+    {
+      "name": "non-PKP bank sale then refunded",
+      "pkp": false,
+      "steps": [
+        {
+          "kind": "sale",
+          "input": {
+            "status": "completed",
+            "completedAt": "2026-12-17T20:30:00Z",
+            "paymentAccountId": "cba_bca",
+            "tax": 0,
+            "lines": [
+              {
+                "quantity": 5,
+                "unitCost": 9000
+              }
+            ],
+            "saleNo": "S-104",
+            "total": 75000
+          },
+          "expected": {
+            "journals": [
+              {
+                "number": "JE-POS-COGS-S-104",
+                "date": "2026-12-18",
+                "memo": "[POS-COGS S-104] HPP penjualan POS",
+                "status": "posted",
+                "lines": [
+                  {
+                    "accountId": "gla_sys_cogs",
+                    "debit": 45000,
+                    "credit": 0
+                  },
+                  {
+                    "accountId": "gla_sys_inventory",
+                    "debit": 0,
+                    "credit": 45000
+                  }
+                ]
+              },
+              {
+                "number": "JE-POS-SALE-S-104",
+                "date": "2026-12-18",
+                "memo": "[POS-SALE S-104] Penjualan POS",
+                "status": "posted",
+                "lines": [
+                  {
+                    "accountId": "gla_sys_bank",
+                    "debit": 75000,
+                    "credit": 0
+                  },
+                  {
+                    "accountId": "gla_sys_sales",
+                    "debit": 0,
+                    "credit": 75000
+                  }
+                ]
+              }
+            ],
+            "movements": [
+              {
+                "accountId": "cba_bca",
+                "type": "deposit",
+                "amount": 75000,
+                "memo": "POS penjualan S-104 · BCA 123",
+                "date": "2026-12-18"
+              }
+            ],
+            "errors": []
+          }
+        },
+        {
+          "kind": "sale",
+          "input": {
+            "status": "refunded",
+            "completedAt": "2026-12-17T20:30:00Z",
+            "paymentAccountId": "cba_bca",
+            "tax": 0,
+            "lines": [
+              {
+                "quantity": 5,
+                "unitCost": 9000
+              }
+            ],
+            "saleNo": "S-104",
+            "total": 75000,
+            "statusUpdatedAt": "2026-12-18T05:00:00Z",
+            "updatedAt": "2026-12-18T05:00:00Z"
+          },
+          "expected": {
+            "journals": [
+              {
+                "number": "JE-POS-COGS-REV-S-104-C4500000",
+                "date": "2026-12-18",
+                "memo": "[POS-COGS-REV S-104 c4500000] Balik HPP retur POS",
+                "status": "posted",
+                "lines": [
+                  {
+                    "accountId": "gla_sys_inventory",
+                    "debit": 45000,
+                    "credit": 0
+                  },
+                  {
+                    "accountId": "gla_sys_cogs",
+                    "debit": 0,
+                    "credit": 45000
+                  }
+                ]
+              },
+              {
+                "number": "JE-POS-REFUND-S-104-C7500000",
+                "date": "2026-12-18",
+                "memo": "[POS-REFUND S-104 c7500000] Retur/refund POS",
+                "status": "posted",
+                "lines": [
+                  {
+                    "accountId": "gla_sys_sales",
+                    "debit": 75000,
+                    "credit": 0
+                  },
+                  {
+                    "accountId": "gla_sys_bank",
+                    "debit": 0,
+                    "credit": 75000
+                  }
+                ]
+              }
+            ],
+            "movements": [
+              {
+                "accountId": "cba_bca",
+                "type": "withdrawal",
+                "amount": 75000,
+                "memo": "POS retur/refund S-104",
+                "date": "2026-12-18"
+              }
+            ],
+            "errors": []
+          }
+        }
+      ]
+    },
+    {
+      "name": "void replayed from scratch in one go (sale + void never seen before)",
+      "pkp": true,
+      "steps": [
+        {
+          "kind": "sale",
+          "input": {
+            "status": "voided",
+            "completedAt": "2026-12-17T20:30:00Z",
+            "paymentAccountId": "cba_bca",
+            "tax": 5500,
+            "lines": [
+              {
+                "quantity": 1,
+                "unitCost": 30000
+              }
+            ],
+            "saleNo": "S-112",
+            "total": 55500,
+            "statusUpdatedAt": "2026-12-18T02:00:00Z",
+            "updatedAt": "2026-12-18T02:00:00Z"
+          },
+          "expected": {
+            "journals": [
+              {
+                "number": "JE-POS-COGS-REV-S-112-C3000000",
+                "date": "2026-12-18",
+                "memo": "[POS-COGS-REV S-112 c3000000] Balik HPP retur POS",
+                "status": "posted",
+                "lines": [
+                  {
+                    "accountId": "gla_sys_inventory",
+                    "debit": 30000,
+                    "credit": 0
+                  },
+                  {
+                    "accountId": "gla_sys_cogs",
+                    "debit": 0,
+                    "credit": 30000
+                  }
+                ]
+              },
+              {
+                "number": "JE-POS-COGS-S-112",
+                "date": "2026-12-18",
+                "memo": "[POS-COGS S-112] HPP penjualan POS",
+                "status": "posted",
+                "lines": [
+                  {
+                    "accountId": "gla_sys_cogs",
+                    "debit": 30000,
+                    "credit": 0
+                  },
+                  {
+                    "accountId": "gla_sys_inventory",
+                    "debit": 0,
+                    "credit": 30000
+                  }
+                ]
+              },
+              {
+                "number": "JE-POS-REFUND-S-112-C5550000",
+                "date": "2026-12-18",
+                "memo": "[POS-REFUND S-112 c5550000] Retur/refund POS",
+                "status": "posted",
+                "lines": [
+                  {
+                    "accountId": "gla_sys_sales",
+                    "debit": 50000,
+                    "credit": 0
+                  },
+                  {
+                    "accountId": "gla_sys_vat_out",
+                    "debit": 5500,
+                    "credit": 0
+                  },
+                  {
+                    "accountId": "gla_sys_bank",
+                    "debit": 0,
+                    "credit": 55500
+                  }
+                ]
+              },
+              {
+                "number": "JE-POS-SALE-S-112",
+                "date": "2026-12-18",
+                "memo": "[POS-SALE S-112] Penjualan POS",
+                "status": "posted",
+                "lines": [
+                  {
+                    "accountId": "gla_sys_bank",
+                    "debit": 55500,
+                    "credit": 0
+                  },
+                  {
+                    "accountId": "gla_sys_sales",
+                    "debit": 0,
+                    "credit": 50000
+                  },
+                  {
+                    "accountId": "gla_sys_vat_out",
+                    "debit": 0,
+                    "credit": 5500
+                  }
+                ]
+              }
+            ],
+            "movements": [
+              {
+                "accountId": "cba_bca",
+                "type": "deposit",
+                "amount": 55500,
+                "memo": "POS penjualan S-112 · BCA 123",
+                "date": "2026-12-18"
+              },
+              {
+                "accountId": "cba_bca",
+                "type": "withdrawal",
+                "amount": 55500,
+                "memo": "POS retur/refund S-112",
+                "date": "2026-12-18"
+              }
+            ],
+            "errors": []
+          }
+        }
+      ]
+    },
+    {
+      "name": "payment account fallbacks",
+      "pkp": false,
+      "steps": [
+        {
+          "kind": "sale",
+          "input": {
+            "status": "completed",
+            "completedAt": "2026-12-17T20:30:00Z",
+            "paymentAccountId": null,
+            "tax": 0,
+            "lines": [
+              {
+                "quantity": 1,
+                "unitCost": 20000
+              }
+            ],
+            "saleNo": "S-105",
+            "total": 40000,
+            "paymentMethod": "card"
+          },
+          "expected": {
+            "journals": [
+              {
+                "number": "JE-POS-COGS-S-105",
+                "date": "2026-12-18",
+                "memo": "[POS-COGS S-105] HPP penjualan POS",
+                "status": "posted",
+                "lines": [
+                  {
+                    "accountId": "gla_sys_cogs",
+                    "debit": 20000,
+                    "credit": 0
+                  },
+                  {
+                    "accountId": "gla_sys_inventory",
+                    "debit": 0,
+                    "credit": 20000
+                  }
+                ]
+              },
+              {
+                "number": "JE-POS-SALE-S-105",
+                "date": "2026-12-18",
+                "memo": "[POS-SALE S-105] Penjualan POS",
+                "status": "posted",
+                "lines": [
+                  {
+                    "accountId": "gla_sys_bank",
+                    "debit": 40000,
+                    "credit": 0
+                  },
+                  {
+                    "accountId": "gla_sys_sales",
+                    "debit": 0,
+                    "credit": 40000
+                  }
+                ]
+              }
+            ],
+            "movements": [
+              {
+                "accountId": "cba_bca",
+                "type": "deposit",
+                "amount": 40000,
+                "memo": "POS penjualan S-105 · BCA 123",
+                "date": "2026-12-18"
+              }
+            ],
+            "errors": []
+          }
+        },
+        {
+          "kind": "sale",
+          "input": {
+            "status": "completed",
+            "completedAt": "2026-12-17T20:30:00Z",
+            "paymentAccountId": null,
+            "tax": 0,
+            "lines": [
+              {
+                "quantity": 1,
+                "unitCost": 20000
+              }
+            ],
+            "saleNo": "S-106",
+            "total": 41000,
+            "paymentMethod": "cash"
+          },
+          "expected": {
+            "journals": [
+              {
+                "number": "JE-POS-COGS-S-106",
+                "date": "2026-12-18",
+                "memo": "[POS-COGS S-106] HPP penjualan POS",
+                "status": "posted",
+                "lines": [
+                  {
+                    "accountId": "gla_sys_cogs",
+                    "debit": 20000,
+                    "credit": 0
+                  },
+                  {
+                    "accountId": "gla_sys_inventory",
+                    "debit": 0,
+                    "credit": 20000
+                  }
+                ]
+              },
+              {
+                "number": "JE-POS-SALE-S-106",
+                "date": "2026-12-18",
+                "memo": "[POS-SALE S-106] Penjualan POS",
+                "status": "posted",
+                "lines": [
+                  {
+                    "accountId": "gla_sys_cash",
+                    "debit": 41000,
+                    "credit": 0
+                  },
+                  {
+                    "accountId": "gla_sys_sales",
+                    "debit": 0,
+                    "credit": 41000
+                  }
+                ]
+              }
+            ],
+            "movements": [
+              {
+                "accountId": "cba_pos_drawer",
+                "type": "deposit",
+                "amount": 41000,
+                "memo": "POS penjualan S-106 · Kas Laci POS",
+                "date": "2026-12-18"
+              }
+            ],
+            "errors": []
+          }
+        },
+        {
+          "kind": "sale",
+          "input": {
+            "status": "completed",
+            "completedAt": "2026-12-17T20:30:00Z",
+            "paymentAccountId": "cba_hilang",
+            "tax": 0,
+            "lines": [
+              {
+                "quantity": 1,
+                "unitCost": 20000
+              }
+            ],
+            "saleNo": "S-107",
+            "total": 42000,
+            "paymentMethod": "qr"
+          },
+          "expected": {
+            "journals": [
+              {
+                "number": "JE-POS-COGS-S-107",
+                "date": "2026-12-18",
+                "memo": "[POS-COGS S-107] HPP penjualan POS",
+                "status": "posted",
+                "lines": [
+                  {
+                    "accountId": "gla_sys_cogs",
+                    "debit": 20000,
+                    "credit": 0
+                  },
+                  {
+                    "accountId": "gla_sys_inventory",
+                    "debit": 0,
+                    "credit": 20000
+                  }
+                ]
+              },
+              {
+                "number": "JE-POS-SALE-S-107",
+                "date": "2026-12-18",
+                "memo": "[POS-SALE S-107] Penjualan POS",
+                "status": "posted",
+                "lines": [
+                  {
+                    "accountId": "gla_sys_bank",
+                    "debit": 42000,
+                    "credit": 0
+                  },
+                  {
+                    "accountId": "gla_sys_sales",
+                    "debit": 0,
+                    "credit": 42000
+                  }
+                ]
+              }
+            ],
+            "movements": [
+              {
+                "accountId": "cba_bca",
+                "type": "deposit",
+                "amount": 42000,
+                "memo": "POS penjualan S-107 · BCA 123",
+                "date": "2026-12-18"
+              }
+            ],
+            "errors": []
+          }
+        },
+        {
+          "kind": "sale",
+          "input": {
+            "status": "completed",
+            "completedAt": "2026-12-17T20:30:00Z",
+            "paymentAccountId": "cba_old",
+            "tax": 0,
+            "lines": [],
+            "saleNo": "S-113",
+            "total": 43000,
+            "paymentMethod": "tunai"
+          },
+          "expected": {
+            "journals": [
+              {
+                "number": "JE-POS-SALE-S-113",
+                "date": "2026-12-18",
+                "memo": "[POS-SALE S-113] Penjualan POS",
+                "status": "posted",
+                "lines": [
+                  {
+                    "accountId": "gla_sys_cash",
+                    "debit": 43000,
+                    "credit": 0
+                  },
+                  {
+                    "accountId": "gla_sys_sales",
+                    "debit": 0,
+                    "credit": 43000
+                  }
+                ]
+              }
+            ],
+            "movements": [
+              {
+                "accountId": "cba_pos_drawer",
+                "type": "deposit",
+                "amount": 43000,
+                "memo": "POS penjualan S-113 · Kas Laci POS",
+                "date": "2026-12-18"
+              }
+            ],
+            "errors": []
+          }
+        }
+      ]
+    },
+    {
+      "name": "FIFO deficit corrections on a void (+, −, no date, ignored tiny)",
+      "pkp": true,
+      "steps": [
+        {
+          "kind": "sale",
+          "input": {
+            "status": "completed",
+            "completedAt": "2026-12-17T20:30:00Z",
+            "paymentAccountId": "cba_pos_drawer",
+            "tax": 11000,
+            "lines": [
+              {
+                "quantity": 2,
+                "unitCost": 30000
+              }
+            ],
+            "saleNo": "S-108",
+            "total": 111000
+          },
+          "expected": {
+            "journals": [
+              {
+                "number": "JE-POS-COGS-S-108",
+                "date": "2026-12-18",
+                "memo": "[POS-COGS S-108] HPP penjualan POS",
+                "status": "posted",
+                "lines": [
+                  {
+                    "accountId": "gla_sys_cogs",
+                    "debit": 60000,
+                    "credit": 0
+                  },
+                  {
+                    "accountId": "gla_sys_inventory",
+                    "debit": 0,
+                    "credit": 60000
+                  }
+                ]
+              },
+              {
+                "number": "JE-POS-SALE-S-108",
+                "date": "2026-12-18",
+                "memo": "[POS-SALE S-108] Penjualan POS",
+                "status": "posted",
+                "lines": [
+                  {
+                    "accountId": "gla_sys_cash",
+                    "debit": 111000,
+                    "credit": 0
+                  },
+                  {
+                    "accountId": "gla_sys_sales",
+                    "debit": 0,
+                    "credit": 100000
+                  },
+                  {
+                    "accountId": "gla_sys_vat_out",
+                    "debit": 0,
+                    "credit": 11000
+                  }
+                ]
+              }
+            ],
+            "movements": [
+              {
+                "accountId": "cba_pos_drawer",
+                "type": "deposit",
+                "amount": 111000,
+                "memo": "POS penjualan S-108 · Kas Laci POS",
+                "date": "2026-12-18"
+              }
+            ],
+            "errors": []
+          }
+        },
+        {
+          "kind": "sale",
+          "input": {
+            "status": "voided",
+            "completedAt": "2026-12-17T20:30:00Z",
+            "paymentAccountId": "cba_pos_drawer",
+            "tax": 11000,
+            "lines": [
+              {
+                "quantity": 2,
+                "unitCost": 30000
+              }
+            ],
+            "saleNo": "S-108",
+            "total": 111000,
+            "statusUpdatedAt": "2026-12-19T01:00:00Z",
+            "updatedAt": "2026-12-19T01:00:00Z",
+            "fifoCorrections": [
+              {
+                "key": "V1",
+                "amount": 1500.4,
+                "date": "2026-12-19"
+              },
+              {
+                "key": "V2",
+                "amount": -800
+              },
+              {
+                "key": "V3",
+                "amount": 0.001,
+                "date": "2026-12-19"
+              }
+            ]
+          },
+          "expected": {
+            "journals": [
+              {
+                "number": "JE-FIFO-MINUS-S-108-V1",
+                "date": "2026-12-19",
+                "memo": "[FIFO-MINUS S-108 V1] Koreksi HPP stok minus (biaya aktual barang kembali dari void/retur S-108)",
+                "status": "posted",
+                "lines": [
+                  {
+                    "accountId": "gla_sys_cogs",
+                    "debit": 1500,
+                    "credit": 0
+                  },
+                  {
+                    "accountId": "gla_sys_inventory",
+                    "debit": 0,
+                    "credit": 1500
+                  }
+                ]
+              },
+              {
+                "number": "JE-FIFO-MINUS-S-108-V2",
+                "date": "2026-12-19",
+                "memo": "[FIFO-MINUS S-108 V2] Koreksi HPP stok minus (biaya aktual barang kembali dari void/retur S-108)",
+                "status": "posted",
+                "lines": [
+                  {
+                    "accountId": "gla_sys_inventory",
+                    "debit": 800,
+                    "credit": 0
+                  },
+                  {
+                    "accountId": "gla_sys_cogs",
+                    "debit": 0,
+                    "credit": 800
+                  }
+                ]
+              },
+              {
+                "number": "JE-POS-COGS-REV-S-108-C6000000",
+                "date": "2026-12-19",
+                "memo": "[POS-COGS-REV S-108 c6000000] Balik HPP retur POS",
+                "status": "posted",
+                "lines": [
+                  {
+                    "accountId": "gla_sys_inventory",
+                    "debit": 60000,
+                    "credit": 0
+                  },
+                  {
+                    "accountId": "gla_sys_cogs",
+                    "debit": 0,
+                    "credit": 60000
+                  }
+                ]
+              },
+              {
+                "number": "JE-POS-REFUND-S-108-C11100000",
+                "date": "2026-12-19",
+                "memo": "[POS-REFUND S-108 c11100000] Retur/refund POS",
+                "status": "posted",
+                "lines": [
+                  {
+                    "accountId": "gla_sys_sales",
+                    "debit": 100000,
+                    "credit": 0
+                  },
+                  {
+                    "accountId": "gla_sys_vat_out",
+                    "debit": 11000,
+                    "credit": 0
+                  },
+                  {
+                    "accountId": "gla_sys_cash",
+                    "debit": 0,
+                    "credit": 111000
+                  }
+                ]
+              }
+            ],
+            "movements": [
+              {
+                "accountId": "cba_pos_drawer",
+                "type": "withdrawal",
+                "amount": 111000,
+                "memo": "POS retur/refund S-108",
+                "date": "2026-12-19"
+              }
+            ],
+            "errors": []
+          }
+        }
+      ]
+    },
+    {
+      "name": "zero-total sale posts nothing",
+      "pkp": false,
+      "steps": [
+        {
+          "kind": "sale",
+          "input": {
+            "status": "completed",
+            "completedAt": "2026-12-17T20:30:00Z",
+            "paymentAccountId": "cba_pos_drawer",
+            "tax": 0,
+            "lines": [],
+            "saleNo": "S-109",
+            "total": 0
+          },
+          "expected": {
+            "journals": [],
+            "movements": [],
+            "errors": []
+          }
+        }
+      ]
+    },
+    {
+      "name": "drawer cash-in / cash-out / transfer to bank",
+      "pkp": false,
+      "steps": [
+        {
+          "kind": "cash-movement",
+          "input": {
+            "id": "CIN-1",
+            "shiftId": "SH-1",
+            "kind": "cash-in",
+            "amount": 100000,
+            "reason": " Modal awal ",
+            "at": "2026-12-18T10:00:00+07:00"
+          },
+          "expected": {
+            "journals": [
+              {
+                "number": "JE-POS-CASH-IN-CIN-1",
+                "date": "2026-12-18",
+                "memo": "[POS-CASH-IN CIN-1] Kas masuk · Modal awal",
+                "status": "posted",
+                "lines": [
+                  {
+                    "accountId": "gla_sys_cash",
+                    "debit": 100000,
+                    "credit": 0
+                  },
+                  {
+                    "accountId": "gla_sys_equity",
+                    "debit": 0,
+                    "credit": 100000
+                  }
+                ]
+              }
+            ],
+            "movements": [
+              {
+                "accountId": "cba_pos_drawer",
+                "type": "deposit",
+                "amount": 100000,
+                "memo": "POS kas masuk · Modal awal · SH-1 · CIN-1",
+                "date": "2026-12-18"
+              }
+            ],
+            "errors": []
+          }
+        },
+        {
+          "kind": "cash-movement",
+          "input": {
+            "id": "CIN-1",
+            "shiftId": "SH-1",
+            "kind": "cash-in",
+            "amount": 100000,
+            "reason": " Modal awal ",
+            "at": "2026-12-18T10:00:00+07:00"
+          },
+          "expected": {
+            "journals": [],
+            "movements": [],
+            "errors": []
+          }
+        },
+        {
+          "kind": "cash-movement",
+          "input": {
+            "id": "COUT-1",
+            "shiftId": "SH-1",
+            "kind": "cash-out",
+            "amount": 50000,
+            "reason": "Bayar kurir",
+            "at": "2026-12-18T11:00:00+07:00"
+          },
+          "expected": {
+            "journals": [
+              {
+                "number": "JE-POS-CASH-OUT-COUT-1",
+                "date": "2026-12-18",
+                "memo": "[POS-CASH-OUT COUT-1] Kas keluar · Bayar kurir",
+                "status": "posted",
+                "lines": [
+                  {
+                    "accountId": "gla_sys_other_expense",
+                    "debit": 50000,
+                    "credit": 0
+                  },
+                  {
+                    "accountId": "gla_sys_cash",
+                    "debit": 0,
+                    "credit": 50000
+                  }
+                ]
+              }
+            ],
+            "movements": [
+              {
+                "accountId": "cba_pos_drawer",
+                "type": "withdrawal",
+                "amount": 50000,
+                "memo": "POS kas keluar · Bayar kurir · SH-1 · COUT-1",
+                "date": "2026-12-18"
+              }
+            ],
+            "errors": []
+          }
+        },
+        {
+          "kind": "cash-movement",
+          "input": {
+            "id": "COUT-2",
+            "shiftId": "SH-1",
+            "kind": "cash-out",
+            "amount": 20000,
+            "reason": "Kurang uang kembalian",
+            "at": "2026-12-18T12:00:00+07:00"
+          },
+          "expected": {
+            "journals": [
+              {
+                "number": "JE-POS-CASH-OUT-COUT-2",
+                "date": "2026-12-18",
+                "memo": "[POS-CASH-OUT COUT-2] Kas keluar · Kurang uang kembalian",
+                "status": "posted",
+                "lines": [
+                  {
+                    "accountId": "gla_sys_cash_variance",
+                    "debit": 20000,
+                    "credit": 0
+                  },
+                  {
+                    "accountId": "gla_sys_cash",
+                    "debit": 0,
+                    "credit": 20000
+                  }
+                ]
+              }
+            ],
+            "movements": [
+              {
+                "accountId": "cba_pos_drawer",
+                "type": "withdrawal",
+                "amount": 20000,
+                "memo": "POS kas keluar · Kurang uang kembalian · SH-1 · COUT-2",
+                "date": "2026-12-18"
+              }
+            ],
+            "errors": []
+          }
+        },
+        {
+          "kind": "cash-movement",
+          "input": {
+            "id": "CTRF-1",
+            "shiftId": "SH-1",
+            "kind": "cash-out",
+            "amount": 200000,
+            "reason": "Setor ke BCA",
+            "at": "2026-12-18T16:00:00Z",
+            "destination": {
+              "kind": "bank",
+              "accountId": "cba_bca",
+              "accountLabel": "BCA 123"
+            }
+          },
+          "expected": {
+            "journals": [
+              {
+                "number": "JE-POS-CASH-TRF-CTRF-1",
+                "date": "2026-12-18",
+                "memo": "[POS-CASH-TRF CTRF-1] Setor/transfer ke BCA 123 · Setor ke BCA",
+                "status": "posted",
+                "lines": [
+                  {
+                    "accountId": "gla_sys_bank",
+                    "debit": 200000,
+                    "credit": 0
+                  },
+                  {
+                    "accountId": "gla_sys_cash",
+                    "debit": 0,
+                    "credit": 200000
+                  }
+                ]
+              }
+            ],
+            "movements": [
+              {
+                "accountId": "cba_bca",
+                "type": "transfer_in",
+                "amount": 200000,
+                "memo": "POS setor/transfer · Setor ke BCA · SH-1 · CTRF-1 ← Kas Laci POS",
+                "date": "2026-12-18",
+                "counterpartyAccountId": "cba_pos_drawer"
+              },
+              {
+                "accountId": "cba_pos_drawer",
+                "type": "transfer_out",
+                "amount": 200000,
+                "memo": "POS setor/transfer · Setor ke BCA · SH-1 · CTRF-1 → BCA 123",
+                "date": "2026-12-18",
+                "counterpartyAccountId": "cba_bca"
+              }
+            ],
+            "errors": []
+          }
+        },
+        {
+          "kind": "cash-movement",
+          "input": {
+            "id": "CTRF-1",
+            "shiftId": "SH-1",
+            "kind": "cash-out",
+            "amount": 200000,
+            "reason": "Setor ke BCA",
+            "at": "2026-12-18T16:00:00Z",
+            "destination": {
+              "kind": "bank",
+              "accountId": "cba_bca",
+              "accountLabel": "BCA 123"
+            }
+          },
+          "expected": {
+            "journals": [],
+            "movements": [],
+            "errors": []
+          }
+        },
+        {
+          "kind": "cash-movement",
+          "input": {
+            "id": "CTRF-2",
+            "shiftId": "SH-2",
+            "kind": "out",
+            "amount": 75000,
+            "reason": "",
+            "at": "2026-12-19T09:00:00+07:00",
+            "destination": {
+              "kind": "bank",
+              "accountId": "cba_qris",
+              "accountLabel": "QRIS"
+            }
+          },
+          "expected": {
+            "journals": [
+              {
+                "number": "JE-POS-CASH-TRF-CTRF-2",
+                "date": "2026-12-19",
+                "memo": "[POS-CASH-TRF CTRF-2] Setor/transfer ke QRIS · —",
+                "status": "posted",
+                "lines": [
+                  {
+                    "accountId": "gla_sys_bank",
+                    "debit": 75000,
+                    "credit": 0
+                  },
+                  {
+                    "accountId": "gla_sys_cash",
+                    "debit": 0,
+                    "credit": 75000
+                  }
+                ]
+              }
+            ],
+            "movements": [
+              {
+                "accountId": "cba_qris",
+                "type": "transfer_in",
+                "amount": 75000,
+                "memo": "POS setor/transfer · — · SH-2 · CTRF-2 ← Kas Laci POS",
+                "date": "2026-12-19",
+                "counterpartyAccountId": "cba_pos_drawer"
+              },
+              {
+                "accountId": "cba_pos_drawer",
+                "type": "transfer_out",
+                "amount": 75000,
+                "memo": "POS setor/transfer · — · SH-2 · CTRF-2 → QRIS",
+                "date": "2026-12-19",
+                "counterpartyAccountId": "cba_qris"
+              }
+            ],
+            "errors": []
+          }
+        },
+        {
+          "kind": "cash-movement",
+          "input": {
+            "id": "CTRF-X",
+            "shiftId": "SH-2",
+            "kind": "cash-out",
+            "amount": 10000,
+            "reason": "Setor",
+            "at": "2026-12-19T09:00:00+07:00",
+            "destination": {
+              "kind": "bank",
+              "accountId": "cba_old",
+              "accountLabel": "BRI Lama"
+            }
+          },
+          "expected": {
+            "journals": [],
+            "movements": [],
+            "errors": [
+              "Rekening tujuan \"BRI Lama\" tidak ditemukan atau sudah ditutup di Kas & Bank"
+            ]
+          }
+        },
+        {
+          "kind": "cash-movement",
+          "input": {
+            "id": "CTRF-Y",
+            "shiftId": "SH-2",
+            "kind": "cash-out",
+            "amount": 10000,
+            "reason": "Setor",
+            "at": "2026-12-19T09:00:00+07:00",
+            "destination": {
+              "kind": "bank",
+              "accountId": "cba_hilang",
+              "accountLabel": "BRI 999"
+            }
+          },
+          "expected": {
+            "journals": [],
+            "movements": [],
+            "errors": [
+              "Rekening tujuan \"BRI 999\" tidak ditemukan atau sudah ditutup di Kas & Bank"
+            ]
+          }
+        },
+        {
+          "kind": "cash-movement",
+          "input": {
+            "id": "CIN-0",
+            "shiftId": "SH-2",
+            "kind": "cash-in",
+            "amount": 0,
+            "reason": "nol",
+            "at": "2026-12-19T09:00:00+07:00"
+          },
+          "expected": {
+            "journals": [],
+            "movements": [],
+            "errors": []
+          }
+        },
+        {
+          "kind": "cash-movement",
+          "input": {
+            "id": "OTHER-1",
+            "shiftId": "SH-2",
+            "kind": "adjust",
+            "amount": 5000,
+            "reason": "bukan kas",
+            "at": "2026-12-19T09:00:00+07:00"
+          },
+          "expected": {
+            "journals": [],
+            "movements": [],
+            "errors": []
+          }
+        }
+      ]
+    },
+    {
+      "name": "shift variance short, over, tiny, open, incomplete ledger",
+      "pkp": false,
+      "steps": [
+        {
+          "kind": "shift",
+          "input": {
+            "id": "SH-10",
+            "status": "closed",
+            "variance": -15000,
+            "closedAt": "2026-12-18T14:00:00Z"
+          },
+          "expected": {
+            "journals": [
+              {
+                "number": "JE-POS-SHIFT-VAR-SH-10",
+                "date": "2026-12-18",
+                "memo": "[POS-SHIFT-VAR SH-10] Selisih kas tutup shift (kurang)",
+                "status": "posted",
+                "lines": [
+                  {
+                    "accountId": "gla_sys_cash_variance",
+                    "debit": 15000,
+                    "credit": 0
+                  },
+                  {
+                    "accountId": "gla_sys_cash",
+                    "debit": 0,
+                    "credit": 15000
+                  }
+                ]
+              }
+            ],
+            "movements": [
+              {
+                "accountId": "cba_pos_drawer",
+                "type": "withdrawal",
+                "amount": 15000,
+                "memo": "Selisih kas tutup shift SH-10 · pos-shift-var:SH-10",
+                "date": "2026-12-18"
+              }
+            ],
+            "errors": []
+          }
+        },
+        {
+          "kind": "shift",
+          "input": {
+            "id": "SH-10",
+            "status": "closed",
+            "variance": -15000,
+            "closedAt": "2026-12-18T14:00:00Z"
+          },
+          "expected": {
+            "journals": [],
+            "movements": [],
+            "errors": []
+          }
+        },
+        {
+          "kind": "shift",
+          "input": {
+            "id": "SH-11",
+            "status": "closed",
+            "variance": 5000,
+            "closedAt": "2026-12-19T18:00:00Z"
+          },
+          "expected": {
+            "journals": [
+              {
+                "number": "JE-POS-SHIFT-VAR-SH-11",
+                "date": "2026-12-20",
+                "memo": "[POS-SHIFT-VAR SH-11] Selisih kas tutup shift (lebih)",
+                "status": "posted",
+                "lines": [
+                  {
+                    "accountId": "gla_sys_cash",
+                    "debit": 5000,
+                    "credit": 0
+                  },
+                  {
+                    "accountId": "gla_sys_cash_variance",
+                    "debit": 0,
+                    "credit": 5000
+                  }
+                ]
+              }
+            ],
+            "movements": [
+              {
+                "accountId": "cba_pos_drawer",
+                "type": "deposit",
+                "amount": 5000,
+                "memo": "Selisih kas tutup shift SH-11 · pos-shift-var:SH-11",
+                "date": "2026-12-20"
+              }
+            ],
+            "errors": []
+          }
+        },
+        {
+          "kind": "shift",
+          "input": {
+            "id": "SH-12",
+            "status": "closed",
+            "variance": 0.001,
+            "closedAt": "2026-12-19T18:00:00Z"
+          },
+          "expected": {
+            "journals": [],
+            "movements": [],
+            "errors": []
+          }
+        },
+        {
+          "kind": "shift",
+          "input": {
+            "id": "SH-13",
+            "status": "open",
+            "variance": -9000,
+            "closedAt": null
+          },
+          "expected": {
+            "journals": [],
+            "movements": [],
+            "errors": []
+          }
+        },
+        {
+          "kind": "shift",
+          "input": {
+            "id": "SH-14",
+            "status": "closed",
+            "variance": -9000,
+            "closedAt": "2026-12-19T18:00:00Z",
+            "ledgerIncomplete": true
+          },
+          "expected": {
+            "journals": [],
+            "movements": [],
+            "errors": []
+          }
+        }
+      ]
+    }
+  ]
+}

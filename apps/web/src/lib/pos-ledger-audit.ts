@@ -15,10 +15,25 @@ export const POS_LEDGER_KEYS = [
 
 export type PosLedgerKey = (typeof POS_LEDGER_KEYS)[number]
 
+/**
+ * Jurnal antrean kirim (satu kunci per item, lihat pos-outbox-store.ts) ikut diperlakukan sebagai ledger:
+ * shadow localStorage + fsync SQLite, tidak pernah dipindah ke IndexedDB. (Salinan literal agar berkas ini
+ * tetap murni; `pos-outbox-journal-self-check` memastikan sama dengan pos-outbox-store.)
+ */
+export const POS_OUTBOX_JOURNAL_PREFIXES = [
+  "starter.pos.outbox.item.",
+  "starter.pos.outbox.dead.",
+  "starter.pos.outbox.sent.",
+] as const
+
 const LEDGER_KEY_SET = new Set<string>(POS_LEDGER_KEYS)
 
+export function isPosOutboxJournalKey(key: string): boolean {
+  return POS_OUTBOX_JOURNAL_PREFIXES.some((prefix) => key.startsWith(prefix))
+}
+
 export function isPosLedgerKey(key: string): boolean {
-  return LEDGER_KEY_SET.has(key)
+  return LEDGER_KEY_SET.has(key) || isPosOutboxJournalKey(key)
 }
 
 /**
@@ -31,7 +46,8 @@ export function ledgerShadowPlan(
 ): { write: Array<[string, string]>; drop: string[] } {
   const write: Array<[string, string]> = []
   const drop: string[] = []
-  for (const key of POS_LEDGER_KEYS) {
+  const keys = [...POS_LEDGER_KEYS, ...[...shadow.keys()].filter(isPosOutboxJournalKey).sort()]
+  for (const key of keys) {
     if (!shadow.has(key)) continue
     drop.push(key)
     const next = shadow.get(key) as string

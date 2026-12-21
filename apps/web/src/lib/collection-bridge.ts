@@ -46,6 +46,7 @@ import { hasManagerLanSession } from "@/lib/lan-user-session"
 import { markSyncFailing, markSyncHealthy } from "@/lib/sync-queue-status"
 import { sendOpsInBatches, type SyncOpFailure } from "@/lib/collection-batch-send"
 import {
+  LEDGER_MAX_PAYLOAD_ROWS,
   ledgerAdd,
   ledgerConfirm,
   ledgerDrop,
@@ -708,11 +709,20 @@ export function adoptCommittedRows(
   saveBase(name, base)
 }
 
-function opIdsOf(ops: readonly SyncOp[]): LedgerIds {
-  return {
-    upsertIds: ops.filter((op) => op.kind !== "remove").map(syncOpId),
-    deletedIds: ops.filter((op) => op.kind === "remove").map(syncOpId),
+function opIdsOf(ops: readonly SyncOp[], rows?: readonly SyncRow[]): LedgerIds {
+  const upsertIds = ops.filter((op) => op.kind !== "remove").map(syncOpId)
+  const ids: LedgerIds = { upsertIds, deletedIds: ops.filter((op) => op.kind === "remove").map(syncOpId) }
+  // Isi baris ikut dicatat (bukan hanya id) supaya input yang belum sampai ke master tahan unduh ulang.
+  if (rows && upsertIds.length > 0 && upsertIds.length <= LEDGER_MAX_PAYLOAD_ROWS) {
+    const wanted = new Set(upsertIds)
+    const payloads: Record<string, Record<string, unknown>> = {}
+    for (const row of rows) {
+      const id = String((row as { id?: unknown }).id ?? "")
+      if (wanted.has(id)) payloads[id] = row as Record<string, unknown>
+    }
+    if (Object.keys(payloads).length > 0) ids.rows = payloads
   }
+  return ids
 }
 
 /** Purchase rows on a cashier PC without an owner/admin/manager login: held, retried later. */
@@ -817,7 +827,7 @@ export async function syncCollectionSnapshot(
     // Stok opname: hitungan berjalan lewat event (stock-count-queue); sinkron koleksi tidak menulis ulang `lines`.
     if (name === "stock_taking") ops = guardStockTakingOps(name, ops, new Map(rows.map((r) => [r.id, r])))
     // Slave: every planned row is on the durable ledger until the master confirms it.
-    trackLedger((l) => ledgerAdd(l, name, opIdsOf(ops), Date.now()))
+    trackLedger((l) => ledgerAdd(l, name, opIdsOf(ops, rows), Date.now()))
     // Cashier login: purchasing ops it may send (deletes / item edits stay manager-only and are
     // planned again on a later sync, not discarded).
     const scope = collectionPushScope(name)

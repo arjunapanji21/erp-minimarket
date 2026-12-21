@@ -60,6 +60,9 @@ import { buildAnalyticsSummary, summaryFromReportDigest } from "@/lib/analytics-
 import { POS_SALES_KEY, POS_SALES_UPDATED_EVENT, loadPosSales, type PosSaleRecord } from "@/lib/pos-sales-store"
 import { useMasterChangedTick } from "@/hooks/use-master-changed"
 import { fetchSalesReportDigest, type SalesReportDigest } from "@/lib/pos-master-sync"
+import { isLanSlaveDevice } from "@/lib/lan-role-store"
+import { useRemoteSalesReport } from "@/hooks/use-remote-sales-report"
+import { MasterOfflineState } from "@/components/master-offline-state"
 import { SALES_ORDER_STORAGE_KEY } from "@/lib/sales-order-store"
 import { downloadCsv } from "@/lib/valuation-store"
 import { businessDate } from "@/lib/business-day"
@@ -115,9 +118,26 @@ export function SalesReportsPage() {
   const [groupLimit, setGroupLimit] = useState(REPORT_UI_STEP)
   const [categoryLimit, setCategoryLimit] = useState(REPORT_UI_STEP)
   const [digest, setDigest] = useState<SalesReportDigest | null>(null)
-  const [localSales, setLocalSales] = useState<PosSaleRecord[]>([])
-  const [localReady, setLocalReady] = useState(false)
+  const [localSalesState, setLocalSales] = useState<PosSaleRecord[]>([])
+  const [localReadyState, setLocalReady] = useState(false)
   const [categoryMap, setCategoryMap] = useState<Map<string, string> | null>(null)
+
+  // Klien jarak jauh (slave EXE & browser): nota & rincian langsung dari master, hanya di memori.
+  const remote = isLanSlaveDevice()
+  const remoteReport = useRemoteSalesReport({
+    enabled: remote && source !== "so",
+    from: toDateKey(period.from),
+    to: toDateKey(period.to),
+    allTime,
+    cashier: cashier === "all" ? undefined : cashier,
+    paymentMethod: paymentMethod === "all" ? undefined : paymentMethod,
+    search: search.trim() || undefined,
+    tab,
+    tick: 0,
+  })
+  const localSales = remote ? remoteReport.sales : localSalesState
+  const localReady = remote ? remoteReport.salesReady || source === "so" : localReadyState
+  const remoteBreakdown = remote && source === "pos" && !search.trim()
 
   const masterChangedTick = useMasterChangedTick()
   useEffect(() => {
@@ -153,6 +173,7 @@ export function SalesReportsPage() {
 
   // Heavy local ledger: defer to idle — never block first paint / filter chrome.
   useEffect(() => {
+    if (remote) return
     let cancelled = false
     let cancelIdle: (() => void) | undefined
 
@@ -173,11 +194,11 @@ export function SalesReportsPage() {
       cancelled = true
       cancelIdle?.()
     }
-  }, [tick])
+  }, [tick, remote])
 
   // Category join map: async inventory load — skip full sync loadInventory().
   useEffect(() => {
-    if (!localReady) return
+    if (!localReady || remote) return
     let cancelled = false
     let cancelIdle: (() => void) | undefined
 
@@ -197,7 +218,7 @@ export function SalesReportsPage() {
       cancelled = true
       cancelIdle?.()
     }
-  }, [localReady, tick])
+  }, [localReady, tick, remote])
 
   useEffect(() => {
     setTxnLimit(REPORT_UI_STEP)
@@ -207,12 +228,12 @@ export function SalesReportsPage() {
   }, [period, allTime, source, cashier, paymentMethod, search, tab])
 
   const cashiers = useMemo(
-    () => (localReady ? listPosCashiers(localSales) : []),
-    [localReady, localSales],
+    () => (remote ? remoteReport.cashierOptions : localReady ? listPosCashiers(localSales) : []),
+    [remote, remoteReport.cashierOptions, localReady, localSales],
   )
   const payments = useMemo(
-    () => (localReady ? listPosPaymentMethods(localSales) : []),
-    [localReady, localSales],
+    () => (remote ? remoteReport.paymentOptions : localReady ? listPosPaymentMethods(localSales) : []),
+    [remote, remoteReport.paymentOptions, localReady, localSales],
   )
 
   const filters = useMemo(
@@ -242,20 +263,37 @@ export function SalesReportsPage() {
     [filters, localReady],
   )
   const products = useMemo(
-    () => (localReady ? buildSalesByProduct(filters) : EMPTY_PRODUCTS),
-    [filters, localReady],
+    () =>
+      remoteBreakdown
+        ? (remoteReport.products ?? EMPTY_PRODUCTS)
+        : localReady
+          ? buildSalesByProduct(filters)
+          : EMPTY_PRODUCTS,
+    [filters, localReady, remoteBreakdown, remoteReport.products],
   )
   const byCategory = useMemo(
-    () => (localReady ? buildSalesByCategory(filters) : EMPTY_CATEGORIES),
-    [filters, localReady],
+    () =>
+      remoteBreakdown
+        ? (remoteReport.byCategory ?? EMPTY_CATEGORIES)
+        : localReady
+          ? buildSalesByCategory(filters)
+          : EMPTY_CATEGORIES,
+    [filters, localReady, remoteBreakdown, remoteReport.byCategory],
   )
   const byGroup = useMemo(
-    () => (localReady ? buildSalesByGroup(filters) : EMPTY_GROUPS),
-    [filters, localReady],
+    () =>
+      remoteBreakdown
+        ? (remoteReport.byGroup ?? EMPTY_GROUPS)
+        : localReady
+          ? buildSalesByGroup(filters)
+          : EMPTY_GROUPS,
+    [filters, localReady, remoteBreakdown, remoteReport.byGroup],
   )
-  const byCashier = useMemo(() => buildSalesByCashier(txns), [txns])
+  const byCashierLocal = useMemo(() => buildSalesByCashier(txns), [txns])
+  const byCashier = remoteBreakdown ? (remoteReport.byCashier ?? byCashierLocal) : byCashierLocal
   const byPaymentLocal = useMemo(() => buildSalesByPayment(txns), [txns])
   const byPayment: SalesPaymentRow[] = useMemo(() => {
+    if (remoteBreakdown && remoteReport.byPayment) return remoteReport.byPayment
     if (digestEligible && digest) {
       return digest.byPayment.map((row, i) => ({
         id: `digest-pay-${i}`,
@@ -265,7 +303,7 @@ export function SalesReportsPage() {
       }))
     }
     return localReady ? byPaymentLocal : EMPTY_PAYMENTS
-  }, [digestEligible, digest, localReady, byPaymentLocal])
+  }, [digestEligible, digest, localReady, byPaymentLocal, remoteBreakdown, remoteReport.byPayment])
 
   const localSummary = useMemo(() => summarizeSalesReport(txns), [txns])
   const localProfit = useMemo(() => {
@@ -314,10 +352,15 @@ export function SalesReportsPage() {
     }
   }, [digestEligible, digest, localProfit])
 
-  const tablesLoading = !localReady
+  const remoteTabPending =
+    remoteBreakdown &&
+    ((tab === "product" && remoteReport.products === null) ||
+      (tab === "payment" && remoteReport.byPayment === null) ||
+      ((tab === "category" || tab === "group") && remoteReport.byCategory === null))
+  const tablesLoading = !localReady || remoteTabPending
   // KPI values come from the master digest or the local ledger, whichever lands first.
   const summaryLoading = !localReady && !(digestEligible && digest)
-  const categoryLoading = localReady && categoryMap === null && (tab === "category" || tab === "group")
+  const categoryLoading = !remote && localReady && categoryMap === null && (tab === "category" || tab === "group")
 
   const periodLabel = allTime
     ? tx("All time", "Semua waktu")
@@ -394,10 +437,28 @@ export function SalesReportsPage() {
     toast.success(tx("CSV exported", "CSV diekspor"))
   }
 
+  if (remote && remoteReport.error) {
+    return (
+      <div className="flex flex-1 flex-col">
+        <ShellMainContent className="@container/main flex flex-1 flex-col gap-2">
+          <MasterOfflineState kind={remoteReport.error} onRetry={remoteReport.reload} testId="sales-report-offline" />
+        </ShellMainContent>
+      </div>
+    )
+  }
+
   return (
     <div className="flex flex-1 flex-col">
       <ShellMainContent className="@container/main flex flex-1 flex-col gap-2">
         <div className="flex flex-col gap-4 py-4 md:gap-5 md:py-6">
+          {remote && remoteReport.truncated ? (
+            <p className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-sm text-amber-800 dark:text-amber-300">
+              {tx(
+                "Showing the newest receipts only; per-product, category, cashier and payment totals still cover the whole period.",
+                "Hanya nota terbaru yang ditampilkan; total per produk, kategori, kasir, dan pembayaran tetap mencakup seluruh periode.",
+              )}
+            </p>
+          ) : null}
           {digest?.partial ? (
             <p className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-sm text-amber-800 dark:text-amber-300">
               {tx(

@@ -94,6 +94,7 @@ export function outboxFailureScope(
   if (
     reason === "gateway" ||
     reason === "device-revoked" ||
+    reason === "login-required" ||
     reason === "pin-locked" ||
     reason === "shift-conflict" ||
     reason === "license-readonly"

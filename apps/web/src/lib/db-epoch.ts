@@ -95,6 +95,8 @@ export function shouldDropForEpoch(local: number | null, master: number): boolea
 
 export function isStaleMasterSnapshotKey(key: string, collectionKeys: ReadonlySet<string>): boolean {
   if (KEEP.has(key)) return false
+  // Jurnal antrean kirim POS (satu kunci per item) milik perangkat ini — bukan snapshot master.
+  if (key.startsWith("starter.pos.outbox.")) return false
   if (key.startsWith("starter.bridge.base.")) return true
   if (SYNC_CURSOR_KEYS.has(key)) return true
   if (EXTRA_SNAPSHOT_KEYS.has(key)) return true

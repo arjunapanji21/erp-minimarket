@@ -14,6 +14,7 @@ mod replica;
 mod sidecar;
 mod tunnel;
 mod tunnel_secret;
+mod vfd_serial;
 mod watchdog;
 
 use std::path::PathBuf;
@@ -443,6 +444,7 @@ pub fn run() {
             db_backup::stage_imported_backup_via_dialog,
             print::list_printers,
             print::print_raw,
+            vfd_serial::vfd_write_serial,
             html_print::print_html,
             local_store::local_store_load_all,
             local_store::local_store_load_boot,

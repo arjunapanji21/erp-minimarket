@@ -14,6 +14,10 @@ import {
   isIncompleteHydrateFetch,
   slaveAutoSyncKind,
   syncScopeForRole,
+  REMOTE_CRITICAL_CATCHUP_COLLECTIONS,
+  REMOTE_LIVE_COLLECTIONS,
+  isRemoteLiveCollection,
+  catchupCollectionsFor,
 } from "../src/lib/store-sync-policy.ts"
 
 let n = 0
@@ -92,6 +96,65 @@ ok("unduhan hydrate kosong/kurang vs Nest ditolak", () => {
   assert.equal(isIncompleteHydrateFetch(4200, 4573), false)
   assert.equal(isIncompleteHydrateFetch(0, null), false)
   assert.equal(isIncompleteHydrateFetch(0, 0), false)
+})
+
+ok("klien jarak jauh: hanya paket data kasir + konfigurasi shell, tanpa data transaksi/back-office", () => {
+  for (const name of CASHIER_LIVE_COLLECTIONS) assert.equal(REMOTE_LIVE_COLLECTIONS.includes(name), true, name)
+  for (const name of ["roles", "erp_modules", "license_status", "outlets", "approvals"]) {
+    assert.equal(isRemoteLiveCollection(name), true, name)
+  }
+  for (const name of ["vendors", "purchase_orders", "goods_receipts", "stock_movements", "customers", "cash_bank", "stock_locations", "gl", "ap", "ar"]) {
+    assert.equal(isRemoteLiveCollection(name), false, `${name} dibaca langsung dari master`)
+  }
+  assert.deepEqual(
+    [...REMOTE_CRITICAL_CATCHUP_COLLECTIONS].sort(),
+    ["inventory", "members", "product_categories", "product_groups", "promos", "unit_master"],
+  )
+  for (const name of REMOTE_CRITICAL_CATCHUP_COLLECTIONS) assert.equal(isRemoteLiveCollection(name), true, name)
+})
+
+/**
+ * Model putaran catch-up (cermin ensureCollectionsCaughtUp): selisih jumlah lokal vs master → batalkan cursor
+ * dan unduh ulang paket. Putaran berikutnya hanya berhenti bila tak ada selisih yang tersisa.
+ */
+function simulateCatchupPasses(opts: { serverOnly: boolean; local: Record<string, number>; remote: Record<string, number>; passes: number }) {
+  let invalidations = 0
+  let downloads = 0
+  for (let pass = 0; pass < opts.passes; pass++) {
+    const wanted = catchupCollectionsFor(REMOTE_CRITICAL_CATCHUP_COLLECTIONS, { serverOnly: opts.serverOnly })
+    const stale = wanted.filter((name) => isCountGap(opts.local[name] ?? 0, opts.remote[name] ?? null))
+    if (stale.length === 0) continue
+    invalidations += 1
+    downloads += REMOTE_LIVE_COLLECTIONS.length
+  }
+  return { invalidations, downloads }
+}
+
+const remoteCounts = { inventory: 30_001, members: 120, unit_master: 8, product_groups: 6, product_categories: 20, promos: 4 }
+// Browser server-only: katalog tidak disalin penuh (61 dari 30.001 SKU), koleksi kecil lengkap.
+const browserLocal = { ...remoteCounts, inventory: 61 }
+
+ok("server-only: selisih SKU bukan stale → siklus catch-up berhenti (0 unduhan ulang walau diulang)", () => {
+  assert.deepEqual(catchupCollectionsFor(["inventory", "members"], { serverOnly: true }), ["members"])
+  const out = simulateCatchupPasses({ serverOnly: true, local: browserLocal, remote: remoteCounts, passes: 20 })
+  assert.equal(out.invalidations, 0)
+  assert.equal(out.downloads, 0)
+})
+
+ok("bukti penyebab lama: tanpa pengecualian, tiap putaran membatalkan cursor dan mengunduh ulang paket", () => {
+  const out = simulateCatchupPasses({ serverOnly: false, local: browserLocal, remote: remoteCounts, passes: 20 })
+  assert.equal(out.invalidations, 20)
+  assert.equal(out.downloads, 20 * REMOTE_LIVE_COLLECTIONS.length)
+})
+
+ok("server-only tetap memeriksa koleksi kecil yang memang disalin (members kosong = stale)", () => {
+  const out = simulateCatchupPasses({ serverOnly: true, local: { ...browserLocal, members: 0 }, remote: remoteCounts, passes: 3 })
+  assert.equal(out.invalidations, 3)
+})
+
+ok("PC master & PC kasir slave: katalog tetap diperiksa (tidak ada pengecualian)", () => {
+  assert.deepEqual(catchupCollectionsFor(["inventory", "members"], { serverOnly: false }), ["inventory", "members"])
+  assert.deepEqual(catchupCollectionsFor(CRITICAL_CATCHUP_COLLECTIONS, { serverOnly: false }), [...CRITICAL_CATCHUP_COLLECTIONS])
 })
 
 console.log(`store-sync-policy self-check: ${n} lulus`)

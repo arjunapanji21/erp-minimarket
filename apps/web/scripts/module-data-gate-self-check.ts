@@ -20,9 +20,15 @@ g.Storage = StorageShim
 g.localStorage = new StorageShim()
 g.sessionStorage = new StorageShim()
 // Browser lewat tunnel: https publik + penanda server-only dari master.
+const listeners = new Map<string, Array<(e: unknown) => void>>()
 g.window = {
-  dispatchEvent: () => true,
-  addEventListener: () => {},
+  dispatchEvent: (e: { type?: string }) => {
+    for (const fn of listeners.get(e?.type ?? "") ?? []) fn(e)
+    return true
+  },
+  addEventListener: (type: string, fn: (e: unknown) => void) => {
+    listeners.set(type, [...(listeners.get(type) ?? []), fn])
+  },
   removeEventListener: () => {},
   localStorage: g.localStorage,
   location: { hostname: "toko.lnkrs.cloud", protocol: "https:", search: "", origin: "https://toko.lnkrs.cloud" },
@@ -37,8 +43,13 @@ g.document = {
   addEventListener() {},
   removeEventListener() {},
 }
-g.Event = class {}
-g.CustomEvent = class {}
+g.Event = class {
+  type: string
+  constructor(type: string) {
+    this.type = type
+  }
+}
+g.CustomEvent = g.Event
 
 type Rule = { status?: number; throws?: boolean; rows?: unknown[]; search?: unknown[] }
 const rules = new Map<string, Rule>()
@@ -131,8 +142,8 @@ await ok("pesan spesifik per alasan; tidak ada lagi kalimat statis 'Master tidak
   assert.equal(failure.hydrateFailureCopy("http-401").needsLogin, true)
   assert.match(failure.hydrateFailureCopy("http-403").text, /Peran Anda tidak boleh membuka halaman ini/)
   assert.match(failure.hydrateFailureCopy("http-429").text, /Terlalu banyak permintaan, tunggu sebentar/)
-  assert.match(failure.hydrateFailureCopy("network").text, /Koneksi ke toko lambat atau putus/)
-  assert.match(failure.hydrateFailureCopy("timeout").text, /Koneksi ke toko lambat atau putus/)
+  assert.match(failure.hydrateFailureCopy("network").title, /Master tidak terhubung/)
+  assert.match(failure.hydrateFailureCopy("timeout").text, /langsung dari PC master — periksa PC master\/jaringan/)
   assert.match(failure.hydrateFailureCopy("storage-full").text, /Penyimpanan browser penuh/)
   for (const f of ["src/components/module-data-gate.tsx", "src/lib/hydrate-failure.ts", "src/lib/module-data-gate-policy.ts"]) {
     assert.doesNotMatch(read(f), /Master tidak terjangkau/, f)
@@ -142,12 +153,16 @@ await ok("pesan spesifik per alasan; tidak ada lagi kalimat statis 'Master tidak
 await ok("gerbang: kunci per halaman, progres, keterangan akses, 401 → login (kabel sumber)", () => {
   const gate = read("src/components/module-data-gate.tsx")
   assert.match(gate, /getRequiredCollectionsForPath/)
-  assert.match(gate, /pendingNamedHydration\(collections/)
+  assert.match(gate, /pendingNamedHydration\(\s*collections/)
   assert.match(gate, /GATE_PROGRESS_AFTER_MS/)
   assert.match(gate, /gateTimeoutMs/)
   assert.match(gate, /accessNoteText/)
   assert.match(gate, /appNavigate\(navigate, "\/login"/)
-  assert.match(gate, /!isBrowserServerOnly\(\)/, "tombol 'Lanjut dengan cache' hanya di klien dengan cache lokal")
+  // Klien jarak jauh tidak punya jalan pintas ke salinan lama: tidak ada "Lanjut dengan cache", mode ketat dinyalakan.
+  assert.doesNotMatch(gate, /Lanjut dengan cache/)
+  assert.match(gate, /\{ strict: isLanSlaveDevice\(\) \}/)
+  assert.match(gate, /MasterOfflineState/)
+  assert.match(gate, /LAN_RECONNECTED_EVENT/)
   // Timeout tidak lagi memakai konstanta 5 dtk tunggal untuk browser.
   assert.doesNotMatch(gate, /GATE_TIMEOUT_MS\s*=\s*5000/)
 })
@@ -267,6 +282,51 @@ await ok("master/desktop tidak berubah untuk gl: batas hanya berlaku di klien br
   const src = read("src/lib/business-collections.ts")
   assert.match(src, /collection === "gl" && isBrowserServerOnly\(\) && !fullGlHydrateAllowed/)
   assert.doesNotMatch(src, /collection: "gl",[\s\S]{0,400}hydrateLimit:\s*BROWSER_GL_HYDRATE_LIMIT/)
+})
+
+await ok("mode ketat: salinan lama TIDAK menyelamatkan gerbang; mode biasa tetap (master PC)", async () => {
+  bc.resetHydrationSession()
+  rules.set("fixed_assets", { rows: [{ id: "fa1", _kind: "asset", name: "Mesin" }] })
+  assert.equal(await bc.pendingNamedHydration(["fixed_assets"], undefined, { strict: true }), undefined)
+  assert.equal(bc.hasHydrationBase("fixed_assets"), true, "salinan lokal ada setelah unduhan sukses")
+  // Master putus: dengan salinan lokal, mode biasa lolos, mode ketat gagal.
+  bc.resetHydrationSession()
+  rules.set("fixed_assets", { throws: true })
+  assert.equal(await settle(["fixed_assets"]), null, "mode biasa: jatuh ke salinan lokal")
+  bc.resetHydrationSession()
+  let strictError: unknown = null
+  try {
+    await bc.pendingNamedHydration(["fixed_assets"], undefined, { strict: true })
+  } catch (error) {
+    strictError = error
+  }
+  assert.ok(strictError instanceof failure.HydrateGateError, "mode ketat: gagal walau salinan lokal ada")
+  assert.equal((strictError as InstanceType<typeof failure.HydrateGateError>).reason, "network")
+  // Cooldown tidak lagi dilunakkan oleh salinan lokal.
+  let cooled: unknown = null
+  try {
+    await bc.pendingNamedHydration(["fixed_assets"], undefined, { strict: true })
+  } catch (error) {
+    cooled = error
+  }
+  assert.ok(cooled instanceof failure.HydrateGateError, "cooldown + salinan lokal tetap gagal pada mode ketat")
+  rules.delete("fixed_assets")
+  bc.resetHydrationSession()
+})
+
+await ok("mode ketat: halaman dibuka lagi mengambil ulang HANYA bila master berubah", async () => {
+  bc.resetHydrationSession()
+  rules.set("fixed_assets", { rows: [{ id: "fa1", _kind: "asset", name: "Mesin" }] })
+  calls.length = 0
+  await bc.pendingNamedHydration(["fixed_assets"], undefined, { strict: true })
+  const first = callsFor("fixed_assets")
+  assert.ok(first > 0)
+  await bc.pendingNamedHydration(["fixed_assets"], undefined, { strict: true })
+  assert.equal(callsFor("fixed_assets"), first, "kursor master sama: dipakai ulang")
+  g.window.dispatchEvent(new g.Event("starter:master-changed"))
+  await bc.pendingNamedHydration(["fixed_assets"], undefined, { strict: true })
+  assert.ok(callsFor("fixed_assets") > first, "master berubah: ambil ulang")
+  rules.delete("fixed_assets")
 })
 
 console.log(`module-data-gate self-check: ${n} OK`)

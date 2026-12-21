@@ -201,10 +201,12 @@ function mergeRow(preferred: ShiftLedgerRow, other: ShiftLedgerRow): ShiftLedger
 export function buildShiftLedgerRows(input: {
   masterClosed?: MasterClosedShift[] | null
   masterOpen?: MasterClosedShift[] | null
+  /** Klien jarak jauh: hanya data master, tanpa riwayat/shift aktif dari penyimpanan lokal. */
+  masterOnly?: boolean
 }): ShiftLedgerRow[] {
   const byId = new Map<string, ShiftLedgerRow>()
 
-  for (const entry of loadShiftHistory()) {
+  for (const entry of input.masterOnly ? [] : loadShiftHistory()) {
     if (!entry?.id) continue
     byId.set(entry.id, fromLocalHistory(entry))
   }
@@ -228,7 +230,7 @@ export function buildShiftLedgerRows(input: {
     byId.set(raw.id, prev ? mergeRow(next, prev) : next)
   }
 
-  const active = peekActiveShift()
+  const active = input.masterOnly ? null : peekActiveShift()
   if (active?.id) {
     const moves = localMovementsFor(active.id)
     const sales = localSalesStats(active.id)

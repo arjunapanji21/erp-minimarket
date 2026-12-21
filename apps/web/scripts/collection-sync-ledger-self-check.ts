@@ -3,12 +3,14 @@
 import assert from "node:assert/strict"
 import {
   LEDGER_MAX_IDS,
+  LEDGER_MAX_PAYLOAD_ROWS,
   LEDGER_STUCK_AFTER_MS,
   ledgerAdd,
   ledgerConfirm,
   ledgerDrop,
   ledgerFail,
   ledgerHint,
+  ledgerOverlay,
   ledgerSettleFull,
   stuckLedgerEntries,
   type Ledger,
@@ -92,6 +94,37 @@ ok("drop (database master dipulihkan) menghapus koleksi", () => {
   const l = ledgerAdd({}, "inventory", { upsertIds: ["a"] }, 0)
   assert.deepEqual(ledgerDrop(l, "inventory"), {})
   assert.equal(ledgerDrop(l, "none"), l)
+})
+
+ok("payload baris disimpan bersama id dan ditumpangkan lagi setelah data diunduh ulang dari master", () => {
+  let l: Ledger = ledgerAdd({}, "customers", { upsertIds: ["c1", "c2"], rows: { c1: { id: "c1", name: "Baru A" }, c2: { id: "c2", name: "Baru B" } } }, 0)
+  assert.deepEqual(Object.keys(l.customers?.rows ?? {}), ["c1", "c2"])
+  const fromMaster = [{ id: "c1", name: "Lama A (master)" }, { id: "c9", name: "Dari master" }]
+  const overlaid = ledgerOverlay(fromMaster, l.customers)
+  assert.deepEqual(overlaid.map((r) => r.name), ["Baru A", "Dari master", "Baru B"], "baris tertunda menimpa/menambah, sisanya dari master")
+  // Dikonfirmasi master → payload ikut dibuang.
+  l = ledgerConfirm(l, "customers", ["c1"])
+  assert.deepEqual(Object.keys(l.customers?.rows ?? {}), ["c2"])
+  l = ledgerConfirm(l, "customers", ["c2"])
+  assert.equal(l.customers, undefined)
+})
+
+ok("hapus tertunda: baris dikeluarkan dari hasil unduhan; hapus setelah ubah membuang payload-nya", () => {
+  let l: Ledger = ledgerAdd({}, "customers", { upsertIds: ["c1"], rows: { c1: { id: "c1", name: "A" } } }, 0)
+  l = ledgerAdd(l, "customers", { deletedIds: ["c1"] }, 1)
+  assert.equal(l.customers?.rows, undefined)
+  assert.deepEqual(ledgerOverlay([{ id: "c1" }, { id: "c2" }], l.customers).map((r) => r.id), ["c2"])
+  assert.deepEqual(ledgerOverlay([{ id: "x" }], undefined).map((r) => r.id), ["x"])
+})
+
+ok("payload terlalu banyak atau terlalu besar tidak disimpan (tetap hanya id)", () => {
+  const rows = Object.fromEntries(Array.from({ length: LEDGER_MAX_PAYLOAD_ROWS + 1 }, (_, i) => [`r${i}`, { id: `r${i}` }]))
+  const many = ledgerAdd({}, "customers", { upsertIds: Object.keys(rows), rows }, 0)
+  assert.equal(many.customers?.rows, undefined)
+  assert.equal(many.customers?.upsertIds.length, LEDGER_MAX_PAYLOAD_ROWS + 1)
+  const big = ledgerAdd({}, "customers", { upsertIds: ["b"], rows: { b: { id: "b", blob: "x".repeat(500_000) } } }, 0)
+  assert.equal(big.customers?.rows, undefined)
+  assert.deepEqual(big.customers?.upsertIds, ["b"])
 })
 
 console.log(`collection-sync-ledger self-check: ${n} lulus`)

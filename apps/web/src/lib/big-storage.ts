@@ -25,7 +25,7 @@
  */
 
 import { isCashierMidSale } from "@/lib/cashier-presence"
-import { isPosLedgerKey, ledgerShadowPlan, POS_LEDGER_KEYS } from "@/lib/pos-ledger-audit"
+import { isPosLedgerKey, isPosOutboxJournalKey, ledgerShadowPlan, POS_LEDGER_KEYS } from "@/lib/pos-ledger-audit"
 
 const DB_NAME = "lunakeras-store"
 const STORE = "kv"
@@ -74,6 +74,11 @@ const NEVER_MOVE = new Set([
   "starter.pos.register-code",
   "starter.auth.session",
 ])
+
+/** Kunci kecil yang wajib tetap di localStorage — termasuk jurnal antrean POS (satu kunci per item). */
+function neverMove(key: string): boolean {
+  return NEVER_MOVE.has(key) || isPosOutboxJournalKey(key)
+}
 
 /**
  * Backend penyimpanan persisten untuk kunci besar. Sekarang IndexedDB; rencana
@@ -184,7 +189,7 @@ let flushing: Promise<void> | null = null
 
 export function isBigKey(key: string): boolean {
   if (mode === "sqlite") return isManagedSqliteKey(key)
-  if (NEVER_MOVE.has(key)) return false
+  if (neverMove(key)) return false
   return BIG_EXACT.has(key) || BIG_PREFIXES.some((p) => key.startsWith(p)) || mem.has(key)
 }
 
@@ -509,7 +514,7 @@ async function doInit(custom?: PersistentKvBackend): Promise<boolean> {
     const toMigrate: Array<[string, string]> = []
     for (let i = 0; i < localStorage.length; i++) {
       const key = localStorage.key(i)
-      if (!key || NEVER_MOVE.has(key)) continue
+      if (!key || neverMove(key)) continue
       const value = localStorage.getItem(key)
       if (value === null) continue
       if (BIG_EXACT.has(key) || BIG_PREFIXES.some((p) => key.startsWith(p)) || value.length >= AUTO_MOVE_CHARS) {
@@ -542,6 +547,13 @@ async function doInit(custom?: PersistentKvBackend): Promise<boolean> {
 async function absorbLedgerShadows(sqlite: TauriSqliteKvBackend): Promise<void> {
   const shadow = new Map<string, string>()
   for (const key of POS_LEDGER_KEYS) {
+    const value = localStorage.getItem(key)
+    if (value != null) shadow.set(key, value)
+  }
+  // Jurnal antrean: satu kunci per item — cari semua shadow berawalan journal.
+  for (let i = 0; i < localStorage.length; i += 1) {
+    const key = localStorage.key(i)
+    if (!key || !isPosOutboxJournalKey(key)) continue
     const value = localStorage.getItem(key)
     if (value != null) shadow.set(key, value)
   }
@@ -591,7 +603,7 @@ function installStoragePatch() {
       markDirty(k, v)
       return
     }
-    if (isLocal(this) && (mode === "sqlite" ? isManagedSqliteKey(k) : !NEVER_MOVE.has(k) && (isBigKey(k) || v.length >= AUTO_MOVE_CHARS))) {
+    if (isLocal(this) && (mode === "sqlite" ? isManagedSqliteKey(k) : !neverMove(k) && (isBigKey(k) || v.length >= AUTO_MOVE_CHARS))) {
       mem.set(k, v)
       markDirty(k, v)
       // Salinan lama (bila ada) jangan dibiarkan memenuhi kuota.

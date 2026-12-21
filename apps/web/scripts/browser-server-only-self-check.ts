@@ -74,12 +74,12 @@ ok("hydrate keepPending off + offline banner + module gate", () => {
   assert.match(read("src/lib/business-collections.ts"), /!isBrowserServerOnly\(\)/)
   assert.match(
     read("src/components/lan-status-banner.tsx"),
-    /Tidak ada antrean lokal/,
+    /jangan hapus data browser/,
   )
-  assert.match(
-    read("src/components/module-data-gate.tsx"),
-    /!isBrowserServerOnly\(\)/,
-  )
+  // Klien jarak jauh (browser & slave EXE) tidak punya tombol lanjut dengan salinan lama.
+  const gate = read("src/components/module-data-gate.tsx")
+  assert.doesNotMatch(gate, /Lanjut dengan cache/)
+  assert.match(gate, /\{ strict: isLanSlaveDevice\(\) \}/)
 })
 
 ok("cutover readiness + runbook", () => {

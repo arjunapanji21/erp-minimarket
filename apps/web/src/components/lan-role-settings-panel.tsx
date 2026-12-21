@@ -31,8 +31,11 @@ import {
 } from "@/lib/pos-master-sync"
 import { isDeadLetterBacklogHigh } from "@/lib/pos-outbox-failure"
 import { OutboxFailureNotice } from "@/components/outbox-failure-notice"
+import { FailoverResendControl } from "@/components/failover-resend-control"
 import {
+  checkCatalogSyncHealth,
   checkStoreSyncHealth,
+  type CatalogSyncHealth,
   type StoreSyncHealth,
 } from "@/lib/live-refresh"
 import { runUnifiedStoreSync } from "@/lib/store-sync-now"
@@ -61,7 +64,8 @@ export function LanRoleSettingsPanel() {
   const [outboxPending, setOutboxPending] = useState(() => posOutboxPendingCount())
   const [outboxDead, setOutboxDead] = useState(() => posOutboxDeadCount())
   const [outboxRejection, setOutboxRejection] = useState(() => posOutboxLatestRejection())
-  const [storeHealth, setStoreHealth] = useState<StoreSyncHealth | null>(null)
+  // Klien jarak jauh hanya menyimpan data item (SKU); PC master juga memeriksa GR & penjualan lokalnya.
+  const [storeHealth, setStoreHealth] = useState<(CatalogSyncHealth & Partial<StoreSyncHealth>) | null>(null)
   const [storeHealthLoading, setStoreHealthLoading] = useState(false)
   const [desktopPrefs, setDesktopPrefs] = useState<DesktopPrefs>({
     autorun: true,
@@ -135,7 +139,7 @@ export function LanRoleSettingsPanel() {
     let cancelled = false
     const refresh = () => {
       setStoreHealthLoading(true)
-      void checkStoreSyncHealth()
+      void (role === "slave" ? checkCatalogSyncHealth() : checkStoreSyncHealth())
         .catch(() => null)
         .then((health) => {
           if (cancelled) return
@@ -260,7 +264,7 @@ export function LanRoleSettingsPanel() {
       setOutboxPending(posOutboxPendingCount())
       setOutboxDead(posOutboxDeadCount())
       setOutboxRejection(posOutboxLatestRejection())
-      setStoreHealth(await checkStoreSyncHealth())
+      setStoreHealth(await (role === "slave" ? checkCatalogSyncHealth() : checkStoreSyncHealth()))
       if (result.ok) {
         toast.success(tx("Sync done", "Sync selesai"), {
           description: result.detail,
@@ -314,7 +318,7 @@ export function LanRoleSettingsPanel() {
       setOutboxPending(posOutboxPendingCount())
       setOutboxDead(posOutboxDeadCount())
       setOutboxRejection(posOutboxLatestRejection())
-      setStoreHealth(await checkStoreSyncHealth())
+      setStoreHealth(await (role === "slave" ? checkCatalogSyncHealth() : checkStoreSyncHealth()))
       if (result.ok) {
         toast.success(tx("Sync done", "Sync selesai"), {
           description: result.detail,
@@ -483,17 +487,21 @@ export function LanRoleSettingsPanel() {
             SKU {storeHealth?.local ?? healthPlaceholder}
             {storeHealth?.remote != null ? ` / ${storeHealth.remote}` : ""}
           </Badge>
-          <Badge variant="outline">
-            GR {storeHealth?.goodsReceiptsLocal ?? healthPlaceholder}
-            {storeHealth?.goodsReceiptsRemote != null
-              ? ` / ${storeHealth.goodsReceiptsRemote}`
-              : ""}
-          </Badge>
-          <Badge variant="outline">
-            {tx("Sales", "Jual")} {storeHealth?.salesLocal ?? healthPlaceholder}
-            {storeHealth?.salesRemote != null ? ` / ${storeHealth.salesRemote}` : ""}
-          </Badge>
-          {storeHealth?.reportStale ? (
+          {role === "master" ? (
+            <>
+              <Badge variant="outline">
+                GR {storeHealth?.goodsReceiptsLocal ?? healthPlaceholder}
+                {storeHealth?.goodsReceiptsRemote != null
+                  ? ` / ${storeHealth.goodsReceiptsRemote}`
+                  : ""}
+              </Badge>
+              <Badge variant="outline">
+                {tx("Sales", "Jual")} {storeHealth?.salesLocal ?? healthPlaceholder}
+                {storeHealth?.salesRemote != null ? ` / ${storeHealth.salesRemote}` : ""}
+              </Badge>
+            </>
+          ) : null}
+          {(storeHealth?.reportStale ?? storeHealth?.stale) ? (
             <Badge variant="destructive">
               {tx("Incomplete", "Belum lengkap")}
             </Badge>
@@ -509,7 +517,9 @@ export function LanRoleSettingsPanel() {
         >
           {syncBusy
             ? tx("Syncing…", "Menyinkronkan…")
-            : tx("Sync now", "Sync sekarang")}
+            : role === "slave"
+              ? tx("Update item data & send queue", "Perbarui data item & kirim antrean")
+              : tx("Sync now", "Sync sekarang")}
         </Button>
         {isDeadLetterBacklogHigh(outboxDead) ? (
           <p className="text-sm text-destructive" data-testid="lan-outbox-dead-backlog">
@@ -541,6 +551,7 @@ export function LanRoleSettingsPanel() {
           </div>
         ) : null}
         <OutboxFailureNotice />
+        {role === "slave" ? <FailoverResendControl /> : null}
       </div>
 
       {role === "master" ? (
@@ -646,8 +657,8 @@ export function LanRoleSettingsPanel() {
             </Button>
             <p className="text-xs text-muted-foreground">
               {tx(
-                "After pairing, use Sync now above (or wait for auto-sync) to download store data.",
-                "Setelah pairing, gunakan Sync sekarang di atas (atau tunggu auto-sync) untuk mengunduh data toko.",
+                "After pairing, use the sync button above (or wait for auto-sync) to download item data. Transactions and reports are read live from the master.",
+                "Setelah pairing, gunakan tombol sync di atas (atau tunggu auto-sync) untuk mengunduh data item. Transaksi dan laporan dibaca langsung dari master.",
               )}
             </p>
           </div>

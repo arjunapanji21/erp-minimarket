@@ -405,6 +405,9 @@ async function main() {
     const all = [...files.values()].join("\n");
     check("paket support: zip berisi versi, diagnostik, hasil cek, log", ["versi.json", "diagnostik.json", "hasil-cek-server.json", "log/kit-api.jsonl", "log/api-sidecar.log"].every((n) => files.has(n)), [...files.keys()]);
     check("paket support: tanpa token, kode pairing, PIN, email, telepon, lisensi", !all.includes(master) && !all.includes(CODE) && !all.includes(OWNER_PIN) && !all.includes("budi@toko.id") && !all.includes("081234567890") && !all.includes("LIC1.eyJ"), all.slice(0, 300));
+    check("paket support: berisi anomali-keuangan.json valid (tanpa error)", (() => { try { const r = JSON.parse(files.get("anomali-keuangan.json") ?? ""); return Array.isArray(r.hasil) && r.hasil.length === 8 && !r.error; } catch { return false; } })(), (files.get("anomali-keuangan.json") ?? "").slice(0, 300));
+    const fa = await call("POST", "/system/finance-anomalies", master, {}, sys3);
+    check("POST /system/finance-anomalies: 200 + 8 detektor; tanpa sesi owner ditolak", fa.status === 200 && Array.isArray(fa.body?.hasil) && fa.body.hasil.length === 8 && (await call("POST", "/system/finance-anomalies", master, {})).status === 401, { s: fa.status });
     check("paket support: tanpa file database/backup", ![...files.keys()].some((n) => n.endsWith(".db")));
     check("paket support master: nama file & BACA-SAYA menandai sumber master", /-master\.zip"/.test(bundle.headers.get("content-disposition") ?? "") && /Sumber: PC MASTER/.test(files.get("BACA-SAYA.txt") ?? ""), bundle.headers.get("content-disposition"));
     const kasirBundle = await call("POST", "/system/support-bundle", master, { client: { source: "kasir", role: "slave", registerCode: "K02", appVersion: "1.0.77", masterHost: "192.168.1.10" } }, sys3);

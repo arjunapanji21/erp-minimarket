@@ -109,4 +109,36 @@ await ok("penyimpanan rusak diperlakukan kosong", async () => {
   assert.deepEqual(await refreshSettingsBundle(h.deps), ["tax_settings"])
 })
 
+/** Server yang menghormati If-None-Match, seperti SettingsBundleController. */
+function conditionalServer(h: ReturnType<typeof harness>, etag: string, etags: Record<string, string>) {
+  h.deps.fetchBundle = async (inm: string | null) => {
+    h.seenInm.push(inm)
+    return inm === etag ? { status: 304, body: null } : { status: 200, body: { etag, etags } }
+  }
+}
+
+await ok("siklus berhenti: koleksi master-kosong dianggap tuntas → siklus berikutnya 304 tanpa unduhan", async () => {
+  const h = harness()
+  conditionalServer(h, '"A"', { tax_settings: "t1", currency_settings: "empty", outlets: "empty" })
+  // hydrate "tuntas" (tertulis atau master memang kosong) = true
+  for (let cycle = 0; cycle < 10; cycle++) await refreshSettingsBundle(h.deps)
+  assert.equal(h.hydrated.length, 3, "hanya putaran pertama yang mengunduh")
+  assert.equal(h.seenInm.filter((v) => v === '"A"').length, 9, "9 siklus berikutnya cukup 304")
+})
+
+await ok("bukti penyebab lama: hydrate dianggap gagal untuk koleksi kosong → bundle + koleksi diunduh ulang tiap siklus", async () => {
+  const h = harness()
+  conditionalServer(h, '"A"', { tax_settings: "t1", outlets: "empty" })
+  h.fail(["outlets"]) // perilaku lama: outcome "skipped" (master kosong) dihitung gagal
+  let downloads = 0
+  const orig = h.deps.hydrate
+  h.deps.hydrate = async (name: string) => {
+    downloads += 1
+    return orig(name)
+  }
+  for (let cycle = 0; cycle < 10; cycle++) await refreshSettingsBundle(h.deps)
+  assert.ok(downloads >= 10, `outlets diunduh ulang tiap siklus (${downloads})`)
+  assert.equal(h.seenInm.filter((v) => v === '"A"').length, 0, "etag keseluruhan tak pernah tersimpan → tak pernah 304")
+})
+
 console.log(`settings-bundle self-check: ${n} lulus`)

@@ -19,9 +19,20 @@ export const LEDGER_STUCK_AFTER_MS = 5 * 60_000
 
 const REASON_MAX = 200
 
+/** Payload baris belum terkonfirmasi disimpan paling banyak sejumlah ini per koleksi dan sebesar ini (selebihnya hanya id). */
+export const LEDGER_MAX_PAYLOAD_ROWS = 200
+export const LEDGER_MAX_PAYLOAD_BYTES = 400_000
+
+export type LedgerRowPayloads = Record<string, Record<string, unknown>>
+
 export type LedgerEntry = {
   upsertIds: string[]
   deletedIds: string[]
+  /**
+   * Isi baris (bukan hanya id) yang belum dikonfirmasi master. Setelah data diunduh ulang dari master,
+   * baris ini ditumpangkan lagi agar input yang belum sampai tidak hilang (klien tanpa salinan back-office).
+   */
+  rows?: LedgerRowPayloads
   /** First time something in this collection became pending (kept while still pending). */
   since: number
   /** Too many ids to list: the next resend plans every local row against the master. */
@@ -35,7 +46,7 @@ export type LedgerEntry = {
 
 export type Ledger = Record<string, LedgerEntry>
 
-export type LedgerIds = { upsertIds?: readonly string[]; deletedIds?: readonly string[] }
+export type LedgerIds = { upsertIds?: readonly string[]; deletedIds?: readonly string[]; rows?: LedgerRowPayloads }
 
 function clean(ids: readonly string[] | undefined): string[] {
   return (ids ?? []).filter((id): id is string => typeof id === "string" && id.length > 0)
@@ -70,6 +81,16 @@ export function ledgerAdd(ledger: Ledger, collection: string, ids: LedgerIds, no
     since: prev?.since ?? now,
   }
   if (overflow) entry.overflow = true
+  // Payload: hanya baris upsert yang masih pending; id yang dihapus kemudian dibuang dari payload.
+  const payloads: LedgerRowPayloads = { ...(prev?.rows ?? {}), ...(ids.rows ?? {}) }
+  for (const id of Object.keys(payloads)) if (!up.has(id)) delete payloads[id]
+  const keepPayload =
+    !overflow &&
+    Object.keys(payloads).length > 0 &&
+    Object.keys(payloads).length <= LEDGER_MAX_PAYLOAD_ROWS &&
+    JSON.stringify(payloads).length <= LEDGER_MAX_PAYLOAD_BYTES
+  if (keepPayload) entry.rows = payloads
+  else delete entry.rows
   return { ...ledger, [collection]: entry }
 }
 
@@ -94,7 +115,42 @@ export function ledgerConfirm(ledger: Ledger, collection: string, ids: readonly 
   const entry: LedgerEntry = { ...prev, upsertIds, deletedIds }
   if (rowErrors) entry.rowErrors = rowErrors
   else delete entry.rowErrors
+  const rows = pruneRows(prev.rows, upsertIds)
+  if (rows) entry.rows = rows
+  else delete entry.rows
   return { ...ledger, [collection]: entry }
+}
+
+function pruneRows(rows: LedgerRowPayloads | undefined, keepIds: readonly string[]): LedgerRowPayloads | undefined {
+  if (!rows) return undefined
+  const keep = new Set(keepIds)
+  const out: LedgerRowPayloads = {}
+  for (const [id, row] of Object.entries(rows)) if (keep.has(id)) out[id] = row
+  return Object.keys(out).length > 0 ? out : undefined
+}
+
+/**
+ * Tumpangkan baris yang belum dikonfirmasi master ke hasil unduhan baru: baris tertunda menggantikan/menambah,
+ * baris yang tertunda dihapus dikeluarkan. Tanpa payload (entri hanya id) daftar dikembalikan apa adanya.
+ */
+export function ledgerOverlay<T extends { id?: unknown }>(serverRows: readonly T[], entry: LedgerEntry | undefined): T[] {
+  if (!entry || (!entry.rows && entry.deletedIds.length === 0)) return [...serverRows]
+  const deleted = new Set(entry.deletedIds)
+  const payloads = entry.rows ?? {}
+  const seen = new Set<string>()
+  const out: T[] = []
+  for (const row of serverRows) {
+    const id = String(row?.id ?? "")
+    if (deleted.has(id)) continue
+    if (id && payloads[id]) {
+      out.push(payloads[id] as unknown as T)
+      seen.add(id)
+    } else {
+      out.push(row)
+    }
+  }
+  for (const [id, row] of Object.entries(payloads)) if (!seen.has(id) && !deleted.has(id)) out.push(row as unknown as T)
+  return out
 }
 
 /** A full plan reached the master: only `keepIds` (held/refused rows) are still pending. */
@@ -107,6 +163,9 @@ export function ledgerSettleFull(ledger: Ledger, collection: string, keepIds: re
   if (upsertIds.length + deletedIds.length === 0) return ledgerDrop(ledger, collection)
   const entry: LedgerEntry = { ...prev, upsertIds, deletedIds }
   delete entry.overflow
+  const keptRows = pruneRows(prev.rows, upsertIds)
+  if (keptRows) entry.rows = keptRows
+  else delete entry.rows
   if (prev.rowErrors) {
     const rowErrors: Record<string, string> = {}
     for (const [id, reason] of Object.entries(prev.rowErrors)) if (keep.has(id)) rowErrors[id] = reason
@@ -202,6 +261,7 @@ function parseLedger(raw: string | null): Ledger {
         upsertIds: Array.isArray(e.upsertIds) ? clean(e.upsertIds) : [],
         deletedIds: Array.isArray(e.deletedIds) ? clean(e.deletedIds) : [],
         since: typeof e.since === "number" ? e.since : Date.now(),
+        ...(e.rows && typeof e.rows === "object" && !Array.isArray(e.rows) ? { rows: e.rows as LedgerRowPayloads } : {}),
       }
     }
     return out

@@ -24,7 +24,7 @@ import {
   type PosSaleLine,
   type PosSaleRecord,
 } from "@/lib/pos-sales-store"
-import { pushSaleToMaster } from "@/lib/pos-master-sync"
+import { enqueuePosItem } from "@/lib/pos-master-sync"
 import {
   upsertShiftHistory,
   type ShiftHistoryEntry,
@@ -668,9 +668,9 @@ export async function applyMigrationPack(
         itemsBySku.set(next.sku.toUpperCase(), next)
       }
       appendPosSale(sale)
-      // Exception to the direct-write rule (ADR-013): a bulk import of offline receipts has no cashier
-      // waiting on it, so it keeps the outbox (batched, retried) instead of one awaited POST per receipt.
-      pushSaleToMaster(sale)
+      // A bulk import of offline receipts has no cashier waiting on it, so it goes through the outbox
+      // journal (batched, retried) instead of one awaited POST per receipt. A full disk throws here.
+      enqueuePosItem({ kind: "sale", sale })
       offlineSalesImported += 1
     } else {
       builtSales.push(sale)

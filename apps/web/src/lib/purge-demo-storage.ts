@@ -1,4 +1,5 @@
 import { bigStorageKeys } from "@/lib/big-storage"
+import { isPosOutboxJournalKey } from "@/lib/pos-ledger-audit"
 /**
  * Satu kali: hapus key localStorage bisnis yang berisi demo seed,
  * agar seedProfile blank tidak dihidupkan ulang dari data lama.
@@ -88,6 +89,8 @@ const PRESERVE_EXACT = new Set([
 function shouldPurgeKey(key: string): boolean {
   if (PRESERVE_EXACT.has(key)) return false
   if (key.startsWith("starter.license")) return false
+  // Antrean kirim POS yang belum sampai ke master bukan data demo.
+  if (isPosOutboxJournalKey(key)) return false
   return BUSINESS_KEY_PREFIXES.some(
     (prefix) => key === prefix || key.startsWith(prefix),
   )

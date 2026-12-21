@@ -19,6 +19,7 @@ import { toast } from "sonner"
 import { formatRestoreFailure } from "@/lib/db-epoch"
 import { Badge } from "@starter/ui/badge"
 import { Button } from "@starter/ui/button"
+import { Checkbox } from "@starter/ui/checkbox"
 import { Input } from "@starter/ui/input"
 import { Label } from "@starter/ui/label"
 import { Progress } from "@starter/ui/progress"
@@ -46,7 +47,28 @@ import {
 } from "@/lib/system-check"
 import { runUnifiedStoreSync } from "@/lib/store-sync-now"
 import { formatTanggal } from "@/lib/format-date"
+import { businessDate } from "@/lib/business-day"
 import { cn } from "@/lib/utils"
+
+const DAY_MS = 86_400_000
+const SNAPSHOT_MAX_DAYS = 366
+
+/** Default snapshot: 90 hari terakhir (termasuk hari ini). */
+function defaultSnapshotRange(): { from: string; to: string } {
+  const to = businessDate()
+  const toMs = Date.parse(`${to}T00:00:00Z`)
+  return { from: Number.isFinite(toMs) ? new Date(toMs - 89 * DAY_MS).toISOString().slice(0, 10) : to, to }
+}
+
+/** Pesan kesalahan rentang tanggal snapshot, atau null bila valid. */
+function snapshotRangeError(from: string, to: string): string | null {
+  const f = Date.parse(`${from}T00:00:00Z`)
+  const t = Date.parse(`${to}T00:00:00Z`)
+  if (!from || !to || !Number.isFinite(f) || !Number.isFinite(t)) return "Isi tanggal dari dan sampai untuk snapshot data keuangan."
+  if (f > t) return "Tanggal dari tidak boleh setelah tanggal sampai."
+  if (Math.round((t - f) / DAY_MS) + 1 > SNAPSHOT_MAX_DAYS) return `Rentang snapshot maksimal ${SNAPSHOT_MAX_DAYS} hari.`
+  return null
+}
 
 /** Perkiraan jumlah langkah untuk progress bar. */
 const EXPECTED_STEPS = 13
@@ -120,6 +142,10 @@ export function SystemCheckPanel({
   const [dbBytes, setDbBytes] = useState<number | null>(null)
   const [pruneKeepRows, setPruneKeepRows] = useState(100_000)
   const [pruneConfirm, setPruneConfirm] = useState(false)
+  const [includeSnapshot, setIncludeSnapshot] = useState(false)
+  const [snapFrom, setSnapFrom] = useState(() => defaultSnapshotRange().from)
+  const [snapTo, setSnapTo] = useState(() => defaultSnapshotRange().to)
+  const [snapshotConfirm, setSnapshotConfirm] = useState(false)
 
   const refreshDiagnostics = useCallback(async () => {
     if (!api || !api.token) return
@@ -362,15 +388,35 @@ export function SystemCheckPanel({
     }
   }
 
+  /** Klik "Paket support": dengan snapshot keuangan, minta konfirmasi isi dulu (tidak langsung unduh). */
+  function requestSupport() {
+    if (!includeSnapshot) {
+      void exportSupport()
+      return
+    }
+    const problem = snapshotRangeError(snapFrom, snapTo)
+    if (problem) {
+      toast.error(problem)
+      return
+    }
+    setSnapshotConfirm(true)
+  }
+
   async function exportSupport() {
     if (!api) return
+    setSnapshotConfirm(false)
     setBusy(true)
     try {
       const out = await api.supportBundle(
         clientInfo({ lastCheck: steps.map(({ id, status, message, autoFixed }) => ({ id, status, message, autoFixed })) }),
+        includeSnapshot ? { includeFinanceSnapshot: true, dateFrom: snapFrom, dateTo: snapTo } : undefined,
       )
       const where = await saveBlob(out.blob, out.fileName)
-      toast.success(`Paket support disimpan: ${where}. Kirim file ini ke teknisi (tidak berisi PIN, kata sandi, atau kunci lisensi).`)
+      toast.success(
+        includeSnapshot
+          ? `Paket support + snapshot keuangan disimpan: ${where}. Kirim hanya ke teknisi Anda (data pribadi, PIN, kata sandi, dan kunci lisensi tidak disertakan).`
+          : `Paket support disimpan: ${where}. Kirim file ini ke teknisi (tidak berisi PIN, kata sandi, atau kunci lisensi).`,
+      )
     } catch (error) {
       // Cashier PC without the master: still give the technician this PC's own information.
       if (role !== "master" && !(error instanceof SystemApiError)) {
@@ -569,11 +615,82 @@ export function SystemCheckPanel({
                 <RotateCcwIcon className="size-3.5" />
                 Cek ulang
               </Button>
-              <Button type="button" size="sm" variant="outline" data-testid="system-check-support" disabled={busy} onClick={() => void exportSupport()}>
+              <Button type="button" size="sm" variant="outline" data-testid="system-check-support" disabled={busy} onClick={requestSupport}>
                 <DownloadIcon className="size-3.5" />
                 Paket support
               </Button>
             </div>
+          </div>
+
+          <div className="space-y-2 rounded-xl border px-3 py-2.5" data-testid="system-support-snapshot">
+            <label className="flex cursor-pointer items-center gap-2 text-sm">
+              <Checkbox
+                data-testid="system-support-snapshot-toggle"
+                checked={includeSnapshot}
+                disabled={busy}
+                onCheckedChange={(value) => {
+                  setIncludeSnapshot(value === true)
+                  setSnapshotConfirm(false)
+                }}
+              />
+              <span>Sertakan snapshot data keuangan (tanpa data pribadi)</span>
+            </label>
+            <div className="flex flex-wrap items-end gap-2">
+              <div className="grid gap-1">
+                <Label htmlFor="sys-snap-from" className="text-xs">
+                  Dari tanggal
+                </Label>
+                <Input
+                  id="sys-snap-from"
+                  data-testid="system-support-snapshot-from"
+                  type="date"
+                  className="h-8 w-40"
+                  value={snapFrom}
+                  max={snapTo || undefined}
+                  disabled={!includeSnapshot || busy}
+                  onChange={(e) => {
+                    setSnapFrom(e.target.value)
+                    setSnapshotConfirm(false)
+                  }}
+                />
+              </div>
+              <div className="grid gap-1">
+                <Label htmlFor="sys-snap-to" className="text-xs">
+                  Sampai tanggal
+                </Label>
+                <Input
+                  id="sys-snap-to"
+                  data-testid="system-support-snapshot-to"
+                  type="date"
+                  className="h-8 w-40"
+                  value={snapTo}
+                  min={snapFrom || undefined}
+                  disabled={!includeSnapshot || busy}
+                  onChange={(e) => {
+                    setSnapTo(e.target.value)
+                    setSnapshotConfirm(false)
+                  }}
+                />
+              </div>
+              <p className="text-muted-foreground pb-1.5 text-xs">Bawaan 90 hari terakhir, maksimal {SNAPSHOT_MAX_DAYS} hari.</p>
+            </div>
+            {snapshotConfirm ? (
+              <div role="alert" data-testid="system-support-snapshot-confirm" className="space-y-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm">
+                <p>
+                  Paket akan memuat <strong>nota, retur/void, kas laci, shift, jurnal, dan mutasi Kas &amp; Bank</strong> tanggal {snapFrom} s/d {snapTo}. Nama,
+                  telepon, alamat, email, nomor identitas, PIN, token, dan kunci lisensi <strong>tidak disertakan</strong>. Kirim hanya ke teknisi Anda.
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  <Button type="button" size="sm" data-testid="system-support-snapshot-go" disabled={busy} onClick={() => void exportSupport()}>
+                    <DownloadIcon className="size-3.5" />
+                    Unduh paket + snapshot
+                  </Button>
+                  <Button type="button" size="sm" variant="outline" onClick={() => setSnapshotConfirm(false)}>
+                    Batal
+                  </Button>
+                </div>
+              </div>
+            ) : null}
           </div>
 
           {(busy || phaseLabel) && (

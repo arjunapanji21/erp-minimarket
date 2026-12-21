@@ -35,6 +35,8 @@ import { isBrowserServerOnly, isLanSlaveDevice } from "@/lib/lan-role-store"
 import { limitsSyncToCashierData } from "@/lib/sync-scope"
 import { isCashierLiveCollection } from "@/lib/store-sync-policy"
 import { hasManagerLanSession } from "@/lib/lan-user-session"
+import { MASTER_CHANGED_EVENT } from "@/lib/change-probe"
+import { LAN_RECONNECTED_EVENT } from "@/lib/lan-status"
 import {
   finalizeInventoryHydrateIds,
   inventoryMetaIds,
@@ -896,11 +898,12 @@ type HydrateOutcome = "written" | "skipped" | "failed"
 /**
  * Hasil hidrasi satu koleksi: `outcome` + alasan (hanya bila `failed`).
  * `skip: "access"` = dilewati karena peran perangkat tidak boleh membaca koleksi ini (bukan kegagalan).
+ * `skip: "empty"` = koleksi di master memang kosong; unduhan sudah tuntas dan tidak ada yang perlu ditulis.
  */
 export type HydrateResult = {
   outcome: HydrateOutcome
   reason?: HydrateFailReason
-  skip?: "access"
+  skip?: "access" | "empty"
 }
 
 export type HydrateBusinessOpts = {
@@ -922,6 +925,15 @@ export async function hydrateBusinessCollection(
   opts: HydrateBusinessOpts = {},
 ): Promise<boolean> {
   return (await hydrateBusinessCollectionDetailed(collection, opts)).outcome === "written"
+}
+
+/**
+ * Untuk sinkron bundle pengaturan: true bila unduhan tuntas (tertulis, atau master memang kosong).
+ * Master kosong bukan kegagalan — kalau dianggap gagal, etag tidak pernah tersimpan dan bundle diunduh ulang tiap siklus.
+ */
+export async function hydrateBusinessCollectionSettled(collection: string): Promise<boolean> {
+  const result = await hydrateBusinessCollectionDetailed(collection)
+  return result.outcome === "written" || (result.outcome === "skipped" && result.skip === "empty")
 }
 
 /** Hidrasi yang sedang berjalan per koleksi: pemanggil serentak ikut satu unduhan (bukan dua kali). */
@@ -1144,7 +1156,7 @@ async function hydrateBusinessCollectionInner(
       console.warn(
         `[hydrate] Nest ${collection} kosong — mempertahankan cache lokal ${binding.storageKey}`,
       )
-      return finishHydrate("skipped")
+      return finishHydrate("skipped", 0, { skip: "empty" })
     }
     if (finalIds.length === 0 && remoteTotal != null && remoteTotal > 0) {
       console.warn(`[hydrate] menolak tulis kosong untuk ${collection} (Nest ${remoteTotal})`)
@@ -1174,17 +1186,19 @@ async function hydrateBusinessCollectionInner(
           appendOnly: binding.appendOnly,
         })
       : null
-    const rows = merge
+    const mergedRows = merge
       ? merge.rows
       : keepPending
         ? mergePendingLocalRows({ serverRows: fetched, localRows, base: previousBase })
         : fetched
+    // Input yang belum dikonfirmasi master (ledger menyimpan isi barisnya) tidak boleh hilang oleh unduhan ulang.
+    const rows = await overlayPendingLedgerRows(binding.collection, mergedRows)
     // DB Nest baru/kosong: jangan hapus katalog lokal yang sudah ada (belum di-push).
     if (rows.length === 0 && localCacheNonEmpty(binding.storageKey)) {
       console.warn(
         `[hydrate] Nest ${collection} kosong — mempertahankan cache lokal ${binding.storageKey}`,
       )
-      return finishHydrate("skipped")
+      return finishHydrate("skipped", 0, { skip: "empty" })
     }
     // Nest melaporkan isi tapi hasil unduhan kosong — jangan timpa cache dengan [].
     if (rows.length === 0 && remoteTotal != null && remoteTotal > 0) {
@@ -1193,7 +1207,7 @@ async function hydrateBusinessCollectionInner(
     }
     const next = defaultFromRows(binding, mergeLocalVerifiers(binding, rows))
     // Jangan timpa cache lokal dengan null/undefined dari koleksi Nest kosong.
-    if (next === null || next === undefined) return finishHydrate("skipped")
+    if (next === null || next === undefined) return finishHydrate("skipped", 0, { skip: "empty" })
     if (!(await writeLocalCacheReliable(binding.storageKey, next))) {
       console.warn(
         `[hydrate] gagal menulis cache ${binding.storageKey} (${rows.length} baris) — kuota/penyimpanan`,
@@ -1423,12 +1437,32 @@ export function setBusinessHydrationEnabled(enabled: boolean): void {
   hydrationEnabled = enabled
 }
 
-function hydrateOnce(collection: string): Promise<boolean> {
+/**
+ * Penanda "master berubah" (kursor sync / tersambung kembali). Mode ketat klien jarak jauh memakai ulang hasil
+ * unduhan sesi ini hanya bila penanda belum bergerak; selain itu halaman yang dibuka mengambil ulang dari master.
+ */
+let masterChangeTick = 0
+const hydratedAtTick = new Map<string, number>()
+if (typeof window !== "undefined") {
+  const bump = () => {
+    masterChangeTick += 1
+  }
+  window.addEventListener(MASTER_CHANGED_EVENT, bump)
+  window.addEventListener(LAN_RECONNECTED_EVENT, () => {
+    bump()
+    // Master tersambung lagi: kegagalan jaringan sebelumnya tidak boleh menahan halaman (cooldown).
+    failures.clear()
+  })
+}
+
+function hydrateOnce(collection: string, strict = false): Promise<boolean> {
   if (limitsSyncToCashierData() && !isCashierLiveCollection(collection)) {
     return Promise.resolve(false)
   }
   const existing = sessionHydrate.get(collection)
-  if (existing) return existing
+  if (existing && (!strict || hydratedAtTick.get(collection) === masterChangeTick)) return existing
+  if (existing) sessionHydrate.delete(collection)
+  hydratedAtTick.set(collection, masterChangeTick)
   const run = hydrateBusinessCollectionDetailed(collection)
     .then((result) => {
       accessSkipped.delete(collection)
@@ -1444,7 +1478,8 @@ function hydrateOnce(collection: string): Promise<boolean> {
           accessSkipped.add(collection)
           return true
         }
-        return hasHydrationBase(collection)
+        // Mode ketat: dilewati dengan sengaja (bukan gagal) — tidak ada salinan lama yang dijadikan alasan.
+        return strict ? true : hasHydrationBase(collection)
       }
       failures.set(collection, { at: Date.now(), reason: result.reason ?? "network" })
       return false
@@ -1508,7 +1543,9 @@ export type HydrateProgress = (done: number, total: number) => void
 export function pendingNamedHydration(
   collections: Iterable<string>,
   onProgress?: HydrateProgress,
+  opts: { strict?: boolean } = {},
 ): Promise<void> | null {
+  const strict = opts.strict === true
   if (!hydrationEnabled) return null
   const names = [...new Set([...collections].map((c) => String(c).trim()).filter(Boolean))]
   if (names.length === 0) return null
@@ -1520,7 +1557,8 @@ export function pendingNamedHydration(
     if (limitsSyncToCashierData() && !isCashierLiveCollection(name)) continue
     const failed = failures.get(name)
     if (failed && usesRetryCooldown(failed.reason) && now - failed.at <= RETRY_AFTER_FAIL_MS) {
-      if (!hasHydrationBase(name)) blockedWithoutCache.push(name)
+      // Mode ketat: salinan lama bukan alasan untuk membuka halaman.
+      if (strict || !hasHydrationBase(name)) blockedWithoutCache.push(name)
       continue
     }
     needed.push(name)
@@ -1539,14 +1577,14 @@ export function pendingNamedHydration(
   const wait = async () => {
     const results = await Promise.all(
       needed.map((name) =>
-        hydrateOnce(name).then((ok) => {
+        hydrateOnce(name, strict).then((ok) => {
           done += 1
           onProgress?.(done, total)
           return ok
         }),
       ),
     )
-    const failed = needed.filter((name, i) => !results[i] && !hasHydrationBase(name))
+    const failed = needed.filter((name, i) => !results[i] && (strict || !hasHydrationBase(name)))
     if (failed.length > 0) throw failureFor(failed)
   }
   return wait()
@@ -1708,6 +1746,17 @@ export function syncStorageKeyToNest(
   const heldPurchase = isLanSlaveDevice() && isPurchaseCollection(binding.collection)
   if (!mayPushCollectionToMaster(binding.collection) && !heldPurchase) return
   scheduleBindingSync(binding, cached, dirty)
+}
+
+async function overlayPendingLedgerRows<T extends { id?: unknown }>(collection: string, rows: T[]): Promise<T[]> {
+  try {
+    const { loadCollectionSyncLedger, ledgerOverlay } = await import("@/lib/collection-sync-ledger")
+    const entry = loadCollectionSyncLedger()[collection]
+    if (!entry || (!entry.rows && entry.deletedIds.length === 0)) return rows
+    return ledgerOverlay(rows, entry)
+  } catch {
+    return rows
+  }
 }
 
 /**

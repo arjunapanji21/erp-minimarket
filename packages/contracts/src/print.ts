@@ -51,6 +51,30 @@ export interface PrintJob {
   openDrawer?: boolean
 }
 
+export type VfdProtocolId = "plain" | "epson-esc-q"
+
+/** Jalur kirim ke VFD: antrean printer sistem, atau port serial (COM) langsung. */
+export type VfdTransport = "printer" | "serial"
+
+/** Baud rate yang didukung perintah serial (format tetap 8N1). */
+export const VFD_BAUD_RATES = [1200, 2400, 4800, 9600, 19200, 38400, 57600, 115200] as const
+
+export const VFD_DEFAULT_BAUD = 9600
+
+/** Layar VFD pelanggan (pole display 2x20) pada perangkat ini. */
+export interface VfdSettings {
+  enabled: boolean
+  /** Nama printer/antrean sistem tempat VFD terpasang (transport "printer"). */
+  printer?: string
+  protocol: VfdProtocolId
+  /** Jalur kirim; kosong = "printer" (perilaku lama). */
+  transport?: VfdTransport
+  /** Nama port serial, mis. COM3, /dev/cu.usbserial-XXXX, /dev/ttyUSB0 (transport "serial"). */
+  serialPort?: string
+  /** Baud rate serial; kosong = 9600. Data 8, parity none, stop 1 (tetap). */
+  baudRate?: number
+}
+
 export interface PrintSettings {
   /** Printer tujuan per peran dokumen pada perangkat ini. */
   receiptPrinter?: string
@@ -59,6 +83,8 @@ export interface PrintSettings {
   autoCut: boolean
   copies: number
   footer: string
+  /** Layar VFD pelanggan; default nonaktif bila kosong. */
+  vfd?: VfdSettings
 }
 
 export interface PrintResult {

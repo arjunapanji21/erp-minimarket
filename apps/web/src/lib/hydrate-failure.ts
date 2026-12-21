@@ -129,8 +129,8 @@ export function hydrateFailureCopy(reason: HydrateFailReason): HydrateFailureCop
     case "network":
     default:
       return {
-        title: "Koneksi ke toko lambat atau putus",
-        text: "Koneksi ke toko lambat atau putus. Periksa sinyal/internet Anda lalu coba lagi.",
+        title: "Master tidak terhubung",
+        text: "Data ditampilkan langsung dari PC master — periksa PC master/jaringan, lalu coba lagi.",
         needsLogin: false,
       }
   }

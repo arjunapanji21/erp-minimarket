@@ -50,6 +50,20 @@ import {
 } from "./shift-reconcile-runner";
 import { isCashRefund, pickDrawerShift } from "./refund-drawer";
 import { applyReturnDeductions, collectReturnDeductions } from "./return-day";
+import {
+  applySaleToMemberOnMaster,
+  reverseFullSaleOnMaster,
+  reverseReturnOnMaster,
+  upsertIssuedVoucherOnMaster,
+} from "./member-effects";
+import { findMissingRecords, type MissingRecordsInput, type MissingRecordsResult } from "./missing-records";
+import {
+  posLedgerPostingEnabled,
+  postCashMovementToLedger,
+  postSaleToLedger,
+  postShiftVarianceToLedger,
+} from "../finance/pos-ledger-poster";
+import { salesBreakdown, type BreakdownBy, type BreakdownResult } from "./sales-breakdown";
 import { LAN_PIN_STEPS_MS, PIN_LOCKED_CODE, PinLockout, REMOTE_PIN_STEPS_MS, type PinOrigin } from "./pin-lockout";
 import {
   ALL_POS_ROLES,
@@ -1329,21 +1343,27 @@ export class PosService {
         updatedAt: new Date().toISOString(),
         deletedAt: null,
       };
-      await this.save(CASH_MOVEMENTS, movement, "insert", device.id);
-      if (late) {
-        await this.save(
-          EXCEPTIONS,
-          this.exception(device, "late-cash-movement", {
-            id: `exc-late-cash-${id}`,
-            movementId: id,
-            shiftId: masterShiftId,
-            registerCode: shift.registerCode ?? null,
-            message: `Kas ${kind === "cash-in" ? "masuk" : "keluar"} ${id} (${rupiah(rounded)}) diterima terlambat setelah shift ${masterShiftId} ditutup — tetap di shift asal, hitungan kas shift tidak diubah`,
-          }),
-          "insert",
-          device.id,
-        );
-      }
+      const persistMovement = async (): Promise<void> => {
+        await this.save(CASH_MOVEMENTS, movement, "insert", device.id);
+        if (late) {
+          await this.save(
+            EXCEPTIONS,
+            this.exception(device, "late-cash-movement", {
+              id: `exc-late-cash-${id}`,
+              movementId: id,
+              shiftId: masterShiftId,
+              registerCode: shift.registerCode ?? null,
+              message: `Kas ${kind === "cash-in" ? "masuk" : "keluar"} ${id} (${rupiah(rounded)}) diterima terlambat setelah shift ${masterShiftId} ditutup — tetap di shift asal, hitungan kas shift tidak diubah`,
+            }),
+            "insert",
+            device.id,
+          );
+        }
+        await this.postToLedger(device, "cash-movement", id, movement);
+      };
+      // Sakelar mati: jalur lama persis (tanpa transaksi baru). Menyala: gerakan kas + jurnal satu transaksi.
+      if (posLedgerPostingEnabled()) await inTransaction(this.db, persistMovement);
+      else await persistMovement();
       return movement;
     });
   }
@@ -1499,6 +1519,7 @@ export class PosService {
       // #180: shift tertutup dan exception selisih kas tersimpan atomik.
       await inTransaction(this.db, async () => {
         await this.save(SHIFTS, closed, "update", device.id);
+        await this.postToLedger(device, "shift-variance", id, closed);
         const variance = closed.variance as number | null;
         for (const exc of varianceReview.exceptions) await this.save(EXCEPTIONS, exc, "insert", device.id);
         // Toleransi belum diatur (default) → selisih cukup tercatat di shift/Z-report, tanpa exception.
@@ -1966,6 +1987,53 @@ export class PosService {
       status: "open",
       ...detail,
     };
+  }
+
+  /**
+   * Server-side Kas & Bank + Buku Besar posting (ADR-018 langkah 2). Sakelar `POS_SERVER_LEDGER_POSTING`
+   * default MATI → langsung kembali tanpa membaca/menulis apa pun. Dipanggil di dalam transaksi
+   * peristiwa POS-nya; error I/O membatalkan transaksi itu, sedangkan error konfigurasi akun hanya
+   * mencatat exception `finance-posting-pending` (nota yang sudah dibayar tidak pernah ditolak).
+   */
+  private async postToLedger(
+    device: AuthedDevice,
+    event: "sale" | "cash-movement" | "shift-variance",
+    ref: string,
+    row: EntityRow,
+  ): Promise<void> {
+    if (!posLedgerPostingEnabled()) return;
+    const deps = {
+      db: this.db,
+      save: (collection: string, entity: EntityRow, op: "insert" | "update") => this.save(collection, entity, op, device.id),
+      originDeviceId: device.id,
+      digits: (await this.settings()).currencyFractionDigits,
+    };
+    const outcome =
+      event === "sale"
+        ? await postSaleToLedger(deps, row)
+        : event === "cash-movement"
+          ? await postCashMovementToLedger(deps, row)
+          : await postShiftVarianceToLedger(deps, row);
+    if (outcome.errors.length === 0) return;
+    const id = `exc-finance-posting-${event}-${ref}`;
+    const prior = await this.db.get(EXCEPTIONS, id);
+    const detail = {
+      id,
+      event,
+      ref,
+      errors: outcome.errors,
+      message: `Posting Kas & Bank/Buku Besar ${event} ${ref} tertunda: ${outcome.errors.join("; ")}`,
+    };
+    if (prior) {
+      await this.save(
+        EXCEPTIONS,
+        { ...prior, ...detail, status: "open", version: Number(prior.version ?? 1) + 1, updatedAt: new Date().toISOString() },
+        "update",
+        device.id,
+      );
+      return;
+    }
+    await this.save(EXCEPTIONS, this.exception(device, "finance-posting-pending", detail), "insert", device.id);
   }
 
   async submitSale(device: AuthedDevice, sale: EntityRow & { approvalId?: string }): Promise<EntityRow> {
@@ -2529,8 +2597,20 @@ export class PosService {
         ...(resolvedShift.linkedFrom ? { late: true, localShiftId: resolvedShift.linkedFrom, originShiftId: shift.id } : {}),
       };
       delete (stored as Record<string, unknown>).approvalId;
+      // Klien jarak jauh tidak lagi menulis member/voucher sendiri: master menerapkannya dari payload nota,
+      // sekali per nota (kiriman ulang berhenti di dedup di atas). PC master mengurus efek notanya lewat UI-nya.
+      const voucherPromo = (stored as Record<string, unknown>).issuedVoucherPromo;
+      delete (stored as Record<string, unknown>).issuedVoucherPromo;
+      if (device.role !== "master") {
+        const at = new Date().toISOString();
+        const saveRow = (collection: string, row: EntityRow, op: "insert" | "update") => this.save(collection, row, op, device.id);
+        const effect = await applySaleToMemberOnMaster(this.db, saveRow, stored, at);
+        if (effect) stored.memberEffect = effect;
+        await upsertIssuedVoucherOnMaster(this.db, saveRow, voucherPromo, baseFields(device.id), at);
+      }
       await this.save(SALES, stored, "insert", device.id);
       for (const ex of exceptions) await this.save(EXCEPTIONS, ex, "insert", device.id);
+      await this.postToLedger(device, "sale", String(stored.saleNo ?? id), stored);
       return stored;
     });
   }
@@ -3071,7 +3151,16 @@ export class PosService {
           });
         }
         withFifoCorrection(updated, status, deficitCorrection, now);
+        // Poin member / voucher yang diterapkan master dari nota ini dibalik (sekali).
+        const reversedEffect = await reverseFullSaleOnMaster(
+          this.db,
+          (collection, row, op) => this.save(collection, row, op, device.id),
+          sale,
+          now,
+        );
+        if (reversedEffect) updated.memberEffect = reversedEffect;
         await this.save(SALES, updated, "update", device.id);
+        await this.postToLedger(device, "sale", String(updated.saleNo ?? id), updated);
       });
       return updated;
     });
@@ -3299,8 +3388,17 @@ export class PosService {
           updatedAt: now,
         };
         withFifoCorrection(updated, `ret-${returnId}`, deficitCorrection, now);
+        const returnedEffect = await reverseReturnOnMaster(
+          this.db,
+          (collection, row, op) => this.save(collection, row, op, device.id),
+          sale,
+          { amount, fully },
+          now,
+        );
+        if (returnedEffect) updated.memberEffect = returnedEffect;
         await this.save(SALES, updated, "update", device.id);
         for (const ex of review.exceptions) await this.save(EXCEPTIONS, ex, "insert", device.id);
+        await this.postToLedger(device, "sale", String(updated.saleNo ?? saleId), updated);
         return { sale: updated, return: doc };
       });
     });
@@ -3597,9 +3695,29 @@ export class PosService {
     };
   }
 
+  /** Rincian laporan (produk/kategori/kasir/metode bayar) dari master; retur dikurangkan pada hari retur. */
+  async salesReportBreakdown(input: {
+    by: BreakdownBy;
+    from?: string;
+    to?: string;
+    cashier?: string;
+    paymentMethod?: string;
+    limit?: number;
+    offset?: number;
+  }): Promise<BreakdownResult> {
+    return salesBreakdown(this.db, input);
+  }
+
+  /** Cek-id read-only (pemulihan failover): id mana yang belum ada di master. */
+  async missingRecords(input: MissingRecordsInput | undefined): Promise<MissingRecordsResult> {
+    return findMissingRecords(this.db, input);
+  }
+
   /** Terbaru dulu, berhalaman (B31). Default 500 = batas cache lokal kasir. */
   async listSales(filter: {
     registerCode?: string;
+    cashier?: string;
+    paymentMethod?: string;
     shiftId?: string;
     memberId?: string;
     status?: string;
@@ -3614,6 +3732,8 @@ export class PosService {
     if (filter.shiftId) where.shiftId = filter.shiftId;
     if (filter.memberId) where.memberId = filter.memberId;
     if (filter.status) where.status = filter.status;
+    if (filter.cashier) where.cashierUsername = filter.cashier;
+    if (filter.paymentMethod) where.paymentMethod = filter.paymentMethod;
     const dateOpts =
       filter.from || filter.to
         ? {

@@ -14,6 +14,11 @@ export const LOCAL_DEVICE_KEYS: readonly string[] = [
   "starter.finance.fifo-journal-queue", // jurnal FIFO menunggu HPP dari master (antrean perangkat ini)
   "starter.label-print.settings", // ukuran label/kertas, kolom, geser cetak: kalibrasi printer label perangkat ini
   "starter.label-print.templates", // template desain label barcode milik perangkat ini
+  "starter.pos.ledger-reconciled-v3", // penanda sekali: nota lokal versi lama sudah dimasukkan ke jurnal antrean (perangkat ini)
+  "starter.pos.outbox.", // awalan seluruh jurnal antrean kirim POS (item/dead/sent)
+  "starter.pos.outbox.item.", // jurnal antrean kirim POS: satu kunci per item yang menunggu dikirim (perangkat ini)
+  "starter.pos.outbox.dead.", // jurnal antrean: ditolak permanen, ditahan untuk ditinjau (perangkat ini)
+  "starter.pos.outbox.sent.", // jurnal antrean: sudah diterima master, disimpan 7 hari untuk pemulihan failover
   "starter.pos.outbox-failure-log", // diagnostik: alasan kiriman antrean POS perangkat ini gagal (bukan data toko)
   "starter.pos.shift-reconcile", // status rekonsiliasi shift yang ditutup master saat data masih di perangkat ini
   "starter.pos.shift-open-acks", // id shift yang sudah diakui terbuka oleh master (perangkat ini)

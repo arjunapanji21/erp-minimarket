@@ -24,12 +24,13 @@ import {
 } from "@starter/ui/select"
 import { SearchableSelect } from "@/components/searchable-select"
 import {
-  Sheet,
-  SheetContent,
-  SheetDescription,
-  SheetHeader,
-  SheetTitle,
-} from "@starter/ui/sheet"
+  ResponsiveDialog,
+  ResponsiveDialogBody,
+  ResponsiveDialogContent,
+  ResponsiveDialogDescription,
+  ResponsiveDialogHeader,
+  ResponsiveDialogTitle,
+} from "@/components/responsive-dialog"
 import {
   Table,
   TableBody,
@@ -44,6 +45,8 @@ import { formatPeriodRangeLabel, monthToDateRange, type PeriodRange } from "@/li
 import { useMasterChangedTick } from "@/hooks/use-master-changed"
 import { fetchMasterShiftLedger, fetchPosSalesPage, loadCachedStorePolicy } from "@/lib/pos-master-sync"
 import { loadPosSales, type PosSaleRecord } from "@/lib/pos-sales-store"
+import { isLanSlaveDevice } from "@/lib/lan-role-store"
+import { MasterOfflineState } from "@/components/master-offline-state"
 import { describeReviewReasons } from "@/lib/review-reasons"
 import {
   buildShiftLedgerRows,
@@ -119,6 +122,9 @@ export function ShiftHistoryPage() {
   const [selectedSales, setSelectedSales] = useState<PosSaleRecord[]>([])
   const [selectedSalesLoading, setSelectedSalesLoading] = useState(false)
 
+  // Klien jarak jauh: riwayat shift hanya dari master (tanpa catatan lokal / nota lokal).
+  const remote = isLanSlaveDevice()
+
   const tolerance = useMemo(() => loadCachedStorePolicy().cashVarianceTolerance, [tick])
 
   const refreshMaster = useCallback(async () => {
@@ -142,8 +148,8 @@ export function ShiftHistoryPage() {
   }, [refreshMaster, masterChangedTick])
 
   const allRows = useMemo(
-    () => buildShiftLedgerRows({ masterClosed, masterOpen }),
-    [masterClosed, masterOpen, tick],
+    () => buildShiftLedgerRows({ masterClosed, masterOpen, masterOnly: remote }),
+    [masterClosed, masterOpen, tick, remote],
   )
 
   const cashiers = useMemo(() => listShiftCashiers(allRows), [allRows])
@@ -202,6 +208,12 @@ export function ShiftHistoryPage() {
         setSelectedSalesLoading(false)
         return
       }
+      if (remote) {
+        // Tanpa nota lokal: shift ini belum punya nota di master (atau master tidak terjangkau).
+        setSelectedSales([])
+        setSelectedSalesLoading(false)
+        return
+      }
       // API unavailable / empty: filter cached local ledger off the critical path.
       cancelIdle = scheduleIdle(applyLocal)
     })
@@ -210,7 +222,7 @@ export function ShiftHistoryPage() {
       cancelled = true
       cancelIdle?.()
     }
-  }, [selectedId])
+  }, [selectedId, remote])
 
   const periodLabel = allTime
     ? tx("All time", "Semua waktu")
@@ -259,6 +271,16 @@ export function ShiftHistoryPage() {
       { title: tx("Shift History", "Riwayat Shift") },
     )
     toast.success(tx("CSV exported", "CSV diekspor"))
+  }
+
+  if (remote && masterState === "offline") {
+    return (
+      <div className="flex flex-1 flex-col">
+        <ShellMainContent className="@container/main flex flex-1 flex-col gap-2">
+          <MasterOfflineState kind="offline" onRetry={() => void refreshMaster()} testId="shift-history-offline" />
+        </ShellMainContent>
+      </div>
+    )
   }
 
   return (
@@ -456,15 +478,15 @@ export function ShiftHistoryPage() {
         </div>
       </ShellMainContent>
 
-      <Sheet open={Boolean(selected)} onOpenChange={(open) => { if (!open) setSelectedId(null) }}>
-        <SheetContent className="flex w-full flex-col gap-0 overflow-y-auto sm:max-w-lg">
+      <ResponsiveDialog open={Boolean(selected)} onOpenChange={(open) => { if (!open) setSelectedId(null) }}>
+        <ResponsiveDialogContent size="lg">
           {selected ? (
             <>
-              <SheetHeader>
-                <SheetTitle>{tx("Shift detail", "Detail shift")}</SheetTitle>
-                <SheetDescription className="font-mono text-xs">{selected.id}</SheetDescription>
-              </SheetHeader>
-              <div className="grid gap-4 px-4 pb-6">
+              <ResponsiveDialogHeader>
+                <ResponsiveDialogTitle>{tx("Shift detail", "Detail shift")}</ResponsiveDialogTitle>
+                <ResponsiveDialogDescription className="font-mono text-xs">{selected.id}</ResponsiveDialogDescription>
+              </ResponsiveDialogHeader>
+              <ResponsiveDialogBody className="grid content-start gap-4 pb-6">
                 <div className="flex flex-wrap gap-1.5">
                   <Badge variant={selected.status === "open" ? "default" : "secondary"}>
                     {selected.status === "open" ? tx("Open", "Aktif") : selected.status === "needs-count" ? tx("Needs count", "Perlu hitung") : tx("Closed", "Tutup")}
@@ -593,11 +615,11 @@ export function ShiftHistoryPage() {
                     </div>
                   )}
                 </div>
-              </div>
+              </ResponsiveDialogBody>
             </>
           ) : null}
-        </SheetContent>
-      </Sheet>
+        </ResponsiveDialogContent>
+      </ResponsiveDialog>
     </div>
   )
 }

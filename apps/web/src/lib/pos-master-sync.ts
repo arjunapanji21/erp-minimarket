@@ -23,12 +23,11 @@ import {
   resolveLanDeviceRole,
 } from "@/lib/lan-role-store"
 import { getLanStatus, LAN_RECONNECTED_EVENT, noteMasterReachable, noteMasterUnreachable, probeMaster } from "@/lib/lan-status"
-import { lanUserSessionHeaders } from "@/lib/lan-user-session"
+import { LAN_USER_SESSION_SAVED_EVENT, lanUserSessionHeaders } from "@/lib/lan-user-session"
 import { isBrowserServerOnly } from "@/lib/runtime-mode"
 import { isCashierMidSale } from "@/lib/cashier-presence"
 import { limitsSyncToCashierData } from "@/lib/sync-scope"
 import {
-  appendDeadLetter,
   classifyOutboxFailure,
   isAutoRetryableDeadLetter,
   isRevivableRejectedDeadLetter,
@@ -70,6 +69,21 @@ import {
   type ShiftReconcileStates,
 } from "@/lib/pos-shift-reconcile"
 
+import {
+  OutboxJournal,
+  OutboxWriteError,
+  migrateLegacyArrays,
+} from "@/lib/pos-outbox-store"
+import { browserKvStore } from "@/lib/pos-outbox-storage"
+import {
+  buildMissingQuery,
+  chunkMissingQuery,
+  describeResendCount,
+  eligibleSentRecords,
+  mergeMissingResults,
+  planFailoverResend,
+} from "@/lib/failover-resend"
+
 /**
  * Dorongan data POS ke NestJS+SQLite (master lokal atau master jarak jauh).
  *
@@ -86,7 +100,11 @@ const OUTBOX_KEY = "starter.pos.master-outbox"
 const OUTBOX_DEAD_KEY = "starter.pos.master-outbox-dead"
 /** Id nota yang sudah diterima master (replay lokal tidak diantre ulang). */
 const OUTBOX_ACK_KEY = "starter.pos.master-sale-acks"
+/** Penanda: rekonsiliasi nota lokal → antrean sudah dijalankan sekali (migrasi ke jurnal). */
+const LEGACY_RECONCILE_DONE_KEY = "starter.pos.ledger-reconciled-v3"
 export const POS_OUTBOX_EVENT = "starter:pos-outbox"
+/** Transaksi tersimpan di perangkat tetapi belum diterima master (status "antre"). */
+export const POS_QUEUED_EVENT = "starter:pos-queued"
 
 export type OfflineApproval = { approverUsername: string; reason: string; approvedAt: string }
 
@@ -156,10 +174,85 @@ export function posMasterEnabled(): boolean {
   return apiUrl() !== null
 }
 
+/* ── Jurnal antrean (satu entri per kunci, lihat pos-outbox-store.ts) ── */
+
+let journalSingleton: OutboxJournal<OutboxItem> | null = null
+
+function outboxJournal(): OutboxJournal<OutboxItem> {
+  journalSingleton ??= new OutboxJournal<OutboxItem>({
+    store: browserKvStore(),
+    opIdOf: outboxKey,
+    kindOf: (item) => item.kind,
+    registerCode: () => {
+      try {
+        return getRegisterCode()
+      } catch {
+        return undefined
+      }
+    },
+  })
+  return journalSingleton
+}
+
+/** Antrean lama (satu array) disalin ke jurnal sebelum dipakai; aman diulang (opId deterministik). */
+function migrateLegacyOutboxIfNeeded(): void {
+  try {
+    if (localStorage.getItem(OUTBOX_KEY) === null && localStorage.getItem(OUTBOX_DEAD_KEY) === null) return
+    migrateLegacyArrays(outboxJournal(), browserKvStore(), { outboxKey: OUTBOX_KEY, deadKey: OUTBOX_DEAD_KEY })
+  } catch {
+    // Gagal menyalin: kunci lama tetap ada dan dicoba lagi pada pemanggilan berikutnya.
+  }
+}
+
+/** opId item yang sudah diterima master dan masih ada di jurnal "sent" (7 hari). */
+export function confirmedSaleOpIds(): Set<string> {
+  try {
+    return new Set(outboxJournal().listSent().map((record) => record.entry.opId))
+  } catch {
+    return new Set()
+  }
+}
+
+/** opId item yang masih menunggu (antrean aktif) atau ditolak (dead letter): tidak boleh dipangkas dari ledger lokal. */
+export function pendingOutboxOpIds(): Set<string> {
+  try {
+    const journal = outboxJournal()
+    return new Set([...journal.listActive(), ...journal.listDead()].map((record) => record.entry.opId))
+  } catch {
+    return new Set()
+  }
+}
+
+/** Nota ini sudah pernah diterima master (ack lama sebelum jurnal). */
+export function isSaleAckedByMaster(id: string): boolean {
+  return loadAckedSaleIds().has(id)
+}
+
+/** Jalankan saat boot, sebelum `startPosAutoFlush`. */
+export function migrateLegacyOutbox(): void {
+  migrateLegacyOutboxIfNeeded()
+  // Sekali setelah pembaruan: nota lokal versi lama yang belum diakui master dimasukkan ke jurnal.
+  try {
+    if (posMasterEnabled() && localStorage.getItem(LEGACY_RECONCILE_DONE_KEY) !== "1") {
+      reconcileLocalSalesToOutbox()
+      localStorage.setItem(LEGACY_RECONCILE_DONE_KEY, "1")
+    }
+  } catch {
+    /* dicoba lagi pada boot berikutnya */
+  }
+  try {
+    outboxJournal().pruneSent()
+  } catch {
+    /* pangkas jurnal "sent" bukan hal kritis */
+  }
+}
+
 function loadOutbox(): OutboxItem[] {
   try {
-    const parsed = JSON.parse(localStorage.getItem(OUTBOX_KEY) ?? "[]") as OutboxItem[]
-    return Array.isArray(parsed) ? parsed : []
+    migrateLegacyOutboxIfNeeded()
+    return outboxJournal()
+      .listActive()
+      .map((record) => ({ ...record.entry.payload, enqueuedAt: record.entry.payload.enqueuedAt ?? record.entry.enqueuedAt }))
   } catch {
     return []
   }
@@ -173,12 +266,36 @@ function emitOutboxChanged(): void {
   }
 }
 
-function saveOutbox(items: OutboxItem[]): void {
+/**
+ * Samakan antrean aktif dengan `items`: item baru ditambahkan, yang berubah diperbarui, dan yang hilang
+ * dianggap terkirim (pindah ke jurnal "sent"). `removable` membatasi penghapusan ke item yang memang
+ * dimuat pemanggil — item yang masuk dari tab lain selagi proses berjalan tidak ikut terhapus.
+ */
+function saveOutbox(items: OutboxItem[], removable?: ReadonlySet<string>): void {
   try {
-    localStorage.setItem(OUTBOX_KEY, JSON.stringify(items))
+    const journal = outboxJournal()
+    const active = journal.listActive()
+    const byKey = new Map(active.map((record) => [record.entry.opId, record]))
+    const wanted = new Set<string>()
+    for (const item of items) {
+      const key = outboxKey(item)
+      wanted.add(key)
+      const existing = byKey.get(key)
+      if (!existing) {
+        journal.append(item, { enqueuedAt: item.enqueuedAt, revivedAt: item.revivedAt })
+        continue
+      }
+      if (JSON.stringify(existing.entry.payload) !== JSON.stringify(item)) journal.update(existing, item)
+    }
+    for (const record of active) {
+      if (wanted.has(record.entry.opId)) continue
+      if (removable && !removable.has(record.entry.opId)) continue
+      journal.markSent(record)
+    }
     emitOutboxChanged()
-  } catch {
-    // storage unavailable
+  } catch (error) {
+    // Penyimpanan menolak: antrean lama tetap utuh (entri baru ditulis lebih dulu, yang lama baru dihapus sesudahnya).
+    if (error instanceof OutboxWriteError) emitOutboxChanged()
   }
 }
 
@@ -280,18 +397,36 @@ export function reconcileLocalSalesToOutbox(): number {
 
 function loadDeadLetters(): DeadLetterItem[] {
   try {
-    const parsed = JSON.parse(localStorage.getItem(OUTBOX_DEAD_KEY) ?? "[]") as DeadLetterItem[]
-    return Array.isArray(parsed) ? parsed : []
+    migrateLegacyOutboxIfNeeded()
+    return outboxJournal()
+      .listDead()
+      .map(({ entry }) => ({
+        ...entry.payload,
+        failedAt: entry.failedAt ?? entry.enqueuedAt,
+        error: entry.error ?? "",
+        attempts: entry.attempts ?? 1,
+      }))
   } catch {
     return []
   }
 }
 
+/** Samakan dead letter dengan `items` (yang tidak ada lagi dihapus — sudah dikembalikan ke antrean atau dibersihkan). */
 function saveDeadLetters(items: DeadLetterItem[]): void {
   try {
-    // Jangan buang penjualan gagal diam-diam (B18, #253 A10): simpan semua (desktop = SQLite lokal),
+    // Jangan buang penjualan gagal diam-diam (B18, #253 A10): semua disimpan (desktop = SQLite lokal),
     // jumlahnya tampil di Pengaturan LAN dan owner diperingatkan bila menumpuk.
-    localStorage.setItem(OUTBOX_DEAD_KEY, JSON.stringify(items))
+    const journal = outboxJournal()
+    const current = journal.listDead()
+    const keep = new Set(items.map((item) => outboxKey(item)))
+    for (const record of current) if (!keep.has(record.entry.opId)) journal.remove(record)
+    const have = new Set(current.map((record) => record.entry.opId))
+    for (const item of items) {
+      if (have.has(outboxKey(item))) continue
+      const { failedAt, error, attempts: _attempts, ...payload } = item
+      const record = journal.append(payload as OutboxItem)
+      journal.markDead(record, error, failedAt)
+    }
     emitOutboxChanged()
   } catch {
     /* ignore */
@@ -299,13 +434,15 @@ function saveDeadLetters(items: DeadLetterItem[]): void {
 }
 
 function pushDeadLetter(item: OutboxItem, error: string): void {
-  const entry: DeadLetterItem = {
-    ...item,
-    failedAt: new Date().toISOString(),
-    error: error.slice(0, 300),
-    attempts: 1,
+  try {
+    const journal = outboxJournal()
+    const active = journal.findActive(outboxKey(item))
+    if (active) journal.markDead(active, error)
+    else journal.markDead(journal.append(item), error)
+    emitOutboxChanged()
+  } catch {
+    /* ignore */
   }
-  saveDeadLetters(appendDeadLetter(loadDeadLetters(), entry))
 }
 
 function errorText(error: unknown): string {
@@ -493,9 +630,9 @@ function rememberShiftOpenAck(id: string): void {
  * it as open, or cannot be reached.
  */
 async function ensureActiveShiftAnnounced(): Promise<void> {
-  // Browser writes directly (`ensureShiftOpenOnMaster` announces it before the first receipt); only
-  // the cashier PC (slave EXE) announces through the outbox.
-  if (!isLanSlaveDevice() || posWritesDirect()) return
+  // Safety net for remote clients: a shift that is open here but unknown to the master is announced
+  // through the outbox (normally `ensureShiftOpenOnMaster` already did before the first receipt).
+  if (!isLanSlaveDevice()) return
   const active = peekActiveShift()
   if (!active?.id || loadShiftOpenAcks().includes(active.id)) return
   const queue = loadOutbox()
@@ -880,9 +1017,19 @@ export async function sendPosItem(
   return "sent"
 }
 
-export async function flushPosOutbox(
-  opts?: FlushPosOutboxOptions,
-): Promise<number> {
+let flushPromise: Promise<number> | null = null
+
+/** Kirim antrean ke master. Pemanggil serentak tidak menggandakan kerja (yang kedua langsung kembali). */
+export function flushPosOutbox(opts?: FlushPosOutboxOptions): Promise<number> {
+  if (flushPromise) return Promise.resolve(loadOutbox().length)
+  const run = flushPosOutboxBody(opts).finally(() => {
+    if (flushPromise === run) flushPromise = null
+  })
+  flushPromise = run
+  return run
+}
+
+async function flushPosOutboxBody(opts?: FlushPosOutboxOptions): Promise<number> {
   if (!posMasterEnabled() || flushing) return loadOutbox().length
   flushing = true
   let networkFailed = false
@@ -1004,6 +1151,16 @@ export async function flushPosOutbox(
           await yieldToUi()
           continue
         }
+        if (failure === "login-required") {
+          noteFailure(item, { ...described, reason: "login-required" }, "blocked")
+          // Sesi login hilang/habis: perangkat tetap dikenal master — jangan dicabut dan jangan dead-letter.
+          blocked = true
+          remaining.push(item)
+          emitOutboxChanged()
+          processed += 1
+          await yieldToUi()
+          continue
+        }
         if (failure === "pin-locked") {
           noteFailure(item, { ...described, reason: "pin-locked" }, "blocked")
           // PIN supervisor terkunci sementara: tahan antrean, jangan unpair / dead-letter (#253 A5).
@@ -1061,7 +1218,8 @@ export async function flushPosOutbox(
       merged.push(item)
     }
     const nextOutbox = orderOutboxForReplay(merged)
-    saveOutbox(nextOutbox)
+    // Hanya item yang dimuat flush ini boleh dianggap terkirim; item dari tab lain tetap di jurnal.
+    saveOutbox(nextOutbox, startedKeys)
     if (reconcileDue) {
       saveShiftReconcileStates(reconcileStates)
       scheduleBackgroundTask("pos-shift-reconcile", () => runDueShiftReconciles())
@@ -1313,7 +1471,6 @@ let autoFlushDelay = 5_000
 let lastFlushNetworkFailed = false
 /** The last flush stopped at `maxItems` with more items due now. */
 let lastFlushMoreDue = false
-let lastReconcileAt = 0
 
 let lastRecentSalesHydrateAt = 0
 let lastFullSalesHydrateAt = 0
@@ -1348,15 +1505,8 @@ async function autoFlushTick(): Promise<void> {
   if (isLanSlaveDevice() && getLanStatus() !== "online") {
     await probeMaster()
   }
-  const nowMs = Date.now()
-  if (nowMs - lastReconcileAt > 15_000) {
-    lastReconcileAt = nowMs
-    try {
-      reconcileLocalSalesToOutbox()
-    } catch {
-      /* ledger lokal tetap aman */
-    }
-  }
+  // `reconcileLocalSalesToOutbox` tidak lagi periodik: transaksi baru ditulis-dulu ke jurnal (write-ahead),
+  // jadi tidak ada nota lokal yang perlu "ditemukan" ulang. Hanya dijalankan sekali saat migrasi.
   // Auto: hanya dead letter yang bukan penolakan permanen (#253 A4). Penolakan 4xx
   // (mis. PIN force-close salah) tetap terlihat dan menunggu "Sync sekarang".
   if (loadDeadLetters().some(isAutoRetryableDeadLetter) && getLanStatus() !== "offline") {
@@ -1456,11 +1606,11 @@ export function startPosAutoFlush(): void {
   autoFlushStarted = true
   const now = () => {
     autoFlushDelay = 5_000
-    lastReconcileAt = 0
     scheduleAutoFlush(0)
   }
   window.addEventListener("online", now)
   window.addEventListener(LAN_RECONNECTED_EVENT, now)
+  window.addEventListener(LAN_USER_SESSION_SAVED_EVENT, now)
   window.addEventListener("focus", now)
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "visible") now()
@@ -1550,6 +1700,12 @@ export function coercePosSale(raw: Record<string, unknown>): PosSaleRecord | nul
     pointsRedeemValue: Number(raw.pointsRedeemValue ?? 0) || undefined,
     issuedVoucherCode: (raw.issuedVoucherCode as string | null | undefined) ?? null,
     issuedVoucherExpiresAt: (raw.issuedVoucherExpiresAt as string | null | undefined) ?? null,
+    ...(raw.memberEffect &&
+    typeof raw.memberEffect === "object" &&
+    (raw.memberEffect as Record<string, unknown>).applied === true &&
+    typeof (raw.memberEffect as Record<string, unknown>).memberId === "string"
+      ? { memberEffect: raw.memberEffect as NonNullable<PosSaleRecord["memberEffect"]> }
+      : {}),
   }
 }
 
@@ -1650,6 +1806,8 @@ async function reconcileHydratedSalesToFinance(sales: PosSaleRecord[]): Promise<
 
 /** Tarik penjualan terbaru dari Nest agar dashboard/slave melihat omzet toko. */
 export async function hydratePosSalesFromMaster(opts?: { limit?: number }): Promise<number> {
+  // Klien jarak jauh tidak menyalin riwayat nota: nota dibaca langsung dari master (`fetchPosSalesPage`).
+  if (isLanSlaveDevice()) return 0
   const base = apiUrl()
   const cap = Math.max(1, opts?.limit ?? POS_SALES_HYDRATE_LIMIT)
   if (!base) {
@@ -1767,13 +1925,24 @@ export function listLocalArchiveSalesForPublish(): PosSaleRecord[] {
   )
 }
 
-/* ── Direct write (master PC + browser, ADR-013): write → wait for the server OK → then local effects ── */
+/* ── Penulisan transaksi POS ──
+ * PC master: langsung ke API lokal dan baru dianggap selesai bila server menjawab OK (tanpa antrean).
+ * Klien jarak jauh (PC kasir slave & browser): tulis-dulu ke jurnal antrean di perangkat (write-ahead),
+ * kirim segera, tunggu OK sampai WRITE_AHEAD_WAIT_MS; bila master tidak menjawab, transaksi tetap aman di
+ * antrean dan dikirim otomatis berurutan saat master terhubung lagi. */
 
-/** Master PC (local sidecar) and browser clients write straight to the API; only the cashier PC (slave EXE) queues. */
+/** Semua klien menyimpan transaksi lewat `commitPosAction` (PC master langsung, klien jarak jauh lewat antrean). */
 export function posWritesDirect(): boolean {
-  if (!posMasterEnabled()) return false
-  return isBrowserServerOnly() || resolveLanDeviceRole() === "master"
+  return posMasterEnabled()
 }
+
+/** PC master menulis langsung tanpa antrean; klien jarak jauh memakai write-ahead. */
+function writesStraightToServer(): boolean {
+  return resolveLanDeviceRole() === "master" && !isBrowserServerOnly()
+}
+
+/** Batas tunggu OK dari master sebelum transaksi berstatus "antre" (kasir tidak boleh menunggu lebih lama). */
+export const WRITE_AHEAD_WAIT_MS = 5_000
 
 /** A direct write must answer quickly: the cashier is waiting at the counter. */
 export const DIRECT_WRITE_TIMEOUT_MS = 10_000
@@ -1789,12 +1958,15 @@ const DIRECT_WRITE_LABEL: Record<OutboxItem["kind"], string> = {
 
 /** A direct write that did not reach / was refused by the server; nothing was stored. */
 export class PosWriteError extends Error {
-  /** `unreachable` = no answer (network / timeout); `rejected` = the server answered with an error. */
-  readonly kind: "unreachable" | "rejected"
+  /**
+   * `unreachable` = no answer (network / timeout); `rejected` = the server answered with an error;
+   * `storage` = this device could not store the item (full / unavailable) — the sale is NOT safe.
+   */
+  readonly kind: "unreachable" | "rejected" | "storage"
   readonly status: number | null
   readonly itemKind: OutboxItem["kind"]
   readonly original: unknown
-  constructor(kind: "unreachable" | "rejected", message: string, itemKind: OutboxItem["kind"], status: number | null, original: unknown) {
+  constructor(kind: "unreachable" | "rejected" | "storage", message: string, itemKind: OutboxItem["kind"], status: number | null, original: unknown) {
     super(message)
     this.name = "PosWriteError"
     this.kind = kind
@@ -1872,18 +2044,121 @@ function scheduleDirectWriteRefresh(item: OutboxItem): void {
     })
 }
 
+let storagePersistAsked = false
+
+/** Minta browser tidak menghapus data situs ini sembarangan (antrean transaksi ada di sana). */
+function requestPersistentStorage(): void {
+  if (storagePersistAsked) return
+  storagePersistAsked = true
+  try {
+    const storage = (globalThis as { navigator?: { storage?: { persist?: () => Promise<boolean> } } }).navigator?.storage
+    void storage?.persist?.().catch(() => undefined)
+  } catch {
+    /* tidak didukung */
+  }
+}
+
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
+
+function failureStatusFromText(text: string): number | null {
+  const m = /\bHTTP\s+(\d{3})\b/i.exec(text)
+  return m ? Number(m[1]) : null
+}
+
+/**
+ * Kirim antrean sampai item `opId` keluar dari antrean aktif atau batas tunggu habis.
+ * "sent" = master menerima; "queued" = tetap di antrean (dikirim otomatis nanti);
+ * ditolak permanen oleh server → dilempar `PosWriteError` (item dikeluarkan dari antrean, keranjang tetap).
+ */
+async function drainUntil(item: OutboxItem, opId: string, waitMs: number): Promise<"sent" | "queued"> {
+  const journal = outboxJournal()
+  if (getLanStatus() === "offline") {
+    scheduleAutoFlush(0)
+    return "queued"
+  }
+  const deadline = Date.now() + waitMs
+  const work = (async () => {
+    for (let round = 0; round < 3 && journal.findActive(opId); round += 1) {
+      // Flush lain sedang berjalan: tunggu selesai, lalu jalankan lagi (item baru mungkin belum terbaca olehnya).
+      if (flushPromise) await flushPromise.catch(() => undefined)
+      else await flushPosOutbox({ maxItems: 50, deferPostSync: true })
+      if (lastFlushNetworkFailed) return
+    }
+  })()
+  await Promise.race([work, sleep(Math.max(0, deadline - Date.now()))])
+  if (!journal.findActive(opId)) {
+    const dead = journal.findDead(opId)
+    if (dead) {
+      const text = dead.entry.error ?? ""
+      journal.remove(dead)
+      emitOutboxChanged()
+      const label = DIRECT_WRITE_LABEL[item.kind]
+      const status = failureStatusFromText(text)
+      throw new PosWriteError(
+        "rejected",
+        `${label} BELUM tersimpan — ditolak server: ${text.replace(/^HTTP \d+\s*/, "").trim() || "ditolak"}`,
+        item.kind,
+        status,
+        new MasterHttpError(text || "ditolak", status ?? 400, { message: text }),
+      )
+    }
+    return "sent"
+  }
+  scheduleAutoFlush(getLanStatus() === "offline" ? 5_000 : 2_000)
+  try {
+    window.dispatchEvent(new CustomEvent(POS_QUEUED_EVENT, { detail: { kind: item.kind, opId } }))
+  } catch {
+    /* ignore */
+  }
+  return "queued"
+}
+
+/** Write-ahead untuk klien jarak jauh: simpan → kirim segera → tunggu OK sebentar → bila tidak, antre. */
+async function commitWriteAhead(item: OutboxItem): Promise<SendPosItemOutcome | "queued"> {
+  let opId: string
+  try {
+    const record = outboxJournal().append({ ...item, enqueuedAt: item.enqueuedAt ?? new Date().toISOString() })
+    opId = record.entry.opId
+  } catch (error) {
+    if (error instanceof OutboxWriteError) {
+      throw new PosWriteError(
+        "storage",
+        `${DIRECT_WRITE_LABEL[item.kind]} BELUM tersimpan — penyimpanan perangkat penuh atau tidak bisa ditulis. Kosongkan ruang penyimpanan, lalu coba lagi.`,
+        item.kind,
+        null,
+        error,
+      )
+    }
+    throw error
+  }
+  emitOutboxChanged()
+  requestPersistentStorage()
+  const outcome = await drainUntil(item, opId, WRITE_AHEAD_WAIT_MS)
+  if (outcome === "sent") {
+    noteMasterReachable()
+    scheduleDirectWriteRefresh(item)
+    return "sent"
+  }
+  return "queued"
+}
+
 /**
  * Commit one POS action.
- * - master PC / browser: POST straight to the API and wait for the server OK (10 s). Throws
- *   `PosWriteError` (nothing stored; the caller must keep the cart and apply NO local effects).
+ * - PC master: POST straight to the API and wait for the server OK (10 s). Throws `PosWriteError`
+ *   (nothing stored; the caller must keep the cart and apply NO local effects).
  *   Idempotent by client id, so the same item may be retried after a timeout.
- * - cashier PC (slave EXE): queued in the outbox as before (`queued`).
+ * - Remote client (slave EXE / browser): write-ahead to the device journal, send right away, wait up
+ *   to 5 s for the OK; otherwise `queued` (kept safe, sent automatically in order). Throws
+ *   `PosWriteError` when the server refuses it for good (4xx) or this device cannot store it.
  */
 export async function commitPosAction(item: OutboxItem): Promise<SendPosItemOutcome | "queued"> {
-  if (!posWritesDirect()) {
+  if (!posMasterEnabled()) {
     enqueue(item)
     return "queued"
   }
+  // Tutup paksa memakai PIN: PIN tidak boleh mengendap di penyimpanan perangkat, jadi dikirim langsung.
+  const carriesPin = item.kind === "shift-close" && Boolean(item.forceClosePin)
+  if (!writesStraightToServer() && !carriesPin) return commitWriteAhead(item)
   let outcome: SendPosItemOutcome
   try {
     await ensureLanDeviceToken()
@@ -1914,7 +2189,8 @@ export function isShiftGoneOnMaster(error: unknown): boolean {
  * Skips the probe when the last contact was fine.
  */
 export async function preflightDirectWrite(): Promise<boolean> {
-  if (!posWritesDirect()) return true
+  // Klien jarak jauh boleh menjual walau master putus (transaksi masuk antrean).
+  if (!posMasterEnabled() || !writesStraightToServer()) return true
   if (getLanStatus() === "online") return true
   return probeMaster()
 }
@@ -1933,6 +2209,8 @@ export function isShiftOpenAcked(shiftId: string): boolean {
  */
 export async function ensureShiftOpenOnMaster(shift: Extract<OutboxItem, { kind: "shift-open" }>["shift"]): Promise<void> {
   if (!posWritesDirect() || isShiftOpenAcked(shift.id)) return
+  // Klien jarak jauh: pembukaan shift yang sudah menunggu di antrean tidak diumumkan (dan ditunggu) dua kali.
+  if (!writesStraightToServer() && outboxJournal().findActive(`open:${shift.id}`)) return
   let run = shiftAnnounceInFlight.get(shift.id)
   if (!run) {
     run = commitPosAction({ kind: "shift-open", shift })
@@ -1945,18 +2223,33 @@ export async function ensureShiftOpenOnMaster(shift: Extract<OutboxItem, { kind:
   await run
 }
 
-function enqueue(item: OutboxItem): void {
+/** Masukkan item ke antrean (tanpa menunggu). Melempar `OutboxWriteError` bila perangkat tidak bisa menyimpannya. */
+export function enqueuePosItem(item: OutboxItem): void {
   if (!posMasterEnabled()) return
-  saveOutbox([...loadOutbox(), { ...item, enqueuedAt: item.enqueuedAt ?? new Date().toISOString() }])
+  outboxJournal().append({ ...item, enqueuedAt: item.enqueuedAt ?? new Date().toISOString() })
+  emitOutboxChanged()
+  requestPersistentStorage()
   // #69 browser-server-only: flush segera (bukan antrean diam-diam seperti slave EXE).
-  void import("@/lib/runtime-mode").then(({ isBrowserServerOnly }) => {
-    if (isBrowserServerOnly()) {
-      void flushPosOutbox({ maxItems: 50, deferPostSync: true })
-      return
+  if (isBrowserServerOnly()) {
+    void flushPosOutbox({ maxItems: 50, deferPostSync: true })
+    return
+  }
+  // Batch kecil + hydrate deferred — jangan bekukan UI kasir setelah tiap nota.
+  void flushPosOutbox({ maxItems: 5, deferPostSync: true })
+}
+
+function enqueue(item: OutboxItem): void {
+  try {
+    enqueuePosItem(item)
+  } catch (error) {
+    // Penyimpanan penuh: jangan diam-diam (transaksi ini belum aman). Pemanggil yang butuh kepastian memakai `commitPosAction`.
+    console.error("[pos-outbox] gagal menyimpan item antrean:", error)
+    try {
+      window.dispatchEvent(new CustomEvent(POS_OUTBOX_EVENT, { detail: { reason: "storage-full" } }))
+    } catch {
+      /* ignore */
     }
-    // Batch kecil + hydrate deferred — jangan bekukan UI kasir setelah tiap nota.
-    void flushPosOutbox({ maxItems: 5, deferPostSync: true })
-  })
+  }
 }
 
 export function posOutboxTiming(): { pending: number; dead: number; enqueuedTimes: string[] } {
@@ -2006,6 +2299,33 @@ export type SalesReportDigest = {
   partial: boolean
 }
 
+/** Normalisasi respons `/pos/sales/report-digest`; server lama tanpa HPP/item tetap terbaca. */
+export function coerceSalesReportDigest(body: Partial<SalesReportDigest>): SalesReportDigest {
+  return {
+    transactions: Number(body.transactions) || 0,
+    revenue: Number(body.revenue) || 0,
+    cogs: Math.max(0, Number(body.cogs) || 0),
+    itemsSold: Math.max(0, Number(body.itemsSold) || 0),
+    memberTx: Math.max(0, Number(body.memberTx) || 0),
+    byDay: Array.isArray(body.byDay)
+      ? body.byDay.map((r) => ({
+          day: String(r.day ?? "").slice(0, 10),
+          transactions: Number(r.transactions) || 0,
+          revenue: Number(r.revenue) || 0,
+        }))
+      : [],
+    byPayment: Array.isArray(body.byPayment)
+      ? body.byPayment.map((r) => ({
+          paymentMethod: String(r.paymentMethod ?? "—"),
+          transactions: Number(r.transactions) || 0,
+          revenue: Number(r.revenue) || 0,
+        }))
+      : [],
+    source: body.source === "scan" ? "scan" : "sql",
+    partial: body.partial === true,
+  }
+}
+
 /** Agregat laporan penjualan dari Nest (Phase 4) — tanpa unduh nota penuh. */
 export async function fetchSalesReportDigest(input?: {
   from?: string
@@ -2022,30 +2342,7 @@ export async function fetchSalesReportDigest(input?: {
       headers: await authHeaders(),
     })
     if (!res.ok) return null
-    const body = (await res.json()) as Partial<SalesReportDigest>
-    return {
-      transactions: Number(body.transactions) || 0,
-      revenue: Number(body.revenue) || 0,
-      cogs: Math.max(0, Number(body.cogs) || 0),
-      itemsSold: Math.max(0, Number(body.itemsSold) || 0),
-      memberTx: Math.max(0, Number(body.memberTx) || 0),
-      byDay: Array.isArray(body.byDay)
-        ? body.byDay.map((r) => ({
-            day: String(r.day ?? "").slice(0, 10),
-            transactions: Number(r.transactions) || 0,
-            revenue: Number(r.revenue) || 0,
-          }))
-        : [],
-      byPayment: Array.isArray(body.byPayment)
-        ? body.byPayment.map((r) => ({
-            paymentMethod: String(r.paymentMethod ?? "—"),
-            transactions: Number(r.transactions) || 0,
-            revenue: Number(r.revenue) || 0,
-          }))
-        : [],
-      source: body.source === "scan" ? "scan" : "sql",
-      partial: body.partial === true,
-    }
+    return coerceSalesReportDigest((await res.json()) as Partial<SalesReportDigest>)
   } catch {
     return null
   }
@@ -2215,6 +2512,85 @@ export function pushShiftCloseToMaster(input: {
   ledgerIncomplete?: boolean
 }): void {
   enqueue({ kind: "shift-close", closedAt: new Date().toISOString(), ...input })
+}
+
+/* ── Pemulihan failover: kirim ulang item "sent" yang belum ada di master baru ── */
+
+export type FailoverResendCheck = {
+  /** Item sent dalam retensi yang diperiksa ke master. */
+  checked: number
+  /** Item sent lebih tua dari retensi (tidak diperiksa). */
+  skippedOld: number
+  /** Jumlah item yang belum ada di master. */
+  missing: number
+  /** Ringkasan, mis. "3 nota, 1 retur". */
+  summary: string
+  /** Kunci idempoten item yang akan dikirim (dipakai `runFailoverResend`). */
+  opIds: string[]
+}
+
+/**
+ * Hanya baca: tanya master id mana dari jurnal "sent" (≤ 7 hari) yang belum ada. Tidak mengubah jurnal.
+ * Melempar bila master tidak terjangkau (jangan menganggap "tidak ada yang hilang").
+ */
+export async function checkFailoverResend(now: number = Date.now()): Promise<FailoverResendCheck> {
+  if (!isLanSlaveDevice() || !posMasterEnabled()) throw new Error("Hanya untuk PC kasir slave / browser")
+  const sent = outboxJournal().listSent()
+  const eligible = eligibleSentRecords(sent, now)
+  const results: unknown[] = []
+  for (const chunk of chunkMissingQuery(buildMissingQuery(eligible))) {
+    results.push(await post("/pos/records/missing", chunk, DIRECT_WRITE_TIMEOUT_MS))
+  }
+  const plan = planFailoverResend(sent, mergeMissingResults(results as Array<Record<string, unknown> | null>), now)
+  return {
+    checked: plan.checked,
+    skippedOld: plan.skippedOld,
+    missing: plan.toResend.length,
+    summary: describeResendCount(plan.toResend),
+    opIds: plan.toResend.map((record) => record.entry.opId),
+  }
+}
+
+export type FailoverResendResult = {
+  requeued: number
+  /** Sudah diterima master (kembali ke jurnal sent). */
+  delivered: number
+  /** Masih di antrean (master putus / menunggu). Dikirim otomatis nanti. */
+  waiting: number
+  /** Ditolak master (masuk dead letter, tetap tersimpan). */
+  rejected: number
+}
+
+/**
+ * Kembalikan item hasil `checkFailoverResend` ke antrean aktif (tulis-dulu, jurnal sent baru dilepas setelah
+ * entri antrean terverifikasi) lalu kirim lewat jalur antrean biasa: server idempoten per id (yang sudah ada diabaikan).
+ */
+export async function runFailoverResend(opIds: string[]): Promise<FailoverResendResult> {
+  if (!isLanSlaveDevice() || !posMasterEnabled()) throw new Error("Hanya untuk PC kasir slave / browser")
+  const journal = outboxJournal()
+  const wanted = new Set(opIds)
+  let requeued = 0
+  for (const record of journal.listSent()) {
+    if (!wanted.has(record.entry.opId)) continue
+    journal.requeueSent(record)
+    requeued += 1
+  }
+  if (requeued > 0) {
+    emitOutboxChanged()
+    requestPersistentStorage()
+  }
+  const rounds = 8 + Math.ceil(requeued / 50)
+  for (let round = 0; round < rounds && journal.listActive().some((r) => wanted.has(r.entry.opId)); round += 1) {
+    if (flushPromise) await flushPromise.catch(() => undefined)
+    else await flushPosOutbox({ maxItems: 50, deferPostSync: true })
+    if (lastFlushNetworkFailed) break
+    await sleep(200)
+  }
+  emitOutboxChanged()
+  const active = journal.listActive().filter((r) => wanted.has(r.entry.opId)).length
+  const rejected = journal.listDead().filter((r) => wanted.has(r.entry.opId)).length
+  const delivered = journal.listSent().filter((r) => wanted.has(r.entry.opId)).length
+  return { requeued, delivered, waiting: active, rejected }
 }
 
 export function posOutboxPendingCount(): number {

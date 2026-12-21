@@ -155,7 +155,22 @@ export function NavUser({
             </DropdownMenuGroup>
             <DropdownMenuSeparator />
             <DropdownMenuItem
-              onClick={() => {
+              onClick={async () => {
+                // Antrean kirim tidak dihapus saat keluar; pengguna hanya diperingatkan bahwa masih ada yang menunggu.
+                try {
+                  const { posOutboxPendingCount } = await import("@/lib/pos-master-sync")
+                  const waiting = posOutboxPendingCount()
+                  if (
+                    waiting > 0 &&
+                    !window.confirm(
+                      `Ada ${waiting} transaksi yang belum terkirim ke master. Transaksi tetap aman di perangkat ini dan dikirim otomatis setelah master terhubung dan Anda login lagi. Tetap keluar?`,
+                    )
+                  ) {
+                    return
+                  }
+                } catch {
+                  /* peringatan hanya bantuan: jangan menghalangi keluar */
+                }
                 recordAudit({
                   action: "logout",
                   module: "Auth",
