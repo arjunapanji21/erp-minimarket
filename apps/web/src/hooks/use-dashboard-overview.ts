@@ -51,6 +51,17 @@ import {
   buildSalesByProduct,
   type SalesProductRow,
 } from "@/lib/sales-report"
+import { isLanSlaveDevice } from "@/lib/lan-role-store"
+import { LAN_RECONNECTED_EVENT, LAN_STATUS_EVENT, getLanStatus } from "@/lib/lan-status"
+import { canViewFinanceDashboard } from "@/lib/access-control"
+import { classifyMasterError, type MasterErrorKind } from "@/lib/master-read"
+import {
+  fetchCashBankAccounts,
+  fetchSalesBreakdown,
+  fetchSalesDigestFromMaster,
+  fetchSalesPageFromMaster,
+} from "@/lib/master-reports"
+import { fetchRemoteStockStats } from "@/lib/inventory-remote"
 
 export type DashboardStockAttention = InventoryStockStats & {
   preview: InventoryItem[]
@@ -65,7 +76,21 @@ export type DashboardSummaryDeltas = {
   transactions: number
 }
 
+/** Klien jarak jauh: kartu yang tidak bisa dibaca dari master (tanpa salinan lokal). null = baik-baik saja. */
+export type DashboardOffline = {
+  sales: MasterErrorKind | null
+  topItems: MasterErrorKind | null
+  recentSales: MasterErrorKind | null
+  liquidity: MasterErrorKind | null
+}
+
+const NO_OFFLINE: DashboardOffline = { sales: null, topItems: null, recentSales: null, liquidity: null }
+
 export type DashboardOverview = {
+  /** Kartu yang master-nya tidak terhubung (hanya klien jarak jauh). */
+  offline: DashboardOffline
+  /** Muat ulang semua kartu dari master. */
+  retryAll: () => void
   summary: AnalyticsSummary
   series: Array<{ date: string; desktop: number; mobile: number }>
   salesReady: boolean
@@ -107,6 +132,8 @@ const EMPTY_DELTAS: DashboardSummaryDeltas = {
 }
 
 function stockFromMeta(): DashboardStockAttention {
+  // Klien jarak jauh selalu bertanya ke master (tanpa meta lokal): master putus → galat, bukan "Belum ada SKU".
+  if (isLanSlaveDevice()) return EMPTY_STOCK
   // Browser server-only: local meta counts only a working subset of the catalog — always ask the
   // master (B7), so an unreachable master shows an error instead of a stale "no SKU".
   if (isBrowserServerOnly()) return EMPTY_STOCK
@@ -137,6 +164,11 @@ function readLiquidity(): LiquiditySummary {
 }
 
 export function useDashboardOverview(range: PeriodRange): DashboardOverview {
+  const remote = isLanSlaveDevice()
+  const [offline, setOffline] = useState<DashboardOffline>(NO_OFFLINE)
+  const [retryToken, setRetryToken] = useState(0)
+  const retryAll = useCallback(() => setRetryToken((n) => n + 1), [])
+  const patchOffline = useCallback((patch: Partial<DashboardOffline>) => setOffline((prev) => ({ ...prev, ...patch })), [])
   const [summary, setSummary] = useState<AnalyticsSummary>(EMPTY_SUMMARY)
   const [series, setSeries] = useState<Array<{ date: string; desktop: number; mobile: number }>>(
     [],
@@ -169,6 +201,60 @@ export function useDashboardOverview(range: PeriodRange): DashboardOverview {
     }
 
     const prev = previousPeriodRange(range)
+
+    if (remote) {
+      // Klien jarak jauh: angka hanya dari master. Gagal → kartu "Master tidak terhubung", tanpa hitung dari nota lokal.
+      const fromKey = toDateKey(range.from)
+      const toKey = toDateKey(range.to)
+      void fetchSalesDigestFromMaster({ from: fromKey, to: toKey })
+        .then(async (digest) => {
+          if (cancelled) return
+          const current = summaryFromReportDigest(digest)
+          setSummary(current)
+          setSeries(dailySeriesFromReportDigest(range, digest))
+          patchOffline({ sales: null })
+          setSalesReady(true)
+          const prevDigest = await fetchSalesDigestFromMaster({
+            from: toDateKey(prev.from),
+            to: toDateKey(prev.to),
+          }).catch(() => null)
+          if (cancelled) return
+          if (prevDigest) {
+            const previous = summaryFromReportDigest(prevDigest)
+            setDeltas({
+              revenue: percentChange(current.revenue, previous.revenue),
+              grossProfit: percentChange(current.grossProfit, previous.grossProfit),
+              transactions: percentChange(current.transactions, previous.transactions),
+            })
+          } else {
+            setDeltas(EMPTY_DELTAS)
+          }
+        })
+        .catch((error: unknown) => {
+          if (cancelled) return
+          setSummary(EMPTY_SUMMARY)
+          setSeries([])
+          setDeltas(EMPTY_DELTAS)
+          patchOffline({ sales: classifyMasterError(error) })
+          setSalesReady(true)
+        })
+      void fetchSalesBreakdown("product", { from: fromKey, to: toKey, limit: 8 })
+        .then((result) => {
+          if (cancelled) return
+          setTopItems(result.rows.slice(0, 8))
+          patchOffline({ topItems: null })
+          setTopItemsReady(true)
+        })
+        .catch((error: unknown) => {
+          if (cancelled) return
+          setTopItems([])
+          patchOffline({ topItems: classifyMasterError(error) })
+          setTopItemsReady(true)
+        })
+      return () => {
+        cancelled = true
+      }
+    }
 
     void fetchSalesReportDigest({
       from: toDateKey(range.from),
@@ -235,11 +321,30 @@ export function useDashboardOverview(range: PeriodRange): DashboardOverview {
       cancelled = true
       cancelIdle?.()
     }
-  }, [range, masterChangedTick])
+  }, [range, masterChangedTick, remote, retryToken, patchOffline])
 
   useEffect(() => {
     let cancelled = false
     let cancelIdle: (() => void) | undefined
+
+    if (remote) {
+      const settle = (stats: Awaited<ReturnType<typeof fetchRemoteStockStats>>) => {
+        if (cancelled) return
+        if (!stats) {
+          setStock({ ...EMPTY_STOCK, ready: true, error: true })
+          return
+        }
+        setStock({
+          ...stats,
+          preview: loadInventoryRowsByIds<InventoryItem>(stats.attentionIds).slice(0, 6),
+          ready: true,
+        })
+      }
+      void fetchRemoteStockStats().then(settle, () => settle(null))
+      return () => {
+        cancelled = true
+      }
+    }
 
     const applyMeta = () => {
       const next = stockFromMeta()
@@ -297,11 +402,30 @@ export function useDashboardOverview(range: PeriodRange): DashboardOverview {
       window.removeEventListener(INVENTORY_UPDATED_EVENT, onInventory)
       window.removeEventListener("storage", onInventory)
     }
-  }, [stockTick])
+  }, [stockTick, remote, masterChangedTick, retryToken])
 
   useEffect(() => {
     let cancelled = false
     let cancelIdle: (() => void) | undefined
+
+    if (remote) {
+      void fetchSalesPageFromMaster({ limit: 6, offset: 0, status: "completed" })
+        .then((page) => {
+          if (cancelled) return
+          setRecentSales(page.rows.slice(0, 6))
+          patchOffline({ recentSales: null })
+          setRecentSalesReady(true)
+        })
+        .catch((error: unknown) => {
+          if (cancelled) return
+          setRecentSales([])
+          patchOffline({ recentSales: classifyMasterError(error) })
+          setRecentSalesReady(true)
+        })
+      return () => {
+        cancelled = true
+      }
+    }
 
     const applyLocal = () => {
       const rows = loadRecentPosSales(6).filter((sale) => sale.status === "completed").slice(0, 6)
@@ -333,11 +457,35 @@ export function useDashboardOverview(range: PeriodRange): DashboardOverview {
       cancelIdle?.()
       window.removeEventListener(POS_SALES_UPDATED_EVENT, onSales)
     }
-  }, [])
+  }, [remote, masterChangedTick, retryToken, patchOffline])
 
   useEffect(() => {
     let cancelled = false
     let cancelIdle: (() => void) | undefined
+
+    if (remote) {
+      // Saldo dibaca langsung dari master dan hanya disimpan di memori (bukan salinan Kas & Bank lokal).
+      if (!canViewFinanceDashboard()) {
+        setLiquidityReady(true)
+        return
+      }
+      void fetchCashBankAccounts()
+        .then((accounts) => {
+          if (cancelled) return
+          setLiquidity(summarizeLiquidity(accounts))
+          patchOffline({ liquidity: null })
+          setLiquidityReady(true)
+        })
+        .catch((error: unknown) => {
+          if (cancelled) return
+          setLiquidity(null)
+          patchOffline({ liquidity: classifyMasterError(error) })
+          setLiquidityReady(true)
+        })
+      return () => {
+        cancelled = true
+      }
+    }
     setLiquidityReady(false)
 
     const refresh = () => {
@@ -373,9 +521,30 @@ export function useDashboardOverview(range: PeriodRange): DashboardOverview {
       window.removeEventListener("storage", onStorage)
       window.removeEventListener(CASH_BANK_UPDATED_EVENT, refresh)
     }
-  }, [])
+  }, [remote, masterChangedTick, retryToken, patchOffline])
+
+  // Master putus: semua kartu langsung "tidak terhubung" (tanpa angka lama); tersambung lagi: muat ulang.
+  useEffect(() => {
+    if (!remote) return
+    const onStatus = (event: Event) => {
+      const status = (event as CustomEvent<{ status?: string }>).detail?.status
+      if (status !== "offline") return
+      setOffline({ sales: "offline", topItems: "offline", recentSales: "offline", liquidity: "offline" })
+      setStock({ ...EMPTY_STOCK, ready: true, error: true })
+    }
+    const onReconnect = () => setRetryToken((n) => n + 1)
+    window.addEventListener(LAN_STATUS_EVENT, onStatus)
+    window.addEventListener(LAN_RECONNECTED_EVENT, onReconnect)
+    if (getLanStatus() === "offline") onStatus(new CustomEvent(LAN_STATUS_EVENT, { detail: { status: "offline" } }))
+    return () => {
+      window.removeEventListener(LAN_STATUS_EVENT, onStatus)
+      window.removeEventListener(LAN_RECONNECTED_EVENT, onReconnect)
+    }
+  }, [remote])
 
   return {
+    offline,
+    retryAll,
     summary,
     series,
     salesReady,

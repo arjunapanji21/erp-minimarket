@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react"
-import { PrinterIcon, RefreshCwIcon } from "lucide-react"
+import { MonitorIcon, PrinterIcon, RefreshCwIcon } from "lucide-react"
 import { toast } from "sonner"
-import type { PrintSettings, PrinterInfo } from "@starter/contracts"
+import type { PrintSettings, PrinterInfo, VfdSettings } from "@starter/contracts"
+import { VFD_BAUD_RATES } from "@starter/contracts"
 import { Button } from "@starter/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@starter/ui/card"
 import { Input } from "@starter/ui/input"
@@ -22,6 +23,13 @@ import {
   printJob,
   savePrintSettings,
 } from "@/lib/print-service"
+import { DEFAULT_VFD_SETTINGS, testVfd } from "@/lib/vfd-display"
+import {
+  hasVfdTarget,
+  resolveVfdBaud,
+  resolveVfdTransport,
+  vfdTargetLabel,
+} from "@/lib/vfd-transport"
 import {
   loadLabelPrintSettings,
   saveLabelPrintSettings,
@@ -71,6 +79,36 @@ export function PrintSettingsPanel() {
       savePrintSettings(next)
       return next
     })
+  }
+
+  const vfd: VfdSettings = { ...DEFAULT_VFD_SETTINGS, ...(settings.vfd ?? {}) }
+
+  function updateVfd(patch: Partial<VfdSettings>) {
+    update({ vfd: { ...vfd, ...patch } })
+  }
+
+  async function onTestVfd() {
+    setBusy(true)
+    try {
+      if (!inTauri) {
+        toast.error("Tes layar VFD hanya bisa dari aplikasi desktop (Tauri).")
+      } else if (!hasVfdTarget(vfd)) {
+        toast.error(
+          resolveVfdTransport(vfd) === "serial"
+            ? "Isi nama port serial layar VFD dulu."
+            : "Pilih printer untuk layar VFD dulu.",
+        )
+      } else {
+        const result = await testVfd(vfd)
+        if (result.ok) {
+          toast.success(`Tes tampilan terkirim ke ${vfdTargetLabel(vfd)}`)
+        } else {
+          toast.error(`Tes tampilan gagal: ${result.error}`)
+        }
+      }
+    } finally {
+      setBusy(false)
+    }
   }
 
   async function onTest(role: "receipt" | "document") {
@@ -217,6 +255,116 @@ export function PrintSettingsPanel() {
             </Button>
             <Button type="button" variant="outline" disabled={busy} onClick={() => void onTest("document")}>
               <PrinterIcon /> Test Dokumen
+            </Button>
+          </div>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2">
+            <MonitorIcon className="size-4" /> Layar VFD
+          </CardTitle>
+          <CardDescription>
+            Layar pelanggan 2 baris × 20 karakter: menampilkan nama barang yang di-scan,
+            harga, dan total bayar. Hanya jalan di aplikasi desktop. Pilih jalur kirim
+            (antrean printer atau port serial/COM) dan protokol yang cocok dengan unit —
+            coba &quot;Tes tampilan&quot; dulu. Khusus perangkat ini.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <div className="flex items-center justify-between gap-4 rounded-lg border p-3">
+            <div className="space-y-0.5">
+              <Label htmlFor="vfd-enabled">Aktifkan Layar VFD</Label>
+              <p className="text-muted-foreground text-xs">
+                Nonaktif secara bawaan. Dibaca saat halaman kasir dibuka.
+              </p>
+            </div>
+            <Switch
+              id="vfd-enabled"
+              checked={vfd.enabled}
+              onCheckedChange={(checked) => updateVfd({ enabled: checked })}
+            />
+          </div>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <div className="space-y-1.5">
+              <Label>Jalur kirim</Label>
+              <Select
+                value={resolveVfdTransport(vfd)}
+                onValueChange={(value) =>
+                  updateVfd({ transport: value === "serial" ? "serial" : "printer" })
+                }
+              >
+                <SelectTrigger>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="printer">Antrean printer (bawaan)</SelectItem>
+                  <SelectItem value="serial">Port serial / COM (USB-serial)</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+            {resolveVfdTransport(vfd) === "serial" ? (
+              <>
+                <div className="space-y-1.5">
+                  <Label htmlFor="vfd-serial-port">Port serial</Label>
+                  <Input
+                    id="vfd-serial-port"
+                    value={vfd.serialPort ?? ""}
+                    placeholder="COM3 atau /dev/ttyUSB0"
+                    onChange={(event) => updateVfd({ serialPort: event.target.value })}
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <Label>Baud rate</Label>
+                  <Select
+                    value={String(resolveVfdBaud(vfd))}
+                    onValueChange={(value) => updateVfd({ baudRate: Number(value) })}
+                  >
+                    <SelectTrigger>
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {VFD_BAUD_RATES.map((rate) => (
+                        <SelectItem key={rate} value={String(rate)}>
+                          {rate}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                  <p className="text-muted-foreground text-xs">
+                    Format tetap 8 data bit, tanpa parity, 1 stop bit (8N1). Cek nomor COM di
+                    Device Manager (Windows).
+                  </p>
+                </div>
+              </>
+            ) : (
+              <div className="space-y-1.5">
+                <Label>Printer Layar VFD</Label>
+                {printerSelect(vfd.printer, (name) => updateVfd({ printer: name }), "Belum dipilih")}
+              </div>
+            )}
+            <div className="space-y-1.5">
+              <Label>Protokol</Label>
+              <Select
+                value={vfd.protocol}
+                onValueChange={(value) =>
+                  updateVfd({ protocol: value === "epson-esc-q" ? "epson-esc-q" : "plain" })
+                }
+              >
+                <SelectTrigger>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="plain">Teks polos (bawaan)</SelectItem>
+                  <SelectItem value="epson-esc-q">Epson ESC Q A/B</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+          </div>
+          <div>
+            <Button type="button" variant="outline" disabled={busy} onClick={() => void onTestVfd()}>
+              <MonitorIcon /> Tes tampilan
             </Button>
           </div>
         </CardContent>

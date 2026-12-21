@@ -39,6 +39,9 @@ export class SystemApiError extends Error {
 
 export type BackupFile = { name: string; kind: string; bytes: number; modifiedAt: string }
 
+/** Opsi snapshot data keuangan pada paket support (tanggal YYYY-MM-DD; kosong = 90 hari terakhir). */
+export type SupportBundleOptions = { includeFinanceSnapshot?: boolean; dateFrom?: string; dateTo?: string }
+
 export class SystemApi {
   readonly base: string
   readonly emergency: boolean
@@ -219,12 +222,22 @@ export class SystemApi {
     })
   }
 
-  /** Paket support (.zip) — tanpa rahasia; disaring lagi di server. */
-  async supportBundle(client: Record<string, unknown>): Promise<{ blob: Blob; fileName: string; entries: string[] }> {
+  /**
+   * Paket support (.zip) — tanpa rahasia; disaring lagi di server. `options.includeFinanceSnapshot`
+   * menambah snapshot data keuangan (data pribadi diredaksi di server); default tidak disertakan.
+   */
+  async supportBundle(
+    client: Record<string, unknown>,
+    options?: SupportBundleOptions,
+  ): Promise<{ blob: Blob; fileName: string; entries: string[] }> {
     const res = await fetch(`${this.base}${this.prefix()}/support-bundle`, {
       method: "POST",
       headers: await this.headers(),
-      body: JSON.stringify({ client }),
+      body: JSON.stringify(
+        options?.includeFinanceSnapshot
+          ? { client, includeFinanceSnapshot: true, dateFrom: options.dateFrom, dateTo: options.dateTo }
+          : { client },
+      ),
     })
     if (!res.ok) {
       const text = await res.text().catch(() => "")

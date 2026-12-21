@@ -22,6 +22,7 @@ import {
   type StockTakingSession,
 } from "@/lib/stock-taking-store"
 import type { InventoryItem } from "@/lib/inventory-store"
+import { newClientId } from "@/lib/client-id"
 
 export const STOCK_COUNT_QUEUE_KEY = "starter.stock-taking.count-queue"
 export const STOCK_COUNT_QUEUE_EVENT = "starter:stock-count-queue"
@@ -81,16 +82,7 @@ export type StockSessionFetcher = (sessionId: string) => Promise<Record<string, 
 /* ── Id sekali pakai ─────────────────────────────────────────────── */
 
 export function newCountEventId(): string {
-  const c = (globalThis as { crypto?: Crypto }).crypto
-  if (c && typeof c.randomUUID === "function") return c.randomUUID()
-  // HP membuka http://192.168.x.x (bukan secure context): randomUUID tidak ada, getRandomValues ada.
-  const bytes = new Uint8Array(16)
-  if (c && typeof c.getRandomValues === "function") c.getRandomValues(bytes)
-  else for (let i = 0; i < 16; i++) bytes[i] = Math.floor(Math.random() * 256)
-  bytes[6] = (bytes[6]! & 0x0f) | 0x40
-  bytes[8] = (bytes[8]! & 0x3f) | 0x80
-  const hex = [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("")
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
+  return newClientId()
 }
 
 /** Backoff 3 → 6 → 12 → 24 → 30 dtk (maks). */

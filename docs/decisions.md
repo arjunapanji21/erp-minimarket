@@ -19,6 +19,8 @@ Indeks:
 | [ADR-008](#adr-008--lisensi-manual-hwid-tanpa-koneksi-ke-vendor) | Lisensi manual HWID, tanpa koneksi ke vendor | Accepted |
 | [ADR-009](#adr-009--print-service-sebagai-kapabilitas-platform) | Print service sebagai kapabilitas platform | Accepted |
 | [ADR-010](#adr-010--vendor-ops-ditunda-dan-terpisah) | Vendor Ops ditunda dan terpisah | Accepted |
+| [ADR-013](#adr-013--master-pc-dan-browser-menulis-transaksi-pos-langsung-ke-api) | Master PC & browser menulis transaksi POS langsung ke API | Superseded (browser) oleh ADR-017 |
+| [ADR-017](#adr-017--klien-jarak-jauh-baca-langsung-dari-master-transaksi-write-ahead-cache-hanya-master-item) | Klien jarak jauh: baca langsung dari master, transaksi write-ahead, cache hanya master item | Accepted |
 
 ---
 
@@ -297,3 +299,47 @@ Indeks:
 - Laporan: Z-report, riwayat shift, dan ringkasan server menampilkan "Transfer ke <rekening>" sebagai rincian dari total kas keluar.
 
 **Data lama.** Tidak ada konversi otomatis (pasangan kas keluar lama dan kas masuk pemilik tidak bisa dipastikan). Setelah fitur aktif, pemilik berhenti mencatat kas masuk manual di Kas & Bank untuk setoran kasir; teks bantuan ada di dialog setoran Kas & Bank dan Pengaturan → Kebijakan & Keamanan Toko. Laporan "Kemungkinan dobel" (kas keluar beralasan setor vs kas masuk bank sama nominal pada hari yang sama) belum dibuat — lanjutan.
+
+## ADR-013 — Master PC dan browser menulis transaksi POS langsung ke API
+
+**Status.** Superseded untuk browser oleh ADR-017. Tetap berlaku untuk PC master.
+
+> Entri ini dilengkapi belakangan: ADR-013 dirujuk dari kode (`lib/pos-master-sync.ts`, `scripts/pos-direct-write-self-check.ts`) tetapi belum pernah ditulis di berkas ini.
+
+**Konteks.** Antrean kirim (outbox) di PC master dan browser membuat transaksi bisa "tersimpan" di perangkat tetapi belum ada di database master. Kasir melihat struk selesai sementara master belum menerimanya, dan nota yang tertahan sulit ditelusuri.
+
+**Keputusan.**
+
+- PC master dan klien browser menulis transaksi POS (nota, status, retur, kas, buka/tutup shift) **langsung ke API** (`commitPosAction`) dan baru menganggapnya selesai bila server menjawab OK (batas 10 dtk). Gagal = tidak ada yang tersimpan, keranjang tetap, tidak ada efek lokal.
+- Server idempoten per id (nota, kas, retur, buka shift), sehingga mengulang setelah timeout aman.
+- PC kasir slave (EXE) tetap memakai outbox (ADR-006/012).
+
+**Konsekuensi.** Browser tidak bisa menjual saat master putus. Itu yang diubah ADR-017.
+
+## ADR-017 — Klien jarak jauh: baca langsung dari master, transaksi write-ahead, cache hanya master item
+
+**Status.** Accepted.
+
+**Supersedes.** ADR-013 untuk klien browser (browser kini memakai jalur yang sama dengan PC kasir slave). **Mempersempit** ADR-006: slave tidak lagi menjadi read-replica seluruh toko; yang disalin hanya paket data kasir. **Mengubah** ADR-012: delta failover = outbox + jurnal "sent" 7 hari (bukan salinan data transaksi di slave). Keamanan remote ADR-011/ADR-014 **tidak berubah**.
+
+**Konteks.** Pemilik menginginkan browser dan PC kasir slave membaca/menulis ke database master secara realtime. Cache lokal hanya boleh untuk (a) master item agar kasir tetap bisa jualan saat master putus, dan (b) antrean input yang belum sampai ke master, agar tidak hilang bila koneksi putus di tengah jalan. Sebelumnya semua halaman membaca salinan lokal yang diisi sekali per sesi, dan kegagalan unduh diam-diam jatuh ke salinan lama.
+
+"Klien jarak jauh" = `isLanSlaveDevice()` (PC kasir slave dan browser). PC master tidak berubah.
+
+**Keputusan.**
+
+1. **Baca langsung.** Dasbor, laporan penjualan/analitik, riwayat shift, laporan valuasi, dan halaman back-office membaca dari master setiap kali dibuka (laporan lewat `GET /pos/sales` berhalaman dan `GET /pos/sales/report-breakdown`; dasbor lewat digest). Master tidak terjangkau → "Master tidak terhubung" + Coba lagi; tidak ada fallback ke salinan lama dan tombol "Lanjut dengan cache" dihapus. Hasil unduhan dipakai ulang hanya selama kursor master tidak berubah.
+2. **Transaksi write-ahead.** Nota, status, retur, kas, buka/tutup shift ditulis dulu ke **jurnal antrean per item** di perangkat (satu kunci per item: `starter.pos.outbox.item.*`, `…dead.*`, `…sent.*`), dibaca ulang untuk verifikasi, lalu dikirim segera dengan batas tunggu 5 dtk. Hasil: terkirim, atau "antre" (aman di perangkat, dikirim otomatis dan berurutan). Penyimpanan penuh → transaksi ditolak dengan pesan jelas (bukan hilang diam-diam). Ditolak permanen oleh server (4xx) → error, keranjang tetap. Sesi login habis (`LOGIN_REQUIRED`) → antrean ditahan, perangkat tidak dicabut.
+3. **Id idempoten dari klien.** `id` wajib pada `POST /pos/sales`, `/pos/shifts/open`, `/pos/shifts/:id/cash-movements`, `/pos/sales/:id/returns` (400 bila kosong). Format UUID (`sale-<uuid>`, `CASH-<uuid>`, `RET-<uuid>`, `SHF-<tanggal>-<register>-<uuid8>`).
+4. **Efek nota di server.** Poin member dan voucher terbit diterapkan master dari payload nota klien jarak jauh, sekali per nota, dan dibalik saat void/refund/retur. Klien jarak jauh tidak lagi menulis koleksi member/promo setelah transaksi. Pemakaian kuota promo sudah dihitung master dari nota. PC master mengurus efek notanya lewat UI-nya sendiri (tidak dihitung dua kali).
+5. **Yang boleh di-cache klien jarak jauh:** paket data kasir (`CASHIER_LIVE_COLLECTIONS`: master item, satuan, kategori, promo, voucher, member, pajak, mata uang, akun bayar, kebijakan POS, profil/branding) + konfigurasi shell (`roles`, `erp_modules`, `license_status`, `outlets`, `approvals`). Salinan lama koleksi lain dibersihkan saat boot (hanya bila tidak ada baris yang belum terkonfirmasi); nota/kas/shift lokal dipangkas ke working set register dan hanya yang sudah dikonfirmasi master.
+6. **Input back-office yang belum terkonfirmasi.** Ledger sinkron koleksi menyimpan isi baris (bukan hanya id) dan menumpangkannya kembali setelah data diunduh ulang. Dokumen back-office tidak dibuat saat master putus (halaman diganti "Master tidak terhubung").
+7. **Durabilitas browser.** `navigator.storage.persist()` diminta saat item pertama masuk antrean; banner menampilkan "N transaksi menunggu dikirim — jangan hapus data browser"; keluar akun dengan antrean tidak kosong diberi peringatan dan antrean tidak dihapus.
+
+**Konsekuensi.**
+- Browser dan PC kasir slave bisa menjual saat master putus; tidak ada transaksi yang hilang selama data situs/penyimpanan perangkat tidak dihapus.
+- Beban baca ke master naik (halaman memuat dari master); dibatasi kursor perubahan dan agregasi di server.
+- Jurnal dan saldo Kas & Bank masih diposting oleh UI PC master (bukan server) — di luar cakupan, dicatat sebagai lanjutan.
+- Failover (ADR-012): kehilangan data maksimum = interval snapshot dikurangi yang tertutup outbox dan jurnal "sent" 7 hari di slave.
+
+**Alternatif yang ditolak.** Tetap memakai salinan lokal dengan banner usang (bertentangan dengan keputusan "master = satu-satunya sumber"); outbox satu array (rawan saling menimpa antar tab, dan kuota penuh menelan nota); mengunduh katalog penuh di browser.

@@ -1,6 +1,7 @@
 /**
- * ADR-013: master PC and browser write POS transactions straight to the local API (no outbox);
- * only the cashier PC (slave EXE) keeps the outbox. Failure of a direct write stores nothing.
+ * PC master menulis transaksi POS langsung ke API lokal (tanpa antrean); gagal = tidak ada yang tersimpan.
+ * Klien jarak jauh (slave EXE & browser) menulis dulu ke jurnal antrean (write-ahead), mengirim segera,
+ * menunggu OK sebentar, lalu antre bila master tidak menjawab (tidak ada transaksi yang hilang).
  * Jalankan: node --import ./scripts/register-alias.mjs scripts/pos-direct-write-self-check.ts
  */
 import assert from "node:assert/strict"
@@ -39,7 +40,7 @@ g.CustomEvent = class {}
 
 type Call = { method: string; path: string; body: unknown }
 let calls: Call[] = []
-type Mode = "ok" | "down" | "reject" | "shift-exists" | "shift-conflict" | "hang"
+type Mode = "ok" | "down" | "reject" | "shift-exists" | "shift-conflict" | "hang" | "login"
 let mode: Mode = "ok"
 let healthOk = true
 
@@ -63,6 +64,7 @@ g.fetch = async (input: unknown, init?: { method?: string; body?: string; signal
       init?.signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")))
     })
   }
+  if (mode === "login") return json(401, { statusCode: 401, code: "LOGIN_REQUIRED", message: "Silakan login terlebih dahulu" })
   if (mode === "reject") return json(400, { statusCode: 400, message: "Penjualan tanpa baris item" })
   if (mode === "shift-exists" && path === "/pos/shifts/open") return json(409, { statusCode: 409, message: "Shift SHF-1 sudah ada di master" })
   if (mode === "shift-conflict" && path === "/pos/shifts/open") {
@@ -87,7 +89,12 @@ const ok = async (name: string, fn: () => void | Promise<void>) => {
 }
 
 const OUTBOX_KEY = "starter.pos.master-outbox"
-const outboxLen = () => (JSON.parse(localStorage.getItem(OUTBOX_KEY) ?? "[]") as unknown[]).length
+const journalKeys = (prefix: string) => [...mem.keys()].filter((k) => k.startsWith(prefix))
+const outboxLen = () => journalKeys("starter.pos.outbox.item.").length
+const deadLen = () => journalKeys("starter.pos.outbox.dead.").length
+const sentLen = () => journalKeys("starter.pos.outbox.sent.").length
+const queuedIds = () =>
+  journalKeys("starter.pos.outbox.item.").sort().map((k) => (JSON.parse(mem.get(k) as string) as { opId: string }).opId)
 const acks = () => JSON.parse(localStorage.getItem("starter.pos.master-sale-acks") ?? "[]") as string[]
 const salePosts = () => calls.filter((c) => c.method === "POST" && c.path === "/pos/sales")
 
@@ -122,18 +129,19 @@ const reset = () => {
   mode = "ok"
   healthOk = true
   localStorage.removeItem(OUTBOX_KEY)
+  for (const key of [...mem.keys()]) if (key.startsWith("starter.pos.outbox.")) mem.delete(key)
   localStorage.removeItem("starter.pos.master-sale-acks")
   localStorage.removeItem("starter.pos.shift-open-acks")
   lan.resetLanStatusForTests()
 }
 
-await ok("posWritesDirect: master dan browser langsung, slave EXE tidak", () => {
+await ok("posWritesDirect: semua klien menyimpan lewat commitPosAction (master langsung, klien jarak jauh write-ahead)", () => {
   asMaster()
   assert.equal(sync.posWritesDirect(), true)
   asBrowser()
   assert.equal(sync.posWritesDirect(), true)
   asSlave()
-  assert.equal(sync.posWritesDirect(), false)
+  assert.equal(sync.posWritesDirect(), true)
 })
 
 await ok("master: nota ditulis langsung, tidak masuk outbox, di-ack", async () => {
@@ -146,12 +154,14 @@ await ok("master: nota ditulis langsung, tidak masuk outbox, di-ack", async () =
   assert.ok(acks().includes("s1"))
 })
 
-await ok("browser: nota ditulis langsung tanpa outbox", async () => {
+await ok("browser: nota ditulis dulu ke jurnal, terkirim segera (OK) lalu pindah ke 'sent'", async () => {
   asBrowser()
   reset()
   assert.equal(await sync.commitPosAction({ kind: "sale", sale: sale("b1") }), "sent")
   assert.equal(salePosts().length, 1)
   assert.equal(outboxLen(), 0)
+  assert.equal(sentLen(), 1, "jurnal sent menyimpan nota yang sudah diterima master")
+  assert.ok(acks().includes("b1"))
 })
 
 await ok("server mati: PosWriteError 'tidak terjangkau', tanpa outbox & tanpa ack", async () => {
@@ -267,13 +277,141 @@ await ok("tutup shift: shift sudah hilang/tertutup di master dikenali (tidak men
   assert.equal(sync.isShiftGoneOnMaster(new Error("x")), false)
 })
 
-await ok("slave EXE: tetap outbox (ADR-006/012), tidak ditulis langsung", async () => {
+await ok("slave EXE: master mati → 'queued', nota aman di jurnal, tidak ada ack", async () => {
   asSlave()
   reset()
   mode = "down"
   assert.equal(await sync.commitPosAction({ kind: "sale", sale: sale("sl1") }), "queued")
-  assert.ok(outboxLen() >= 1)
+  assert.deepEqual(queuedIds(), ["sale:sl1"])
   assert.ok(!acks().includes("sl1"))
+})
+
+await ok("browser: putus saat kirim lalu 'refresh' (modul dimuat ulang) → tetap antre dan terkirim SEKALI", async () => {
+  asBrowser()
+  reset()
+  mode = "down"
+  assert.equal(await sync.commitPosAction({ kind: "sale", sale: sale("rf1") }), "queued")
+  assert.deepEqual(queuedIds(), ["sale:rf1"])
+  // Refresh = memori hilang, hanya localStorage yang tersisa: antrean dibaca ulang dari jurnal.
+  mode = "ok"
+  calls = []
+  const left = await sync.flushPosOutbox({ deferPostSync: true, force: true })
+  assert.equal(left, 0)
+  assert.equal(outboxLen(), 0)
+  assert.equal(sentLen(), 1)
+  assert.deepEqual(salePosts().map((c) => (c.body as { id: string }).id), ["rf1"])
+  await sync.flushPosOutbox({ deferPostSync: true, force: true })
+  assert.equal(salePosts().length, 1, "tidak terkirim dua kali")
+})
+
+await ok("urutan terjaga: buka shift → nota → tutup shift dikirim berurutan setelah master kembali", async () => {
+  asBrowser()
+  reset()
+  mode = "down"
+  const shift = { id: "SHF-ORD", registerCode: "B1", cashierUsername: "budi", cashierName: "Budi", openingCash: 0 }
+  assert.equal(await sync.commitPosAction({ kind: "shift-open", shift }), "queued")
+  assert.equal(await sync.commitPosAction({ kind: "sale", sale: { ...(sale("ord1") as object), shiftId: "SHF-ORD" } as never }), "queued")
+  assert.equal(await sync.commitShiftClose({ shiftId: "SHF-ORD", countedCash: 10, expectedCash: 10, variance: 0 }), "queued")
+  mode = "ok"
+  calls = []
+  await sync.flushPosOutbox({ deferPostSync: true, force: true })
+  assert.deepEqual(
+    calls.map((c) => c.path),
+    ["/pos/shifts/open", "/pos/sales", "/pos/shifts/SHF-ORD/close"],
+  )
+  assert.equal(outboxLen(), 0)
+})
+
+await ok("transaksi baru tidak mendahului antrean yang masih tertahan", async () => {
+  asBrowser()
+  reset()
+  mode = "down"
+  await sync.commitPosAction({ kind: "sale", sale: sale("q1") })
+  await sync.commitPosAction({ kind: "sale", sale: sale("q2") })
+  assert.deepEqual(queuedIds(), ["sale:q1", "sale:q2"])
+  assert.equal(lan.getLanStatus(), "offline", "dua kegagalan berturut-turut = offline: transaksi langsung antre tanpa menunggu")
+  assert.equal(await sync.commitPosAction({ kind: "sale", sale: sale("q2b") }), "queued")
+  mode = "ok"
+  calls = []
+  lan.setLanStatus("online") // master terdeteksi kembali
+  assert.equal(await sync.commitPosAction({ kind: "sale", sale: sale("q3") }), "sent")
+  assert.deepEqual(salePosts().map((c) => (c.body as { id: string }).id), ["q1", "q2", "q2b", "q3"])
+})
+
+await ok("browser: server menolak permanen (400) → PosWriteError, nota tidak tertinggal di antrean/dead letter", async () => {
+  asBrowser()
+  reset()
+  mode = "reject"
+  await assert.rejects(
+    () => sync.commitPosAction({ kind: "sale", sale: sale("rj1") }),
+    (e: unknown) => {
+      assert.ok(e instanceof sync.PosWriteError)
+      assert.equal(e.kind, "rejected")
+      assert.equal(e.status, 400)
+      assert.match(e.message, /BELUM tersimpan.*Penjualan tanpa baris item/)
+      return true
+    },
+  )
+  assert.equal(outboxLen(), 0)
+  assert.equal(deadLen(), 0)
+})
+
+await ok("penyimpanan penuh: PosWriteError 'storage' — penjualan TIDAK dianggap selesai", async () => {
+  asBrowser()
+  reset()
+  const realSet = StorageShim.prototype.setItem
+  const original = (localStorage as unknown as { setItem: (k: string, v: string) => void }).setItem.bind(localStorage)
+  ;(localStorage as unknown as { setItem: (k: string, v: string) => void }).setItem = (k: string, v: string) => {
+    if (k.startsWith("starter.pos.outbox.")) throw new DOMException("quota", "QuotaExceededError")
+    original(k, v)
+  }
+  try {
+    await assert.rejects(
+      () => sync.commitPosAction({ kind: "sale", sale: sale("full1") }),
+      (e: unknown) => {
+        assert.ok(e instanceof sync.PosWriteError)
+        assert.equal(e.kind, "storage")
+        assert.match(e.message, /BELUM tersimpan.*penyimpanan perangkat penuh/)
+        return true
+      },
+    )
+  } finally {
+    ;(localStorage as unknown as { setItem: unknown }).setItem = realSet
+  }
+  assert.equal(outboxLen(), 0)
+  assert.equal(salePosts().length, 0, "tidak dikirim bila belum aman tersimpan")
+})
+
+await ok("sesi login habis (401 LOGIN_REQUIRED): antrean ditahan, perangkat TIDAK dicabut", async () => {
+  asBrowser()
+  reset()
+  mode = "login"
+  localStorage.setItem("starter.lan.device-token", "tok-keep")
+  assert.equal(await sync.commitPosAction({ kind: "sale", sale: sale("lg1") }), "queued")
+  assert.deepEqual(queuedIds(), ["sale:lg1"])
+  assert.equal(deadLen(), 0)
+  assert.equal(localStorage.getItem("starter.lan.device-token"), "tok-keep", "kredensial perangkat tidak dihapus")
+  mode = "ok"
+  calls = []
+  await sync.flushPosOutbox({ deferPostSync: true, force: true })
+  assert.equal(outboxLen(), 0)
+  assert.equal(salePosts().length, 1)
+})
+
+await ok("migrasi antrean lama (array + dead letter) ke jurnal, aman diulang, lalu terkirim", async () => {
+  asSlave()
+  reset()
+  localStorage.setItem(OUTBOX_KEY, JSON.stringify([{ kind: "sale", sale: sale("mg1") }, { kind: "sale", sale: sale("mg2") }]))
+  localStorage.setItem("starter.pos.master-outbox-dead", JSON.stringify([{ kind: "sale", sale: sale("mgd"), failedAt: "2026-12-01T00:00:00.000Z", error: "HTTP 400 x", attempts: 1 }]))
+  sync.migrateLegacyOutbox()
+  assert.deepEqual(queuedIds(), ["sale:mg1", "sale:mg2"])
+  assert.equal(deadLen(), 1)
+  assert.equal(localStorage.getItem(OUTBOX_KEY), null)
+  assert.equal(localStorage.getItem("starter.pos.master-outbox-dead"), null)
+  sync.migrateLegacyOutbox()
+  assert.equal(outboxLen(), 2, "migrasi kedua tidak menggandakan")
+  await sync.flushPosOutbox({ deferPostSync: true, force: true })
+  assert.deepEqual(salePosts().map((c) => (c.body as { id: string }).id).sort(), ["mg1", "mg2"])
 })
 
 await ok("preflight: master offline → false; online → true; slave tidak diperiksa", async () => {
@@ -286,19 +424,16 @@ await ok("preflight: master offline → false; online → true; slave tidak dipe
   asSlave()
   healthOk = false
   assert.equal(await sync.preflightDirectWrite(), true)
+  asBrowser()
+  assert.equal(await sync.preflightDirectWrite(), true, "browser boleh menjual walau master putus (antre)")
 })
 
 await ok("outbox lama di master tetap terkuras (titik rollback)", async () => {
   asMaster()
   reset()
   localStorage.setItem(OUTBOX_KEY, JSON.stringify([{ kind: "sale", sale: sale("old1") }, { kind: "sale", sale: sale("old2") }]))
-  // flushPosOutbox langsung mengembalikan jumlah antrean bila flush latar belakang dari tes
-  // sebelumnya (enqueue -> flush tanpa await) masih berjalan. Tunggu sampai antrean kosong.
-  let left = -1
-  for (let i = 0; i < 200 && left !== 0; i += 1) {
-    left = await sync.flushPosOutbox({ deferPostSync: true })
-    if (left !== 0) await new Promise((resolve) => setTimeout(resolve, 25))
-  }
+  sync.migrateLegacyOutbox()
+  const left = await sync.flushPosOutbox({ deferPostSync: true })
   assert.equal(left, 0)
   assert.equal(outboxLen(), 0)
   assert.ok(acks().includes("old1") && acks().includes("old2"))

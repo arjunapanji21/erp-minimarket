@@ -35,12 +35,13 @@ import {
   DialogTitle,
 } from "@starter/ui/dialog"
 import {
-  Sheet,
-  SheetContent,
-  SheetDescription,
-  SheetHeader,
-  SheetTitle,
-} from "@starter/ui/sheet"
+  ResponsiveDialog,
+  ResponsiveDialogBody,
+  ResponsiveDialogContent,
+  ResponsiveDialogDescription,
+  ResponsiveDialogHeader,
+  ResponsiveDialogTitle,
+} from "@/components/responsive-dialog"
 import { PeriodDateRangePicker } from "@/components/period-date-range-picker"
 import { cn } from "@/lib/utils"
 import {
@@ -442,16 +443,16 @@ export function AuditLogsPanel() {
         master (muat lebih banyak untuk melihat yang lebih lama). Klik event untuk detail.
       </p>
 
-      <Sheet open={selected !== null} onOpenChange={(open) => { if (!open) setSelected(null) }}>
-        <SheetContent side="right" className="w-full sm:max-w-md">
-          <SheetHeader>
-            <SheetTitle>Detail kejadian</SheetTitle>
-            <SheetDescription>
+      <ResponsiveDialog open={selected !== null} onOpenChange={(open) => { if (!open) setSelected(null) }}>
+        <ResponsiveDialogContent size="md">
+          <ResponsiveDialogHeader>
+            <ResponsiveDialogTitle>Detail kejadian</ResponsiveDialogTitle>
+            <ResponsiveDialogDescription>
               {selected ? `${auditActionLabel(selected.action)} · ${moduleLabel(selected.module)}` : ""}
-            </SheetDescription>
-          </SheetHeader>
+            </ResponsiveDialogDescription>
+          </ResponsiveDialogHeader>
           {selected ? (
-            <div className="space-y-4 overflow-y-auto px-4 pb-4">
+            <ResponsiveDialogBody className="space-y-4">
               <div className="flex items-center gap-3">
                 <Avatar className="size-9">
                   <AvatarFallback>{initials(selected.actor.name)}</AvatarFallback>
@@ -500,10 +501,10 @@ export function AuditLogsPanel() {
                   </div>
                 ) : null}
               </dl>
-            </div>
+            </ResponsiveDialogBody>
           ) : null}
-        </SheetContent>
-      </Sheet>
+        </ResponsiveDialogContent>
+      </ResponsiveDialog>
 
       <Dialog open={clearOpen} onOpenChange={setClearOpen}>
         <DialogContent>

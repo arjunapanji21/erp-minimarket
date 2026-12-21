@@ -23,13 +23,13 @@ test("Valuasi: dihitung di master, berhalaman + cari, tanpa unduh katalog", asyn
   await page.goto(page.url().replace(/\/[^/]*$/, "") + "/inventory/valuation")
   await expect(page.locator("tbody tr").first()).toBeVisible({ timeout: 40_000 })
   expect(await page.locator("tbody tr").count()).toBeLessThanOrEqual(25)
-  expect(reports.length, "laporan diminta ke master").toBeGreaterThan(0)
+  await expect.poll(() => reports.length, { timeout: 15_000, message: "laporan diminta ke master" }).toBeGreaterThan(0)
 
   // Pencarian ditanyakan ke master.
   const search = page.getByPlaceholder(/cari item|search item/i).first()
   await search.fill("SKU000150")
   await expect(page.locator("tbody tr", { hasText: "SKU000150" }).first()).toBeVisible({ timeout: 20_000 })
-  expect(reports.some((q) => q.includes("q=SKU000150"))).toBe(true)
+  await expect.poll(() => reports.some((q) => q.includes("q=SKU000150")), { timeout: 15_000, message: "pencarian ditanyakan ke master" }).toBe(true)
 
   // Halaman berikutnya memakai offset di server.
   await search.fill("")

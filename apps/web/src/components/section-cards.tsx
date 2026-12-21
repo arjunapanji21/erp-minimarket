@@ -15,6 +15,7 @@ import {
 } from "@starter/ui/card"
 import type { AnalyticsSummary } from "@/lib/analytics-metrics"
 import type { LiquiditySummary } from "@/lib/cash-bank-store"
+import type { MasterErrorKind } from "@/lib/master-read"
 import {
   formatPeriodRangeLabel,
   monthToDateRange,
@@ -73,6 +74,10 @@ type SectionCardsProps = {
   showLiquidity?: boolean
   /** Retry the stock counters after a master connection error. */
   onRetryStock?: () => void
+  /** Remote clients: cards whose data the master could not provide (no local copy is shown). */
+  salesOffline?: MasterErrorKind | null
+  liquidityOffline?: MasterErrorKind | null
+  onRetryOffline?: () => void
 }
 
 export function SectionCards({
@@ -85,6 +90,9 @@ export function SectionCards({
   liquidityReady = false,
   showLiquidity = false,
   onRetryStock,
+  salesOffline = null,
+  liquidityOffline = null,
+  onRetryOffline,
 }: SectionCardsProps) {
   const tx = useTx()
   const { lang } = useLanguage()
@@ -93,6 +101,24 @@ export function SectionCards({
 
   const hasSales = salesReady && summary.transactions > 0
   const attention = stock.low + stock.out
+
+  const offlineMetric = (title: string, href?: string) => ({
+    title,
+    value: "—",
+    change: null,
+    summary: tx("Master not connected", "Master tidak terhubung"),
+    detail: (
+      <span className="flex flex-wrap items-center gap-2">
+        {tx("Shown live from the master PC.", "Ditampilkan langsung dari PC master.")}
+        {onRetryOffline ? (
+          <Button type="button" variant="outline" size="sm" className="h-7" onClick={onRetryOffline}>
+            {tx("Retry", "Coba lagi")}
+          </Button>
+        ) : null}
+      </span>
+    ),
+    href,
+  })
 
   const metrics: Array<{
     title: string
@@ -103,7 +129,9 @@ export function SectionCards({
     href?: string
     loading?: boolean
   }> = [
-    {
+    salesOffline
+      ? offlineMetric(tx("Total Revenue", "Total Omzet"))
+      : {
       title: tx("Total Revenue", "Total Omzet"),
       loading: !salesReady,
       value: salesReady ? formatMoney(summary.revenue) : "",
@@ -122,7 +150,9 @@ export function SectionCards({
             )
           : tx("Complete POS sales to see revenue", "Selesaikan penjualan POS untuk melihat omzet"),
     },
-    {
+    salesOffline
+      ? offlineMetric(tx("Gross profit", "Laba kotor"))
+      : {
       title: tx("Gross profit", "Laba kotor"),
       loading: !salesReady,
       value: salesReady ? formatMoney(summary.grossProfit) : "",
@@ -143,7 +173,9 @@ export function SectionCards({
             : tx("Import sales with HPP for COGS", "Impor penjualan ber-HPP untuk hitung HPP")
           : tx("Sales history needed for profit", "Riwayat penjualan diperlukan untuk laba"),
     },
-    {
+    salesOffline
+      ? offlineMetric(tx("Transactions", "Transaksi"))
+      : {
       title: tx("Transactions", "Transaksi"),
       loading: !salesReady,
       value: salesReady ? formatNumber(summary.transactions) : "",
@@ -208,7 +240,9 @@ export function SectionCards({
     },
   ]
 
-  if (showLiquidity) {
+  if (showLiquidity && liquidityOffline) {
+    metrics.push(offlineMetric(tx("Cash & bank", "Kas & bank"), "/finance/cash-bank"))
+  } else if (showLiquidity) {
     metrics.push({
       title: tx("Cash & bank", "Kas & bank"),
       loading: !liquidityReady,

@@ -43,19 +43,32 @@ export function redactText(text: string): string {
   return out;
 }
 
-export function redactValue(value: unknown, depth = 0): unknown {
+/** Daftar kunci rahasia/pribadi bawaan, untuk dicantumkan di header berkas yang diaudit. */
+export function redactionKeyPatterns(): { rahasia: string; pribadi: string } {
+  return { rahasia: SECRET_KEY.source, pribadi: PII_KEY.source };
+}
+
+/**
+ * Tambahan per pemanggil: `piiKeys` = kunci tambahan yang nilainya selalu diganti `[DATA-PRIBADI]`;
+ * `plainKeys` = kunci identitas sistem (id, nomor nota) yang nilai string-nya tidak disaring pola teks
+ * (id panjang seperti `exc-late-cash-<uuid>` jangan dirusak jadi `[TOKEN?]`). Kunci rahasia tetap menang.
+ */
+export type RedactExtra = { piiKeys?: RegExp; plainKeys?: RegExp };
+
+export function redactValue(value: unknown, depth = 0, extra?: RedactExtra): unknown {
   if (depth > 12) return "[…]";
   if (typeof value === "string") return redactText(value);
   if (typeof value === "boolean" || typeof value === "number" || value === null || value === undefined) {
     return value;
   }
-  if (Array.isArray(value)) return value.map((v) => redactValue(v, depth + 1));
+  if (Array.isArray(value)) return value.map((v) => redactValue(v, depth + 1, extra));
   if (value && typeof value === "object") {
     const out: Record<string, unknown> = {};
     for (const [key, v] of Object.entries(value as Record<string, unknown>)) {
       if (SECRET_KEY.test(key)) out[key] = v === null || v === undefined || v === "" ? v : "[DISENSOR]";
-      else if (PII_KEY.test(key)) out[key] = v ? "[DATA-PRIBADI]" : v;
-      else out[key] = redactValue(v, depth + 1);
+      else if (PII_KEY.test(key) || extra?.piiKeys?.test(key)) out[key] = v ? "[DATA-PRIBADI]" : v;
+      else if ((typeof v === "string" || (Array.isArray(v) && v.every((x) => typeof x === "string"))) && extra?.plainKeys?.test(key)) out[key] = v;
+      else out[key] = redactValue(v, depth + 1, extra);
     }
     return out;
   }

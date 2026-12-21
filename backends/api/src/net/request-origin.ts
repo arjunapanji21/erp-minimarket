@@ -164,6 +164,10 @@ const DENY_PREFIXES = [
   "/system/replica",
   // Cloud replica feed (contains password/PIN hashes): master PC only.
   "/system/replica-log",
+  // Analisa anomali keuangan: hanya dari PC master / LAN, tidak lewat tunnel online.
+  "/system/finance-anomalies",
+  // Paket support (log, diagnostik, snapshot keuangan): hanya dari PC master / LAN.
+  "/system/support-bundle",
   // Restore non-darurat (POST /system/restore) sengaja TIDAK diblokir: owner boleh dari tunnel.
   // Jalur darurat tetap diblokir lewat prefix /system/emergency di atas.
   "/public/publish",

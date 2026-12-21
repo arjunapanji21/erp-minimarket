@@ -279,8 +279,8 @@ export function ValuationsReportsPage() {
   const [items, setItems] = useState<InventoryItem[]>([])
   const [itemsReady, setItemsReady] = useState(false)
   const [loadError, setLoadError] = useState<string | null>(null)
-  // Klien server-only: laporan dihitung di master (tanpa mengunduh katalog).
-  const [remote] = useState(() => usesRemoteCatalog())
+  // Klien jarak jauh (browser & PC kasir slave): laporan dihitung di master (tanpa mengunduh katalog).
+  const [remote] = useState(() => usesRemoteCatalog() || isLanSlaveDevice())
   const [remoteReports, setRemoteReports] = useState<Partial<Record<"valuation" | "low-stock", RemoteValuationReport>>>({})
   const remoteReport = remoteReports.valuation ?? remoteReports["low-stock"] ?? null
   const [remoteFailed, setRemoteFailed] = useState(false)

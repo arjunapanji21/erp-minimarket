@@ -535,6 +535,15 @@ export function loadShiftHistory(): ShiftHistoryEntry[] {
   }
 }
 
+/** Ganti seluruh riwayat shift lokal (pemangkasan working set register). */
+export function saveShiftHistory(entries: ShiftHistoryEntry[]): void {
+  try {
+    localStorage.setItem(POS_SHIFT_HISTORY_KEY, JSON.stringify(entries))
+  } catch {
+    /* kuota penuh: dicoba lagi pada boot berikutnya */
+  }
+}
+
 export function appendShiftHistory(entry: ShiftHistoryEntry): void {
   try {
     const raw = JSON.parse(localStorage.getItem(POS_SHIFT_HISTORY_KEY) ?? "[]") as ShiftHistoryEntry[]

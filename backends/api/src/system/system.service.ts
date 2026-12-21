@@ -38,6 +38,8 @@ import {
 import { acknowledgeClock, CLOCK_SKEW_ERROR_MS, CLOCK_SKEW_WARN_MS, describeSkew, recordClockSeen } from "./clock";
 import { countRecentEvents, logEvent, logsDir } from "./logger";
 import { redactText, redactValue } from "./redact";
+import { BUNDLE_MAX_BYTES, buildFinanceSnapshot, parseSnapshotOptions, type FinanceSnapshotSummary, type SnapshotOptions } from "./finance-snapshot";
+import { detectFinanceAnomalies } from "./finance-anomalies";
 import { appVersion } from "./version";
 import { buildZip, type ZipEntry } from "./zip";
 import { checkDatabaseFile } from "./offload";
@@ -1224,7 +1226,13 @@ export class SystemService implements OnModuleInit, OnModuleDestroy {
 
   /* ── paket support ── */
 
-  async supportBundle(client: unknown, actor: { username: string; role: string } | null): Promise<{ file: string; zip: Buffer; entries: string[] }> {
+  async supportBundle(
+    client: unknown,
+    actor: { username: string; role: string } | null,
+    options: SnapshotOptions | null = null,
+  ): Promise<{ file: string; zip: Buffer; entries: string[] }> {
+    // Validasi opsi lebih dulu: rentang salah → 400 sebelum pekerjaan berat apa pun.
+    const range = parseSnapshotOptions(options);
     const entries: ZipEntry[] = [];
     let diagnostics: unknown;
     let checks: unknown = null;
@@ -1238,24 +1246,12 @@ export class SystemService implements OnModuleInit, OnModuleDestroy {
     const state = readState(this.db);
     const info = (client && typeof client === "object" ? client : {}) as { source?: unknown; registerCode?: unknown; appVersion?: unknown };
     const source = info.source === "kasir" ? "kasir" : "master";
-    entries.push({
-      name: "BACA-SAYA.txt",
-      data: [
-        "Paket support LUNAKERAS ERP",
-        `Dibuat: ${new Date().toISOString()} oleh ${actor?.username ?? "darurat"}`,
-        source === "kasir"
-          ? `Sumber: PC KASIR (register ${String(info.registerCode ?? "-")}, versi ${String(info.appVersion ?? "-")}). perangkat-ini.json = PC kasir; diagnostik, hasil cek, backup, dan log = PC MASTER.`
-          : "Sumber: PC MASTER (semua isi dari PC ini).",
-        "",
-        "Isi: versi, diagnostik, hasil cek, daftar backup (nama & ukuran saja), dan log yang sudah disaring.",
-        "TIDAK berisi: database, file backup, PIN, token perangkat, kode pairing, kunci lisensi, email/telepon.",
-      ].join("\n"),
-    });
     entries.push({ name: "versi.json", data: JSON.stringify({ app: appVersion(), node: process.version, os: { platform: platform(), release: release(), arch: arch() } }, null, 2) });
     entries.push({ name: "diagnostik.json", data: JSON.stringify(redactValue(diagnostics), null, 2) });
     entries.push({ name: "hasil-cek-server.json", data: JSON.stringify(redactValue(checks), null, 2) });
     entries.push({ name: "laporan-cek-terakhir.json", data: JSON.stringify(redactValue(state.lastCheck ?? null), null, 2) });
     entries.push({ name: "perangkat-ini.json", data: JSON.stringify(redactValue(client ?? null), null, 2) });
+    entries.push({ name: "anomali-keuangan.json", data: JSON.stringify(await this.financeAnomaliesSafe(), null, 2) });
     entries.push({ name: "backup.json", data: JSON.stringify({ files: listBackupFiles(backupsDirOf(this.db)), lastBackup: state.lastBackup ?? null, lastBackupError: state.lastBackupError ?? null, extraConfigured: Boolean(state.extraBackupDir) }, null, 2) });
     const dir = logsDir();
     if (dir && existsSync(dir)) {
@@ -1271,11 +1267,104 @@ export class SystemService implements OnModuleInit, OnModuleDestroy {
         }
       }
     }
+    // Snapshot keuangan (opsional): sisa jatah 50 MB setelah berkas lain; terlampaui → dipotong per koleksi.
+    let snapshot: FinanceSnapshotSummary | null = null;
+    let snapshotError: string | null = null;
+    if (range) {
+      try {
+        const used = entries.reduce((sum, e) => sum + (Buffer.isBuffer(e.data) ? e.data.length : Buffer.byteLength(e.data)), 0);
+        const built = await buildFinanceSnapshot(this.db, range, Math.max(0, BUNDLE_MAX_BYTES - used - 64 * 1024));
+        entries.push(...built.entries);
+        snapshot = built.summary;
+      } catch (error) {
+        snapshotError = error instanceof Error ? error.message : String(error);
+        logEvent("error", "system.support_snapshot_failed", { detail: snapshotError });
+      }
+    }
+    entries.unshift({ name: "BACA-SAYA.txt", data: this.supportReadme(actor, source, info, snapshot, snapshotError, range !== null) });
     const zip = buildZip(entries);
     const file = `paket-support_${stamp()}-${source}.zip`;
-    logEvent("info", "system.support_bundle", { by: actor?.username ?? "darurat", entries: entries.length, bytes: zip.length });
+    logEvent("info", "system.support_bundle", { by: actor?.username ?? "darurat", entries: entries.length, bytes: zip.length, financeSnapshot: snapshot ? snapshot.totalRows : false });
     if (actor) await this.audit(actor, "system-support-bundle", `Paket support diekspor (${entries.length} file, ${Math.round(zip.length / 1024)} KB)`);
+    if (actor && range) {
+      await this.audit(
+        actor,
+        "system-support-snapshot",
+        snapshot
+          ? `Snapshot data keuangan disertakan di paket support (${snapshot.from} s/d ${snapshot.to}, ${snapshot.totalRows} baris${snapshot.truncated ? ", terpotong" : ""})`
+          : `Snapshot data keuangan diminta (${range.from} s/d ${range.to}) tetapi gagal dibuat`,
+        {
+          from: range.from,
+          to: range.to,
+          rows: snapshot?.rows ?? null,
+          totalRows: snapshot?.totalRows ?? 0,
+          truncated: snapshot?.truncated ?? false,
+          failed: snapshotError !== null,
+        },
+      );
+    }
     return { file, zip, entries: entries.map((e) => e.name) };
+  }
+
+  private supportReadme(
+    actor: { username: string } | null,
+    source: "kasir" | "master",
+    info: { registerCode?: unknown; appVersion?: unknown },
+    snapshot: FinanceSnapshotSummary | null,
+    snapshotError: string | null,
+    requested: boolean,
+  ): string {
+    const lines = [
+      "Paket support LUNAKERAS ERP",
+      `Dibuat: ${new Date().toISOString()} oleh ${actor?.username ?? "darurat"}`,
+      source === "kasir"
+        ? `Sumber: PC KASIR (register ${String(info.registerCode ?? "-")}, versi ${String(info.appVersion ?? "-")}). perangkat-ini.json = PC kasir; diagnostik, hasil cek, backup, dan log = PC MASTER.`
+        : "Sumber: PC MASTER (semua isi dari PC ini).",
+      "",
+      "Isi: versi, diagnostik, hasil cek, daftar backup (nama & ukuran saja), ringkasan anomali keuangan (anomali-keuangan.json: hanya jumlah, nominal total, dan ID contoh), dan log yang sudah disaring.",
+    ];
+    if (snapshot) {
+      lines.push(
+        "",
+        `SNAPSHOT DATA KEUANGAN disertakan atas pilihan pengguna (tanggal transaksi ${snapshot.from} s/d ${snapshot.to}, ${snapshot.totalRows} baris): ${snapshot.files.join(", ")}.`,
+        "Isi: nota POS beserta baris barangnya, retur/void, kas laci (kas masuk/keluar), shift, pengecualian POS, jurnal Buku Besar, mutasi Kas & Bank, daftar akun Kas & Bank (tanpa nama/nomor rekening), dan pengaturan POS untuk saldo kas dan stok negatif.",
+        "Data pribadi DIREDAKSI: nama, telepon, alamat, email pelanggan dan anggota, nomor identitas, PIN, token, kata sandi, kunci lisensi, serta memo/alasan bebas dikosongkan; username kasir diganti kode samaran. Daftar lengkap field yang disertakan dan yang diredaksi ada di bagian header snapshot-keuangan.json.",
+        snapshot.truncated
+          ? `PERHATIAN: batas ukuran paket (50 MB) terlampaui; koleksi ini dipotong: ${snapshot.truncatedCollections.join(", ")}. Persempit rentang tanggal bila perlu data lengkap.`
+          : "Snapshot lengkap untuk rentang tanggal tersebut (tidak ada yang dipotong).",
+        "Tetap TIDAK berisi: database penuh, file backup, PIN, token perangkat, kode pairing, kunci lisensi.",
+      );
+    } else {
+      lines.push(
+        "",
+        requested
+          ? `Snapshot data keuangan diminta tetapi GAGAL dibuat (${snapshotError ?? "tidak diketahui"}); paket ini tidak berisi data keuangan.`
+          : "Paket ini tidak berisi database, tidak berisi file backup, dan tidak berisi data keuangan (nota, jurnal, mutasi kas/bank). anomali-keuangan.json hanya ringkasan angka dan ID contoh.",
+        "TIDAK berisi: PIN, token perangkat, kode pairing, kunci lisensi, email/telepon.",
+      );
+    }
+    return lines.join("\n");
+  }
+
+  /** Ringkasan anomali keuangan yang sudah disaring; kegagalan menjadi pesan error, bukan exception. */
+  private async financeAnomaliesSafe(): Promise<unknown> {
+    try {
+      return redactValue(await detectFinanceAnomalies(this.db));
+    } catch (error) {
+      return { error: error instanceof Error ? error.message : String(error) };
+    }
+  }
+
+  /** POST /system/finance-anomalies — read-only; hanya ringkasan (tanpa data pribadi). */
+  async financeAnomalies(actor: { username: string; role: string }): Promise<unknown> {
+    const report = await detectFinanceAnomalies(this.db);
+    await this.audit(
+      actor,
+      "system-finance-anomalies",
+      `Analisa anomali keuangan dijalankan (${report.totalTemuan} temuan, tertinggi: ${report.tingkatTertinggi})`,
+      { totalTemuan: report.totalTemuan, tingkatTertinggi: report.tingkatTertinggi },
+    );
+    return redactValue(report);
   }
 
   settingsView() {

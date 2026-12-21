@@ -64,10 +64,9 @@ export async function runUnifiedStoreSync(opts?: {
     ? ""
     : startHeavyWork({
         title: "Sinkronisasi data",
-        detail: cashierScope
-          ? "Memperbarui harga dan stok — transaksi kasir tetap jalan…"
-          : role === "slave"
-            ? "Mengirim penjualan ke master & mengunduh satu batch data toko…"
+        detail:
+          cashierScope || role === "slave"
+            ? "Mengirim antrean transaksi & memperbarui data item — transaksi kasir tetap jalan…"
             : "Mengirim antrean & mempublikasikan data toko ke server lokal…",
         percent: 0,
       })
@@ -116,63 +115,29 @@ export async function runUnifiedStoreSync(opts?: {
     }
 
     if (role === "slave" || isLanSlaveDevice()) {
-      if (limitsSyncToCashierData()) {
-        const { forceFullResyncFromMaster } = await import("@/lib/live-refresh")
-        const pull = await forceFullResyncFromMaster()
-        const remaining = posOutboxPendingCount()
-        const detail =
-          (pull.error ??
-            `Harga & stok diperbarui · antrean tersisa ${remaining} · SKU ${pull.inventoryLocal}`) +
-          (await outboxReasonSuffix(remaining))
-        if (!quiet) {
-          endHeavyWork(workId, {
-            ok: pull.ok,
-            title: pull.ok ? "Sync kasir selesai" : "Sync kasir belum lengkap",
-            detail,
-          })
-        }
-        return {
-          ok: pull.ok,
-          role: "slave",
-          requeued,
-          outboxRemaining: remaining,
-          detail,
-          error: pull.ok ? undefined : pull.error,
-        }
-      }
-      if (!quiet) {
-        updateHeavyWork(workId, {
-          detail: "Mengunduh data dari master…",
-          percent: 35,
-        })
-      }
+      // Klien jarak jauh: kirim antrean transaksi (di atas) + perbarui paket data kasir (master item, harga, stok, promo).
+      // Data back-office tidak disalin ke sini — dibaca langsung dari master saat halamannya dibuka.
       const { forceFullResyncFromMaster } = await import("@/lib/live-refresh")
       const pull = await forceFullResyncFromMaster({ incremental: quiet })
       const remaining = posOutboxPendingCount()
-      if (!pull.ok) {
-        const err = pull.error ?? "Unduh dari master gagal"
-        if (!quiet) {
-          endHeavyWork(workId, { ok: false, title: "Sync gagal", detail: err })
-        }
-        return {
-          ok: false,
-          role: "slave",
-          requeued,
-          outboxRemaining: remaining,
-          detail: err,
-          error: err,
-        }
-      }
-      const detail = `Batch data toko · antrean tersisa ${remaining} · SKU ${pull.inventoryLocal}. Batch berikutnya berjalan otomatis.${await outboxReasonSuffix(remaining)}`
+      const detail =
+        (pull.error ??
+          `Data item diperbarui · antrean tersisa ${remaining} · SKU ${pull.inventoryLocal}`) +
+        (await outboxReasonSuffix(remaining))
       if (!quiet) {
-        endHeavyWork(workId, { ok: true, title: "Batch sync", detail })
+        endHeavyWork(workId, {
+          ok: pull.ok,
+          title: pull.ok ? "Sync selesai" : "Sync belum lengkap",
+          detail,
+        })
       }
       return {
-        ok: true,
+        ok: pull.ok,
         role: "slave",
         requeued,
         outboxRemaining: remaining,
         detail,
+        error: pull.ok ? undefined : pull.error,
       }
     }
 
@@ -320,16 +285,13 @@ export function startAutoStoreSync(): void {
           return
         }
         if (isLanSlaveDevice()) {
-          const { limitsSyncToCashierData } = await import("@/lib/sync-scope")
-          scheduleUnifiedStoreSync(limitsSyncToCashierData() ? "cashier" : "store-chunk")
+          scheduleUnifiedStoreSync("remote-items")
           return
         }
         const { checkStoreSyncHealth } = await import("@/lib/live-refresh")
         const health = await checkStoreSyncHealth()
         if (health.reportStale) {
-          scheduleUnifiedStoreSync(
-            isLanSlaveDevice() ? "stale-slave" : "stale-master",
-          )
+          scheduleUnifiedStoreSync("stale-master")
         }
       } catch {
         /* quiet */

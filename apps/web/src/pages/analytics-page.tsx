@@ -38,9 +38,14 @@ import {
   buildRetailFunnel,
   dailySeriesFromReportDigest,
   paymentChannelsFromReportDigest,
+  retailFunnelFromSummary,
   summaryFromReportDigest,
   type ChannelRow,
 } from "@/lib/analytics-metrics"
+import { isLanSlaveDevice } from "@/lib/lan-role-store"
+import { useMasterData } from "@/hooks/use-master-data"
+import { fetchSalesDigestFromMaster } from "@/lib/master-reports"
+import { MasterOfflineState } from "@/components/master-offline-state"
 import { useMasterChangedTick } from "@/hooks/use-master-changed"
 import { useTx } from "@/lib/i18n"
 import { monthToDateRange, toDateKey, type PeriodRange } from "@/lib/period-range"
@@ -62,6 +67,7 @@ const funnelConfig = {
 } satisfies ChartConfig
 
 const channelColumnHelper = createResourceColumnHelper<ChannelRow>()
+const EMPTY_SALES: PosSaleRecord[] = []
 
 function formatNumber(value: number) {
   return new Intl.NumberFormat("id-ID").format(Math.round(value))
@@ -95,12 +101,25 @@ export function AnalyticsPage() {
   const tx = useTx()
   const [range, setRange] = useState<PeriodRange>(() => monthToDateRange())
   const [channelQuery, setChannelQuery] = useState("")
-  const [digest, setDigest] = useState<SalesReportDigest | null>(null)
-  const [localSales, setLocalSales] = useState<PosSaleRecord[]>([])
-  const [localSalesReady, setLocalSalesReady] = useState(false)
+  const [digestState, setDigest] = useState<SalesReportDigest | null>(null)
+  const [localSalesState, setLocalSales] = useState<PosSaleRecord[]>([])
+  const [localSalesReadyState, setLocalSalesReady] = useState(false)
+
+  // Klien jarak jauh: angka hanya dari digest master (tanpa hitung ulang dari nota lokal).
+  const remote = isLanSlaveDevice()
+  const fromKey = toDateKey(range.from)
+  const toKey = toDateKey(range.to)
+  const remoteDigest = useMasterData(
+    () => (remote ? fetchSalesDigestFromMaster({ from: fromKey, to: toKey }) : Promise.resolve(null)),
+    [remote, fromKey, toKey],
+  )
+  const digest = remote ? remoteDigest.data : digestState
+  const localSales = remote ? EMPTY_SALES : localSalesState
+  const localSalesReady = remote ? true : localSalesReadyState
 
   const masterChangedTick = useMasterChangedTick()
   useEffect(() => {
+    if (remote) return
     let cancelled = false
     void fetchSalesReportDigest({
       from: toDateKey(range.from),
@@ -111,10 +130,11 @@ export function AnalyticsPage() {
     return () => {
       cancelled = true
     }
-  }, [range, masterChangedTick])
+  }, [range, masterChangedTick, remote])
 
   // Funnel / COGS / offline fallback: load POS sales after mount on idle — never block first paint.
   useEffect(() => {
+    if (remote) return
     let cancelled = false
     let cancelIdle: (() => void) | undefined
 
@@ -137,7 +157,7 @@ export function AnalyticsPage() {
       cancelIdle?.()
       window.removeEventListener(POS_SALES_UPDATED_EVENT, schedule)
     }
-  }, [])
+  }, [remote])
 
   const localSummary = useMemo(
     () => buildAnalyticsSummary(range, localSales),
@@ -158,11 +178,11 @@ export function AnalyticsPage() {
   }, [digest, localSalesReady, localSummary])
 
   // Neither the master digest nor the local ledger has landed yet: skeleton, not "Belum ada penjualan".
-  const kpiLoading = !digest && !localSalesReady
+  const kpiLoading = remote ? remoteDigest.status === "loading" && !digest : !digest && !localSalesReady
 
   const funnel = useMemo(
-    () => buildRetailFunnel(range, localSales),
-    [range, localSales],
+    () => (remote ? retailFunnelFromSummary(summary) : buildRetailFunnel(range, localSales)),
+    [remote, summary, range, localSales],
   )
   const channelRows = useMemo(
     () =>
@@ -251,6 +271,16 @@ export function AnalyticsPage() {
       ]),
     [tx],
   )
+
+  if (remote && remoteDigest.status !== "ready" && remoteDigest.status !== "loading") {
+    return (
+      <div className="flex flex-1 flex-col">
+        <ShellMainContent className="@container/main flex flex-1 flex-col gap-2">
+          <MasterOfflineState kind={remoteDigest.status} onRetry={remoteDigest.reload} testId="analytics-offline" />
+        </ShellMainContent>
+      </div>
+    )
+  }
 
   return (
     <div className="flex flex-1 flex-col">

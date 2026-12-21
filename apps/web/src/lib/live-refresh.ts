@@ -12,6 +12,7 @@ import {
   applyRemoteCollectionChanges,
   hasHydrationBase,
   hydrateBusinessCollection,
+  hydrateBusinessCollectionSettled,
   localCollectionRowCount,
   type HydrateCollectionReport,
 } from "@/lib/business-collections"
@@ -34,8 +35,12 @@ import { limitsSyncToCashierData } from "@/lib/sync-scope"
 import {
   CASHIER_LIVE_COLLECTIONS,
   CRITICAL_CATCHUP_COLLECTIONS,
+  REMOTE_CRITICAL_CATCHUP_COLLECTIONS,
+  REMOTE_LIVE_COLLECTIONS,
   SALES_LOCAL_CAP,
+  catchupCollectionsFor,
   isCashierLiveCollection,
+  isRemoteLiveCollection,
   isCountGap,
   isCriticalCatchupCollection,
 } from "@/lib/store-sync-policy"
@@ -78,8 +83,20 @@ export const LIVE_COLLECTIONS = [
   // on-demand: valuations/gl/ap/ar, leads/quotations/SO/DO, stock_taking — ModuleDataGate.
 ] as const
 
+/**
+ * Koleksi yang di-stream untuk perangkat ini: PC master memakai seluruh set; klien jarak jauh hanya paket data
+ * kasir + konfigurasi shell (ADR-017) — data transaksi/back-office dibaca langsung dari master.
+ */
+export function liveCollectionsForClient(): readonly string[] {
+  return isLanSlaveDevice() ? REMOTE_LIVE_COLLECTIONS : LIVE_COLLECTIONS
+}
+
+function criticalCatchupForClient(): readonly string[] {
+  return isLanSlaveDevice() ? REMOTE_CRITICAL_CATCHUP_COLLECTIONS : CRITICAL_CATCHUP_COLLECTIONS
+}
+
 /** Naikkan bila set LIVE_COLLECTIONS berubah — invalidasi cursor lama. */
-export const LIVE_COLLECTIONS_REV = 4
+export const LIVE_COLLECTIONS_REV = 5
 const LIVE_REV_KEY = "starter.sync.live-collections-rev"
 
 const CURSOR_KEY = "starter.sync.live-cursor"
@@ -247,7 +264,8 @@ async function hydrateNamed(
     await hydrateBusinessCollection(collections[i])
     if (i % 2 === 1) await yieldToUi()
   }
-  if (!limitsSyncToCashierData()) {
+  // Klien jarak jauh tidak lagi menyalin riwayat nota dari master (dibaca langsung saat dibutuhkan).
+  if (!limitsSyncToCashierData() && !isLanSlaveDevice()) {
     try {
       const { hydratePosSalesFromMaster } = await import("@/lib/pos-master-sync")
       await hydratePosSalesFromMaster()
@@ -269,7 +287,7 @@ function loadStoreChunk(api: string): number {
     const state = JSON.parse(raw) as { api?: string; index?: number }
     const index = state.index
     if (state.api !== api || !Number.isInteger(index) || index == null) return 0
-    if (index < 0 || index >= LIVE_COLLECTIONS.length) return 0
+    if (index < 0 || index >= liveCollectionsForClient().length) return 0
     return index
   } catch {
     return 0
@@ -303,7 +321,8 @@ async function hydrateStoreChunk(api: string): Promise<void> {
     }
   }
   const { yieldToUi } = await import("@/lib/heavy-work")
-  const slice = LIVE_COLLECTIONS.slice(start, start + STORE_CHUNK_SIZE)
+  const names = liveCollectionsForClient()
+  const slice = names.slice(start, start + STORE_CHUNK_SIZE)
   let criticalFailed = false
   for (const name of slice) {
     if (limitsSyncToCashierData()) return
@@ -324,7 +343,7 @@ async function hydrateStoreChunk(api: string): Promise<void> {
     saveStoreChunk(api, 0)
     return
   }
-  const next = start + slice.length >= LIVE_COLLECTIONS.length ? 0 : start + slice.length
+  const next = start + slice.length >= names.length ? 0 : start + slice.length
   saveStoreChunk(api, next)
   if (next !== 0 || loadCursor(api)) return
   const catchup = await listStaleCriticalCollections()
@@ -348,6 +367,16 @@ async function hydrateStoreChunk(api: string): Promise<void> {
 }
 
 async function fullResync(api: string): Promise<void> {
+  if (isLanSlaveDevice() && !limitsSyncToCashierData()) {
+    // Klien jarak jauh (owner/admin/manager): satu putaran paket kasir + konfigurasi shell, bukan seluruh toko per batch.
+    await hydrateNamed(api, REMOTE_LIVE_COLLECTIONS, CURSOR_KEY)
+    const catalog = await checkCatalogSyncHealth()
+    if (catalog.stale) {
+      console.warn("[live-refresh] fullResync klien jarak jauh: inventory belum lengkap")
+      invalidateLiveSyncState()
+    }
+    return
+  }
   if (limitsSyncToCashierData()) {
     await hydrateNamed(api, CASHIER_LIVE_COLLECTIONS, CASHIER_CURSOR_KEY)
     const catalog = await checkCatalogSyncHealth()
@@ -399,7 +428,7 @@ export async function planBootSync(): Promise<BootSyncPlan> {
 
 /** Boot inkremental: tarik perubahan lalu tandai koleksi live sudah segar. */
 export function runIncrementalBootSync(): Promise<boolean> {
-  const ready = LIVE_COLLECTIONS.filter((c) => hasHydrationBase(c))
+  const ready = liveCollectionsForClient().filter((c) => hasHydrationBase(c))
   const run = refreshLiveCollections().then((n) => n >= 0)
   adoptIncrementalHydration(ready, run)
   return run
@@ -444,7 +473,7 @@ async function syncSettingsBundle(api: string): Promise<void> {
           clearTimeout(timer)
         }
       },
-      hydrate: (collection) => hydrateBusinessCollection(collection),
+      hydrate: (collection) => hydrateBusinessCollectionSettled(collection),
       load: () => {
         try {
           return localStorage.getItem(SETTINGS_BUNDLE_ETAGS_KEY)
@@ -481,7 +510,8 @@ export function refreshLiveCollections(): Promise<number> {
     }
     await syncSettingsBundle(api)
     const cashier = limitsSyncToCashierData()
-    const entities = cashier ? CASHIER_LIVE_COLLECTIONS : LIVE_COLLECTIONS
+    const remote = isLanSlaveDevice()
+    const entities = cashier ? CASHIER_LIVE_COLLECTIONS : liveCollectionsForClient()
     const cursorKey = cashier ? CASHIER_CURSOR_KEY : CURSOR_KEY
     try {
       let cursor: string | null = loadCursor(api, cursorKey)
@@ -519,7 +549,7 @@ export function refreshLiveCollections(): Promise<number> {
         const byCollection = new Map<string, RemoteChange[]>()
         for (const change of body.changes ?? []) {
           const entity = String(change.entity ?? "")
-          if (!entity || (cashier && !isCashierLiveCollection(entity))) continue
+          if (!entity || (cashier && !isCashierLiveCollection(entity)) || (remote && !isRemoteLiveCollection(entity))) continue
           const list = byCollection.get(entity) ?? []
           list.push({ entityId: String(change.entityId ?? ""), operation: String(change.operation ?? ""), payload: change.payload ?? null })
           byCollection.set(entity, list)
@@ -621,7 +651,8 @@ export function startChangeProbe(): void {
       const { hydratePosSalesFromMaster } = await import("@/lib/pos-master-sync")
       return hydratePosSalesFromMaster({ limit: PROBE_SALES_LIMIT })
     },
-    salesEnabled: () => !limitsSyncToCashierData(),
+    // Klien jarak jauh tidak menyimpan riwayat nota: tidak ada tarikan nota terbaru.
+    salesEnabled: () => !limitsSyncToCashierData() && !isLanSlaveDevice(),
     invalidate: invalidateLiveSyncState,
     noteSyncRequest: (raw) => {
       void import("@/lib/master-sync-request").then((m) => m.noteMasterSyncRequest(raw))
@@ -860,10 +891,11 @@ export async function forceFullResyncFromMaster(
     }
   }
 
-  if (limitsSyncToCashierData()) {
+  // Klien jarak jauh: hanya paket data kasir + konfigurasi shell (bukan seluruh toko).
+  if (limitsSyncToCashierData() || isLanSlaveDevice()) {
     const applied = await refreshLiveCollections()
     let health = await checkCatalogSyncHealth()
-    if (health.stale && limitsSyncToCashierData() && Date.now() - lastPosCatalogHydrateAt > POS_CATALOG_HYDRATE_COOLDOWN_MS) {
+    if (health.stale && Date.now() - lastPosCatalogHydrateAt > POS_CATALOG_HYDRATE_COOLDOWN_MS) {
       lastPosCatalogHydrateAt = Date.now()
       try {
         await hydrateBusinessCollection("inventory")
@@ -944,9 +976,10 @@ async function collectionCountGap(collection: string): Promise<CollectionCountGa
 }
 
 async function listStaleCriticalCollections(): Promise<string[]> {
+  const critical = catchupCollectionsFor(criticalCatchupForClient(), { serverOnly: isBrowserServerOnly() })
   const names = limitsSyncToCashierData()
-    ? CRITICAL_CATCHUP_COLLECTIONS.filter((name) => isCashierLiveCollection(name))
-    : [...CRITICAL_CATCHUP_COLLECTIONS]
+    ? critical.filter((name) => isCashierLiveCollection(name))
+    : [...critical]
   const stale: string[] = []
   await prefetchCollectionTotals(names)
   for (const name of names) {
@@ -962,11 +995,16 @@ async function listStaleCriticalCollections(): Promise<string[]> {
  * Mitigasi impor: 3 percobaan; percobaan berikutnya memakai page size lebih kecil.
  */
 export async function ensureCollectionsCaughtUp(
-  collections: readonly string[] = CRITICAL_CATCHUP_COLLECTIONS,
+  collections: readonly string[] = criticalCatchupForClient(),
 ): Promise<CatchupResult> {
+  // Server-only: katalog tidak disalin penuh, selisih SKU bukan "stale" (kalau tidak, tiap putaran membatalkan cursor
+  // dan mengunduh ulang seluruh paket — badai request saat idle).
+  const eligible = catchupCollectionsFor(collections, { serverOnly: isBrowserServerOnly() })
   const wanted = limitsSyncToCashierData()
-    ? collections.filter((name) => isCashierLiveCollection(name))
-    : [...collections]
+    ? eligible.filter((name) => isCashierLiveCollection(name))
+    : isLanSlaveDevice()
+      ? eligible.filter((name) => isRemoteLiveCollection(name))
+      : eligible
   let gaps: CollectionCountGap[] = []
   await prefetchCollectionTotals(wanted)
   for (const name of wanted) gaps.push(await collectionCountGap(name))

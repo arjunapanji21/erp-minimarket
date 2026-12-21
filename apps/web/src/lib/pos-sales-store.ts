@@ -90,6 +90,8 @@ export type PosSaleRecord = {
   /** Voucher belanja berikutnya yang diterbitkan transaksi ini, bila ada. */
   issuedVoucherCode?: string | null
   issuedVoucherExpiresAt?: string | null
+  /** Voucher terbit (record promo) yang dikirim bersama nota; master menyimpannya. Hanya ada di payload kirim. */
+  issuedVoucherPromo?: Record<string, unknown>
   /** Approval diskon manual (bila ada) — divalidasi server. */
   discountApproval?: PosApprovalMarker | null
   /** Retur per baris (B24): qty yang sudah diretur per indeks baris + total uang retur. */
@@ -105,6 +107,11 @@ export type PosSaleRecord = {
   exchangeCredit?: number
   /** Dated returns (omzet drops on the return day, see pos-returns `saleReturnEvents`). */
   returnEvents?: SaleReturnEvent[]
+  /**
+   * Master: poin member sudah diterapkan server dari nota klien jarak jauh (kasir slave / browser) dan
+   * dibalik server saat void/retur. UI master tidak boleh membalik poin lagi bila `applied`.
+   */
+  memberEffect?: { applied: true; memberId: string } & Record<string, unknown>
   /** Master: review reason codes (`kode:itemId`), labelled by `reviewReasonLabel`. */
   reviewReasons?: string[]
   /**
@@ -316,6 +323,11 @@ export function allocateSaleNo(registerCode: string, now = new Date()): string {
 
 export function loadCashMovements(): PosCashMovement[] {
   return readList<PosCashMovement>(POS_CASH_MOVEMENTS_KEY)
+}
+
+/** Ganti seluruh daftar kas masuk/keluar lokal (pemangkasan working set register). */
+export function saveCashMovements(rows: PosCashMovement[]): void {
+  writeList(POS_CASH_MOVEMENTS_KEY, rows)
 }
 
 export function appendCashMovement(movement: PosCashMovement): PosCashMovement[] {

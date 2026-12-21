@@ -19,6 +19,21 @@
 ## Kehilangan data yang mungkin
 Transaksi antara salinan terakhir dan matinya master yang tidak sempat sampai ke slave mana pun. Lihat "Risiko terbuka" ADR-012.
 
+### Pemulihan delta setelah ADR-017
+PC kasir slave dan browser tidak lagi menyimpan salinan data transaksi toko, jadi delta setelah salinan database terakhir dipulihkan dari **jurnal antrean perangkat** (lihat ADR-017):
+- Transaksi yang belum sampai ke master tetap di jurnal `starter.pos.outbox.item.*` dan dikirim otomatis ke master baru (idempoten per id).
+- Transaksi yang sudah diterima master lama tetapi belum ikut salinan database disimpan 7 hari di jurnal `starter.pos.outbox.sent.*`. Kirim ulang dengan tombol di bawah. Aman karena master idempoten per id (yang sudah ada diabaikan).
+- Jangan menghapus data situs di browser/PC kasir sebelum antrean kosong.
+
+### Tombol "Kirim ulang transaksi yang belum ada di master"
+Dipakai **setelah promosi selesai** (langkah 2–4 prosedur di atas) dan slave/browser sudah terhubung ke master baru. Hanya ada di PC kasir slave dan browser, tidak di PC master.
+1. Pengaturan → Peran LAN → tepat di bawah tombol "Perbarui data item & kirim antrean" → klik **Kirim ulang transaksi yang belum ada di master**.
+2. Perangkat bertanya ke master (`POST /pos/records/missing`, hanya baca) id mana dari jurnal sent 7 hari terakhir yang belum ada. Hasilnya tampil: "Diperiksa N transaksi: M belum ada di master (…)". Belum ada yang diubah pada tahap ini. Master tidak terjangkau → muncul pesan, jurnal tidak disentuh.
+3. Bila M > 0, klik **Kirim M transaksi sekarang**. Item dikembalikan ke antrean aktif (jurnal sent baru dilepas setelah entri antrean tersimpan) dan dikirim lewat jalur antrean biasa. Hasil: berapa yang diterima, masih antre, atau ditolak master (yang ditolak masuk antrean "ditolak", tidak dibuang).
+4. Ulangi di **setiap** PC kasir slave dan browser yang aktif sebelum master mati; tiap perangkat hanya memiliki jurnalnya sendiri.
+- Cakupan: nota, retur, kas masuk/keluar, buka shift; perubahan status nota dikirim ulang bila nota di master tidak ada atau masih "completed"; tutup shift bila shift tidak ada atau masih "open". Item sent lebih tua dari 7 hari tidak diperiksa (sudah dibuang oleh retensi).
+- Transaksi hanya di master lama (belum sempat sampai ke perangkat mana pun) tetap tidak bisa dipulihkan: itu kehilangan data maksimum yang tercatat di ADR-012/ADR-017.
+
 ## Batasan yang diketahui
 - Promosi manual (tanpa promosi otomatis) agar tidak terjadi dua master akibat jaringan terputus sesaat.
 - Master "basi" ditolak hanya oleh perangkat yang sudah pernah melihat epoch lebih baru; PC yang belum pernah terhubung ke master baru tidak tahu.

@@ -32,6 +32,9 @@ function read(): StoredSession | null {
 }
 
 /** Simpan token sesi hasil verifikasi kata sandi di master. */
+/** Dikirim setelah sesi login master disimpan. */
+export const LAN_USER_SESSION_SAVED_EVENT = "starter:lan-user-session-saved"
+
 export function saveLanUserSession(input: { token: string; email: string; role: string; expiresAt?: string }): void {
   try {
     localStorage.setItem(
@@ -40,6 +43,12 @@ export function saveLanUserSession(input: { token: string; email: string; role: 
     )
   } catch {
     /* kuota penuh — tanpa sesi = level kasir */
+  }
+  // Antrean POS yang menunggu login dikirim lagi (pos-master-sync mendengarkan ini).
+  try {
+    window.dispatchEvent(new Event(LAN_USER_SESSION_SAVED_EVENT))
+  } catch {
+    /* tanpa window (tes Node) */
   }
 }
 

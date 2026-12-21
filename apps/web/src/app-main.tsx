@@ -110,7 +110,9 @@ async function boot() {
   void hydrate.then(() => backgroundHydrate).finally(async () => {
     try {
       window.dispatchEvent(new Event('starter:hydrated'))
-      const { startPosAutoFlush } = await import('@/lib/pos-master-sync')
+      const { startPosAutoFlush, migrateLegacyOutbox } = await import('@/lib/pos-master-sync')
+      // Antrean lama (satu array) disalin ke jurnal per item sebelum pengiriman otomatis berjalan.
+      migrateLegacyOutbox()
       startPosAutoFlush()
       // Hitungan stok opname yang belum terkirim (HP ditutup / sinyal putus) dikirim ulang otomatis.
       const { startStockCountAutoFlush } = await import('@/lib/stock-count-queue')
@@ -135,28 +137,24 @@ async function boot() {
             console.warn('[boot] ensure collections gagal:', error)
           }
           if (slave) {
+            // Klien jarak jauh hanya menyimpan data item: periksa kelengkapan katalog, bukan seluruh toko.
             try {
-              const health = await live.checkStoreSyncHealth()
-              if (health.reportStale) {
+              const health = await live.checkCatalogSyncHealth()
+              if (health.stale) {
                 console.warn(
-                  `[boot] store slave stale SKU ${health.local}/${health.remote} GR ${health.goodsReceiptsLocal}/${health.goodsReceiptsRemote} sales ${health.salesLocal}/${health.salesRemote} — sync batch sesuai role`,
+                  `[boot] katalog slave stale SKU ${health.local}/${health.remote} — sync data item`,
                 )
                 scheduleUnifiedStoreSync('boot-stale')
               }
             } catch (error) {
-              console.warn('[boot] store health/resync gagal:', error)
+              console.warn('[boot] katalog health/resync gagal:', error)
             }
-            // Race: master mungkin baru reconcile kas setelah first paint — tarik ulang cash_bank.
+            // Salinan lama data non-kasir (versi sebelumnya) dibersihkan; transaksi/back-office dibaca langsung dari master.
             try {
-              const { limitsSyncToCashierData } = await import('@/lib/sync-scope')
-              if (!limitsSyncToCashierData()) {
-                const { hydrateBusinessCollection } = await import('@/lib/business-collections')
-                await sleep(2500)
-                await hydrateBusinessCollection('cash_bank')
-                await live.refreshLiveCollections()
-              }
+              const { purgeRemoteCaches } = await import('@/lib/remote-cache-purge')
+              await purgeRemoteCaches()
             } catch (error) {
-              console.warn('[boot] deferred cash_bank hydrate gagal:', error)
+              console.warn('[boot] pembersihan salinan lama gagal:', error)
             }
           } else {
             // Master: pastikan penjualan + kas laci slave ter-posting ke Kas & Bank (idempotent).

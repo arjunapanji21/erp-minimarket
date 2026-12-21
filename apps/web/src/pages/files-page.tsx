@@ -68,12 +68,13 @@ import { Label } from "@starter/ui/label"
 import { ScrollArea } from "@starter/ui/scroll-area"
 import { Separator } from "@starter/ui/separator"
 import {
-  Sheet,
-  SheetContent,
-  SheetDescription,
-  SheetHeader,
-  SheetTitle,
-} from "@starter/ui/sheet"
+  ResponsiveDialog,
+  ResponsiveDialogBody,
+  ResponsiveDialogContent,
+  ResponsiveDialogDescription,
+  ResponsiveDialogHeader,
+  ResponsiveDialogTitle,
+} from "@/components/responsive-dialog"
 import {
   ToggleGroup,
   ToggleGroupItem,
@@ -1089,24 +1090,26 @@ export function FilesPage() {
           </div>
         </div>
 
-        {/* Mobile folders sheet — inside DndContext so tree drop targets work */}
-        <Sheet open={folderDrawerOpen} onOpenChange={setFolderDrawerOpen}>
-          <SheetContent side="left" className="w-[min(100%,20rem)] p-0">
-            <SheetHeader className="border-b px-4 py-3">
-              <SheetTitle>Folders</SheetTitle>
-              <SheetDescription className="sr-only">
+        {/* Mobile folders dialog — inside DndContext so tree drop targets work */}
+        <ResponsiveDialog open={folderDrawerOpen} onOpenChange={setFolderDrawerOpen}>
+          <ResponsiveDialogContent size="sm">
+            <ResponsiveDialogHeader>
+              <ResponsiveDialogTitle>Folders</ResponsiveDialogTitle>
+              <ResponsiveDialogDescription className="sr-only">
                 Browse folders in your file manager
-              </SheetDescription>
-            </SheetHeader>
-            <FolderSidebar
-              nodes={nodes}
-              currentFolderId={currentFolderId}
-              onNavigate={navigateTo}
-              className="h-[calc(100%-4rem)]"
-              treeSurface="tree-mobile"
-            />
-          </SheetContent>
-        </Sheet>
+              </ResponsiveDialogDescription>
+            </ResponsiveDialogHeader>
+            <ResponsiveDialogBody className="flex p-0 sm:h-[70vh]">
+              <FolderSidebar
+                nodes={nodes}
+                currentFolderId={currentFolderId}
+                onNavigate={navigateTo}
+                className="h-full min-h-0 w-full"
+                treeSurface="tree-mobile"
+              />
+            </ResponsiveDialogBody>
+          </ResponsiveDialogContent>
+        </ResponsiveDialog>
 
         <DragOverlay dropAnimation={null}>
           {activeDrag ? (
@@ -1130,23 +1133,23 @@ export function FilesPage() {
         </DragOverlay>
       </DndContext>
 
-      {/* Preview sheet */}
-      <Sheet
+      {/* Preview dialog */}
+      <ResponsiveDialog
         open={!!previewNode}
         onOpenChange={(open) => {
           if (!open) setPreviewId(null)
         }}
       >
-        <SheetContent className="flex w-full flex-col sm:max-w-md">
+        <ResponsiveDialogContent size="md">
           {previewNode ? (
             <>
-              <SheetHeader>
-                <SheetTitle className="pr-8">{previewNode.name}</SheetTitle>
-                <SheetDescription>
+              <ResponsiveDialogHeader>
+                <ResponsiveDialogTitle className="break-words">{previewNode.name}</ResponsiveDialogTitle>
+                <ResponsiveDialogDescription>
                   {kindLabel(previewNode.kind)} details
-                </SheetDescription>
-              </SheetHeader>
-              <div className="flex flex-1 flex-col gap-5 overflow-y-auto px-4 pb-6">
+                </ResponsiveDialogDescription>
+              </ResponsiveDialogHeader>
+              <ResponsiveDialogBody className="flex flex-col gap-5 pb-6">
                 <div
                   className={cn(
                     "flex aspect-[4/3] items-center justify-center rounded-xl border",
@@ -1232,11 +1235,11 @@ export function FilesPage() {
                     Delete
                   </Button>
                 </div>
-              </div>
+              </ResponsiveDialogBody>
             </>
           ) : null}
-        </SheetContent>
-      </Sheet>
+        </ResponsiveDialogContent>
+      </ResponsiveDialog>
 
       {/* Batch action bar */}
       {selected.size > 0 ? (

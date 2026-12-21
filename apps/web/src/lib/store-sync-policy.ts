@@ -38,6 +38,25 @@ export function isCashierLiveCollection(collection: string): boolean {
 }
 
 /**
+ * Konfigurasi shell yang ikut ditarik klien jarak jauh selain paket data kasir
+ * (peran, modul aktif, lisensi, gerai, alur persetujuan).
+ */
+export const REMOTE_SHELL_COLLECTIONS = ["roles", "erp_modules", "license_status", "outlets", "approvals"] as const
+
+/**
+ * Klien jarak jauh (PC kasir slave & browser) hanya menyimpan salinan "paket data kasir" + konfigurasi shell
+ * (master item boleh di-cache agar kasir tetap bisa menjual saat master putus). Data transaksi & back-office
+ * dibaca langsung dari master.
+ */
+export const REMOTE_LIVE_COLLECTIONS = [...CASHIER_LIVE_COLLECTIONS, ...REMOTE_SHELL_COLLECTIONS] as const
+
+const REMOTE_LIVE = new Set<string>(REMOTE_LIVE_COLLECTIONS)
+
+export function isRemoteLiveCollection(collection: string): boolean {
+  return REMOTE_LIVE.has(collection)
+}
+
+/**
  * Catch-up agresif Nest↔cache (impor/restore / browser server-only).
  * cash_bank untuk KPI dasbor; valuations on-demand (berat, HPP dari digest Nest).
  */
@@ -53,6 +72,21 @@ export const CRITICAL_CATCHUP_COLLECTIONS = [
   "promos",
   "cash_bank",
 ] as const
+
+/** Bagian koleksi kritis yang memang disimpan klien jarak jauh (tanpa vendor/pelanggan/GR/kas bank). */
+export const REMOTE_CRITICAL_CATCHUP_COLLECTIONS = CRITICAL_CATCHUP_COLLECTIONS.filter((name) => REMOTE_LIVE.has(name))
+
+/**
+ * Browser server-only tidak menyimpan katalog penuh (hanya baris yang pernah dibuka), jadi jumlah SKU lokal
+ * selalu jauh di bawah master. Selisih itu bukan data yang hilang: jangan dihitung sebagai "stale" oleh catch-up
+ * (yang membatalkan cursor lalu mengunduh ulang seluruh paket tiap putaran). PC master dan PC kasir slave tetap diperiksa.
+ */
+export const SERVER_ONLY_CATCHUP_EXEMPT: readonly string[] = ["inventory"]
+
+/** Koleksi yang layak diperiksa selisih jumlahnya oleh catch-up untuk klien ini. */
+export function catchupCollectionsFor(names: readonly string[], opts: { serverOnly: boolean }): string[] {
+  return opts.serverOnly ? names.filter((name) => !SERVER_ONLY_CATCHUP_EXEMPT.includes(name)) : [...names]
+}
 
 export type CriticalCatchupCollection = (typeof CRITICAL_CATCHUP_COLLECTIONS)[number]
 

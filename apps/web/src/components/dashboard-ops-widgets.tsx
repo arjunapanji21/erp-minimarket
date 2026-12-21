@@ -26,6 +26,8 @@ import {
 import { statusLabel, type InventoryItem } from "@/lib/inventory-store"
 import { ListRowsSkeleton, ValueSkeleton } from "@/components/loading-skeletons"
 import { useTx } from "@/lib/i18n"
+import { MasterOfflineState } from "@/components/master-offline-state"
+import type { MasterErrorKind } from "@/lib/master-read"
 import type { DashboardStockAttention } from "@/hooks/use-dashboard-overview"
 import { type PosSaleRecord } from "@/lib/pos-sales-store"
 import type { SalesProductRow } from "@/lib/sales-report"
@@ -75,6 +77,10 @@ type DashboardOpsWidgetsProps = {
   topItems?: SalesProductRow[]
   topItemsReady?: boolean
   recentSalesReady?: boolean
+  /** Remote clients: the master could not provide this list (no local copy is shown). */
+  topItemsOffline?: MasterErrorKind | null
+  recentSalesOffline?: MasterErrorKind | null
+  onRetryOffline?: () => void
 }
 
 /** Widgets operasional ritel di bawah chart ringkasan (stok + penjualan/persetujuan). */
@@ -84,6 +90,9 @@ export function DashboardOpsWidgets({
   topItems = [],
   topItemsReady = false,
   recentSalesReady = true,
+  topItemsOffline = null,
+  recentSalesOffline = null,
+  onRetryOffline,
 }: DashboardOpsWidgetsProps) {
   const tx = useTx()
   const [approvalTick, setApprovalTick] = useState(0)
@@ -125,7 +134,9 @@ export function DashboardOpsWidgets({
           </Button>
         </CardHeader>
         <CardContent>
-          {!topItemsReady ? (
+          {topItemsOffline ? (
+            <MasterOfflineState variant="card" kind={topItemsOffline} onRetry={onRetryOffline} testId="dashboard-top-items-offline" />
+          ) : !topItemsReady ? (
             <ListRowsSkeleton rows={5} />
           ) : topItems.length === 0 ? (
             <p className="text-muted-foreground text-sm">
@@ -261,7 +272,9 @@ export function DashboardOpsWidgets({
           </div>
         </CardHeader>
         <CardContent>
-          {!recentSalesReady ? (
+          {recentSalesOffline ? (
+            <MasterOfflineState variant="card" kind={recentSalesOffline} onRetry={onRetryOffline} testId="dashboard-recent-sales-offline" />
+          ) : !recentSalesReady ? (
             <ListRowsSkeleton rows={4} />
           ) : recentSales.length === 0 ? (
             <p className="text-muted-foreground text-sm">

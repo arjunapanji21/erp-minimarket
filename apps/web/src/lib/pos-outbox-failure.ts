@@ -2,15 +2,18 @@
  * Classify a failed POS outbox push (#253 A4/A5). Pure — no storage or network.
  *
  * - `device-revoked`: the master rejected the device token → re-pair required.
+ * - `login-required`: no valid user session (browser/slave not logged in, or session expired) → hold the
+ *   queue until someone logs in; the device itself is still known to the master.
  * - `pin-locked`: supervisor PIN temporarily locked → hold and retry later; never unpair.
  * - `permanent`: business/validation rejection (4xx) → dead-letter, no automatic retry.
  * - `transient`: network, timeout, 5xx, rate limit, recoverable shift conflicts → retry with backoff.
  */
-export type OutboxFailureKind = "device-revoked" | "pin-locked" | "permanent" | "transient"
+export type OutboxFailureKind = "device-revoked" | "login-required" | "pin-locked" | "permanent" | "transient"
 
 /** Machine-readable codes sent by the master API (see backends/api). */
 export const DEVICE_TOKEN_INVALID_CODE = "DEVICE_TOKEN_INVALID"
 export const PIN_LOCKED_CODE = "PIN_LOCKED"
+export const LOGIN_REQUIRED_CODE = "LOGIN_REQUIRED"
 
 type FailureLike = { message?: unknown; status?: unknown; body?: unknown }
 
@@ -47,6 +50,7 @@ export function classifyOutboxFailure(error: unknown): OutboxFailureKind {
   const code = failureCode(error)
   if (code === PIN_LOCKED_CODE) return "pin-locked"
   if (code === DEVICE_TOKEN_INVALID_CODE) return "device-revoked"
+  if (code === LOGIN_REQUIRED_CODE) return "login-required"
   // Offline receipts must retry once the master/shift catches up.
   if (RECOVERABLE_SHIFT_RE.test(message)) return "transient"
   const status = failureStatus(error, message)

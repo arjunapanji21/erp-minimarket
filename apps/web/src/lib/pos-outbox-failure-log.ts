@@ -31,6 +31,7 @@ export type OutboxFailureReason =
   | "rate-limited"
   | "rejected"
   | "device-revoked"
+  | "login-required"
   | "pin-locked"
   | "shift-conflict"
   | "license-readonly"
@@ -108,6 +109,7 @@ export function describeOutboxFailure(error: unknown): DescribedFailure {
   let reason: OutboxFailureReason
   if (code === "PIN_LOCKED" || (status !== null && /PIN terkunci/i.test(message))) reason = "pin-locked"
   else if (code === "DEVICE_TOKEN_INVALID") reason = "device-revoked"
+  else if (code === "LOGIN_REQUIRED") reason = "login-required"
   else if (code === "REGISTER_SHIFT_OPEN") reason = "shift-conflict"
   else if (status === null) reason = name === "AbortError" || name === "TimeoutError" || TIMEOUT_RE.test(message) ? "timeout" : "network"
   else if (status === 401) reason = /\bPIN\b/i.test(message) ? "rejected" : "device-revoked"
@@ -341,6 +343,8 @@ export function outboxReasonLabel(reason: OutboxFailureReason, status: number | 
       return `Master menolak data${http}`
     case "device-revoked":
       return "Perangkat ini tidak dikenali master — perlu pairing ulang"
+    case "login-required":
+      return "Sesi login habis — antrean ditahan sampai Anda login lagi"
     case "pin-locked":
       return "PIN supervisor terkunci sementara di master"
     case "shift-conflict":
@@ -370,6 +374,8 @@ export function outboxReasonAdvice(reason: OutboxFailureReason): string {
       return "Master sedang penuh. Pengiriman diulang otomatis dengan jeda."
     case "device-revoked":
       return "Pasangkan ulang PC ini ke master (Pengaturan → Peran LAN)."
+    case "login-required":
+      return "Login ulang. Transaksi yang menunggu tetap aman di perangkat ini dan dikirim otomatis setelah login."
     case "pin-locked":
       return "Tunggu beberapa menit sampai kunci PIN supervisor terbuka, lalu tekan Sync sekarang."
     case "shift-conflict":

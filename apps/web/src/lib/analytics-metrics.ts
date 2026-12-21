@@ -134,7 +134,11 @@ export function buildRetailFunnel(
   range: PeriodRange = monthToDateRange(),
   salesSource?: PosSaleRecord[],
 ): FunnelStep[] {
-  const summary = buildAnalyticsSummary(range, salesSource)
+  return retailFunnelFromSummary(buildAnalyticsSummary(range, salesSource))
+}
+
+/** Funnel dari ringkasan yang sudah jadi (mis. dari digest master). */
+export function retailFunnelFromSummary(summary: AnalyticsSummary): FunnelStep[] {
   return [
     { stage: "Transaksi", value: summary.transactions },
     { stage: "Dengan member", value: summary.memberTx },

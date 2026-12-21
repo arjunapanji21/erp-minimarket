@@ -8,6 +8,8 @@ import { DevicesService } from "../devices/devices.service";
 import { createReadStream } from "node:fs";
 
 type OwnerBody = { ownerUsername?: string; ownerPin?: string };
+/** `includeFinanceSnapshot` (default false), `dateFrom`/`dateTo` YYYY-MM-DD: snapshot data keuangan tanpa data pribadi. */
+type SupportBundleBody = { client?: unknown; includeFinanceSnapshot?: unknown; dateFrom?: unknown; dateTo?: unknown };
 type ZipResponse = { setHeader(name: string, value: string): void; status(code: number): ZipResponse; send(body: Buffer): void };
 
 /**
@@ -104,11 +106,18 @@ export class SystemController {
     return this.system.saveReport(this.system.resolveToken(token), body?.report ?? null);
   }
 
+  /** Analisa anomali keuangan (read-only, hanya ringkasan). Sesi pemilik wajib, sama seperti paket support. */
+  @Post("finance-anomalies")
+  @HttpCode(200)
+  financeAnomalies(@Headers("x-system-token") token: string) {
+    return this.system.financeAnomalies(this.system.resolveToken(token));
+  }
+
   @Post("support-bundle")
   @HttpCode(200)
-  async supportBundle(@Headers("x-system-token") token: string, @Body() body: { client?: unknown }, @Res() res: ZipResponse) {
+  async supportBundle(@Headers("x-system-token") token: string, @Body() body: SupportBundleBody, @Res() res: ZipResponse) {
     const actor = this.system.resolveToken(token);
-    const out = await this.system.supportBundle(body?.client ?? null, actor);
+    const out = await this.system.supportBundle(body?.client ?? null, actor, body);
     res.setHeader("content-type", "application/zip");
     res.setHeader("content-disposition", `attachment; filename="${out.file}"`);
     res.setHeader("x-bundle-entries", out.entries.join(","));
@@ -324,12 +333,19 @@ export class SystemEmergencyController {
     return this.system.saveReport(this.system.resolveToken(token), body?.report ?? null);
   }
 
+  @Post("finance-anomalies")
+  @HttpCode(200)
+  financeAnomalies(@Req() req: unknown, @Headers("x-system-token") token: string) {
+    assertLoopback(req);
+    return this.system.financeAnomalies(this.system.resolveToken(token));
+  }
+
   @Post("support-bundle")
   @HttpCode(200)
-  async supportBundle(@Req() req: unknown, @Headers("x-system-token") token: string, @Body() body: { client?: unknown }, @Res() res: ZipResponse) {
+  async supportBundle(@Req() req: unknown, @Headers("x-system-token") token: string, @Body() body: SupportBundleBody, @Res() res: ZipResponse) {
     assertLoopback(req);
     const actor = this.system.resolveToken(token);
-    const out = await this.system.supportBundle(body?.client ?? null, actor);
+    const out = await this.system.supportBundle(body?.client ?? null, actor, body);
     res.setHeader("content-type", "application/zip");
     res.setHeader("content-disposition", `attachment; filename="${out.file}"`);
     res.setHeader("x-bundle-entries", out.entries.join(","));

@@ -471,7 +471,29 @@ export function buildSalesByCategory(filters: SalesReportFilters): SalesCategory
 
 /** Omzet per grup barang (agregasi dari kategori). */
 export function buildSalesByGroup(filters: SalesReportFilters): SalesGroupRow[] {
-  const byCategory = buildSalesByCategory(filters)
+  return groupRowsFromCategories(buildSalesByCategory(filters))
+}
+
+/** Satu baris kategori dari kode kategori + angka agregat master (nama kategori/grup dari master kategori lokal). */
+export function categoryRowFromTotals(
+  categoryCode: string,
+  totals: { qty: number; amount: number; txnCount: number },
+): SalesCategoryRow {
+  const cat = findProductCategory(categoryCode)
+  const group = groupForCategory(categoryCode)
+  const key = cat?.code ?? categoryCode
+  return {
+    id: key,
+    categoryCode: key,
+    categoryName: masterCategoryLabel(key),
+    groupId: group?.id ?? "—",
+    groupName: group ? group.name : key === "—" ? groupLabel("umum") : "—",
+    ...totals,
+  }
+}
+
+/** Agregasi baris kategori menjadi baris grup. */
+export function groupRowsFromCategories(byCategory: SalesCategoryRow[]): SalesGroupRow[] {
   const map = new Map<string, SalesGroupRow & { categories: Set<string>; txns: number }>()
   for (const row of byCategory) {
     const key = row.groupId || "—"

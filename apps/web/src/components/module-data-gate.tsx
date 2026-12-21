@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react"
 import { useLocation, useNavigate } from "react-router-dom"
 import { AlertCircleIcon, InfoIcon, RefreshCwIcon } from "lucide-react"
+import { MasterOfflineState } from "@/components/master-offline-state"
 import { PageSkeleton } from "@/components/loading-skeletons"
 import { Button } from "@starter/ui/button"
 import {
@@ -17,6 +18,8 @@ import {
   getRequiredCollectionsForPath,
 } from "@/lib/erp-modules"
 import { isBrowserServerOnly } from "@/lib/runtime-mode"
+import { isLanSlaveDevice } from "@/lib/lan-role-store"
+import { LAN_RECONNECTED_EVENT, LAN_STATUS_EVENT, getLanStatus } from "@/lib/lan-status"
 import { clearSession } from "@/lib/auth"
 import { appNavigate } from "@/lib/app-navigate"
 import {
@@ -37,7 +40,7 @@ import {
 /** Modul yang membaca daftar katalog lengkap; POS, dasbor, dan sisanya memakai pencarian/ringkasan dari master. */
 const FULL_CATALOG_MODULES = new Set(["inventory", "procurement", "manufacturing", "sales"])
 const CATALOG_FREE_PATHS = new Set(["/inventory", "/inventory/stock", "/sales/legacy-archive"])
-/** Hanya klien server-only: laporan valuasi dihitung di master (PC dengan salinan lokal tetap memakai salinannya). */
+/** Klien jarak jauh (browser & PC kasir slave): laporan valuasi dihitung di master; PC master memakai database lokalnya. */
 const SERVER_ONLY_CATALOG_FREE_PATHS = new Set(["/inventory/valuation"])
 function needsFullCatalog(key: string, pathname: string): boolean {
   // Master Item memuat per halaman dari master (server-only); tidak perlu salinan penuh.
@@ -47,9 +50,18 @@ function needsFullCatalog(key: string, pathname: string): boolean {
 
 type GateStatus = "loading" | "ready" | "failed"
 
+/** Halaman yang membaca master langsung (kartu punya status offline sendiri) tidak digerbang untuk klien jarak jauh. */
+const DIRECT_READ_PREFIXES = ["/dashboard", "/analytics"]
+/** Pengaturan tetap terbuka saat master putus: di sinilah alamat master diperbaiki. */
+const OFFLINE_EXEMPT_PREFIXES = ["/settings", "/users"]
+function pathStartsWith(pathname: string, prefixes: readonly string[]): boolean {
+  return prefixes.some((prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`))
+}
+
 function moduleKeyForPath(pathname: string): string {
   // POS hanya butuh data inti (sudah dimuat saat boot) — jangan pernah ditahan.
   if (pathname.startsWith("/pos")) return ""
+  if (isLanSlaveDevice() && pathStartsWith(pathname, DIRECT_READ_PREFIXES)) return ""
   return buildGateKey({
     // Halaman terpetakan hanya menunggu koleksinya sendiri; yang belum terpetakan memakai seluruh koleksi modul.
     required: getRequiredCollectionsForPath(pathname),
@@ -81,7 +93,7 @@ export function ModuleDataGate({ children }: { children: ReactNode }) {
   const moduleKey = moduleKeyForPath(pathname)
   // Master Item (per halaman dari master), tampilan stok (tabel berhalaman dari master), dan arsip nota lama (SystemApi) tidak memakai salinan katalog.
   const barePath = pathname.replace(/\/+$/, "")
-  const catalogFreePath = CATALOG_FREE_PATHS.has(barePath) || (isBrowserServerOnly() && SERVER_ONLY_CATALOG_FREE_PATHS.has(barePath))
+  const catalogFreePath = CATALOG_FREE_PATHS.has(barePath) || (isLanSlaveDevice() && SERVER_ONLY_CATALOG_FREE_PATHS.has(barePath))
   // Laporan keuangan menghitung dari seluruh jurnal; halaman lain di browser cukup jendela jurnal terbaru.
   const fullGl = barePath === "/finance/statements"
   // POS: siap di first frame (hindari spinner satu frame).
@@ -96,6 +108,27 @@ export function ModuleDataGate({ children }: { children: ReactNode }) {
   const [showProgress, setShowProgress] = useState(false)
   const [accessNote, setAccessNote] = useState<string | null>(null)
   const [retryToken, setRetryToken] = useState(0)
+  // Klien jarak jauh tidak punya salinan yang boleh dipakai: master putus → "Master tidak terhubung".
+  const strict = isLanSlaveDevice()
+  const [lanOffline, setLanOffline] = useState(() => strict && getLanStatus() === "offline")
+
+  useEffect(() => {
+    if (!strict) return
+    const onStatus = (event: Event) => {
+      const status = (event as CustomEvent<{ status?: string }>).detail?.status
+      if (status) setLanOffline(status === "offline")
+    }
+    const onReconnect = () => {
+      setLanOffline(false)
+      setRetryToken((n) => n + 1)
+    }
+    window.addEventListener(LAN_STATUS_EVENT, onStatus)
+    window.addEventListener(LAN_RECONNECTED_EVENT, onReconnect)
+    return () => {
+      window.removeEventListener(LAN_STATUS_EVENT, onStatus)
+      window.removeEventListener(LAN_RECONNECTED_EVENT, onReconnect)
+    }
+  }, [strict])
 
   const runHydration = useCallback((key: string, isRetry: boolean, path: string, wantFullGl: boolean) => {
     // POS dan dasbor membaca katalog langsung dari master; halaman modul non-POS boleh memuat penuh.
@@ -125,9 +158,13 @@ export function ModuleDataGate({ children }: { children: ReactNode }) {
       setStatus("ready")
     }
 
-    const pending = pendingNamedHydration(collections, (done, total) => {
-      if (!cancelled) setProgress({ done, total })
-    })
+    const pending = pendingNamedHydration(
+      collections,
+      (done, total) => {
+        if (!cancelled) setProgress({ done, total })
+      },
+      { strict: isLanSlaveDevice() },
+    )
     if (!pending) {
       onReady()
       return () => {
@@ -172,8 +209,18 @@ export function ModuleDataGate({ children }: { children: ReactNode }) {
     return runHydration(moduleKey, retryToken > 0, catalogFreePath ? "/inventory" : "", fullGl)
   }, [moduleKey, retryToken, runHydration, catalogFreePath, fullGl])
 
+  if (strict && moduleKey !== "" && !pathStartsWith(pathname, OFFLINE_EXEMPT_PREFIXES)) {
+    const needsMaster = collectionsForKey(moduleKey, false).length > 0
+    if (lanOffline && needsMaster) {
+      return <MasterOfflineState kind="offline" onRetry={() => setRetryToken((n) => n + 1)} testId="module-data-gate" />
+    }
+  }
+
   if (status === "failed") {
     const copy = hydrateFailureCopy(failure ?? "network")
+    if (strict && (failure === "network" || failure === "timeout")) {
+      return <MasterOfflineState kind="offline" onRetry={() => setRetryToken((n) => n + 1)} testId="module-data-gate" />
+    }
     return (
       <div
         className="flex min-h-[40vh] flex-col items-center justify-center gap-3 px-4 text-center"
@@ -208,7 +255,8 @@ export function ModuleDataGate({ children }: { children: ReactNode }) {
             <RefreshCwIcon data-icon="inline-start" />
             Coba lagi
           </Button>
-          {!isBrowserServerOnly() ? (
+          {!strict ? (
+            // PC master membaca database-nya sendiri; hanya klien jarak jauh yang tidak boleh memakai salinan.
             <Button
               type="button"
               size="sm"
@@ -218,7 +266,7 @@ export function ModuleDataGate({ children }: { children: ReactNode }) {
                 setStatus("ready")
               }}
             >
-              Lanjut dengan cache
+              Lanjut dengan data lokal
             </Button>
           ) : null}
         </div>
